@@ -5,11 +5,8 @@ Coordinate convention matches ``milcy.origami.domain.FoldedFace.poly3d``:
   - +Y : up (lift direction)
   - +Z : spanwise (symmetric wingspan)
 
-``extract_vlm_panels_from_faces`` samples the 3D folded origami mesh onto a
-structured spanwise-chordwise vortex lattice. Trailing vortex filaments run
-strictly along strip boundaries, wake downwash is evaluated at bound-vortex
-midpoints for true VLM induced drag, and asymmetric roll/yaw moments are
-extracted directly from 3D panel forces.
+AIC and trailing-wake matrices are built with fully vectorized (N, N, 3) tensor
+broadcasting on NumPy (CPU) or CuPy (CUDA GPU) via ``milcy.aero.backend``.
 """
 
 from __future__ import annotations
@@ -19,6 +16,8 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from milcy.aero.backend import ComputeBackend, resolve_backend
 
 
 @dataclass(frozen=True)
@@ -57,65 +56,6 @@ class VLMPolar:
     valid: bool = True         # False for degenerate non-lifting meshes
 
 
-def _biot_savart_segment(
-    p: np.ndarray,
-    a: np.ndarray,
-    b: np.ndarray,
-    core_eps: float = 2.0e-3,
-) -> np.ndarray:
-    """Induced velocity per unit circulation from finite vortex segment a -> b at point p."""
-    r1 = p - a
-    r2 = p - b
-    r0 = b - a
-    cross = np.cross(r1, r2)
-    cross_sq = float(np.dot(cross, cross)) + core_eps * core_eps * float(np.dot(r0, r0))
-    n1 = math.sqrt(float(np.dot(r1, r1)) + core_eps * core_eps)
-    n2 = math.sqrt(float(np.dot(r2, r2)) + core_eps * core_eps)
-    dot_term = float(np.dot(r0, r1)) / n1 - float(np.dot(r0, r2)) / n2
-    return (dot_term / (4.0 * math.pi * cross_sq)) * cross
-
-
-def _biot_savart_semi_infinite(
-    p: np.ndarray,
-    origin: np.ndarray,
-    direction: np.ndarray,
-    core_eps: float = 2.0e-3,
-) -> np.ndarray:
-    """Induced velocity per unit circulation from semi-infinite trailing vortex."""
-    r = p - origin
-    r_norm = math.sqrt(float(np.dot(r, r)) + core_eps * core_eps)
-    cross = np.cross(direction, r)
-    denom = r_norm * (r_norm - float(np.dot(direction, r))) + core_eps * core_eps
-    return cross / (4.0 * math.pi * denom)
-
-
-def _horseshoe_velocity(
-    p: np.ndarray,
-    a: np.ndarray,
-    b: np.ndarray,
-    wake_dir: np.ndarray,
-    core_eps: float = 2.0e-3,
-) -> np.ndarray:
-    """Induced velocity per unit Gamma from horseshoe vortex (wake -> a -> b -> wake)."""
-    v_bound = _biot_savart_segment(p, a, b, core_eps=core_eps)
-    v_trail_b = _biot_savart_semi_infinite(p, b, wake_dir, core_eps=core_eps)
-    v_trail_a = -_biot_savart_semi_infinite(p, a, wake_dir, core_eps=core_eps)
-    return v_bound + v_trail_b + v_trail_a
-
-
-def _trailing_wake_velocity(
-    p: np.ndarray,
-    a: np.ndarray,
-    b: np.ndarray,
-    wake_dir: np.ndarray,
-    core_eps: float = 2.0e-3,
-) -> np.ndarray:
-    """Induced velocity per unit Gamma from only the semi-infinite trailing legs."""
-    v_trail_b = _biot_savart_semi_infinite(p, b, wake_dir, core_eps=core_eps)
-    v_trail_a = -_biot_savart_semi_infinite(p, a, wake_dir, core_eps=core_eps)
-    return v_trail_b + v_trail_a
-
-
 def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[float, float, float]]:
     """Return barycentric weights (u, v, w) if (px, pz) lies inside tri projected to X-Z."""
     x0, z0 = float(tri[0, 0]), float(tri[0, 2])
@@ -139,13 +79,7 @@ def extract_vlm_panels_from_faces(
     n_chord: int = 4,
     min_panel_area: float = 1.0e-5,
 ) -> List[VLMPanel]:
-    """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice.
-
-    Note: ``elevon_deg`` is only needed when the input mesh does NOT already
-    encode trailing-edge elevon folds. For meshes compiled by
-    ``ParametricOrigamiCompiler`` (which folds elevons directly in 3D), pass
-    ``elevon_deg=0.0`` to avoid double-counting.
-    """
+    """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice."""
     lifting_tris: List[Tuple[np.ndarray, np.ndarray]] = []
     all_x: List[float] = []
     all_z: List[float] = []
@@ -181,43 +115,56 @@ def extract_vlm_panels_from_faces(
     if (z_max - z_min) < 1e-3 or (x_max - x_min) < 1e-3:
         return []
 
-    elevon_rad = math.radians(float(elevon_deg))
-    z_edges = np.linspace(z_min, z_max, n_span + 1)
+    # Pre-pack triangle X-Z bounds for fast vectorized point-in-triangle filtering
+    tri_arr = np.stack([t for t, _ in lifting_tris], axis=0)   # (T, 3, 3)
+    norm_arr = np.stack([n for _, n in lifting_tris], axis=0)  # (T, 3)
+    tx0, tz0 = tri_arr[:, 0, 0], tri_arr[:, 0, 2]
+    tx1, tz1 = tri_arr[:, 1, 0], tri_arr[:, 1, 2]
+    tx2, tz2 = tri_arr[:, 2, 0], tri_arr[:, 2, 2]
+    ty0, ty1, ty2 = tri_arr[:, 0, 1], tri_arr[:, 1, 1], tri_arr[:, 2, 1]
+    dets = (tz1 - tz2) * (tx0 - tx2) + (tx2 - tx1) * (tz0 - tz2)
+    valid_det = np.abs(dets) >= 1e-12
+    safe_dets = np.where(valid_det, dets, 1.0)
 
     def sample_surface(px: float, pz: float) -> Optional[Tuple[float, np.ndarray]]:
-        best_y: Optional[float] = None
-        best_n: Optional[np.ndarray] = None
-        for tri, normal in lifting_tris:
-            bary = _point_in_tri_xz(px, pz, tri)
-            if bary is not None:
-                u, v, w = bary
-                y_val = float(u * tri[0, 1] + v * tri[1, 1] + w * tri[2, 1])
-                if best_y is None or y_val > best_y:
-                    best_y = y_val
-                    best_n = normal
-        if best_y is None or best_n is None:
+        u = ((tz1 - tz2) * (px - tx2) + (tx2 - tx1) * (pz - tz2)) / safe_dets
+        v = ((tz2 - tz0) * (px - tx2) + (tx0 - tx2) * (pz - tz2)) / safe_dets
+        w = 1.0 - u - v
+        mask = valid_det & (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
+        if not np.any(mask):
             return None
-        return best_y, best_n
+        ys = u * ty0 + v * ty1 + w * ty2
+        idxs = np.nonzero(mask)[0]
+        best = idxs[int(np.argmax(ys[idxs]))]
+        return float(ys[best]), norm_arr[best]
 
-    panels: List[VLMPanel] = []
+    elevon_rad = math.radians(float(elevon_deg))
+    z_edges = np.linspace(z_min, z_max, n_span + 1)
     probe_xs = np.linspace(x_min, x_max, 41)
 
+    panels: List[VLMPanel] = []
     for j in range(n_span):
         za = float(z_edges[j])
         zb = float(z_edges[j + 1])
         zm = 0.5 * (za + zb)
         dz = zb - za
 
-        hit_xs = [float(x) for x in probe_xs if sample_surface(float(x), zm) is not None]
-        if len(hit_xs) < 2:
+        # Vectorized probe across all 41 X points along strip midpoint zm
+        px = probe_xs[:, None]
+        u = ((tz1 - tz2)[None, :] * (px - tx2[None, :]) + (tx2 - tx1)[None, :] * (zm - tz2[None, :])) / safe_dets[None, :]
+        v = ((tz2 - tz0)[None, :] * (px - tx2[None, :]) + (tx0 - tx2)[None, :] * (zm - tz2[None, :])) / safe_dets[None, :]
+        w = 1.0 - u - v
+        hit_any = np.any(valid_det[None, :] & (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6), axis=1)
+        hit_xs = probe_xs[hit_any]
+        if hit_xs.size < 2:
             continue
-        x_te = min(hit_xs)
-        x_le = max(hit_xs)
+        x_te = float(hit_xs[0])
+        x_le = float(hit_xs[-1])
         strip_chord = x_le - x_te
         if strip_chord < 8.0e-3:
             continue
 
-        x_edges = np.linspace(x_le, x_te, n_chord + 1)  # Front (+X) to Back (-X)
+        x_edges = np.linspace(x_le, x_te, n_chord + 1)
         for ic in range(n_chord):
             xf = float(x_edges[ic])
             xb = float(x_edges[ic + 1])
@@ -231,8 +178,6 @@ def extract_vlm_panels_from_faces(
             yc, normal = samp_c
             normal = normal.copy()
 
-            # Compute ya, yb consistently along the sampled panel plane to avoid twisted panels
-            # when a strip straddles a steep winglet hinge
             ny_safe = max(abs(float(normal[1])), 0.25)
             dy_dz = -float(normal[2]) / ny_safe
             dy_dx = -float(normal[0]) / ny_safe
@@ -269,7 +214,7 @@ def extract_vlm_panels_from_faces(
 
 
 class VLMSolver:
-    """Fast 3D Horseshoe Vortex Lattice Method solver for folded origami meshes."""
+    """Vectorized 3D Horseshoe VLM solver supporting NumPy (CPU) and CuPy (CUDA GPU)."""
 
     def __init__(
         self,
@@ -277,43 +222,83 @@ class VLMSolver:
         kinematic_viscosity: float = 1.5e-5,
         core_eps: float = 2.5e-3,
         tikhonov_reg: float = 1.0e-4,
+        device: str = "auto",
     ) -> None:
         self.rho = float(air_density)
         self.nu = float(kinematic_viscosity)
         self.core_eps = float(core_eps)
         self.tikhonov_reg = float(tikhonov_reg)
+        self.backend: ComputeBackend = resolve_backend(device)
+
+    def _trailing_wake_tensor(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Vectorized (M, N, 3) trailing-vortex induced velocity tensor on active backend."""
+        xp = self.backend.xp
+        P = xp.asarray(pts, dtype=xp.float64)[:, None, :]  # (M, 1, 3)
+        A = xp.asarray(a, dtype=xp.float64)[None, :, :]    # (1, N, 3)
+        B = xp.asarray(b, dtype=xp.float64)[None, :, :]    # (1, N, 3)
+        wake = xp.asarray([-1.0, 0.0, 0.0], dtype=xp.float64)[None, None, :]
+        eps2 = self.core_eps * self.core_eps
+
+        def _semi_inf(origin):
+            r = P - origin
+            r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
+            cross = xp.cross(wake, r)
+            dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
+            denom = r_norm * (r_norm - dot_wr) + eps2
+            return cross / (4.0 * math.pi * denom)
+
+        v_wake = _semi_inf(B) - _semi_inf(A)
+        return self.backend.to_numpy(v_wake)
 
     def _build_aic(self, panels: Sequence[VLMPanel]) -> np.ndarray:
-        """Build Aerodynamic Influence Coefficient matrix A_ij = V_ind(j -> i) . n_i."""
+        """Vectorized Aerodynamic Influence Coefficient matrix A_ij = V_ind(j -> i) . n_i."""
+        xp = self.backend.xp
         n = len(panels)
-        aic = np.zeros((n, n), dtype=float)
-        wake_dir = np.array([-1.0, 0.0, 0.0], dtype=float)
+        pts = np.stack([p.collocation for p in panels], axis=0)
+        norms = np.stack([p.normal for p in panels], axis=0)
+        a = np.stack([p.bound_a for p in panels], axis=0)
+        b = np.stack([p.bound_b for p in panels], axis=0)
 
-        for i in range(n):
-            pi = panels[i].collocation
-            ni = panels[i].normal
-            for j in range(n):
-                pj = panels[j]
-                v_ind = _horseshoe_velocity(pi, pj.bound_a, pj.bound_b, wake_dir, core_eps=self.core_eps)
-                aic[i, j] = float(np.dot(v_ind, ni))
+        P = xp.asarray(pts, dtype=xp.float64)[:, None, :]     # (N, 1, 3)
+        N_vec = xp.asarray(norms, dtype=xp.float64)[:, None, :]
+        A = xp.asarray(a, dtype=xp.float64)[None, :, :]       # (1, N, 3)
+        B = xp.asarray(b, dtype=xp.float64)[None, :, :]
+        eps2 = self.core_eps * self.core_eps
 
-        diag_scale = max(float(np.mean(np.abs(np.diag(aic)))), 1.0)
-        aic -= np.eye(n) * (self.tikhonov_reg * diag_scale)
-        return aic
+        # Finite bound vortex segment a -> b
+        r1 = P - A
+        r2 = P - B
+        r0 = B - A
+        cross = xp.cross(r1, r2)
+        r0_sq = xp.sum(r0 * r0, axis=-1, keepdims=True)
+        cross_sq = xp.sum(cross * cross, axis=-1, keepdims=True) + eps2 * r0_sq
+        n1 = xp.sqrt(xp.sum(r1 * r1, axis=-1, keepdims=True) + eps2)
+        n2 = xp.sqrt(xp.sum(r2 * r2, axis=-1, keepdims=True) + eps2)
+        dot_term = xp.sum(r0 * r1, axis=-1, keepdims=True) / n1 - xp.sum(r0 * r2, axis=-1, keepdims=True) / n2
+        v_bound = (dot_term / (4.0 * math.pi * cross_sq)) * cross
+
+        # Semi-infinite trailing legs along -X
+        wake = xp.asarray([-1.0, 0.0, 0.0], dtype=xp.float64)[None, None, :]
+
+        def _semi_inf(origin):
+            r = P - origin
+            r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
+            cr = xp.cross(wake, r)
+            denom = r_norm * (r_norm - xp.sum(wake * r, axis=-1, keepdims=True)) + eps2
+            return cr / (4.0 * math.pi * denom)
+
+        v_tot = v_bound + _semi_inf(B) - _semi_inf(A)
+        aic = xp.sum(v_tot * N_vec, axis=-1)
+        diag_scale = xp.maximum(xp.mean(xp.abs(xp.diag(aic))), 1.0)
+        aic = aic - xp.eye(n, dtype=xp.float64) * (self.tikhonov_reg * diag_scale)
+        return self.backend.to_numpy(aic)
 
     def _build_wake_matrix(self, panels: Sequence[VLMPanel]) -> np.ndarray:
-        """Build (N, N, 3) trailing-vortex velocity influence at bound-vortex midpoints."""
-        n = len(panels)
-        wake_mat = np.zeros((n, n, 3), dtype=float)
-        wake_dir = np.array([-1.0, 0.0, 0.0], dtype=float)
-        for i in range(n):
-            mid_i = 0.5 * (panels[i].bound_a + panels[i].bound_b)
-            for j in range(n):
-                pj = panels[j]
-                wake_mat[i, j] = _trailing_wake_velocity(
-                    mid_i, pj.bound_a, pj.bound_b, wake_dir, core_eps=self.core_eps
-                )
-        return wake_mat
+        """Vectorized (N, N, 3) trailing-vortex velocity influence at bound-vortex midpoints."""
+        a = np.stack([p.bound_a for p in panels], axis=0)
+        b = np.stack([p.bound_b for p in panels], axis=0)
+        mids = 0.5 * (a + b)
+        return self._trailing_wake_tensor(mids, a, b)
 
     def solve_alpha(
         self,
@@ -331,7 +316,8 @@ class VLMSolver:
         alpha = math.radians(float(alpha_deg))
         v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
 
-        rhs = np.array([-float(np.dot(v_inf, p.normal)) for p in panels], dtype=float)
+        norms = np.stack([p.normal for p in panels], axis=0)
+        rhs = -(norms @ v_inf)
         try:
             gamma = np.linalg.solve(aic, rhs)
         except np.linalg.LinAlgError:
@@ -340,40 +326,32 @@ class VLMSolver:
         if wake_mat is None:
             wake_mat = self._build_wake_matrix(panels)
 
+        a = np.stack([p.bound_a for p in panels], axis=0)
+        b = np.stack([p.bound_b for p in panels], axis=0)
+        l_vecs = b - a
+        mids = 0.5 * (a + b)
         cg = np.asarray(cg_m, dtype=float)
-        total_force = np.zeros(3, dtype=float)
-        total_moment = np.zeros(3, dtype=float)
+
+        v_ind_all = np.einsum("ijk,j->ik", wake_mat, gamma)
+        v_eff = v_inf[None, :] + 0.5 * v_ind_all
+        f_panels = (self.rho * gamma)[:, None] * np.cross(v_eff, l_vecs)
+        total_force = np.sum(f_panels, axis=0)
+        total_moment = np.sum(np.cross(mids - cg[None, :], f_panels), axis=0)
 
         lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
         drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
 
-        # Induced velocity at each bound vortex midpoint from all trailing wakes
-        v_ind_all = np.einsum("ijk,j->ik", wake_mat, gamma)
-
-        for i, p in enumerate(panels):
-            l_vec = p.bound_b - p.bound_a
-            # Include trailing wake downwash in Kutta-Joukowski so induced drag emerges directly
-            v_eff = v_inf + 0.5 * v_ind_all[i]
-            f_i = self.rho * float(gamma[i]) * np.cross(v_eff, l_vec)
-            total_force += f_i
-            r_arm = 0.5 * (p.bound_a + p.bound_b) - cg
-            total_moment += np.cross(r_arm, f_i)
-
         q_dyn = 0.5 * self.rho * speed_mps * speed_mps
         s_ref = max(float(ref_area_m2), 1e-4)
         c_ref = max(float(ref_chord_m), 1e-3)
-        span_eff = float(ref_span_m) if ref_span_m is not None else max(
-            float(np.max([p.bound_b[2] for p in panels]) - np.min([p.bound_a[2] for p in panels])), 1e-3
-        )
+        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)
         b_ref = max(span_eff, 1e-3)
 
         cl = float(np.dot(total_force, lift_dir)) / (q_dyn * s_ref)
         drag_raw = float(np.dot(total_force, drag_dir)) / (q_dyn * s_ref)
         ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
-        # Physical lower bound (ideal elliptic wing e <= 1.0) guarantees strictly non-negative CDi
         cdi = max(drag_raw, (cl * cl) / (math.pi * ar_eff), 0.0)
 
-        # In +X forward, +Y up, +Z right: moment_x = roll, moment_y = yaw, moment_z = pitch
         cl_roll = float(total_moment[0]) / (q_dyn * s_ref * b_ref)
         cn_yaw = float(total_moment[1]) / (q_dyn * s_ref * b_ref)
         cm = float(total_moment[2]) / (q_dyn * s_ref * c_ref)
@@ -402,7 +380,6 @@ class VLMSolver:
         wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0) if panels else 2.0
         cd0 = max(2.0 * cf_lam * wet_ratio + 0.012, 0.018)
 
-        # Reject degenerate non-lifting meshes instead of fabricating a synthetic glider polar
         if len(panels) < 2:
             return VLMPolar(
                 cl0=0.0,
@@ -453,7 +430,6 @@ class VLMSolver:
         k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * max(ar, 0.2))
         induced_k = max(k_fit, 1.0 / (math.pi * max(ar, 0.2)))
 
-        # Strictly 0.0 when statically unstable (cm_alpha >= 0)
         sm = -cm_alpha / max(cl_alpha, 0.2)
         static_margin_norm = float(np.clip(sm / 0.30, 0.0, 1.0)) if sm > 0.0 else 0.0
 

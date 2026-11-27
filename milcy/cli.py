@@ -37,6 +37,8 @@ def run_pipeline(
     bootstrap_count: int = 5,
     mcts_iterations: int = 20,
     config_path: Optional[str] = None,
+    device: str = "auto",
+    batch_size: int = 8,
     grid_bins: Optional[Tuple[int, int, int]] = None,
     grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
 ) -> Dict[str, Any]:
@@ -62,13 +64,17 @@ def run_pipeline(
     benchmark = DeterministicFlightBenchmark(
         duration_s=float(bench_cfg.get("duration_s", 6.0)),
         dt=float(bench_cfg.get("dt", 0.002)),
+        device=device,
     )
     archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
     engine = MAPElitesEngine(archive=archive, benchmark=benchmark, adapter=adapter, seed=seed)
 
     # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
     engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
-    engine.run_iterations(iterations)
+    if hasattr(engine, 'run_batch_iterations') and batch_size > 1:
+        engine.run_batch_iterations(iterations, batch_size=batch_size)
+    else:
+        engine.run_iterations(iterations)
 
     # Stage 3: Nelder-Mead local trim on top-k elites
     all_elites = sorted(
@@ -114,6 +120,7 @@ def run_pipeline(
 
     summary = {
         "seed": seed,
+        "backend": benchmark.sim.backend.name,
         "iterations": iterations,
         "archive_elites": len(archive.get_elites()),
         "coverage": archive.coverage(),
@@ -126,6 +133,8 @@ def run_pipeline(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Milcy-algorithm 4-stage QD pipeline (VLM + 6DoF)")
     parser.add_argument("--config", type=str, default=None, help="Path to YAML config file")
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"], help="Compute backend")
+    parser.add_argument("--batch-size", type=int, default=8, help="Batch size for vectorized/GPU evaluation")
     parser.add_argument("--iterations", type=int, default=30)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", type=str, default="output/milcy")
@@ -144,6 +153,8 @@ def main() -> None:
         bootstrap_count=args.bootstrap_count,
         mcts_iterations=args.mcts_iterations,
         config_path=args.config,
+        device=args.device,
+        batch_size=args.batch_size,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
 

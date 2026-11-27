@@ -29,3 +29,13 @@ python -m milcy.cli --iterations 20 --seed 42
 
 - [milcy プロジェクト実践ガイド](docs/MILCY_PROJECT_GUIDE.md)
 - [高校生でもわかる！AI紙飛行機研究所「milcy」完全入門](docs/MILCY_FOR_HIGH_SCHOOL.md)
+
+## GPU・バッチ高速化
+
+`milcy/aero/vlm.py`（AIC・後流計算）および `milcy/aero/flight_6dof.py`（`simulate_batch`）は NumPy (CPU) / CuPy (CUDA GPU) の共通テンソル実装になっています。
+
+```bash
+# CUDA GPU 環境（CuPy 導入）
+pip install -e ".[gpu]"
+python -m milcy.cli --device cuda --batch-size 32 --iterations 200
+```

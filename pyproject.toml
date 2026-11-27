@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
 tools = ["matplotlib>=3.7"]
+gpu = ["cupy-cuda12x>=12.0"]
 
 [project.scripts]
 milcy = "milcy.cli:main"

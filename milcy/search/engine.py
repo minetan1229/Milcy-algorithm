@@ -182,3 +182,38 @@ class MAPElitesEngine:
                 return fallback
             return self.archive.get_global_best()
         return global_best
+
+    def run_batch_iterations(self, iterations: int, batch_size: int = 8) -> None:
+        """Run MAP-Elites illumination in vectorized/GPU evaluation batches."""
+        done = 0
+        bsize = max(1, int(batch_size))
+        while done < iterations:
+            step_n = min(bsize, iterations - done)
+            elites = self.archive.get_elites()
+            if not elites:
+                self.run_iterations(step_n)
+                done += step_n
+                continue
+
+            batch_cands = []
+            for _ in range(step_n):
+                parent = self.rng.choice(elites)
+                child_cfg = mutate_parametric_config(parent.config, rng=self.rng)
+                idx_num = getattr(self, "_batch_eval_counter", 0) + 1
+                self._batch_eval_counter = idx_num
+                cid = f"map-elite-{idx_num:04d}"
+                cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
+                valid, _ = validate_tier0(cand)
+                if valid:
+                    batch_cands.append(cand)
+
+            if batch_cands:
+                if hasattr(self.benchmark, "evaluate_batch"):
+                    self.benchmark.evaluate_batch(batch_cands)
+                else:
+                    for c in batch_cands:
+                        self.benchmark.evaluate_candidate(c)
+                for c in batch_cands:
+                    if c.benchmark and c.benchmark.valid and c.descriptor is not None:
+                        self.archive.add_candidate(c)
+            done += step_n

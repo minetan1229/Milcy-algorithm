@@ -1,4 +1,4 @@
-"""Stage 4 multi-dimensional robustness stress-test evaluator (VLM + Lightweight 6DoF)."""
+"""Stage 4 multi-dimensional robustness stress-test evaluator (10-flight single batch on CPU/GPU)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,11 @@ from milcy.interfaces import AircraftCandidate, RobustnessReport
 
 
 class RobustnessEvaluator:
-    """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb."""
+    """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb.
+
+    All 10 stress-test flights (5 Dryden seeds + 4 launch jitters + 1 high-pitch climb)
+    are executed in a single vectorized / GPU batch call via ``simulate_batch``.
+    """
 
     def __init__(
         self,
@@ -18,14 +22,15 @@ class RobustnessEvaluator:
         sim: Optional[LightweightFlight6DoF] = None,
         duration_s: float = 6.0,
         dt: float = 0.002,
+        device: str = "auto",
     ) -> None:
-        self.benchmark = benchmark or DeterministicFlightBenchmark(duration_s=duration_s, dt=dt)
-        self.sim = sim or LightweightFlight6DoF()
+        self.benchmark = benchmark or DeterministicFlightBenchmark(duration_s=duration_s, dt=dt, device=device)
+        self.sim = sim or self.benchmark.sim
         self.duration_s = float(duration_s)
         self.dt = float(dt)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
-        """Run Dryden wind, launch jitter, and high-pitch recovery stress tests."""
+        """Run all 10 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
         if geom is None:
             return RobustnessReport(
@@ -50,21 +55,36 @@ class RobustnessEvaluator:
                 details={"error": "degenerate_vlm_mesh"},
             )
 
-        # 1. Dryden turbulence (5 seeds): require genuine sustained flight, not ballistic drop
+        # Batch layout: [0..4]=Dryden(5), [5..8]=Jitter(4), [9]=HighPitch(1)
+        polars = [polar] * 10
+        masses = [geom.mass_kg] * 10
+        speeds = [8.0] * 9 + [9.0]
+        pitches = [0.0] * 9 + [18.0]
+        rolls = [0.0] * 5 + [5.0, -5.0, 5.0, -5.0] + [0.0]
+        yaws = [0.0] * 5 + [-3.0, 3.0, 3.0, -3.0] + [0.0]
+        winds = [(-1.5, 0.0, 1.3)] * 5 + [(0.0, 0.0, 0.0)] * 5
+        gusts = [0.8] * 5 + [0.0] * 5
+        seeds = [seed + i for i in range(5)] + [seed] * 5
+
+        results = self.sim.simulate_batch(
+            polars=polars,
+            masses_kg=masses,
+            launch_speeds_mps=speeds,
+            launch_pitches_deg=pitches,
+            launch_rolls_deg=rolls,
+            launch_yaws_deg=yaws,
+            launch_altitudes_m=[1.5] * 10,
+            duration_s=self.duration_s,
+            dt=self.dt,
+            winds_mps=winds,
+            gust_intensities=gusts,
+            seeds=seeds,
+        )
+
+        # 1. Dryden turbulence (indices 0..4)
         dryden_survived = 0
         dryden_times: List[float] = []
-        for idx in range(5):
-            r = self.sim.simulate(
-                polar=polar,
-                mass_kg=geom.mass_kg,
-                launch_speed_mps=8.0,
-                launch_altitude_m=1.5,
-                duration_s=self.duration_s,
-                dt=self.dt,
-                wind_mps=(-1.5, 0.0, 1.3),
-                gust_intensity=0.8,
-                seed=seed + idx,
-            )
+        for r in results[0:5]:
             if (
                 not r.diverged
                 and not r.crashed
@@ -75,37 +95,19 @@ class RobustnessEvaluator:
                 dryden_survived += 1
             dryden_times.append(r.flight_time_s)
         dryden_rate = dryden_survived / 5.0
-        dryden_mean_t = sum(dryden_times) / max(len(dryden_times), 1)
+        dryden_mean_t = sum(dryden_times) / 5.0
 
-        # 2. Launch perturbation jitter (roll +/-5 deg, yaw -/+3 deg)
+        # 2. Launch perturbation jitter (indices 5..8)
         jitter_scores: List[float] = []
-        for roll_d, yaw_d in ((5.0, -3.0), (-5.0, 3.0), (5.0, 3.0), (-5.0, -3.0)):
-            r = self.sim.simulate(
-                polar=polar,
-                mass_kg=geom.mass_kg,
-                launch_speed_mps=8.0,
-                launch_roll_deg=roll_d,
-                launch_yaw_deg=yaw_d,
-                launch_altitude_m=1.5,
-                duration_s=self.duration_s,
-                dt=self.dt,
-            )
+        for r in results[5:9]:
             if r.diverged or r.crashed or r.flight_time_s < 1.0 or r.distance_m < 2.5:
                 jitter_scores.append(0.0)
             else:
                 jitter_scores.append(r.stability * r.steady_glide_fraction)
-        jitter_score = sum(jitter_scores) / max(len(jitter_scores), 1)
+        jitter_score = sum(jitter_scores) / 4.0
 
-        # 3. High-pitch launch recovery (18 deg climb) without artificial bias
-        r_hi = self.sim.simulate(
-            polar=polar,
-            mass_kg=geom.mass_kg,
-            launch_speed_mps=9.0,
-            launch_pitch_deg=18.0,
-            launch_altitude_m=1.5,
-            duration_s=self.duration_s,
-            dt=self.dt,
-        )
+        # 3. High-pitch launch recovery (index 9)
+        r_hi = results[9]
         if r_hi.diverged or r_hi.crashed or r_hi.flight_time_s < 1.2:
             hi_recovery = 0.0
         else:
@@ -119,5 +121,9 @@ class RobustnessEvaluator:
             jitter_robustness_score=float(jitter_score),
             high_pitch_recovery_rate=float(hi_recovery),
             overall_robustness_score=float(overall),
-            details={"panel_count": polar.panel_count, "static_margin_norm": polar.static_margin_norm},
+            details={
+                "panel_count": polar.panel_count,
+                "static_margin_norm": polar.static_margin_norm,
+                "backend": self.sim.backend.name,
+            },
         )
