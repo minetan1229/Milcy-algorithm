@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.aero.flight_6dof import LightweightFlight6DoF
@@ -17,7 +17,7 @@ class RobustnessEvaluator:
         benchmark: Optional[DeterministicFlightBenchmark] = None,
         sim: Optional[LightweightFlight6DoF] = None,
         duration_s: float = 6.0,
-        dt: float = 0.015,
+        dt: float = 0.002,
     ) -> None:
         self.benchmark = benchmark or DeterministicFlightBenchmark(duration_s=duration_s, dt=dt)
         self.sim = sim or LightweightFlight6DoF()
@@ -28,11 +28,29 @@ class RobustnessEvaluator:
         """Run Dryden wind, launch jitter, and high-pitch recovery stress tests."""
         geom = candidate.geometry
         if geom is None:
-            return RobustnessReport(candidate_id=candidate.candidate_id)
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={"error": "missing_geometry"},
+            )
 
         polar = self.benchmark.build_polar(candidate, speed_mps=8.0)
+        if not polar.valid:
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={"error": "degenerate_vlm_mesh"},
+            )
 
-        # 1. Dryden turbulence (5 seeds, 2 m/s cross/headwind + 0.8 gust)
+        # 1. Dryden turbulence (5 seeds): require genuine sustained flight, not ballistic drop
         dryden_survived = 0
         dryden_times: List[float] = []
         for idx in range(5):
@@ -47,7 +65,13 @@ class RobustnessEvaluator:
                 gust_intensity=0.8,
                 seed=seed + idx,
             )
-            if not r.diverged and not r.crashed:
+            if (
+                not r.diverged
+                and not r.crashed
+                and r.flight_time_s >= 1.2
+                and r.distance_m >= 3.0
+                and r.steady_glide_fraction >= 0.25
+            ):
                 dryden_survived += 1
             dryden_times.append(r.flight_time_s)
         dryden_rate = dryden_survived / 5.0
@@ -66,10 +90,13 @@ class RobustnessEvaluator:
                 duration_s=self.duration_s,
                 dt=self.dt,
             )
-            jitter_scores.append(0.0 if r.diverged else r.stability)
+            if r.diverged or r.crashed or r.flight_time_s < 1.0 or r.distance_m < 2.5:
+                jitter_scores.append(0.0)
+            else:
+                jitter_scores.append(r.stability * r.steady_glide_fraction)
         jitter_score = sum(jitter_scores) / max(len(jitter_scores), 1)
 
-        # 3. High-pitch launch recovery (18 deg climb)
+        # 3. High-pitch launch recovery (18 deg climb) without artificial bias
         r_hi = self.sim.simulate(
             polar=polar,
             mass_kg=geom.mass_kg,
@@ -79,7 +106,10 @@ class RobustnessEvaluator:
             duration_s=self.duration_s,
             dt=self.dt,
         )
-        hi_recovery = 0.0 if (r_hi.diverged or r_hi.crashed) else max(0.0, min(1.0, r_hi.steady_glide_fraction + 0.3))
+        if r_hi.diverged or r_hi.crashed or r_hi.flight_time_s < 1.2:
+            hi_recovery = 0.0
+        else:
+            hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
 
         overall = 0.4 * dryden_rate + 0.35 * jitter_score + 0.25 * hi_recovery
         return RobustnessReport(

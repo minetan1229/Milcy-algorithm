@@ -265,6 +265,10 @@ class NelderMeadTrimOptimizer:
             candidate.config = final_cand.config
             candidate.geometry = final_cand.geometry
             candidate.benchmark = final_cand.benchmark
+            if "vlm_polar" in final_cand.metadata:
+                candidate.metadata["vlm_polar"] = dict(final_cand.metadata["vlm_polar"])
+            if final_cand.descriptor is not None:
+                candidate.descriptor = final_cand.descriptor
             candidate.step_count = final_cand.step_count
             candidate.metadata["tier0_valid"] = True
             candidate.metadata["tier0_reasons"] = list(final_reasons)

@@ -6,7 +6,9 @@ import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
+
+import yaml
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.eval.robustness import RobustnessEvaluator
@@ -14,6 +16,16 @@ from milcy.origami.adapter import OrigamiAdapter
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
 from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "milcy_map_elites.yaml"
+
+
+def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
+    path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return data if isinstance(data, dict) else {}
 
 
 def run_pipeline(
@@ -24,20 +36,34 @@ def run_pipeline(
     trim_iterations: int = 10,
     bootstrap_count: int = 5,
     mcts_iterations: int = 20,
-    grid_bins: Tuple[int, int, int] = (10, 10, 10),
-    grid_ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
-        (0.10, 0.35),
-        (0.10, 0.95),
-        (0.30, 1.50),
-    ),
+    config_path: Optional[str] = None,
+    grid_bins: Optional[Tuple[int, int, int]] = None,
+    grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
+    cfg = _load_yaml_config(config_path)
+    me_cfg = cfg.get("map_elites", {})
+    bench_cfg = cfg.get("benchmark", {})
+    trim_cfg = cfg.get("trim", {})
+
+    bins = grid_bins or tuple(int(x) for x in me_cfg.get("bins", [6, 6, 6]))  # type: ignore[assignment]
+    if grid_ranges is None:
+        wl = tuple(float(x) for x in me_cfg.get("wing_loading_range", [0.13, 0.19]))
+        st = tuple(float(x) for x in me_cfg.get("stability_range", [0.00, 0.85]))
+        ar = tuple(float(x) for x in me_cfg.get("aspect_ratio_range", [0.60, 0.95]))
+        ranges = (wl, st, ar)
+    else:
+        ranges = grid_ranges
+
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     adapter = OrigamiAdapter()
-    benchmark = DeterministicFlightBenchmark()
-    archive = MAPElitesGridArchive(bins=grid_bins, ranges=grid_ranges)
+    benchmark = DeterministicFlightBenchmark(
+        duration_s=float(bench_cfg.get("duration_s", 6.0)),
+        dt=float(bench_cfg.get("dt", 0.002)),
+    )
+    archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
     engine = MAPElitesEngine(archive=archive, benchmark=benchmark, adapter=adapter, seed=seed)
 
     # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
@@ -45,24 +71,46 @@ def run_pipeline(
     engine.run_iterations(iterations)
 
     # Stage 3: Nelder-Mead local trim on top-k elites
-    all_elites = sorted(archive.get_elites(), key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0, reverse=True)
+    all_elites = sorted(
+        archive.get_elites(),
+        key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
+        reverse=True,
+    )
     elites = all_elites[:top_k]
-    trimmer = NelderMeadTrimOptimizer(benchmark=benchmark, adapter=adapter, max_iter=trim_iterations)
+    elevon_bounds = tuple(float(x) for x in trim_cfg.get("elevon_bounds", [-4.0, 8.0]))
+    dihedral_bounds = tuple(float(x) for x in trim_cfg.get("dihedral_bounds", [0.0, 8.0]))
+    trimmer = NelderMeadTrimOptimizer(
+        adapter=adapter,
+        benchmark=benchmark,
+        max_iter=trim_iterations,
+        elevon_bounds=(elevon_bounds[0], elevon_bounds[1]),
+        dihedral_bounds=(dihedral_bounds[0], dihedral_bounds[1]),
+    )
     evaluator = RobustnessEvaluator(benchmark=benchmark)
 
     exported = []
     for elite in elites:
-        trim_res = trimmer.optimize_trim(elite)
-        cand = getattr(trim_res, 'optimized_candidate', None) or getattr(trim_res, 'trimmed_candidate', None) or elite
-        rob = evaluator.evaluate(cand, seed=seed)
+        trimmer.optimize_trim(elite)
+        rob = evaluator.evaluate(elite, seed=seed)
         entry = {
-            "candidate_id": cand.candidate_id,
-            "composite_score": cand.benchmark.composite_score if cand.benchmark else 0.0,
+            "candidate_id": elite.candidate_id,
+            "composite_score": elite.benchmark.composite_score if elite.benchmark else 0.0,
             "robustness_score": rob.overall_robustness_score,
-            "vlm_polar": cand.metadata.get("vlm_polar", {}),
-            "config": asdict(cand.config),
+            "descriptor": asdict(elite.descriptor) if elite.descriptor else {},
+            "vlm_polar": dict(elite.metadata.get("vlm_polar", {})),
+            "config": asdict(elite.config),
         }
         exported.append(entry)
+
+    # Re-sort descending after trim optimization so rank order matches final composite_score
+    exported.sort(key=lambda e: float(e["composite_score"]), reverse=True)
+
+    # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
+    for rank, entry in enumerate(exported, start=1):
+        cid = entry["candidate_id"]
+        (out / f"elite_rank{rank}_{cid}.json").write_text(
+            json.dumps(entry, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
 
     summary = {
         "seed": seed,
@@ -77,6 +125,7 @@ def run_pipeline(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Milcy-algorithm 4-stage QD pipeline (VLM + 6DoF)")
+    parser.add_argument("--config", type=str, default=None, help="Path to YAML config file")
     parser.add_argument("--iterations", type=int, default=30)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", type=str, default="output/milcy")
@@ -94,6 +143,7 @@ def main() -> None:
         trim_iterations=args.trim_iterations,
         bootstrap_count=args.bootstrap_count,
         mcts_iterations=args.mcts_iterations,
+        config_path=args.config,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
 

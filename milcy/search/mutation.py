@@ -63,7 +63,7 @@ def mutate_parametric_config(
         has_lock_fold=True,
         lock_fold_angle_deg=keel.lock_fold_angle_deg,
         keel_layers=keel.keel_layers,
-        crease_offset_u=new_keel_offset,
+        crease_offset_u=0.5,
     )
 
     # Phase 3: Wing mutation

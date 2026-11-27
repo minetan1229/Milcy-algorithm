@@ -106,7 +106,7 @@ class MCTSOrigamiGenerator:
         elevon_diff = abs(config.wing.elevon_left_deg - config.wing.elevon_right_deg)
         elevon_sym = max(0.0, 1.0 - elevon_diff / 10.0)
         half_span = max(1.0e-3, 0.5 * geom.wingspan_m)
-        lateral_cg_err = abs(geom.cg_m[1]) / half_span
+        lateral_cg_err = abs(geom.cg_m[2]) / half_span
         cg_sym = max(0.0, 1.0 - lateral_cg_err * 5.0)
         symmetry_score = 0.5 * elevon_sym + 0.5 * cg_sym
 

@@ -1,17 +1,18 @@
 """Minimal, energy-passive 6-DoF RK4 flight integrator driven by VLM polars.
 
-Designed specifically for Milcy-algorithm:
-  - No 48-parameter empirical polar bloat; consumes ``VLMPolar`` directly.
-  - Strictly non-negative drag (C_D >= cd0 > 0) and passive post-stall blend.
-  - Immediate ground arrest on altitude <= 0 (prevents bounce-skipping exploits).
-  - Supports Dryden-like stochastic gusts and launch perturbations for Stage 4.
+Coordinate convention (+X forward, +Y up, +Z right):
+  - R_body_to_world = R_y(psi) @ R_z(theta) @ R_x(phi)
+  - Exact rigid-body Euler kinematics satisfying dR/dt = R [omega]_x
+  - Weathercock directional stability: cn_beta < 0 (+Y up => +yaw is nose-left)
+  - Strictly passive aerodynamics: drag always opposes relative airflow v_body
+    even during backward tail-slides (F_aero . v_body <= 0 in still air).
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Tuple
 
 import numpy as np
 
@@ -25,7 +26,7 @@ class FlightState:
     pos: np.ndarray        # (3,) [m]
     vel: np.ndarray        # (3,) [m/s]
     euler: np.ndarray      # (3,) roll (phi), pitch (theta), yaw (psi) [rad]
-    omega: np.ndarray      # (3,) body rates p, q, r [rad/s]
+    omega: np.ndarray      # (3,) body rates p (+X roll), q (+Y yaw), r (+Z pitch) [rad/s]
 
 
 @dataclass(frozen=True)
@@ -47,16 +48,30 @@ class FlightSummary:
 
 
 def _rotation_body_to_world(phi: float, theta: float, psi: float) -> np.ndarray:
-    """ZYX-style body-to-world rotation for +X forward, +Y up, +Z right."""
+    """Body-to-world rotation R = R_y(psi) @ R_z(theta) @ R_x(phi) (+X fwd, +Y up, +Z right)."""
     cphi, sphi = math.cos(phi), math.sin(phi)
     cth, sth = math.cos(theta), math.sin(theta)
     cpsi, spsi = math.cos(psi), math.sin(psi)
 
-    # Yaw around +Y, pitch around +Z (nose-up positive), roll around +X
     r_yaw = np.array([[cpsi, 0.0, spsi], [0.0, 1.0, 0.0], [-spsi, 0.0, cpsi]], dtype=float)
     r_pitch = np.array([[cth, -sth, 0.0], [sth, cth, 0.0], [0.0, 0.0, 1.0]], dtype=float)
     r_roll = np.array([[1.0, 0.0, 0.0], [0.0, cphi, -sphi], [0.0, sphi, cphi]], dtype=float)
     return r_yaw @ r_pitch @ r_roll
+
+
+def euler_rates_from_body_omega(
+    phi: float, theta: float, p: float, q: float, r: float
+) -> Tuple[float, float, float]:
+    """Exact Euler angle rates (dphi, dtheta, dpsi) for R = R_y(psi) @ R_z(theta) @ R_x(phi)."""
+    cphi, sphi = math.cos(phi), math.sin(phi)
+    cth = math.cos(theta)
+    cth_safe = math.copysign(max(abs(cth), 0.05), cth if cth != 0.0 else 1.0)
+    tan_th = math.sin(theta) / cth_safe
+
+    dtheta = sphi * q + cphi * r
+    dpsi = (cphi * q - sphi * r) / cth_safe
+    dphi = p - tan_th * (cphi * q - sphi * r)
+    return dphi, dtheta, dpsi
 
 
 def _smoothstep(edge0: float, edge1: float, x: float) -> float:
@@ -65,26 +80,24 @@ def _smoothstep(edge0: float, edge1: float, x: float) -> float:
 
 
 def _eval_polar_at_alpha(polar: VLMPolar, alpha_rad: float) -> Tuple[float, float, float]:
-    """Evaluate (CL, CD, Cm) from VLMPolar with smooth Hoerner post-stall blend."""
+    """Evaluate (CL, CD, Cm) from VLMPolar across full [-pi, pi] alpha with Hoerner post-stall."""
     a_abs = abs(alpha_rad)
     a_stall = math.radians(polar.stall_alpha_deg)
     a_blend = math.radians(45.0)
 
-    # Attached branch (capped at cl_max)
+    # Attached branch (only active for forward flow |alpha| < pi/2)
     cl_lin = polar.cl0 + polar.cl_alpha * alpha_rad
     cl_att = max(-polar.cl_max, min(polar.cl_max, cl_lin))
 
-    # Hoerner flat-plate separated branch
+    # Full-360 Hoerner flat-plate separated branch (vanishes cleanly at +/-90 and 180 deg)
     cl_plate = 2.0 * math.sin(alpha_rad) * math.cos(alpha_rad) * abs(math.cos(alpha_rad))
     w_stall = _smoothstep(a_stall, a_blend, a_abs)
     cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
-    # Drag: viscous + induced (attached) blended smoothly into flat-plate drag
     cd_att = polar.cd0 + polar.induced_k * (cl_att * cl_att)
     cd_plate = polar.cd0 + 2.0 * (math.sin(alpha_rad) ** 2)
     cd = max((1.0 - w_stall) * cd_att + w_stall * cd_plate, polar.cd0, 0.01)
 
-    # Pitch moment: VLM linear slope blended into broadside-plate restoring moment
     cm_att = polar.cm0 + polar.cm_alpha * alpha_rad
     cm_plate = -0.35 * math.sin(alpha_rad)
     cm = (1.0 - w_stall) * cm_att + w_stall * cm_plate
@@ -108,7 +121,7 @@ class LightweightFlight6DoF:
         launch_yaw_deg: float = 0.0,
         launch_altitude_m: float = 1.5,
         duration_s: float = 6.0,
-        dt: float = 0.01,
+        dt: float = 0.002,
         wind_mps: Tuple[float, float, float] = (0.0, 0.0, 0.0),
         gust_intensity: float = 0.0,
         seed: int = 42,
@@ -119,7 +132,6 @@ class LightweightFlight6DoF:
         c_ref = polar.ref_chord_m
         b_ref = polar.ref_span_m
 
-        # Principal moments of inertia estimated cleanly from thin-plate geometry
         ixx = max(m * (b_ref * b_ref) / 12.0, 1.0e-7)
         iyy = max(m * (b_ref * b_ref + c_ref * c_ref) / 12.0, 1.0e-7)
         izz = max(m * (c_ref * c_ref) / 12.0, 1.0e-7)
@@ -139,10 +151,11 @@ class LightweightFlight6DoF:
         base_wind = np.asarray(wind_mps, dtype=float)
         gust_state = np.zeros(3, dtype=float)
 
-        # Lateral-directional restoring & damping derivatives scaled by dihedral
+        # Lateral-directional stability derivatives (+X fwd, +Y up, +Z right):
+        # beta > 0 (air from right) requires weathercock nose-right torque (ty < 0 => cn_beta < 0)
         dihedral_rad = math.radians(polar.dihedral_deg)
         cl_beta = -0.15 - 0.8 * max(dihedral_rad, -0.1)
-        cn_beta = 0.08
+        cn_beta = -0.08
         cy_beta = -0.25
 
         def deriv(state: np.ndarray, wind_vec: np.ndarray) -> Tuple[np.ndarray, float, float]:
@@ -150,21 +163,28 @@ class LightweightFlight6DoF:
             phi, theta, psi = float(state[6]), float(state[7]), float(state[8])
             p, q, r = float(state[9]), float(state[10]), float(state[11])
 
+            dphi, dtheta, dpsi = euler_rates_from_body_omega(phi, theta, p, q, r)
+
             rbw = _rotation_body_to_world(phi, theta, psi)
             v_air_world = vel - wind_vec
             v_body = rbw.T @ v_air_world
             speed = float(np.linalg.norm(v_body))
 
             if speed < 0.15:
+                dp = -((izz - iyy) * q * r) / ixx
+                dq = -((ixx - izz) * r * p) / iyy
+                dr = -((iyy - ixx) * p * q) / izz
                 d = np.zeros(12, dtype=float)
                 d[0:3] = vel
                 d[3:6] = [0.0, -self.g, 0.0]
+                d[6:9] = [dphi, dtheta, dpsi]
+                d[9:12] = [dp, dq, dr]
                 return d, 0.0, 0.0
 
-            # Body frame: +X forward, +Y up, +Z right
-            # Positive angle of attack when airflow comes from below (v_body[1] < 0)
-            alpha = math.atan2(-float(v_body[1]), max(abs(float(v_body[0])), 1e-4))
-            beta = math.asin(max(-0.999, min(0.999, float(v_body[2]) / speed)))
+            # Signed angle of attack across full [-pi, pi] (preserves backward airflow!)
+            vx, vy, vz = float(v_body[0]), float(v_body[1]), float(v_body[2])
+            alpha = math.atan2(-vy, vx if (abs(vx) > 1e-6 or abs(vy) > 1e-6) else 1e-6)
+            beta = math.asin(max(-0.999, min(0.999, vz / speed)))
 
             cl, cd, cm_static = _eval_polar_at_alpha(polar, alpha)
             q_dyn = 0.5 * self.rho * speed * speed
@@ -175,20 +195,25 @@ class LightweightFlight6DoF:
             pitch_hat = r * c_ref / (2.0 * speed)
 
             cm = cm_static - 1.5 * pitch_hat
-            c_roll = cl_beta * beta - 0.55 * p_hat
-            c_yaw = cn_beta * beta - 0.25 * yaw_hat
+            c_roll = polar.cl_roll0 + cl_beta * beta - 0.55 * p_hat
+            c_yaw = polar.cn_yaw0 + cn_beta * beta - 0.25 * yaw_hat
             cy = cy_beta * beta
 
-            # Forces in body frame
-            ca, sa = math.cos(alpha), math.sin(alpha)
+            # Strictly passive body forces:
+            # Drag always opposes v_body (-v_body / speed); lift is strictly orthogonal to v_body
+            # in the longitudinal X-Y plane, guaranteeing F_drag . v_body = -D*V <= 0 everywhere.
             lift_n = q_dyn * s_ref * cl
             drag_n = q_dyn * s_ref * cd
             side_n = q_dyn * s_ref * cy
 
-            fx = -drag_n * ca + lift_n * sa
-            fy = lift_n * ca + drag_n * sa
-            fz = side_n
-            f_world = rbw @ np.array([fx, fy, fz], dtype=float)
+            v_xy = math.hypot(vx, vy)
+            if v_xy > 1e-6:
+                lift_dir_body = np.array([-vy / v_xy, vx / v_xy, 0.0], dtype=float)
+            else:
+                lift_dir_body = np.array([0.0, 1.0, 0.0], dtype=float)
+
+            f_body = -drag_n * (v_body / speed) + lift_n * lift_dir_body + np.array([0.0, 0.0, side_n], dtype=float)
+            f_world = rbw @ f_body
             acc = f_world / m + np.array([0.0, -self.g, 0.0], dtype=float)
 
             # Body torques (roll about +X, yaw about +Y, pitch about +Z)
@@ -203,10 +228,7 @@ class LightweightFlight6DoF:
             d = np.zeros(12, dtype=float)
             d[0:3] = vel
             d[3:6] = acc
-            # Euler kinematics (p=roll, r=pitch, q=yaw in +Y-up body frame)
-            d[6] = p
-            d[7] = r
-            d[8] = q
+            d[6:9] = [dphi, dtheta, dpsi]
             d[9:12] = [dp, dq, dr]
             return d, cl / max(cd, 1e-6), alpha
 
@@ -214,7 +236,7 @@ class LightweightFlight6DoF:
         dt = min(float(dt), 0.002)
         steps = int(math.ceil(duration_s / dt))
         max_alt = float(launch_altitude_m)
-        max_ld = 0.0
+        steady_lds = []
         max_roll_deg = abs(launch_roll_deg)
         steady_steps = 0
         skim_steps = 0
@@ -225,7 +247,6 @@ class LightweightFlight6DoF:
 
         for _ in range(steps):
             if gust_intensity > 0.0:
-                # Ornstein-Uhlenbeck Dryden-like turbulence filter
                 tau = 0.5
                 gust_state = (1.0 - dt / tau) * gust_state + math.sqrt(2.0 * dt / tau) * gust_intensity * rng.standard_normal(3)
             wind_now = base_wind + gust_state
@@ -246,12 +267,12 @@ class LightweightFlight6DoF:
 
             alt = float(y[1])
             max_alt = max(max_alt, alt)
-            max_ld = max(max_ld, min(ld1, 25.0))
             roll_deg = abs(math.degrees(float(y[6])))
             max_roll_deg = max(max_roll_deg, roll_deg)
 
             if abs(math.degrees(alpha1)) < 15.0 and roll_deg < 35.0 and float(y[3]) > 1.0:
                 steady_steps += 1
+                steady_lds.append(max(0.0, min(ld1, 25.0)))
             if alt < 0.15:
                 skim_steps += 1
 
@@ -269,13 +290,14 @@ class LightweightFlight6DoF:
         skim_frac = skim_steps / max(total_steps, 1)
         roll_pen = max(0.0, 1.0 - max_roll_deg / 90.0)
         stability = max(0.0, min(1.0, 0.5 * polar.static_margin_norm + 0.3 * steady_frac + 0.2 * roll_pen))
+        eff_ld = float(np.median(steady_lds)) if steady_lds else 0.0
 
         status = "diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout"))
         return FlightSummary(
             flight_time_s=float(t),
             distance_m=float(dist),
             max_altitude_m=float(max_alt),
-            max_ld_ratio=float(max_ld),
+            max_ld_ratio=eff_ld,
             steady_glide_fraction=float(steady_frac),
             stability=float(stability),
             max_abs_roll_deg=float(max_roll_deg),
