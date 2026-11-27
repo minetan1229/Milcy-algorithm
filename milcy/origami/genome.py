@@ -1610,7 +1610,7 @@ def genome_to_aircraft_config(
     """
     import dataclasses
 
-    from core.config_schema import AircraftConfig
+    AircraftConfig = Any  # type: ignore[misc,assignment]
 
     template = base if base is not None else AircraftConfig()
     config = dataclasses.replace(template)

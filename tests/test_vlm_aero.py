@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numpy as np
 
 from milcy.aero.vlm import VLMSolver, extract_vlm_panels_from_faces
 from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
@@ -16,9 +17,14 @@ def test_vlm_extracts_panels_and_solves_positive_lift_slope() -> None:
     assert cand.metadata["tier0_valid"] is True
     folded = fold_genome(cand.raw_genome)
     panels = extract_vlm_panels_from_faces(folded.faces)
-    assert len(panels) >= 4
+    assert len(panels) >= 8
 
     solver = VLMSolver()
+    aic = solver._build_aic(panels)
+    # Structured lattice must guarantee strictly negative self-induction and well-conditioned AIC
+    assert bool(np.all(np.diag(aic) < 0.0))
+    assert float(np.linalg.cond(aic)) < 100.0
+
     g = cand.geometry
     polar = solver.evaluate_mesh(
         faces=folded.faces,
@@ -28,7 +34,7 @@ def test_vlm_extracts_panels_and_solves_positive_lift_slope() -> None:
         ref_span_m=g.wingspan_m,
         speed_mps=8.0,
     )
-    assert 0.3 <= polar.cl_alpha <= 2.0 * math.pi
+    assert 0.8 <= polar.cl_alpha <= 2.0 * math.pi
     assert polar.cd0 > 0.0
     assert polar.induced_k > 0.0
     assert 0.0 <= polar.static_margin_norm <= 1.0
@@ -38,24 +44,24 @@ def test_vlm_responds_to_3d_morphology_changes() -> None:
     adapter = OrigamiAdapter()
     solver = VLMSolver()
 
-    c_narrow = adapter.compile_candidate(
-        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.60, elevon_left_deg=0.0, elevon_right_deg=0.0)),
-        candidate_id="narrow",
+    c_flat = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=0.0, elevon_right_deg=0.0)),
+        candidate_id="flat",
     )
-    c_wide = adapter.compile_candidate(
-        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.85, elevon_left_deg=6.0, elevon_right_deg=6.0)),
-        candidate_id="wide_reflex",
+    c_reflex = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=5.0, elevon_right_deg=5.0)),
+        candidate_id="reflex",
     )
-    f_n = fold_genome(c_narrow.raw_genome)
-    f_w = fold_genome(c_wide.raw_genome)
+    f_f = fold_genome(c_flat.raw_genome)
+    f_r = fold_genome(c_reflex.raw_genome)
 
-    p_n = solver.evaluate_mesh(
-        f_n.faces, c_narrow.geometry.cg_m, c_narrow.geometry.planform_area_m2,
-        c_narrow.geometry.chord_m, c_narrow.geometry.wingspan_m, elevon_deg=0.0,
+    p_f = solver.evaluate_mesh(
+        f_f.faces, c_flat.geometry.cg_m, c_flat.geometry.planform_area_m2,
+        c_flat.geometry.chord_m, c_flat.geometry.wingspan_m, elevon_deg=0.0,
     )
-    p_w = solver.evaluate_mesh(
-        f_w.faces, c_wide.geometry.cg_m, c_wide.geometry.planform_area_m2,
-        c_wide.geometry.chord_m, c_wide.geometry.wingspan_m, elevon_deg=6.0,
+    p_r = solver.evaluate_mesh(
+        f_r.faces, c_reflex.geometry.cg_m, c_reflex.geometry.planform_area_m2,
+        c_reflex.geometry.chord_m, c_reflex.geometry.wingspan_m, elevon_deg=5.0,
     )
-    # Wider span + elevon reflex must change the computed VLM polar
-    assert (p_n.cl0 != p_w.cl0) or (p_n.cl_alpha != p_w.cl_alpha) or (p_n.cm0 != p_w.cm0)
+    # Upward trailing-edge elevon reflex must produce a positive nose-up pitching moment shift
+    assert p_r.cm0 > p_f.cm0
