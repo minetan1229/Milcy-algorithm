@@ -58,6 +58,23 @@ def test_benchmark_evaluate_batch_and_polar_cache() -> None:
     res_batch = bench.evaluate_batch([c1, c2])
     assert len(res_batch) == 2
     assert all(r.valid for r in res_batch)
-    # Polar cache must now contain both candidates
-    assert id(c1.raw_genome) in bench._polar_cache
-    assert id(c2.raw_genome) in bench._polar_cache
+    # Candidate-scoped polar cache must be populated and immune to GC id() reuse
+    assert getattr(c1, "_vlm_polar_cache", None) is not None
+    assert getattr(c2, "_vlm_polar_cache", None) is not None
+    import gc
+    polars_by_ev = {}
+    for i in range(40):
+        ev = float(i % 2) * 6.0
+        tmp = adapter.compile_candidate(
+            ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=ev, elevon_right_deg=ev)),
+            candidate_id=f"gc_{i}",
+        )
+        p_cur = bench.build_polar(tmp)
+        if ev in polars_by_ev:
+            assert abs(p_cur.cm0 - polars_by_ev[ev].cm0) < 1e-12
+        else:
+            polars_by_ev[ev] = p_cur
+        del tmp
+        if i % 5 == 0:
+            gc.collect()
+    assert polars_by_ev[6.0].cm0 > polars_by_ev[0.0].cm0

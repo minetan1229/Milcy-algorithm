@@ -76,7 +76,6 @@ class DeterministicFlightBenchmark:
         self.device = device
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
-        self._polar_cache: Dict[int, VLMPolar] = {}
 
     def build_polar(self, candidate: AircraftCandidate, speed_mps: float = 8.0) -> VLMPolar:
         """Compute (or reuse cached) VLMPolar directly from candidate's folded 3D origami faces."""
@@ -84,9 +83,9 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        cache_key = id(candidate.raw_genome)
-        if cache_key in self._polar_cache:
-            return self._polar_cache[cache_key]
+        cached = getattr(candidate, "_vlm_polar_cache", None)
+        if cached is not None and cached[0] == (candidate.config, float(speed_mps)):
+            return cached[1]
 
         folded = getattr(candidate, "_folded_cache", None)
         if folded is None:
@@ -103,7 +102,7 @@ class DeterministicFlightBenchmark:
             elevon_deg=0.0,
             dihedral_deg=float(candidate.config.wing.dihedral_deg),
         )
-        self._polar_cache[cache_key] = polar
+        setattr(candidate, "_vlm_polar_cache", ((candidate.config, float(speed_mps)), polar))
         return polar
 
     def evaluate_batch(self, candidates: Sequence[AircraftCandidate]) -> List[FlightBenchmarkResult]:
