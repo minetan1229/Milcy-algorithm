@@ -50,7 +50,7 @@ from milcy.origami.genome import step_meshes
 def setup_japanese_font():
     if not HAS_MATPLOTLIB:
         return
-    preferred_fonts = ["Yu Gothic", "Meiryo", "MS Gothic", "BIZ UDGothic", "TakaoPGothic", "IPAGothic"]
+    preferred_fonts = ["Yu Gothic", "Meiryo", "Noto Sans CJK JP", "IPAGothic", "TakaoGothic", "MS Gothic", "BIZ UDGothic", "TakaoPGothic", "IPAGothic"]
     available_fonts = set(f.name for f in font_manager.fontManager.ttflist)
     for f in preferred_fonts:
         if f in available_fonts:
@@ -672,13 +672,13 @@ def main():
     parser.add_argument(
         "--json",
         type=str,
-        default="output/milcy_overnight/round_02/elite_rank1_map-elite-0426.json",
+        default="output/milcy/summary.json",
         help="Path to candidate JSON file",
     )
     parser.add_argument(
         "--out",
         type=str,
-        default="output/milcy_overnight/round_02/printable_a4_pattern.png",
+        default="output/milcy/printable_a4_pattern.png",
         help="Path to save output A4 sheet PNG",
     )
     parser.add_argument(

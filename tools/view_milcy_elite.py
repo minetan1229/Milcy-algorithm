@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """milcy Elite 3D Viewer & Origami Diagram Generator.
 
-Reads elite JSON and OBJ files from output/milcy_marathon/ (or given dir)
+Reads elite JSON and OBJ files from output/milcy/ (or given dir)
 and compiles a standalone interactive 3D HTML viewer with:
   1. Three.js interactive 3D model visualization (rotation, zoom, wireframe)
   2. 6DoF Flight trajectory 3D trace visualization
@@ -1356,13 +1356,13 @@ def main():
     parser.add_argument(
         "--dir",
         type=str,
-        default="output/milcy_marathon",
+        default="output/milcy",
         help="Directory containing elite JSON and OBJ files",
     )
     parser.add_argument(
         "--out",
         type=str,
-        default="output/milcy_marathon/viewer.html",
+        default="output/milcy/viewer.html",
         help="Path to save output standalone HTML viewer",
     )
     args = parser.parse_args()
