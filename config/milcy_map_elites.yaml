@@ -1,11 +1,12 @@
 # Milcy-algorithm 3D MAP-Elites & VLM+6DoF configuration
-# Grid bounds calibrated to folded A4 100gsm origami + 3D Mesh-Direct VLM descriptors.
+# Grid bounds calibrated to folded A4 100gsm origami (nose_length_ratio 0.22-0.55,
+# optional nose ballast 0-1.5g) + 3D Mesh-Direct VLM descriptors.
 
 map_elites:
   bins: [6, 6, 6]
-  wing_loading_range: [0.13, 0.19]
-  stability_range: [0.00, 0.85]
-  aspect_ratio_range: [0.60, 0.95]
+  wing_loading_range: [0.14, 0.25]
+  stability_range: [0.00, 0.75]
+  aspect_ratio_range: [0.68, 0.98]
 
 benchmark:
   duration_s: 6.0

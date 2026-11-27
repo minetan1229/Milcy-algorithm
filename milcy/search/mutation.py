@@ -39,12 +39,13 @@ def mutate_parametric_config(
 
     new_nose_len = nose.nose_length_ratio
     if r.random() < mutation_rate:
-        new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.03), 0.20, 0.35)
+        new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.55)
 
     mutated_nose = ParametricNoseSpec(
         fold_count=new_fold_count,
         taper_ratio=new_taper,
         nose_length_ratio=new_nose_len,
+        nose_ballast_g=_clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < 0.5 else 0.0), 0.0, 1.5),
         fold_angles_deg=nose.fold_angles_deg,
     )
 

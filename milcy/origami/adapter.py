@@ -547,6 +547,25 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
+            ballast_g = max(0.0, min(2.0, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            if ballast_g > 0.0 and geometry is not None:
+                m_paper = float(geometry.mass_kg)
+                m_b = ballast_g * 1.0e-3
+                m_tot = m_paper + m_b
+                x_b = min(float(geometry.nose_tip_x_m) * 0.65, 0.13)
+                cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
+                cgy = (m_paper * geometry.cg_m[1]) / m_tot
+                cgz = (m_paper * geometry.cg_m[2]) / m_tot
+                geometry = AirframeGeometry(
+                    mass_kg=m_tot, wing_area_m2=geometry.wing_area_m2, wingspan_m=geometry.wingspan_m,
+                    chord_m=geometry.chord_m, aspect_ratio=geometry.aspect_ratio, cg_m=(cgx, cgy, cgz),
+                    keel_height_m=geometry.keel_height_m, keel_length_m=geometry.keel_length_m,
+                    keel_layers=geometry.keel_layers, step_count=geometry.step_count,
+                    planform_area_m2=geometry.planform_area_m2, planform_aspect_ratio=geometry.planform_aspect_ratio,
+                    penetrations=geometry.penetrations, fold_valid=geometry.fold_valid,
+                    thickness_limit_ok=geometry.thickness_limit_ok, flat_foldable_ok=geometry.flat_foldable_ok,
+                    nose_tip_x_m=geometry.nose_tip_x_m,
+                )
         except Exception as e:
             if raise_on_failure:
                 raise RuntimeError(f"Fold evaluation failed for {cid}: {e}") from e
