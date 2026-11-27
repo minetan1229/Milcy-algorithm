@@ -229,14 +229,14 @@ class ParametricOrigamiCompiler:
         body_angle = 180.0 - keel_beta
         body_half = body_angle * 0.5
 
-        nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.20, 0.35)
+        nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
         taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
         fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
         has_lock = bool(keel_cfg.has_lock_fold)
         lock_angle = _clamp(float(keel_cfg.lock_fold_angle_deg), 90.0, 180.0)
 
         nose_base_v = 0.5 + (_HALF_LENGTH - _HALF_WIDTH) / SHEET_LENGTH_M
-        eff_nose_v = _clamp(nose_base_v * (0.85 + 0.30 * nose_len), 0.50, 0.80)
+        eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.32, 0.76)
         taper_offset = (1.0 - taper) * 0.08
 
         crease_l = _corner_crease(eff_nose_v)

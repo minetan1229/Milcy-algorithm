@@ -246,6 +246,7 @@ class ParametricNoseSpec:
     fold_count: int = 4  # 3..6 folds
     taper_ratio: float = 0.65  # 0.4..0.85
     nose_length_ratio: float = 0.28  # fraction of sheet length
+    nose_ballast_g: float = 0.0  # Optional physical nose ballast [g] (0.0 = pure paper, up to 1.5g clip)
     fold_angles_deg: Tuple[float, ...] = (180.0, -180.0, 180.0, -180.0)
 
 
