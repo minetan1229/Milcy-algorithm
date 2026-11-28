@@ -451,7 +451,16 @@ def validate_tier0(
                         f"Mesh self-penetration detected: {len(hits)} face pairs intersect"
                     )
             else:
-                geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
+                cached_fold = getattr(candidate, "_folded_cache", None)
+                if (
+                    isinstance(cached_fold, tuple)
+                    and len(cached_fold) == 2
+                    and cached_fold[0] == candidate.config
+                ):
+                    geometry_obj = cached_fold[1]
+                else:
+                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
+                    setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
                 report = evaluate_grip(geometry_obj)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
@@ -524,7 +533,7 @@ class OrigamiAdapter:
         except (TypeError, ValueError):
             _nlr_f = float("nan")
         if math.isfinite(_nlr_f):
-            clamped_nose_length_ratio = max(0.20, min(0.35, _nlr_f))
+            clamped_nose_length_ratio = max(0.20, min(0.55, _nlr_f))
         else:
             clamped_nose_length_ratio = 0.20
 
@@ -536,6 +545,7 @@ class OrigamiAdapter:
         )
 
         geometry: Optional[AirframeGeometry] = None
+        geometry_obj: Any = None
         fold_failed = False
         fold_error = None
 
@@ -580,6 +590,8 @@ class OrigamiAdapter:
             raw_genome=genome,
             geometry=geometry,
         )
+        if geometry_obj is not None:
+            setattr(candidate, "_folded_cache", (config, geometry_obj))
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True
@@ -592,23 +604,24 @@ class OrigamiAdapter:
         candidate.metadata["tier0_valid"] = valid
         candidate.metadata["tier0_reasons"] = reasons
 
-        try:
-            from .kernel_25d import compile_macro_origami
-            macro_steps, _ = compile_macro_origami(config)
-            candidate.metadata["macro_step_count"] = len(macro_steps)
-            candidate.metadata["macro_steps"] = [
-                {
-                    "step_index": s.step_index,
-                    "name": s.name,
-                    "fold_type": s.fold_type,
-                    "angle_deg": s.angle_deg,
-                    "mountain": s.mountain,
-                    "desc": s.desc,
-                }
-                for s in macro_steps
-            ]
-        except Exception:
-            pass
+        if include_macro:
+            try:
+                from .kernel_25d import compile_macro_origami
+                macro_steps, _ = compile_macro_origami(config)
+                candidate.metadata["macro_step_count"] = len(macro_steps)
+                candidate.metadata["macro_steps"] = [
+                    {
+                        "step_index": s.step_index,
+                        "name": s.name,
+                        "fold_type": s.fold_type,
+                        "angle_deg": s.angle_deg,
+                        "mountain": s.mountain,
+                        "desc": s.desc,
+                    }
+                    for s in macro_steps
+                ]
+            except Exception:
+                pass
 
         return candidate
 

@@ -20,14 +20,16 @@ class RobustnessEvaluator:
         self,
         benchmark: Optional[DeterministicFlightBenchmark] = None,
         sim: Optional[LightweightFlight6DoF] = None,
-        duration_s: float = 6.0,
-        dt: float = 0.002,
+        duration_s: Optional[float] = None,
+        dt: Optional[float] = None,
         device: str = "auto",
     ) -> None:
-        self.benchmark = benchmark or DeterministicFlightBenchmark(duration_s=duration_s, dt=dt, device=device)
+        default_dur = 6.0 if duration_s is None else float(duration_s)
+        default_dt = 0.002 if dt is None else float(dt)
+        self.benchmark = benchmark or DeterministicFlightBenchmark(duration_s=default_dur, dt=default_dt, device=device)
         self.sim = sim or self.benchmark.sim
-        self.duration_s = float(duration_s)
-        self.dt = float(dt)
+        self.duration_s = float(self.benchmark.duration_s) if duration_s is None else float(duration_s)
+        self.dt = float(self.benchmark.dt) if dt is None else float(dt)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 10 stress tests in a single vectorized/GPU batch."""
@@ -127,3 +129,7 @@ class RobustnessEvaluator:
                 "backend": self.sim.backend.name,
             },
         )
+
+    def evaluate_candidate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
+        """Protocol-compliant alias for ``evaluate``."""
+        return self.evaluate(candidate, seed=seed)

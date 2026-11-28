@@ -87,10 +87,16 @@ class DeterministicFlightBenchmark:
         if cached is not None and cached[0] == (candidate.config, float(speed_mps)):
             return cached[1]
 
-        folded = getattr(candidate, "_folded_cache", None)
-        if folded is None:
+        cached_fold = getattr(candidate, "_folded_cache", None)
+        if (
+            isinstance(cached_fold, tuple)
+            and len(cached_fold) == 2
+            and cached_fold[0] == candidate.config
+        ):
+            folded = cached_fold[1]
+        else:
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
-            setattr(candidate, "_folded_cache", folded)
+            setattr(candidate, "_folded_cache", (candidate.config, folded))
 
         polar = self.vlm.evaluate_mesh(
             faces=folded.faces,

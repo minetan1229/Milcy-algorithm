@@ -291,6 +291,7 @@ class ParametricOrigamiConfig:
                 "fold_count": self.nose.fold_count,
                 "taper_ratio": self.nose.taper_ratio,
                 "nose_length_ratio": self.nose.nose_length_ratio,
+                "nose_ballast_g": self.nose.nose_ballast_g,
                 "fold_angles_deg": list(self.nose.fold_angles_deg),
             },
             "keel": {

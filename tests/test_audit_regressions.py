@@ -116,3 +116,123 @@ def test_p1_cli_exports_sorted_elites_and_individual_json(tmp_path: Path) -> Non
     assert scores == sorted(scores, reverse=True)
     elite_files = list(tmp_path.glob("elite_rank*.json"))
     assert len(elite_files) == len(res["top_results"])
+
+
+def test_p0_trim_invalidates_folded_cache_for_stage4() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+    ev = RobustnessEvaluator(benchmark=bench)
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_length_ratio=0.45, nose_ballast_g=1.0),
+        wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="trim_cache_repro")
+    bench.evaluate(cand)
+    NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=8).optimize_trim(cand)
+
+    polar_after = bench.build_polar(cand)
+    fresh = adapter.compile_candidate(cand.config, candidate_id="trim_cache_fresh")
+    polar_fresh = bench.build_polar(fresh)
+    assert abs(polar_after.cl0 - polar_fresh.cl0) < 1e-9
+    assert abs(polar_after.cm0 - polar_fresh.cm0) < 1e-9
+    assert abs(
+        ev.evaluate(cand, seed=42).overall_robustness_score
+        - ev.evaluate(fresh, seed=42).overall_robustness_score
+    ) < 1e-9
+
+
+def test_p1_trim_preserves_vlm_static_margin_descriptor() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_length_ratio=0.45, nose_ballast_g=1.0),
+        wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="desc_check")
+    bench.evaluate(cand)
+    NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=8).optimize_trim(cand)
+    fresh = adapter.compile_candidate(cand.config, candidate_id="desc_fresh")
+    polar = bench.build_polar(fresh)
+    assert cand.descriptor is not None
+    assert abs(cand.descriptor.static_stability - polar.static_margin_norm) < 1e-6
+
+
+def test_p1_steady_glide_is_yaw_invariant() -> None:
+    polar = VLMPolar(
+        cl0=0.05, cl_alpha=2.2, cm0=0.02, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75, dihedral_deg=4.0,
+    )
+    sim = LightweightFlight6DoF(device="cpu")
+    r0 = sim.simulate(polar=polar, mass_kg=0.005, launch_speed_mps=8.0, launch_yaw_deg=0.0, duration_s=4.0)
+    r180 = sim.simulate(polar=polar, mass_kg=0.005, launch_speed_mps=8.0, launch_yaw_deg=180.0, duration_s=4.0)
+    assert abs(r0.steady_glide_fraction - r180.steady_glide_fraction) < 1e-4
+    assert abs(r0.max_ld_ratio - r180.max_ld_ratio) < 1e-4
+
+
+def test_p1_nose_ballast_and_length_ratio_consistency() -> None:
+    import random
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.search.mutation import mutate_parametric_config
+
+    cfg_b = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.2))
+    assert cfg_b.to_dict()["nose"].get("nose_ballast_g") == 1.2
+
+    cfg_h = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.50),
+        paper_gsm=160.0,
+    )
+    c_h = OrigamiAdapter().compile_candidate(cfg_h, candidate_id="heavy_5fold")
+    assert c_h.metadata["tier0_valid"] is True
+
+    mut = mutate_parametric_config(cfg_b, mutation_rate=0.0, rng=random.Random(1))
+    assert mut.nose.nose_ballast_g == cfg_b.nose.nose_ballast_g
+
+
+def test_p1_batch_iterations_respects_mutation_rate_and_updates_islands() -> None:
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive(bins=(6, 6, 6), ranges=((0.14, 0.25), (0.0, 0.75), (0.68, 0.98)))
+    eng = MAPElitesEngine(
+        archive=archive,
+        benchmark=DeterministicFlightBenchmark(device="cpu"),
+        adapter=OrigamiAdapter(),
+        seed=42,
+        mutation_rate=0.35,
+        num_islands=3,
+    )
+    eng.bootstrap_population(count=2, mcts_iterations=4)
+    before_curiosity = dict(eng.archive.curiosity)
+    eng.run_batch_iterations(iterations=8, batch_size=4)
+    assert eng.archive.curiosity != before_curiosity
+
+
+def test_p1_cli_elite_json_matches_tools_schema(tmp_path: Path) -> None:
+    import json
+
+    run_pipeline(
+        iterations=4, seed=42, output_dir=str(tmp_path), top_k=1,
+        trim_iterations=2, bootstrap_count=2, mcts_iterations=4, device="cpu",
+    )
+    elite_file = next(tmp_path.glob("elite_rank1_*.json"))
+    data = json.loads(elite_file.read_text(encoding="utf-8"))
+    assert "benchmark" in data and "composite_score" in data["benchmark"]
+    assert "geometry" in data
+    assert "metadata" in data and "robustness_report" in data["metadata"]
+
+
+def test_p1_robustness_evaluator_inherits_benchmark_config_and_protocol() -> None:
+    from milcy.interfaces import RobustnessEvaluatorProtocol
+
+    bench = DeterministicFlightBenchmark(duration_s=2.0, dt=0.001, device="cpu")
+    ev = RobustnessEvaluator(benchmark=bench)
+    assert ev.duration_s == 2.0
+    assert ev.dt == 0.001
+    assert isinstance(ev, RobustnessEvaluatorProtocol)

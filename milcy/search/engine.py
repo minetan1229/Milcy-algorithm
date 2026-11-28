@@ -183,37 +183,72 @@ class MAPElitesEngine:
             return self.archive.get_global_best()
         return global_best
 
-    def run_batch_iterations(self, iterations: int, batch_size: int = 8) -> None:
+    def run_batch_iterations(
+        self,
+        iterations: int,
+        batch_size: int = 8,
+        mutation_rate: Optional[float] = None,
+    ) -> None:
         """Run MAP-Elites illumination in vectorized/GPU evaluation batches."""
         done = 0
         bsize = max(1, int(batch_size))
+        base_mutation_rate = (
+            float(mutation_rate) if mutation_rate is not None else self.mutation_rate
+        )
+        stagnation_steps = 0
         while done < iterations:
             step_n = min(bsize, iterations - done)
-            elites = self.archive.get_elites()
-            if not elites:
-                self.run_iterations(step_n)
+            if not self.archive.cells:
+                self.run_iterations(step_n, mutation_rate=base_mutation_rate)
                 done += step_n
                 continue
 
-            batch_cands = []
-            for _ in range(step_n):
-                parent = self.rng.choice(elites)
-                child_cfg = mutate_parametric_config(parent.config, rng=self.rng)
+            batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
+            for k in range(step_n):
+                it = done + k
+                island_idx = it % self.num_islands
+                parent_bin, parent = self._select_parent_curiosity(island_idx)
+                if parent is None:
+                    continue
+                adaptive_rate = min(
+                    0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10))
+                )
+                child_cfg = mutate_parametric_config(
+                    parent.config,
+                    mutation_rate=adaptive_rate,
+                    rng=self.rng,
+                )
                 idx_num = getattr(self, "_batch_eval_counter", 0) + 1
                 self._batch_eval_counter = idx_num
                 cid = f"map-elite-{idx_num:04d}"
                 cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
                 valid, _ = validate_tier0(cand)
-                if valid:
-                    batch_cands.append(cand)
+                if not valid:
+                    if parent_bin is not None:
+                        self.archive.record_parent_outcome(parent_bin, succeeded=False)
+                    stagnation_steps += 1
+                    continue
+                batch_items.append((island_idx, parent_bin, cand))
 
-            if batch_cands:
+            if batch_items:
+                batch_cands = [item[2] for item in batch_items]
                 if hasattr(self.benchmark, "evaluate_batch"):
                     self.benchmark.evaluate_batch(batch_cands)
                 else:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
-                for c in batch_cands:
-                    if c.benchmark and c.benchmark.valid and c.descriptor is not None:
-                        self.archive.add_candidate(c)
+                for island_idx, parent_bin, c in batch_items:
+                    improved = self.archive.add_candidate(c)
+                    if parent_bin is not None:
+                        self.archive.record_parent_outcome(parent_bin, succeeded=improved)
+                    if improved and c.descriptor is not None:
+                        b_idx = self.archive.get_bin_index(c.descriptor)
+                        self._islands[island_idx][b_idx] = c
+                        stagnation_steps = 0
+                    else:
+                        stagnation_steps += 1
+
+            prev_bucket = done // self.migration_interval
             done += step_n
+            if (done // self.migration_interval) > prev_bucket:
+                self._migrate_islands()
