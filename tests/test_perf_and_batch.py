@@ -78,3 +78,29 @@ def test_benchmark_evaluate_batch_and_polar_cache() -> None:
         if i % 5 == 0:
             gc.collect()
     assert polars_by_ev[6.0].cm0 > polars_by_ev[0.0].cm0
+
+
+def test_folded_cache_avoids_redundant_folds_and_honors_include_macro(monkeypatch) -> None:
+    import milcy.aero.benchmark as bench_mod
+    import milcy.origami.adapter as adapter_mod
+
+    orig_fold = adapter_mod.fold_genome
+    calls = {"n": 0}
+
+    def counting_fold(*args, **kwargs):
+        calls["n"] += 1
+        return orig_fold(*args, **kwargs)
+
+    monkeypatch.setattr(adapter_mod, "fold_genome", counting_fold)
+    monkeypatch.setattr(bench_mod, "fold_genome", counting_fold)
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(), candidate_id="fold_once", include_macro=False
+    )
+    assert "macro_steps" not in cand.metadata
+    assert calls["n"] == 1
+
+    bench = DeterministicFlightBenchmark(device="cpu")
+    bench.evaluate(cand)
+    assert calls["n"] == 1
