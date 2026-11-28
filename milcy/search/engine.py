@@ -184,21 +184,29 @@ class MAPElitesEngine:
         return global_best
 
     def run_batch_iterations(self, iterations: int, batch_size: int = 8) -> None:
-        """Run MAP-Elites illumination in vectorized/GPU evaluation batches."""
+        """Run MAP-Elites illumination in vectorized/GPU batches with islands, curiosity & adaptive mutation."""
         done = 0
         bsize = max(1, int(batch_size))
+        stagnation_steps = 0
         while done < iterations:
             step_n = min(bsize, iterations - done)
-            elites = self.archive.get_elites()
-            if not elites:
+            if not self.archive.cells:
                 self.run_iterations(step_n)
                 done += step_n
                 continue
 
-            batch_cands = []
-            for _ in range(step_n):
-                parent = self.rng.choice(elites)
-                child_cfg = mutate_parametric_config(parent.config, rng=self.rng)
+            batch_cands: List[AircraftCandidate] = []
+            batch_meta: List[Tuple[int, Optional[Tuple[int, int, int]]]] = []
+            for k in range(step_n):
+                eval_idx = done + k
+                island_idx = eval_idx % self.num_islands
+                parent_bin, parent = self._select_parent_curiosity(island_idx)
+                if parent is None:
+                    continue
+                adaptive_rate = min(0.85, self.mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
+                child_cfg = mutate_parametric_config(
+                    parent.config, mutation_rate=adaptive_rate, rng=self.rng
+                )
                 idx_num = getattr(self, "_batch_eval_counter", 0) + 1
                 self._batch_eval_counter = idx_num
                 cid = f"map-elite-{idx_num:04d}"
@@ -206,6 +214,11 @@ class MAPElitesEngine:
                 valid, _ = validate_tier0(cand)
                 if valid:
                     batch_cands.append(cand)
+                    batch_meta.append((island_idx, parent_bin))
+                else:
+                    if parent_bin is not None:
+                        self.archive.record_parent_outcome(parent_bin, succeeded=False)
+                    stagnation_steps += 1
 
             if batch_cands:
                 if hasattr(self.benchmark, "evaluate_batch"):
@@ -213,7 +226,20 @@ class MAPElitesEngine:
                 else:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
-                for c in batch_cands:
+                any_improved = False
+                for c, (island_idx, parent_bin) in zip(batch_cands, batch_meta):
+                    improved = False
                     if c.benchmark and c.benchmark.valid and c.descriptor is not None:
-                        self.archive.add_candidate(c)
+                        improved = self.archive.add_candidate(c)
+                    if parent_bin is not None:
+                        self.archive.record_parent_outcome(parent_bin, succeeded=improved)
+                    if improved and c.descriptor is not None:
+                        b_idx = self.archive.get_bin_index(c.descriptor)
+                        self._islands[island_idx][b_idx] = c
+                        any_improved = True
+                stagnation_steps = 0 if any_improved else (stagnation_steps + step_n)
+
+            prev_bucket = done // self.migration_interval
             done += step_n
+            if (done // self.migration_interval) > prev_bucket:
+                self._migrate_islands()

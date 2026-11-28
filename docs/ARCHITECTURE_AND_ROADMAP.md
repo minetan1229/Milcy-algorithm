@@ -102,3 +102,16 @@
    - 初期シンプレックスおよびリスタートアンカーにこの物理逆算解を組み込み、少ない反復数で高品質なトリムへ収束させる。
 5. **物理単調性テスト・回帰テストの固定 (`tests/test_audit_regressions.py`)**
    - ノーズバラスト増による $I_{zz}$・重心変化、キール／ウィングレット変化による `cn_beta` 応答、モデル摂動による耐性評価、解析トリム初期解の符号整合性を `pytest` で固定。
+
+---
+
+## 5. Phase 2 最適化実装（空力弾性・島モデル統合・Stage 2.5 高忠実度ゲート）
+
+Phase 1 の物理接続（実メッシュ慣性・横方向安定・摂動ワーストケース・解析トリム）に続き、以下の 3 点を実装・テスト固定済みです。
+
+1. **空力弾性（紙のしなり）接続 (`milcy/aero/benchmark.py`)**
+   - `orthotropic_spanwise_modulus` と `elastica_cantilever_tip` を用いて、`10 m/s` 射出時の主翼たわみ比（`aeroelastic_tip_ratio`）・実効上反角増加（`aeroelastic_dihedral_deg`）・過大変形剛性ペナルティ（`stiffness_factor`）を算出して中速フライトおよびスコアへ反映。
+2. **`run_batch_iterations` への島モデル・Curiosity・適応変異率統合 (`milcy/search/engine.py`)**
+   - バッチ実行経路でも `_select_parent_curiosity`・`record_parent_outcome`・適応変異率・`_migrate_islands` を一貫適用し、GPU/CPU バッチ速度と QD 多様性を両立。
+3. **Stage 2.5 高忠実度 VLM 再評価ゲート (`milcy/aero/vlm.py`, `milcy/aero/benchmark.py`, `milcy/cli.py`)**
+   - Stage 2 探索は高速 `8×4` 格子を維持しつつ、Stage 3 トリム後の上位 `top_k` エリートのみ `12×6` 細密格子＋速度別 $Re$ ポーラ（`6.0 m/s` / `10.0 m/s`）で再評価（`evaluate_high_fidelity`）して最終出力を検証。

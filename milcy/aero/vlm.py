@@ -476,9 +476,13 @@ class VLMSolver:
         speed_mps: float = 8.0,
         elevon_deg: float = 0.0,
         dihedral_deg: float = 0.0,
+        n_span: int = 8,
+        n_chord: int = 4,
     ) -> VLMPolar:
         """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
-        panels = extract_vlm_panels_from_faces(faces, elevon_deg=elevon_deg)
+        panels = extract_vlm_panels_from_faces(
+            faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord
+        )
         s_ref = max(float(ref_area_m2), 1e-4)
         c_ref = max(float(ref_chord_m), 1e-3)
         b_ref = max(float(ref_span_m), 1e-3)

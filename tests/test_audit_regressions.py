@@ -165,7 +165,7 @@ def test_perturbation_worst_case_benchmark_tracks_nominal_and_perturbed() -> Non
     assert res.valid is True
     meta = cand.metadata["vlm_polar"]
     assert "cn_beta" in meta and "cy_beta" in meta
-    expected = (1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]
+    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"]
     assert abs(res.composite_score - expected) < 1e-9
 
 
@@ -186,3 +186,48 @@ def test_analytical_trim_elevon_sign_consistency() -> None:
     e_tail = estimate_analytical_trim_elevon_deg(tail_heavy, mass_kg=0.005, current_elevon_deg=0.0)
     assert e_nose > 0.0
     assert e_tail < e_nose
+
+
+def test_aeroelastic_flex_responds_to_paper_gsm_and_stiffness() -> None:
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    c_thin = adapter.compile_candidate(ParametricOrigamiConfig(paper_gsm=60.0), candidate_id="thin60")
+    c_thick = adapter.compile_candidate(ParametricOrigamiConfig(paper_gsm=140.0), candidate_id="thick140")
+    p_thin = bench.build_polar(c_thin, speed_mps=8.0)
+    p_thick = bench.build_polar(c_thick, speed_mps=8.0)
+    tip_thin, dih_thin, stiff_thin = bench.compute_aeroelastic_flex(c_thin, p_thin, speed_mps=10.0)
+    tip_thick, dih_thick, stiff_thick = bench.compute_aeroelastic_flex(c_thick, p_thick, speed_mps=10.0)
+    # Thinner paper has lower EI -> strictly larger wingtip deflection and aeroelastic dihedral shift
+    assert tip_thin > tip_thick > 0.0
+    assert dih_thin > dih_thick >= 0.0
+    assert 0.0 < stiff_thin <= stiff_thick <= 1.0
+
+
+def test_high_fidelity_vlm_uses_finer_lattice_and_speed_specific_re() -> None:
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="hifi_probe")
+    res = bench.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+    assert res.valid is True
+    assert res.composite_score > 0.0
+    meta = cand.metadata["vlm_polar"]
+    assert meta["high_fidelity_lattice"] == "12x6"
+    assert meta["panel_count"] > 32
+    # Lower speed -> lower Reynolds number -> higher laminar skin-friction cd0_low >= cd0_mid
+    assert meta["cd0_low"] >= meta["cd0_mid"]
+
+
+def test_batch_iterations_updates_islands_and_curiosity() -> None:
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive(
+        bins=(6, 6, 6),
+        ranges=((0.14, 0.25), (0.00, 0.75), (0.68, 0.98)),
+    )
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    engine = MAPElitesEngine(archive=archive, benchmark=bench, seed=42, num_islands=3)
+    engine.bootstrap_population(count=2, mcts_iterations=6)
+    engine.run_batch_iterations(iterations=4, batch_size=2)
+    assert len(archive.curiosity) >= 1
+    assert sum(len(isl) for isl in engine._islands) >= 1

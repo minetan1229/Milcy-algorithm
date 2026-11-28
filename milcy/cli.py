@@ -98,6 +98,7 @@ def run_pipeline(
     exported = []
     for elite in elites:
         trimmer.optimize_trim(elite)
+        benchmark.evaluate_high_fidelity(elite)
         rob = evaluator.evaluate(elite, seed=seed)
         entry = {
             "candidate_id": elite.candidate_id,
