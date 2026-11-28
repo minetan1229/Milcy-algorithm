@@ -92,7 +92,7 @@ def detect_strict_self_intersections(
     count = len(faces)
     for i in range(count):
         fi = faces[i]
-        pi = list(fi.poly3d)
+        pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
         if len(pi) < 3:
             continue
         for j in range(i + 1, count):
@@ -100,7 +100,7 @@ def detect_strict_self_intersections(
             pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
             if pair_key in adjacent or pair_key in seen_pairs:
                 continue
-            pj = list(fj.poly3d)
+            pj = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else list(fj.poly3d)
             if len(pj) < 3:
                 continue
 
@@ -230,7 +230,6 @@ def extract_airframe_geometry(
         chord = float(getattr(geometry_obj, "chord_m", 0.12))
         cg = getattr(geometry_obj, "cg", (0.08, 0.0, 0.005))
         cg_tuple = (float(cg[0]), float(cg[1]), float(cg[2]))
-        total_layers = int(getattr(geometry_obj, "max_layers", 4))
     elif isinstance(geometry_obj, dict):
         mass = float(geometry_obj.get("mass_kg", default_mass_kg))
         wing_area = float(geometry_obj.get("wing_area_m2", 0.015))
@@ -238,7 +237,6 @@ def extract_airframe_geometry(
         chord = float(geometry_obj.get("chord_m", 0.12))
         cg = geometry_obj.get("cg", [0.08, 0.0, 0.005])
         cg_tuple = (float(cg[0]), float(cg[1]), float(cg[2]))
-        total_layers = int(geometry_obj.get("max_layers", 4))
     else:
         raise ValueError(f"Unexpected geometry_obj type: {type(geometry_obj)}")
 

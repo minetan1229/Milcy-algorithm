@@ -25,11 +25,11 @@ class MAPElitesGridArchive:
 
     def __init__(
         self,
-        bins: Tuple[int, int, int] = (6, 6, 4),
+        bins: Tuple[int, int, int] = (6, 6, 6),
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
-            (0.10, 0.45),  # Realistic wing loading range (kg/m^2) for folded A4 paper planes
-            (0.10, 0.90),  # Geometric static stability margin spectrum
-            (0.30, 2.20),  # Folded aircraft aspect ratio spectrum
+            (0.14, 0.25),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
+            (0.00, 0.75),  # Static stability margin spectrum (includes neutral-margin designs)
+            (0.68, 0.98),  # Folded aircraft aspect ratio spectrum
         ),
         min_improvement_eps: float = 1.0e-4,
         reject_out_of_bounds: bool = True,

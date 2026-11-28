@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 Vec2 = Tuple[float, float]
 Mat3 = Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]
@@ -282,16 +282,13 @@ def compile_macro_origami(
       - FoldSteps: 10 to 16 atomic steps for 3D physics engine and 6DoF RK4 simulation.
     """
     from milcy.origami.domain import (
-        _HALF_LENGTH,
-        _HALF_WIDTH,
         RESIDUAL_CREASE_DEG,
-        SHEET_LENGTH_M,
         _collar_crease,
         _corner_crease,
         _mirror_crease,
         Crease,
     )
-    from milcy.origami.genome import FoldStep, genome_from_creases
+    from milcy.origami.genome import genome_from_creases
 
     keel_cfg = config.keel
     wing_cfg = config.wing
@@ -314,11 +311,10 @@ def compile_macro_origami(
     body_half = body_angle * 0.5
     wing_angle = body_half + dihedral
 
-    nose_len = max(0.20, min(0.55, float(nose_cfg.nose_length_ratio)))
+    nose_len = max(0.22, min(0.55, float(nose_cfg.nose_length_ratio)))
     fold_count = int(max(3, min(6, float(nose_cfg.fold_count))))
 
-    nose_base_v = 0.5 + (_HALF_LENGTH - _HALF_WIDTH) / SHEET_LENGTH_M
-    eff_nose_v = max(0.50, min(0.80, nose_base_v * (0.85 + 0.30 * nose_len)))
+    eff_nose_v = max(0.32, min(0.76, 0.82 - 0.90 * nose_len))
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)

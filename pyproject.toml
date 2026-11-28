@@ -15,7 +15,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = [
+    "pytest>=7.0",
+    "pytest-timeout>=2.3",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
+]
 tools = ["matplotlib>=3.7"]
 gpu = ["cupy-cuda12x>=12.0"]
 
@@ -27,3 +32,25 @@ include = ["milcy*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = [
+    "E501",  # line length
+    "E402",  # module import not at top (tools sys.path setup)
+    "E731",  # lambda assignment
+    "E741",  # single-letter variables in aero/math formulas
+]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+show_error_codes = true
+warn_redundant_casts = true
+warn_unused_ignores = false
+check_untyped_defs = true
+warn_return_any = false

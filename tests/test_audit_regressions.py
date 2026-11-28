@@ -236,3 +236,76 @@ def test_p1_robustness_evaluator_inherits_benchmark_config_and_protocol() -> Non
     assert ev.duration_s == 2.0
     assert ev.dt == 0.001
     assert isinstance(ev, RobustnessEvaluatorProtocol)
+
+
+def test_p1_detect_strict_self_intersections_uses_separated_polygons() -> None:
+    from milcy.origami.adapter import detect_strict_self_intersections
+
+    # Two faces whose raw poly3d cross each other in 3D, but separated polygons are shifted apart
+    f1 = SimpleNamespace(
+        fid=1,
+        group="g1",
+        normal=(0.0, 1.0, 0.0),
+        poly3d=[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, 0.1), (0.0, 0.0, 0.1)],
+    )
+    f2 = SimpleNamespace(
+        fid=2,
+        group="g2",
+        normal=(0.0, 0.0, 1.0),
+        poly3d=[(0.05, -0.05, 0.05), (0.05, 0.05, 0.05), (0.08, 0.05, 0.05), (0.08, -0.05, 0.05)],
+    )
+    hits_raw = detect_strict_self_intersections([f1, f2], adjacency=())
+    assert len(hits_raw) >= 1
+
+    sep_polys = {
+        1: list(f1.poly3d),
+        2: [(x, y + 1.0, z) for (x, y, z) in f2.poly3d],
+    }
+    hits_sep = detect_strict_self_intersections([f1, f2], adjacency=(), polygons=sep_polys)
+    assert len(hits_sep) == 0
+
+
+def test_p1_kernel_25d_nose_geometry_matches_compiler_direction() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.origami.compiler import ParametricOrigamiCompiler
+    from milcy.origami.kernel_25d import compile_macro_origami
+
+    cfg_short = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=0.25))
+    cfg_long = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=0.50))
+
+    comp = ParametricOrigamiCompiler()
+    c_short = next(s for s in comp.compile_steps(cfg_short) if s.label == "corner_l")
+    c_long = next(s for s in comp.compile_steps(cfg_long) if s.label == "corner_l")
+    _, m_short_steps = compile_macro_origami(cfg_short)
+    _, m_long_steps = compile_macro_origami(cfg_long)
+    m_short = next(s for s in m_short_steps if s.label == "corner_l")
+    m_long = next(s for s in m_long_steps if s.label == "corner_l")
+
+    assert abs(m_short.crease_line[0][1] - c_short.crease_line[0][1]) < 1e-6
+    assert abs(m_long.crease_line[0][1] - c_long.crease_line[0][1]) < 1e-6
+
+
+def test_p1_genome_to_aircraft_config_handles_none_base() -> None:
+    from milcy.origami.genome import fold_genome, genome_to_aircraft_config
+
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="cfg_none_base")
+    assert cand.raw_genome is not None
+    geom = fold_genome(cand.raw_genome, paper_gsm=100.0)
+    ac = genome_to_aircraft_config(geom, paper_gsm=100.0, base=None)
+    assert ac.wingspan_m > 0.0
+    assert ac.mass_kg > 0.0
+
+
+def test_p1_grid_defaults_match_yaml_and_mcts_key_includes_winglet_and_gsm() -> None:
+    from milcy.origami.mcts import _config_key
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive()
+    assert archive.bins == (6, 6, 6)
+    assert archive.ranges[1][0] == 0.0
+
+    c1 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=30.0, has_winglet=True), paper_gsm=100.0)
+    c2 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=60.0, has_winglet=True), paper_gsm=100.0)
+    c3 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=30.0, has_winglet=True), paper_gsm=120.0)
+    assert _config_key(c1) != _config_key(c2)
+    assert _config_key(c1) != _config_key(c3)

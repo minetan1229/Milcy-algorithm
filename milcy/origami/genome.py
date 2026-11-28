@@ -45,7 +45,6 @@ from milcy.origami.domain import (
     CreasePattern,
     FoldedFace,
     LayerAssignment,
-    OrigamiMesh,
     Vec2,
     Vec3,
     assign_layers,
@@ -1609,15 +1608,18 @@ def genome_to_aircraft_config(
     squared ``fit**2``).  When omitted the measured span is used as-is.
     """
     import dataclasses
+    from types import SimpleNamespace
 
-    AircraftConfig = Any  # type: ignore[misc,assignment]
-
-    template = base if base is not None else AircraftConfig()
-    config = dataclasses.replace(template)
+    config: Any
+    if base is None:
+        config = SimpleNamespace()
+    elif dataclasses.is_dataclass(base) and not isinstance(base, type):
+        config = dataclasses.replace(base)
+    else:
+        config = base
     areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3
 
     span = max(float(geometry.span_m), 1.0e-6)
-    length = max(float(geometry.length_m), 1.0e-6)
     area = max(float(geometry.wing_area_m2), 1.0e-9)
     total_area = max(float(geometry.total_area_m2), 1.0e-9)
 
@@ -1629,7 +1631,6 @@ def genome_to_aircraft_config(
         fit = wingspan_target / span
 
     span_s = span * fit
-    length_s = length * fit
     area_s = area * fit * fit
     total_area_s = total_area * fit * fit
     aspect = max((span_s * span_s) / area_s, 1.0e-3)

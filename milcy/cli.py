@@ -48,12 +48,20 @@ def run_pipeline(
     bench_cfg = cfg.get("benchmark", {})
     trim_cfg = cfg.get("trim", {})
 
-    bins = grid_bins or tuple(int(x) for x in me_cfg.get("bins", [6, 6, 6]))  # type: ignore[assignment]
+    if grid_bins is not None:
+        bins: Tuple[int, int, int] = grid_bins
+    else:
+        raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
+        bins = (raw_bins[0], raw_bins[1], raw_bins[2])
     if grid_ranges is None:
-        wl = tuple(float(x) for x in me_cfg.get("wing_loading_range", [0.13, 0.19]))
-        st = tuple(float(x) for x in me_cfg.get("stability_range", [0.00, 0.85]))
-        ar = tuple(float(x) for x in me_cfg.get("aspect_ratio_range", [0.60, 0.95]))
-        ranges = (wl, st, ar)
+        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.14, 0.25])]
+        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.75])]
+        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.68, 0.98])]
+        ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
+            (wl_raw[0], wl_raw[1]),
+            (st_raw[0], st_raw[1]),
+            (ar_raw[0], ar_raw[1]),
+        )
     else:
         ranges = grid_ranges
 
@@ -94,11 +102,11 @@ def run_pipeline(
     )
     evaluator = RobustnessEvaluator(benchmark=benchmark)
 
-    exported = []
+    exported: list[Dict[str, Any]] = []
     for elite in elites:
         trimmer.optimize_trim(elite)
         rob = evaluator.evaluate(elite, seed=seed)
-        entry = {
+        entry: Dict[str, Any] = {
             "candidate_id": elite.candidate_id,
             "composite_score": elite.benchmark.composite_score if elite.benchmark else 0.0,
             "robustness_score": rob.overall_robustness_score,
@@ -115,7 +123,7 @@ def run_pipeline(
         exported.append(entry)
 
     # Re-sort descending after trim optimization so rank order matches final composite_score
-    exported.sort(key=lambda e: float(e["composite_score"]), reverse=True)
+    exported.sort(key=lambda e: float(e.get("composite_score", 0.0)), reverse=True)
 
     # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):

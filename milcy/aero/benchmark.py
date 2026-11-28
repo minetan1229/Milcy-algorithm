@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import List, Optional, Sequence
 
 from milcy.aero.flight_6dof import FlightSummary, LightweightFlight6DoF
 from milcy.aero.vlm import VLMPolar, VLMSolver
@@ -95,6 +95,8 @@ class DeterministicFlightBenchmark:
         ):
             folded = cached_fold[1]
         else:
+            if candidate.raw_genome is None:
+                raise ValueError("Candidate has no compiled raw_genome")
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
             setattr(candidate, "_folded_cache", (candidate.config, folded))
 

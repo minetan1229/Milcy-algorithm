@@ -19,12 +19,9 @@ from typing import Dict, List, Sequence, Tuple
 
 from milcy.interfaces import (
     MAX_FOLD_STEPS,
-    MIN_FOLD_STEPS,
     ParametricOrigamiConfig,
 )
 from milcy.origami.domain import (
-    _HALF_LENGTH,
-    _HALF_WIDTH,
     RESIDUAL_CREASE_DEG,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
@@ -235,7 +232,6 @@ class ParametricOrigamiCompiler:
         has_lock = bool(keel_cfg.has_lock_fold)
         lock_angle = _clamp(float(keel_cfg.lock_fold_angle_deg), 90.0, 180.0)
 
-        nose_base_v = 0.5 + (_HALF_LENGTH - _HALF_WIDTH) / SHEET_LENGTH_M
         eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.32, 0.76)
         taper_offset = (1.0 - taper) * 0.08
 
