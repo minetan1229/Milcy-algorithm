@@ -246,12 +246,14 @@ def test_p1_detect_strict_self_intersections_uses_separated_polygons() -> None:
         fid=1,
         group="g1",
         normal=(0.0, 1.0, 0.0),
+        centroid3d=(0.05, 0.0, 0.05),
         poly3d=[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, 0.1), (0.0, 0.0, 0.1)],
     )
     f2 = SimpleNamespace(
         fid=2,
         group="g2",
         normal=(0.0, 0.0, 1.0),
+        centroid3d=(0.065, 0.0, 0.05),
         poly3d=[(0.05, -0.05, 0.05), (0.05, 0.05, 0.05), (0.08, 0.05, 0.05), (0.08, -0.05, 0.05)],
     )
     hits_raw = detect_strict_self_intersections([f1, f2], adjacency=())
