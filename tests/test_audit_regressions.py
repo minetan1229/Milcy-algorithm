@@ -231,3 +231,62 @@ def test_batch_iterations_updates_islands_and_curiosity() -> None:
     engine.run_batch_iterations(iterations=4, batch_size=2)
     assert len(archive.curiosity) >= 1
     assert sum(len(isl) for isl in engine._islands) >= 1
+
+
+def test_surrogate_ucb_prefers_promising_and_uncertain_configs() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.search.surrogate import RBFSurrogateModel
+
+    model = RBFSurrogateModel(min_samples=6)
+    for i in range(6):
+        low_cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=0.0),
+            wing=ParametricWingSpec(elevon_left_deg=-2.0 + 0.1 * i, elevon_right_deg=-2.0 + 0.1 * i),
+        )
+        high_cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=0.8),
+            wing=ParametricWingSpec(elevon_left_deg=3.0 + 0.1 * i, elevon_right_deg=3.0 + 0.1 * i),
+        )
+        model.observe(low_cfg, 0.2)
+        model.observe(high_cfg, 2.5)
+
+    q_low = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=0.0),
+        wing=ParametricWingSpec(elevon_left_deg=-1.8, elevon_right_deg=-1.8),
+    )
+    q_high = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=0.8),
+        wing=ParametricWingSpec(elevon_left_deg=3.2, elevon_right_deg=3.2),
+    )
+    q_far = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=1.5, fold_count=6, nose_length_ratio=0.52),
+        wing=ParametricWingSpec(elevon_left_deg=7.5, elevon_right_deg=7.5, dihedral_deg=7.5),
+    )
+    mu, std = model.predict([q_low, q_high, q_far])
+    assert mu[1] > mu[0]
+    assert std[2] > std[1]
+    top = model.select_top_indices([q_low, q_high, q_far], k=1, kappa=0.2)
+    assert top == [1]
+
+
+def test_batch_surrogate_prescreening_runs_cleanly() -> None:
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive(
+        bins=(6, 6, 6),
+        ranges=((0.14, 0.25), (0.00, 0.75), (0.68, 0.98)),
+    )
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    engine = MAPElitesEngine(
+        archive=archive,
+        benchmark=bench,
+        seed=42,
+        use_surrogate=True,
+        surrogate_oversample=3,
+        surrogate_min_samples=4,
+    )
+    engine.bootstrap_population(count=2, mcts_iterations=6)
+    engine.run_batch_iterations(iterations=8, batch_size=4)
+    assert engine.surrogate.sample_count >= 4
+    assert engine.surrogate.is_ready is True
