@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from dataclasses import replace
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from milcy.aero.flight_6dof import FlightSummary, LightweightFlight6DoF
 from milcy.aero.vlm import VLMPolar, VLMSolver
@@ -70,10 +71,12 @@ class DeterministicFlightBenchmark:
         device: str = "auto",
         vlm_solver: Optional[VLMSolver] = None,
         flight_sim: Optional[LightweightFlight6DoF] = None,
+        perturbation_weight: float = 0.25,
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
+        self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
 
@@ -108,10 +111,15 @@ class DeterministicFlightBenchmark:
     def evaluate_batch(self, candidates: Sequence[AircraftCandidate]) -> List[FlightBenchmarkResult]:
         """Evaluate multiple candidates simultaneously in one vectorized/GPU 6-DoF batch."""
         results: List[Optional[FlightBenchmarkResult]] = [None] * len(candidates)
+        use_pert = self.perturbation_weight > 0.0
+        stride = 4 if use_pert else 2
         batch_indices: List[int] = []
         batch_polars: List[VLMPolar] = []
         batch_masses: List[float] = []
+        batch_inertias: List[Optional[Tuple[float, float, float]]] = []
         batch_speeds: List[float] = []
+        batch_pitches: List[float] = []
+        batch_rolls: List[float] = []
 
         for idx, cand in enumerate(candidates):
             geom = cand.geometry
@@ -135,28 +143,56 @@ class DeterministicFlightBenchmark:
                 )
                 continue
             batch_indices.append(idx)
-            # Queue low-speed and mid-speed flights back-to-back in the same tensor batch
+            # Nominal low-speed & mid-speed flights
             batch_polars.extend([polar, polar])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
+            batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
             batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
+            batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG])
+            batch_rolls.extend([0.0, 0.0])
+
+            if use_pert:
+                # Direction 2: Physics-model & fold-error perturbation ensemble (worst-case gate)
+                polar_drag_stall = replace(
+                    polar,
+                    cd0=polar.cd0 * 1.20,
+                    cl_alpha=polar.cl_alpha * 0.90,
+                    stall_alpha_deg=max(8.0, polar.stall_alpha_deg - 2.5),
+                    cm0=polar.cm0 - 0.015,
+                )
+                polar_trim_jitter = replace(
+                    polar,
+                    cd0=polar.cd0 * 1.15,
+                    cl_alpha=polar.cl_alpha * 0.92,
+                    cm0=polar.cm0 + 0.015,
+                )
+                batch_polars.extend([polar_drag_stall, polar_trim_jitter])
+                batch_masses.extend([geom.mass_kg, geom.mass_kg])
+                batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
+                batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
+                batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
+                batch_rolls.extend([0.0, 4.0])
 
         if batch_polars:
             summaries = self.sim.simulate_batch(
                 polars=batch_polars,
                 masses_kg=batch_masses,
                 launch_speeds_mps=batch_speeds,
-                launch_pitches_deg=[self.LAUNCH_PITCH_DEG] * len(batch_polars),
+                launch_pitches_deg=batch_pitches,
+                launch_rolls_deg=batch_rolls,
                 launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(batch_polars),
                 duration_s=self.duration_s,
                 dt=self.dt,
+                inertias_kg_m2=batch_inertias,
             )
             for k, idx in enumerate(batch_indices):
                 cand = candidates[idx]
                 geom = cand.geometry
                 assert geom is not None
-                polar = batch_polars[2 * k]
-                low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2 * k])
-                mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[2 * k + 1])
+                base = stride * k
+                polar = batch_polars[base]
+                low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
+                mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
 
                 if low_m.diverged or mid_m.diverged:
                     res = FlightBenchmarkResult(
@@ -167,7 +203,16 @@ class DeterministicFlightBenchmark:
                         rejection_reason="Flight diverged",
                     )
                 else:
-                    composite = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+                    nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+                    if use_pert:
+                        pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
+                        pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
+                        worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
+                        w = self.perturbation_weight
+                        composite = (1.0 - w) * nominal_score + w * worst_pert
+                    else:
+                        worst_pert = nominal_score
+                        composite = nominal_score
                     area = max(geom.planform_area_m2 or geom.wing_area_m2, 1e-4)
                     cand.descriptor = BehaviorDescriptor(
                         wing_loading_kg_m2=geom.mass_kg / area,
@@ -183,7 +228,12 @@ class DeterministicFlightBenchmark:
                         "induced_k": polar.induced_k,
                         "cl_roll0": polar.cl_roll0,
                         "cn_yaw0": polar.cn_yaw0,
+                        "cn_beta": polar.cn_beta,
+                        "cy_beta": polar.cy_beta,
+                        "cl_beta": polar.cl_beta,
                         "panel_count": polar.panel_count,
+                        "nominal_score": float(nominal_score),
+                        "perturbation_worst_score": float(worst_pert),
                     }
                     res = FlightBenchmarkResult(
                         low_speed=low_m,

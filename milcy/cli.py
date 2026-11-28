@@ -65,6 +65,7 @@ def run_pipeline(
         duration_s=float(bench_cfg.get("duration_s", 6.0)),
         dt=float(bench_cfg.get("dt", 0.002)),
         device=device,
+        perturbation_weight=float(bench_cfg.get("perturbation_weight", 0.25)),
     )
     archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
     engine = MAPElitesEngine(archive=archive, benchmark=benchmark, adapter=adapter, seed=seed)

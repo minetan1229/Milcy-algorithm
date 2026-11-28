@@ -27,6 +27,7 @@ python -m milcy.cli --iterations 20 --seed 42
 
 ## ドキュメント
 
+- [アーキテクチャ & 物理忠実・高効率ロードマップ](docs/ARCHITECTURE_AND_ROADMAP.md)
 - [milcy プロジェクト実践ガイド](docs/MILCY_PROJECT_GUIDE.md)
 - [高校生でもわかる！AI紙飛行機研究所「milcy」完全入門](docs/MILCY_FOR_HIGH_SCHOOL.md)
 

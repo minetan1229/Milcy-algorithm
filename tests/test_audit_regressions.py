@@ -116,3 +116,73 @@ def test_p1_cli_exports_sorted_elites_and_individual_json(tmp_path: Path) -> Non
     assert scores == sorted(scores, reverse=True)
     elite_files = list(tmp_path.glob("elite_rank*.json"))
     assert len(elite_files) == len(res["top_results"])
+
+
+def test_mesh_inertia_and_nose_ballast_monotonicity() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    c_base = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
+        candidate_id="inertia_base",
+    )
+    c_ballast = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.0)),
+        candidate_id="inertia_ballast",
+    )
+    assert c_base.geometry is not None and c_ballast.geometry is not None
+    assert c_base.geometry.inertia_kg_m2 is not None
+    assert c_ballast.geometry.inertia_kg_m2 is not None
+    assert all(v > 0.0 and math.isfinite(v) for v in c_base.geometry.inertia_kg_m2)
+    # Adding nose ballast must shift CG forward (+X) and increase pitch inertia Izz
+    assert c_ballast.geometry.cg_m[0] > c_base.geometry.cg_m[0]
+    assert c_ballast.geometry.inertia_kg_m2[2] > c_base.geometry.inertia_kg_m2[2]
+
+
+def test_lateral_derivatives_respond_to_keel_and_winglet_geometry() -> None:
+    from milcy.aero.vlm import estimate_lateral_derivatives_from_faces
+
+    small_keel = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.0), (-0.05, 0.0, 0.0), (-0.05, -0.015, 0.0), (0.0, -0.015, 0.0)]
+    )
+    large_aft_keel = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.0), (-0.12, 0.0, 0.0), (-0.12, -0.035, 0.0), (0.0, -0.035, 0.0)]
+    )
+    cn_s, cy_s, _ = estimate_lateral_derivatives_from_faces([small_keel], (0.04, 0.0, 0.0), 0.02, 0.16, 4.0)
+    cn_l, cy_l, _ = estimate_lateral_derivatives_from_faces([large_aft_keel], (0.04, 0.0, 0.0), 0.02, 0.16, 4.0)
+    # +Y up frame: weathercock stability requires cn_beta < 0, and larger aft keel must be more negative
+    assert cn_s < 0.0 and cn_l < 0.0
+    assert cn_l < cn_s
+    assert cy_l < cy_s < 0.0
+
+
+def test_perturbation_worst_case_benchmark_tracks_nominal_and_perturbed() -> None:
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="pert_probe")
+    w = 0.25
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu", perturbation_weight=w)
+    res = bench.evaluate(cand)
+    assert res.valid is True
+    meta = cand.metadata["vlm_polar"]
+    assert "cn_beta" in meta and "cy_beta" in meta
+    expected = (1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]
+    assert abs(res.composite_score - expected) < 1e-9
+
+
+def test_analytical_trim_elevon_sign_consistency() -> None:
+    from milcy.trim.nelder_mead import estimate_analytical_trim_elevon_deg
+
+    nose_heavy = VLMPolar(
+        cl0=0.0, cl_alpha=2.2, cm0=-0.04, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75,
+    )
+    tail_heavy = VLMPolar(
+        cl0=0.0, cl_alpha=2.2, cm0=0.08, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75,
+    )
+    e_nose = estimate_analytical_trim_elevon_deg(nose_heavy, mass_kg=0.005, current_elevon_deg=0.0)
+    e_tail = estimate_analytical_trim_elevon_deg(tail_heavy, mass_kg=0.005, current_elevon_deg=0.0)
+    assert e_nose > 0.0
+    assert e_tail < e_nose
