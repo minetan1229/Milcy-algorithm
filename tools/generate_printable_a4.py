@@ -248,7 +248,7 @@ def render_a4_printable_sheet(
     cfg_d = cand_data.get("config", {})
     bench = cand_data.get("benchmark", {})
     mid = bench.get("mid_speed", {})
-    score = bench.get("composite_score", 0.188)
+    score = bench.get("composite_score", cand_data.get("composite_score", 0.188))
 
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(**cfg_d.get("nose", {})),

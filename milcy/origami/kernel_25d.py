@@ -314,7 +314,7 @@ def compile_macro_origami(
     body_half = body_angle * 0.5
     wing_angle = body_half + dihedral
 
-    nose_len = max(0.20, min(0.35, float(nose_cfg.nose_length_ratio)))
+    nose_len = max(0.20, min(0.55, float(nose_cfg.nose_length_ratio)))
     fold_count = int(max(3, min(6, float(nose_cfg.fold_count))))
 
     nose_base_v = 0.5 + (_HALF_LENGTH - _HALF_WIDTH) / SHEET_LENGTH_M

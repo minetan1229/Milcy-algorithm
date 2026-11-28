@@ -45,7 +45,7 @@ def mutate_parametric_config(
         fold_count=new_fold_count,
         taper_ratio=new_taper,
         nose_length_ratio=new_nose_len,
-        nose_ballast_g=_clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < 0.5 else 0.0), 0.0, 1.5),
+        nose_ballast_g=_clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < mutation_rate else 0.0), 0.0, 1.5),
         fold_angles_deg=nose.fold_angles_deg,
     )
 

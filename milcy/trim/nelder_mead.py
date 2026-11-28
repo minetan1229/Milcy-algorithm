@@ -274,17 +274,12 @@ class NelderMeadTrimOptimizer:
             candidate.metadata["tier0_reasons"] = list(final_reasons)
             if getattr(final_cand, "raw_genome", None) is not None:
                 candidate.raw_genome = final_cand.raw_genome
-            if candidate.geometry and candidate.benchmark:
-                try:
-                    stability = min(
-                        float(candidate.benchmark.low_speed.stability),
-                        float(candidate.benchmark.mid_speed.stability),
-                    )
-                    candidate.descriptor = candidate.geometry.compute_behavior_descriptor(stability=stability, use_planform=True)
-                except Exception:
-                    candidate.descriptor = getattr(final_cand, "descriptor", None)
-            else:
-                candidate.descriptor = getattr(final_cand, "descriptor", None)
+            # Sync or clear cached 3D mesh and VLM polar so Stage 4 evaluates trimmed geometry
+            for cache_attr in ("_folded_cache", "_vlm_polar_cache"):
+                if hasattr(final_cand, cache_attr):
+                    setattr(candidate, cache_attr, getattr(final_cand, cache_attr))
+                elif hasattr(candidate, cache_attr):
+                    delattr(candidate, cache_attr)
 
         return TrimResult(
             candidate_id=candidate.candidate_id,

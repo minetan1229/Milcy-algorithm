@@ -317,17 +317,20 @@ class LightweightFlight6DoF:
 
             alt = y[:, 1]
             max_alt = xp.where(still_ok, xp.maximum(max_alt, alt), max_alt)
-            roll_deg = xp.abs(y[:, 6]) * deg_per_rad
+            roll_wrapped = (y[:, 6] + math.pi) % (2.0 * math.pi) - math.pi
+            roll_deg = xp.abs(roll_wrapped) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)
 
-            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (y[:, 3] > 1.0)
+            horiz_speed = xp.hypot(y[:, 3], y[:, 5])
+            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (horiz_speed > 1.0)
             steady_steps = xp.where(is_steady, steady_steps + 1, steady_steps)
             steady_ld_sum = xp.where(is_steady, steady_ld_sum + xp.clip(ld1, 0.0, 25.0), steady_ld_sum)
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
             if bool(xp.any(hit_ground)):
-                pitch_deg = xp.abs(y[:, 7]) * deg_per_rad
+                pitch_wrapped = (y[:, 7] + math.pi) % (2.0 * math.pi) - math.pi
+                pitch_deg = xp.abs(pitch_wrapped) * deg_per_rad
                 is_crash = hit_ground & ((v_norm > 25.0) | (pitch_deg > 70.0))
                 is_land = hit_ground & (~is_crash)
                 crashed = crashed | is_crash

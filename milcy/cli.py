@@ -105,6 +105,12 @@ def run_pipeline(
             "descriptor": asdict(elite.descriptor) if elite.descriptor else {},
             "vlm_polar": dict(elite.metadata.get("vlm_polar", {})),
             "config": asdict(elite.config),
+            "geometry": elite.geometry.to_dict() if elite.geometry else {},
+            "benchmark": elite.benchmark.to_dict() if elite.benchmark else {},
+            "metadata": {
+                "vlm_polar": dict(elite.metadata.get("vlm_polar", {})),
+                "robustness_report": rob.to_dict(),
+            },
         }
         exported.append(entry)
 

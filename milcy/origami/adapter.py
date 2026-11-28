@@ -524,7 +524,7 @@ class OrigamiAdapter:
         except (TypeError, ValueError):
             _nlr_f = float("nan")
         if math.isfinite(_nlr_f):
-            clamped_nose_length_ratio = max(0.20, min(0.35, _nlr_f))
+            clamped_nose_length_ratio = max(0.20, min(0.55, _nlr_f))
         else:
             clamped_nose_length_ratio = 0.20
 
