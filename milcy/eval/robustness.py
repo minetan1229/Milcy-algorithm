@@ -81,6 +81,7 @@ class RobustnessEvaluator:
             winds_mps=winds,
             gust_intensities=gusts,
             seeds=seeds,
+            inertias_kg_m2=[geom.inertia_kg_m2] * 10,
         )
 
         # 1. Dryden turbulence (indices 0..4)

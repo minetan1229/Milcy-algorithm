@@ -309,3 +309,116 @@ def test_p1_grid_defaults_match_yaml_and_mcts_key_includes_winglet_and_gsm() -> 
     c3 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=30.0, has_winglet=True), paper_gsm=120.0)
     assert _config_key(c1) != _config_key(c2)
     assert _config_key(c1) != _config_key(c3)
+def test_mesh_inertia_and_nose_ballast_monotonicity() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    c_base = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
+        candidate_id="inertia_base",
+    )
+    c_ballast = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.0)),
+        candidate_id="inertia_ballast",
+    )
+    assert c_base.geometry is not None and c_ballast.geometry is not None
+    assert c_base.geometry.inertia_kg_m2 is not None
+    assert c_ballast.geometry.inertia_kg_m2 is not None
+    assert all(v > 0.0 and math.isfinite(v) for v in c_base.geometry.inertia_kg_m2)
+    # Adding nose ballast must shift CG forward (+X) and increase pitch inertia Izz
+    assert c_ballast.geometry.cg_m[0] > c_base.geometry.cg_m[0]
+    assert c_ballast.geometry.inertia_kg_m2[2] > c_base.geometry.inertia_kg_m2[2]
+
+
+def test_lateral_derivatives_respond_to_keel_and_winglet_geometry() -> None:
+    from milcy.aero.vlm import estimate_lateral_derivatives_from_faces
+
+    small_keel = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.0), (-0.05, 0.0, 0.0), (-0.05, -0.015, 0.0), (0.0, -0.015, 0.0)]
+    )
+    large_aft_keel = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.0), (-0.12, 0.0, 0.0), (-0.12, -0.035, 0.0), (0.0, -0.035, 0.0)]
+    )
+    cn_s, cy_s, _ = estimate_lateral_derivatives_from_faces([small_keel], (0.04, 0.0, 0.0), 0.02, 0.16, 4.0)
+    cn_l, cy_l, _ = estimate_lateral_derivatives_from_faces([large_aft_keel], (0.04, 0.0, 0.0), 0.02, 0.16, 4.0)
+    # +Y up frame: weathercock stability requires cn_beta < 0, and larger aft keel must be more negative
+    assert cn_s < 0.0 and cn_l < 0.0
+    assert cn_l < cn_s
+    assert cy_l < cy_s < 0.0
+
+
+def test_perturbation_worst_case_benchmark_tracks_nominal_and_perturbed() -> None:
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="pert_probe")
+    w = 0.25
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu", perturbation_weight=w)
+    res = bench.evaluate(cand)
+    assert res.valid is True
+    meta = cand.metadata["vlm_polar"]
+    assert "cn_beta" in meta and "cy_beta" in meta
+    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"]
+    assert abs(res.composite_score - expected) < 1e-9
+
+
+def test_analytical_trim_elevon_sign_consistency() -> None:
+    from milcy.trim.nelder_mead import estimate_analytical_trim_elevon_deg
+
+    nose_heavy = VLMPolar(
+        cl0=0.0, cl_alpha=2.2, cm0=-0.04, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75,
+    )
+    tail_heavy = VLMPolar(
+        cl0=0.0, cl_alpha=2.2, cm0=0.08, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75,
+    )
+    e_nose = estimate_analytical_trim_elevon_deg(nose_heavy, mass_kg=0.005, current_elevon_deg=0.0)
+    e_tail = estimate_analytical_trim_elevon_deg(tail_heavy, mass_kg=0.005, current_elevon_deg=0.0)
+    assert e_nose > 0.0
+    assert e_tail < e_nose
+
+
+def test_aeroelastic_flex_responds_to_paper_gsm_and_stiffness() -> None:
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    c_thin = adapter.compile_candidate(ParametricOrigamiConfig(paper_gsm=60.0), candidate_id="thin60")
+    c_thick = adapter.compile_candidate(ParametricOrigamiConfig(paper_gsm=140.0), candidate_id="thick140")
+    p_thin = bench.build_polar(c_thin, speed_mps=8.0)
+    p_thick = bench.build_polar(c_thick, speed_mps=8.0)
+    tip_thin, dih_thin, stiff_thin = bench.compute_aeroelastic_flex(c_thin, p_thin, speed_mps=10.0)
+    tip_thick, dih_thick, stiff_thick = bench.compute_aeroelastic_flex(c_thick, p_thick, speed_mps=10.0)
+    # Thinner paper has lower EI -> strictly larger wingtip deflection and aeroelastic dihedral shift
+    assert tip_thin > tip_thick > 0.0
+    assert dih_thin > dih_thick >= 0.0
+    assert 0.0 < stiff_thin <= stiff_thick <= 1.0
+
+
+def test_high_fidelity_vlm_uses_finer_lattice_and_speed_specific_re() -> None:
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="hifi_probe")
+    res = bench.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+    assert res.valid is True
+    assert res.composite_score > 0.0
+    meta = cand.metadata["vlm_polar"]
+    assert meta["high_fidelity_lattice"] == "12x6"
+    assert meta["panel_count"] > 32
+    # Lower speed -> lower Reynolds number -> higher laminar skin-friction cd0_low >= cd0_mid
+    assert meta["cd0_low"] >= meta["cd0_mid"]
+
+
+def test_batch_iterations_updates_islands_and_curiosity() -> None:
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive(
+        bins=(6, 6, 6),
+        ranges=((0.14, 0.25), (0.00, 0.75), (0.68, 0.98)),
+    )
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    engine = MAPElitesEngine(archive=archive, benchmark=bench, seed=42, num_islands=3)
+    engine.bootstrap_population(count=2, mcts_iterations=6)
+    engine.run_batch_iterations(iterations=4, batch_size=2)
+    assert len(archive.curiosity) >= 1
+    assert sum(len(isl) for isl in engine._islands) >= 1
