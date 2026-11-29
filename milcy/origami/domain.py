@@ -2383,7 +2383,7 @@ def apply_aero_parameters(cfg: Any, params: Optional[Dict[str, float]] = None, a
     aero = extract_aero_parameters(params, archetype, alpha)
     if dataclasses.is_dataclass(cfg):
         try:
-            kind = dataclasses.fields(cfg)[0].name  # type: ignore[arg-type]
+            _ = dataclasses.fields(cfg)[0].name  # type: ignore[arg-type]
         except Exception:
             pass
     updates: Dict[str, Any] = {}

@@ -9,15 +9,12 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, List, Optional, Set, Tuple
 
 from milcy.interfaces import (
     AircraftCandidate,
     GeometricStaticScore,
-    ParametricKeelSpec,
-    ParametricNoseSpec,
     ParametricOrigamiConfig,
-    ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 
@@ -35,6 +32,9 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
         round(cfg.wing.dihedral_deg, 2),
         round(cfg.wing.elevon_left_deg, 2),
         round(cfg.wing.elevon_right_deg, 2),
+        round(float(cfg.wing.winglet_angle_deg), 2),
+        bool(cfg.wing.has_winglet),
+        round(float(cfg.paper_gsm), 1),
     )
 
 

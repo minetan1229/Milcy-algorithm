@@ -18,10 +18,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 try:
     import matplotlib
@@ -44,13 +43,12 @@ from milcy.interfaces import (
     ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter
-from milcy.origami.genome import step_meshes
 
 # Setup Japanese Font support for Matplotlib
 def setup_japanese_font():
     if not HAS_MATPLOTLIB:
         return
-    preferred_fonts = ["Yu Gothic", "Meiryo", "Noto Sans CJK JP", "IPAGothic", "TakaoGothic", "MS Gothic", "BIZ UDGothic", "TakaoPGothic", "IPAGothic"]
+    preferred_fonts = ["Yu Gothic", "Meiryo", "Noto Sans CJK JP", "IPAGothic", "TakaoGothic", "MS Gothic", "BIZ UDGothic", "TakaoPGothic"]
     available_fonts = set(f.name for f in font_manager.fontManager.ttflist)
     for f in preferred_fonts:
         if f in available_fonts:
@@ -135,7 +133,6 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
 
     config = cand_data.get("config", {}) if "config" in cand_data else cand_data
     geometry = cand_data.get("geometry") or {}
-    nose = config.get("nose", {})
     keel = config.get("keel", {})
     wing = config.get("wing", {})
 
@@ -166,7 +163,6 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             })
         return instructions
 
-    taper = nose.get("taper_ratio", 0.65)
     dihedral = round(wing.get("dihedral_deg", 3.5), 1)
     winglet = round(wing.get("winglet_angle_deg", 45.0), 1)
     elevon = round(0.5 * (float(wing.get("elevon_left_deg", 2.0)) + float(wing.get("elevon_right_deg", wing.get("elevon_left_deg", 2.0)))), 1)
@@ -524,7 +520,6 @@ def render_a4_step_manual(
     if not HAS_MATPLOTLIB:
         raise RuntimeError("matplotlib is required to render printable A4 sheets")
     cid = cand_data.get("candidate_id", "map-elite-plane")
-    cfg_d = cand_data.get("config", {})
 
     fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
 
@@ -547,7 +542,6 @@ def render_a4_step_manual(
 
     # Draw step cards (2 columns x 5 rows)
     cols = 2
-    rows = 5
     card_w = 0.42
     card_h = 0.14
     start_x = 0.06

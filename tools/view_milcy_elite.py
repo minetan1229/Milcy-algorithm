@@ -13,9 +13,7 @@ and compiles a standalone interactive 3D HTML viewer with:
 from __future__ import annotations
 
 import argparse
-import glob
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List

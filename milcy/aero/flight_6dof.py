@@ -153,7 +153,15 @@ class LightweightFlight6DoF:
         gust_amp = xp.asarray(gusts, dtype=xp.float64)
         has_gust = bool(np.any(np.asarray(gusts, dtype=np.float64) > 0.0))
         gust_state = xp.zeros((B, 3), dtype=xp.float64)
-        rngs = [np.random.default_rng(int(s)) for s in seed_list] if has_gust else []
+        if has_gust:
+            rngs = [np.random.default_rng(int(s)) for s in seed_list]
+            # Pre-draw gust noise once to avoid per-step host-to-device transfers on CUDA
+            noise_all = xp.asarray(
+                np.stack([rng.standard_normal((steps, 3)) for rng in rngs], axis=1),
+                dtype=xp.float64,
+            )
+        else:
+            noise_all = None
 
         def deriv_batch(state, wind_vec):
             vel = state[:, 3:6]
@@ -270,7 +278,7 @@ class LightweightFlight6DoF:
             d[:, 9] = dp
             d[:, 10] = dq
             d[:, 11] = dr
-            return d, cl / xp.maximum(cd, 1e-6), alpha
+            return d, cl / xp.maximum(cd, 1e-6), alpha, vx
 
         active = xp.ones(B, dtype=bool)
         flight_t = xp.zeros(B, dtype=xp.float64)
@@ -289,19 +297,20 @@ class LightweightFlight6DoF:
         ou_decay = 1.0 - dt / tau
         ou_sigma = math.sqrt(2.0 * dt / tau)
 
-        for _ in range(steps):
-            if not bool(xp.any(active)):
+        two_pi = 2.0 * math.pi
+        sync_stride = 64 if self.backend.is_gpu else 1
+        for step_idx in range(steps):
+            if step_idx % sync_stride == 0 and not bool(xp.any(active)):
                 break
 
-            if has_gust:
-                noise = np.stack([rng.standard_normal(3) for rng in rngs], axis=0)
-                gust_state = ou_decay * gust_state + ou_sigma * gust_amp[:, None] * xp.asarray(noise, dtype=xp.float64)
+            if noise_all is not None:
+                gust_state = ou_decay * gust_state + ou_sigma * gust_amp[:, None] * noise_all[step_idx]
             wind_now = base_wind + gust_state
 
-            k1, ld1, alpha1 = deriv_batch(y, wind_now)
-            k2, _, _ = deriv_batch(y + 0.5 * dt * k1, wind_now)
-            k3, _, _ = deriv_batch(y + 0.5 * dt * k2, wind_now)
-            k4, _, _ = deriv_batch(y + dt * k3, wind_now)
+            k1, ld1, alpha1, vx1 = deriv_batch(y, wind_now)
+            k2, _, _, _ = deriv_batch(y + 0.5 * dt * k1, wind_now)
+            k3, _, _, _ = deriv_batch(y + 0.5 * dt * k2, wind_now)
+            k4, _, _, _ = deriv_batch(y + dt * k3, wind_now)
             y_next = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
 
             v_norm = xp.sqrt(xp.sum(y_next[:, 3:6] ** 2, axis=1))
@@ -317,25 +326,23 @@ class LightweightFlight6DoF:
 
             alt = y[:, 1]
             max_alt = xp.where(still_ok, xp.maximum(max_alt, alt), max_alt)
-            roll_wrapped = (y[:, 6] + math.pi) % (2.0 * math.pi) - math.pi
+            roll_wrapped = (y[:, 6] + math.pi) % two_pi - math.pi
             roll_deg = xp.abs(roll_wrapped) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)
 
-            horiz_speed = xp.hypot(y[:, 3], y[:, 5])
-            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (horiz_speed > 1.0)
+            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (vx1 > 1.0)
             steady_steps = xp.where(is_steady, steady_steps + 1, steady_steps)
             steady_ld_sum = xp.where(is_steady, steady_ld_sum + xp.clip(ld1, 0.0, 25.0), steady_ld_sum)
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
-            if bool(xp.any(hit_ground)):
-                pitch_wrapped = (y[:, 7] + math.pi) % (2.0 * math.pi) - math.pi
-                pitch_deg = xp.abs(pitch_wrapped) * deg_per_rad
-                is_crash = hit_ground & ((v_norm > 25.0) | (pitch_deg > 70.0))
-                is_land = hit_ground & (~is_crash)
-                crashed = crashed | is_crash
-                landed = landed | is_land
-                y[:, 1] = xp.where(hit_ground, 0.0, y[:, 1])
+            pitch_wrapped = (y[:, 7] + math.pi) % two_pi - math.pi
+            pitch_deg = xp.abs(pitch_wrapped) * deg_per_rad
+            is_crash = hit_ground & ((v_norm > 25.0) | (pitch_deg > 70.0))
+            is_land = hit_ground & (~is_crash)
+            crashed = crashed | is_crash
+            landed = landed | is_land
+            y[:, 1] = xp.where(hit_ground, 0.0, y[:, 1])
 
             active = still_ok & (~hit_ground)
 

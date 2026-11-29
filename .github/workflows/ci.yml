@@ -11,29 +11,59 @@ defaults:
     shell: bash
 
 jobs:
-  test:
+  lint-and-typecheck:
+    name: Lint & Static Type Check
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install package and lint/typecheck dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,tools]"
+
+      - name: Syntax & Style Lint (Ruff)
+        run: ruff check .
+
+      - name: Static Type Check (Mypy)
+        run: mypy milcy
+
+  test:
+    name: Test (${{ matrix.os }} - Python ${{ matrix.python-version }})
+    needs: lint-and-typecheck
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ ubuntu-latest, windows-latest ]
         python-version: [ "3.10", "3.11", "3.12" ]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+          cache: "pip"
 
-      - name: Install package and dev dependencies
+      - name: Install package, dev, and tools dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,tools]"
 
       - name: Run pytest suite
-        run: pytest -v
+        run: pytest -v --timeout=120
 
       - name: CLI smoke test
         run: |
-          python -m milcy.cli --iterations 4 --seed 42 --top-k 2 --trim-iterations 3 --bootstrap-count 2 --mcts-iterations 6 --output-dir /tmp/milcy_ci_smoke
-          test -f /tmp/milcy_ci_smoke/summary.json
+          SMOKE_DIR="${RUNNER_TEMP:-/tmp}/milcy_ci_smoke"
+          python -m milcy.cli --iterations 4 --seed 42 --top-k 2 --trim-iterations 3 --bootstrap-count 2 --mcts-iterations 6 --output-dir "$SMOKE_DIR"
+          test -f "$SMOKE_DIR/summary.json"

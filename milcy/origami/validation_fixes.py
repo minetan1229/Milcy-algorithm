@@ -12,16 +12,12 @@ This module provides fixed implementations for:
 
 from __future__ import annotations
 
+import importlib.util
 import math
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 import numpy as np
 
-try:
-    from shapely.geometry import Polygon
-    from shapely.ops import unary_union
-    HAS_SHAPELY = True
-except Exception:
-    HAS_SHAPELY = False
+HAS_SHAPELY = importlib.util.find_spec("shapely") is not None
 
 Vec2 = Tuple[float, float]
 Vec3 = Tuple[float, float, float]
