@@ -123,6 +123,8 @@ class LightweightFlight6DoF:
         cm_q_arr = xp.asarray([float(getattr(p, "cm_q", -0.95)) for p in polars], dtype=xp.float64)
         cl_p_arr = xp.asarray([float(getattr(p, "cl_p", -0.50)) for p in polars], dtype=xp.float64)
         cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
+        ref_speed_arr = xp.asarray([max(float(getattr(p, "ref_speed_mps", 8.0)), 1.5) for p in polars], dtype=xp.float64)
+        cd0_re_exp_arr = xp.asarray([float(getattr(p, "cd0_re_exp", 0.35)) for p in polars], dtype=xp.float64)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
@@ -253,8 +255,8 @@ class LightweightFlight6DoF:
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
-            # Dynamic low-Re cd0 scaling with instantaneous airspeed + Polhamus zero-suction vortex drag
-            cd0_dyn = cd0 * xp.clip((8.0 / xp.maximum(safe_speed, 1.5)) ** 0.35, 0.75, 1.85)
+            # Dynamic low-Re cd0 scaling from each polar's reference speed (eliminates double-scaling)
+            cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
             cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
             cd_att = cd0_dyn + induced_k * (cl_lin * cl_lin) + cd_vortex
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
@@ -269,9 +271,11 @@ class LightweightFlight6DoF:
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
 
-            # Analytical roll-yaw cross-coupling (Cl_r ~ CL/4, Cn_p ~ -CL/8)
-            cl_r_term = 0.25 * cl * yaw_hat
-            cn_p_term = -0.125 * cl * p_hat
+            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame:
+            # +q (left yaw) advances right wing -> left roll (c_roll < 0);
+            # +p (right roll) increases right-wing AoA -> adverse left yaw (c_yaw > 0).
+            cl_r_term = -0.25 * cl * yaw_hat
+            cn_p_term = 0.125 * cl * p_hat
             cm = cm_static + cm_q_arr * pitch_hat
             c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
             c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term

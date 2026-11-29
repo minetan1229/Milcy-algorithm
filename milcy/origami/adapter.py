@@ -618,7 +618,7 @@ class OrigamiAdapter:
                 phys_nose_x = min(float(geometry.nose_tip_x_m), 0.5 * 0.297)
                 x_b = max(float(geometry.cg_m[0]), phys_nose_x - 0.025)
                 y_b = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
-                keel_u = float(getattr(config.keel, "keel_offset_u", 0.5))
+                keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
                 z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
                 cgy = (m_paper * geometry.cg_m[1] + m_b * y_b) / m_tot

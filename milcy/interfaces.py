@@ -232,6 +232,7 @@ class AirframeGeometry:
             "keel_length_m": self.keel_length_m,
             "keel_layers": self.keel_layers,
             "step_count": self.step_count,
+            "nose_tip_x_m": self.nose_tip_x_m,
         }
 
 
