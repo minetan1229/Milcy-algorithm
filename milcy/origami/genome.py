@@ -1217,6 +1217,7 @@ def detect_penetrations(
 
     count = len(faces)
     radius = [0.0] * count
+    centers: List[Vec3] = [(0.0, 0.0, 0.0)] * count
     for index, face in enumerate(faces):
         points = outline(face)
         if not points:
@@ -1225,6 +1226,7 @@ def detect_penetrations(
         cx = sum(point[0] for point in points) / len(points)
         cy = sum(point[1] for point in points) / len(points)
         cz = sum(point[2] for point in points) / len(points)
+        centers[index] = (cx, cy, cz)
         radius[index] = max(
             math.sqrt(
                 (point[0] - cx) ** 2 + (point[1] - cy) ** 2 + (point[2] - cz) ** 2
@@ -1238,6 +1240,7 @@ def detect_penetrations(
         poly_i = outline(face_i)
         if len(poly_i) < 3:
             continue
+        ci = centers[i]
         for j in range(i + 1, count):
             face_j = faces[j]
             poly_j = outline(face_j)
@@ -1246,11 +1249,12 @@ def detect_penetrations(
             fid_pair = (min(int(face_i.fid), int(face_j.fid)), max(int(face_i.fid), int(face_j.fid)))
             if fid_pair in adjacent:
                 continue
-            # Cheap rejection on the bounding spheres.
+            # Cheap rejection on the bounding spheres using active (possibly separated) outlines.
+            cj = centers[j]
             distance = math.sqrt(
-                (face_i.centroid3d[0] - face_j.centroid3d[0]) ** 2
-                + (face_i.centroid3d[1] - face_j.centroid3d[1]) ** 2
-                + (face_i.centroid3d[2] - face_j.centroid3d[2]) ** 2
+                (ci[0] - cj[0]) ** 2
+                + (ci[1] - cj[1]) ** 2
+                + (ci[2] - cj[2]) ** 2
             )
             if distance > radius[i] + radius[j] + tolerance:
                 continue

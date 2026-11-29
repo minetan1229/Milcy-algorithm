@@ -132,12 +132,14 @@ class MCTSOrigamiGenerator:
 
         raw_variations: List[Tuple[str, ParametricOrigamiConfig]] = [
             # Phase 1 Nose variations
-            ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(6, base.nose.fold_count + 1)))),
+            ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(5, base.nose.fold_count + 1)))),
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.20, base.nose.nose_length_ratio - 0.03)))),
+            ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
+            ("nose_less_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=max(0.0, float(getattr(base.nose, "nose_ballast_g", 0.0)) - 0.5)))),
             # Phase 2 Keel variations
             ("keel_deeper_locked", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02), has_lock_fold=True))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),

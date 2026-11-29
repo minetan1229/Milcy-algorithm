@@ -29,9 +29,9 @@ def mutate_parametric_config(
     nose = parent.nose
     new_fold_count = nose.fold_count
     if r.random() < mutation_rate:
-        # +/- 1 fold step within [3, 6]
+        # +/- 1 fold step within [3, 5] (fold_count >= 6 violates Gallivan limit on 100gsm A4)
         delta = r.choice([-1, 1])
-        new_fold_count = int(_clamp(nose.fold_count + delta, 3.0, 6.0))
+        new_fold_count = int(_clamp(nose.fold_count + delta, 3.0, 5.0))
 
     new_taper = nose.taper_ratio
     if r.random() < mutation_rate:
@@ -87,13 +87,14 @@ def mutate_parametric_config(
     if r.random() < mutation_rate:
         new_winglet = _clamp(wing.winglet_angle_deg + r.gauss(0.0, 5.0), 15.0, 80.0)
 
+    new_has_winglet = (not wing.has_winglet) if (r.random() < 0.15 * mutation_rate) else wing.has_winglet
     mutated_wing = ParametricWingSpec(
         wingspan_ratio=new_span,
         dihedral_deg=new_dihedral,
         elevon_left_deg=new_elevon_l,
         elevon_right_deg=new_elevon_r,
         winglet_angle_deg=new_winglet,
-        has_winglet=wing.has_winglet,
+        has_winglet=new_has_winglet,
     )
 
     return ParametricOrigamiConfig(

@@ -356,7 +356,7 @@ def test_perturbation_worst_case_benchmark_tracks_nominal_and_perturbed() -> Non
     assert res.valid is True
     meta = cand.metadata["vlm_polar"]
     assert "cn_beta" in meta and "cy_beta" in meta
-    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"]
+    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"] * meta["static_stability_factor"]
     assert abs(res.composite_score - expected) < 1e-9
 
 
@@ -422,3 +422,59 @@ def test_batch_iterations_updates_islands_and_curiosity() -> None:
     engine.run_batch_iterations(iterations=4, batch_size=2)
     assert len(archive.curiosity) >= 1
     assert sum(len(isl) for isl in engine._islands) >= 1
+
+
+def test_phase1_static_stability_factor_penalizes_unstable_cm_alpha() -> None:
+    from milcy.aero.benchmark import static_pitch_stability_factor
+
+    assert static_pitch_stability_factor(-0.05) == 1.0
+    assert static_pitch_stability_factor(-0.02) == 1.0
+    assert 0.45 < static_pitch_stability_factor(-0.01) < 1.0
+    assert static_pitch_stability_factor(0.0) == 0.45
+    assert static_pitch_stability_factor(0.05) < 0.35
+    assert static_pitch_stability_factor(0.10) < static_pitch_stability_factor(0.05)
+
+
+def test_phase1_mcts_and_mutation_cap_fold_count_and_explore_ballast() -> None:
+    import random
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.origami.mcts import MCTSNode, MCTSOrigamiGenerator
+    from milcy.search.mutation import mutate_parametric_config
+
+    rng = random.Random(123)
+    base = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5, nose_ballast_g=0.0))
+    winglet_states = set()
+    for _ in range(80):
+        child = mutate_parametric_config(base, mutation_rate=0.9, rng=rng)
+        assert 3 <= child.nose.fold_count <= 5
+        winglet_states.add(child.wing.has_winglet)
+    assert len(winglet_states) == 2
+
+    mcts = MCTSOrigamiGenerator(seed=42)
+    root = MCTSNode(config=base)
+    mcts._expand_node(root, visited_keys=set())
+    descs = {c.action_desc for c in root.children}
+    assert "nose_add_ballast" in descs
+    assert all(c.config.nose.fold_count <= 5 for c in root.children)
+
+
+def test_phase1_printable_a4_and_viewer_include_nose_ballast() -> None:
+    from tools.generate_printable_a4 import build_folding_instructions
+
+    cand_no_ballast = {
+        "config": {"nose": {"nose_ballast_g": 0.0}, "keel": {}, "wing": {}},
+        "geometry": {"keel_height_m": 0.014, "nose_tip_x_m": 0.26},
+    }
+    steps_plain = build_folding_instructions(cand_no_ballast)
+    assert not any("ノーズバラスト" in s["title"] for s in steps_plain)
+
+    cand_with_ballast = {
+        "config": {"nose": {"nose_ballast_g": 1.25}, "keel": {}, "wing": {}},
+        "geometry": {"keel_height_m": 0.014, "nose_tip_x_m": 0.26},
+    }
+    steps_ballast = build_folding_instructions(cand_with_ballast)
+    assert any("1.25g" in s["title"] for s in steps_ballast)
+
+    viewer_src = Path("tools/view_milcy_elite.py").read_text(encoding="utf-8")
+    assert "ノーズバラスト" in viewer_src
+    assert "Cm_α" in viewer_src

@@ -134,9 +134,19 @@ class LightweightFlight6DoF:
         iyy_def = np.maximum(np.asarray(masses_kg, dtype=np.float64) * (np.asarray([p.ref_span_m for p in polars]) ** 2 + np.asarray([p.ref_chord_m for p in polars]) ** 2) / 12.0, 1.0e-7)
         izz_def = np.maximum(np.asarray(masses_kg, dtype=np.float64) * (np.asarray([p.ref_chord_m for p in polars]) ** 2) / 12.0, 1.0e-7)
         if inertias_kg_m2 is not None:
-            ixx_arr = [max(float(inertias_kg_m2[i][0]), 1.0e-7) if inertias_kg_m2[i] is not None else float(ixx_def[i]) for i in range(B)]
-            iyy_arr = [max(float(inertias_kg_m2[i][1]), 1.0e-7) if inertias_kg_m2[i] is not None else float(iyy_def[i]) for i in range(B)]
-            izz_arr = [max(float(inertias_kg_m2[i][2]), 1.0e-7) if inertias_kg_m2[i] is not None else float(izz_def[i]) for i in range(B)]
+            ixx_arr: List[float] = []
+            iyy_arr: List[float] = []
+            izz_arr: List[float] = []
+            for i in range(B):
+                inert_i = inertias_kg_m2[i]
+                if inert_i is not None:
+                    ixx_arr.append(max(float(inert_i[0]), 1.0e-7))
+                    iyy_arr.append(max(float(inert_i[1]), 1.0e-7))
+                    izz_arr.append(max(float(inert_i[2]), 1.0e-7))
+                else:
+                    ixx_arr.append(float(ixx_def[i]))
+                    iyy_arr.append(float(iyy_def[i]))
+                    izz_arr.append(float(izz_def[i]))
             ixx = xp.asarray(ixx_arr, dtype=xp.float64)
             iyy = xp.asarray(iyy_arr, dtype=xp.float64)
             izz = xp.asarray(izz_arr, dtype=xp.float64)

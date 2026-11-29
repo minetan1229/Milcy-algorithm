@@ -40,6 +40,24 @@ def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMe
     )
 
 
+def static_pitch_stability_factor(cm_alpha: float) -> float:
+    """Continuous pitch static-stability gate penalizing unstable (cm_alpha > 0) designs.
+
+    Returns 1.0 for genuinely pitch-stable designs (cm_alpha <= -0.02), smoothly ramps
+    through [0.45, 1.0] in the marginal band (-0.02, 0.0), and decays exponentially for
+    statically unstable designs (cm_alpha >= 0.0) so fixed 6DoF damping cannot mask them.
+    """
+    cma = float(cm_alpha)
+    if not math.isfinite(cma):
+        return 0.05
+    if cma <= -0.02:
+        return 1.0
+    if cma < 0.0:
+        frac = (-cma) / 0.02
+        return 0.45 + 0.55 * frac
+    return max(0.05, 0.45 * math.exp(-8.0 * cma))
+
+
 def _summary_to_metric(speed_mps: float, res: FlightSummary) -> EvaluationMetric:
     return EvaluationMetric(
         speed_mps=speed_mps,
@@ -269,15 +287,16 @@ class DeterministicFlightBenchmark:
                     )
                 else:
                     nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+                    stab_factor = static_pitch_stability_factor(polar.cm_alpha)
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
                         worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
                         w = self.perturbation_weight
-                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2]
+                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2] * stab_factor
                     else:
                         worst_pert = nominal_score
-                        composite = nominal_score * batch_flex[k][2]
+                        composite = nominal_score * batch_flex[k][2] * stab_factor
                     area = max(geom.planform_area_m2 or geom.wing_area_m2, 1e-4)
                     cand.descriptor = BehaviorDescriptor(
                         wing_loading_kg_m2=geom.mass_kg / area,
@@ -302,6 +321,7 @@ class DeterministicFlightBenchmark:
                         "aeroelastic_tip_ratio": float(batch_flex[k][0]),
                         "aeroelastic_dihedral_deg": float(batch_flex[k][1]),
                         "stiffness_factor": float(batch_flex[k][2]),
+                        "static_stability_factor": float(stab_factor),
                     }
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
@@ -402,15 +422,16 @@ class DeterministicFlightBenchmark:
                 rejection_reason="High-fidelity flight diverged",
             )
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha))
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
             pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
             worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
             w = self.perturbation_weight
-            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor
+            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
         else:
             worst_pert = nominal_score
-            composite = nominal_score * stiff_factor
+            composite = nominal_score * stiff_factor * stab_factor
 
         res = FlightBenchmarkResult(
             low_speed=low_m,
@@ -439,6 +460,7 @@ class DeterministicFlightBenchmark:
             "aeroelastic_tip_ratio": float(tip_ratio),
             "aeroelastic_dihedral_deg": float(flex_dih_deg),
             "stiffness_factor": float(stiff_factor),
+            "static_stability_factor": float(stab_factor),
             "high_fidelity_lattice": f"{n_span}x{n_chord}",
         }
         return res
