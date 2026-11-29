@@ -121,10 +121,11 @@ def estimate_lateral_derivatives_from_faces(
             zones[key].append((tri, nz_abs))
 
     sv_total = 0.0
-    moment_yaw_arm = 0.0   # sum(Sv * (cg_x - x_v)): positive when behind CG -> cn_beta < 0
-    moment_roll_arm = 0.0  # sum(Sv * (y_v - cg_y)): positive when above CG -> cl_beta < 0
+    cy_beta_accum = 0.0
+    moment_yaw_arm = 0.0   # sum(cl_alpha_v * Sv * (cg_x - x_v)): positive when behind CG -> cn_beta < 0
+    moment_roll_arm = 0.0  # sum(cl_alpha_v * Sv * (y_v - cg_y)): positive when above CG -> cl_beta < 0
 
-    for zone_tris in zones.values():
+    for zone_name, zone_tris in zones.items():
         if not zone_tris:
             continue
         xs = [float(p[0]) for t, _ in zone_tris for p in t]
@@ -164,23 +165,29 @@ def estimate_lateral_derivatives_from_faces(
         cov_y = py_flat[covered]
         zone_sv = n_cov * cell_area
         sv_total += zone_sv
-        # Aft vertical surfaces (x <= cg_x) act as weathercock fins (eta=0.85);
-        # forward fuselage/nose surfaces (x > cg_x) follow slender-body Munk destabilization (eta=0.18).
+        # Compute AR-scaled lift-curve slope for this vertical zone (Helmbold low-AR formula)
+        h_v = max(float(np.max(cov_y) - np.min(cov_y)), 1.0e-3)
+        ar_v_raw = (h_v * h_v) / max(zone_sv, 1.0e-6)
+        ar_v_eff = ar_v_raw * (1.6 if zone_name != "center" else 1.0)
+        cl_alpha_zone = (2.0 * math.pi * ar_v_eff) / (2.0 + math.sqrt(4.0 + ar_v_eff * ar_v_eff))
+        cl_alpha_zone = max(0.15, min(2.4, cl_alpha_zone))
+        # Balanced forward/aft thin-plate weighting so a CG-centered keel is not artificially yaw-stable
         arm_x = cg_x - cov_x
-        eta_cells = np.where(arm_x >= 0.0, 0.85, 0.18)
-        moment_yaw_arm += float(np.sum(eta_cells * arm_x)) * cell_area
-        moment_roll_arm += float(np.sum(cov_y - cg_y)) * cell_area
+        eta_cells = np.where(arm_x >= 0.0, 0.85, 0.65)
+        moment_yaw_arm += cl_alpha_zone * float(np.sum(eta_cells * arm_x)) * cell_area
+        moment_roll_arm += cl_alpha_zone * float(np.sum(cov_y - cg_y)) * cell_area
+        cy_beta_accum += cl_alpha_zone * zone_sv
 
-    cl_alpha_v = 2.2
-    cy_beta = float(np.clip(-cl_alpha_v * (sv_total / s_ref) - 0.05, -1.2, -0.05))
+    cy_beta = float(np.clip(-(cy_beta_accum / s_ref) - 0.03, -1.2, -0.03))
     # +Y up right-handed frame: weathercock stability requires cn_beta < 0
-    cn_beta = float(np.clip(-cl_alpha_v * (moment_yaw_arm / (s_ref * b_ref)), -0.50, 0.15))
+    cn_beta = float(np.clip(-(moment_yaw_arm / (s_ref * b_ref)), -0.50, 0.20))
     dihedral_rad = math.radians(float(dihedral_deg))
+    # Pure physical dihedral + vertical-surface roll moment (no hardcoded -0.10 bias)
     cl_beta = float(
         np.clip(
-            -0.10 - 0.8 * max(dihedral_rad, -0.1) - 0.5 * cl_alpha_v * (moment_roll_arm / (s_ref * b_ref)),
+            -0.8 * max(dihedral_rad, -0.25) - 0.5 * (moment_roll_arm / (s_ref * b_ref)),
             -0.60,
-            0.15,
+            0.20,
         )
     )
     return cn_beta, cy_beta, cl_beta
@@ -460,7 +467,7 @@ class VLMSolver:
         cg = np.asarray(cg_m, dtype=float)
 
         v_ind_all = np.einsum("ijk,j->ik", wake_mat, gamma)
-        v_eff = v_inf[None, :] + 0.5 * v_ind_all
+        v_eff = v_inf[None, :] + v_ind_all
         f_panels = (self.rho * gamma)[:, None] * np.cross(v_eff, l_vecs)
         total_force = np.sum(f_panels, axis=0)
         total_moment = np.sum(np.cross(mids - cg[None, :], f_panels), axis=0)
@@ -510,7 +517,23 @@ class VLMSolver:
         cal = self.calibration
         re = max(speed_mps * c_ref / self.nu, 1.0e3)
         cf_lam = 1.328 / math.sqrt(re)
-        wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0) if panels else 2.0
+        # Include vertical keel/winglet wetted area so vertical surfaces pay real skin-friction drag
+        vert_area = 0.0
+        for _f in faces:
+            _poly = getattr(_f, "poly3d", None)
+            if not _poly or len(_poly) < 3:
+                continue
+            _arr = np.asarray(_poly, dtype=float)
+            if _arr.ndim != 2 or _arr.shape[1] != 3:
+                continue
+            _v0 = _arr[0]
+            for _k in range(1, len(_arr) - 1):
+                _n = np.cross(_arr[_k] - _v0, _arr[_k + 1] - _v0)
+                _mag = float(np.linalg.norm(_n))
+                if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
+                    vert_area += 0.5 * _mag
+        vert_wetted = min(vert_area, 0.5 * s_ref)
+        wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 3.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2)
         cd0 = max(2.0 * cf_lam * wet_ratio + cd0_form, 0.018)
@@ -582,6 +605,22 @@ class VLMSolver:
         cn_beta, cy_beta, cl_beta = estimate_lateral_derivatives_from_faces(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
+        # Geometry-scaled dynamic damping derivatives (strip-theory) instead of fixed constants
+        cg_x_val = float(cg_m[0])
+        cg_z_val = float(cg_m[2])
+        x_arm_sq = sum(p.area * ((float(p.collocation[0]) - cg_x_val) ** 2) for p in panels)
+        z_arm_sq = sum(p.area * ((float(p.collocation[2]) - cg_z_val) ** 2) for p in panels)
+        cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
+        cm_q_geom = float(np.clip(cm_q_strip * (abs(cal.cm_q_base) / 0.95) - 0.08, -1.5, -0.10))
+        cl_p_strip = -2.0 * cl_alpha * (z_arm_sq / max(s_ref * b_ref * b_ref, 1.0e-7))
+        cl_p_geom = float(np.clip(cl_p_strip * (abs(cal.cl_p_base) / 0.50) - 0.04, -0.80, -0.08))
+        cn_r_geom = float(
+            np.clip(
+                -0.02 - 0.5 * abs(cn_beta) - 0.25 * (vert_wetted / s_ref) * (abs(cal.cn_r_base) / 0.22),
+                -0.40,
+                -0.02,
+            )
+        )
 
         return VLMPolar(
             cl0=cl0_cal,
@@ -605,8 +644,8 @@ class VLMSolver:
             cy_beta=cy_beta,
             cl_beta=cl_beta,
             polhamus_kv=polhamus_kv,
-            cm_q=float(cal.cm_q_base),
-            cl_p=float(cal.cl_p_base),
-            cn_r=float(cal.cn_r_base),
+            cm_q=float(cm_q_geom),
+            cl_p=float(cl_p_geom),
+            cn_r=float(cn_r_geom),
             valid=True,
         )

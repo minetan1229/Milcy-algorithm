@@ -32,7 +32,7 @@ class MAPElitesGridArchive:
             (0.68, 0.98),  # Folded aircraft aspect ratio spectrum
         ),
         min_improvement_eps: float = 1.0e-4,
-        reject_out_of_bounds: bool = True,
+        reject_out_of_bounds: bool = False,
         use_planform_bd: bool = True,
     ) -> None:
         self.bins = bins

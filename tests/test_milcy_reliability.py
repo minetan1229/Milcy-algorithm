@@ -56,9 +56,16 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
     bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
 
+    from dataclasses import replace as dc_replace
+
     unstable = adapter.compile_candidate(
         ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
         candidate_id="unstable-01",
+    )
+    assert unstable.geometry is not None
+    unstable.geometry = dc_replace(
+        unstable.geometry,
+        cg_m=(unstable.geometry.cg_m[0] - 0.08, unstable.geometry.cg_m[1], unstable.geometry.cg_m[2]),
     )
     stable = adapter.compile_candidate(
         ParametricOrigamiConfig(

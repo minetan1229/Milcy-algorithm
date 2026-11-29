@@ -125,7 +125,7 @@ class RobustnessEvaluator:
         else:
             hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
 
-        stab_gate = static_pitch_stability_factor(polar.cm_alpha)
+        stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
         overall = (0.4 * dryden_rate + 0.35 * jitter_score + 0.25 * hi_recovery) * stab_gate
         return RobustnessReport(
             candidate_id=candidate.candidate_id,

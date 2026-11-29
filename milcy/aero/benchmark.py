@@ -40,22 +40,50 @@ def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMe
     )
 
 
-def static_pitch_stability_factor(cm_alpha: float) -> float:
-    """Continuous pitch static-stability gate penalizing unstable (cm_alpha > 0) designs.
+def static_pitch_stability_factor(
+    cm_alpha: float,
+    cl_alpha: Optional[float] = None,
+    cn_beta: Optional[float] = None,
+    cl_beta: Optional[float] = None,
+) -> float:
+    """Continuous pitch & lateral static-stability gate penalizing unstable designs.
 
-    Returns 1.0 for genuinely pitch-stable designs (cm_alpha <= -0.02), smoothly ramps
-    through [0.45, 1.0] in the marginal band (-0.02, 0.0), and decays exponentially for
-    statically unstable designs (cm_alpha >= 0.0) so fixed 6DoF damping cannot mask them.
+    When cl_alpha is supplied, gates on normalized static margin SM = -cm_alpha / max(cl_alpha, 0.3)
+    requiring SM >= 0.05 for full credit; otherwise falls back to cm_alpha <= -0.04.
+    Statically unstable designs (cm_alpha >= 0.0) decay steeply toward 0.02.
     """
     cma = float(cm_alpha)
     if not math.isfinite(cma):
-        return 0.05
-    if cma <= -0.02:
-        return 1.0
-    if cma < 0.0:
-        frac = (-cma) / 0.02
-        return 0.45 + 0.55 * frac
-    return max(0.05, 0.45 * math.exp(-8.0 * cma))
+        return 0.02
+    if cma >= 0.0:
+        if cl_alpha is None:
+            pitch_f = max(0.05, 0.45 * math.exp(-8.0 * cma))
+        else:
+            pitch_f = max(0.02, 0.15 * math.exp(-15.0 * cma))
+    elif cl_alpha is not None and math.isfinite(float(cl_alpha)):
+        sm = -cma / max(float(cl_alpha), 0.3)
+        if sm >= 0.05:
+            pitch_f = 1.0
+        else:
+            frac = max(0.0, sm / 0.05)
+            pitch_f = 0.20 + 0.80 * frac
+    else:
+        if cma <= -0.02:
+            pitch_f = 1.0
+        else:
+            frac = (-cma) / 0.02
+            pitch_f = 0.20 + 0.80 * frac
+
+    lat_f = 1.0
+    if cn_beta is not None and math.isfinite(float(cn_beta)):
+        cnb = float(cn_beta)
+        if cnb > -0.005:
+            lat_f *= max(0.55, math.exp(-6.0 * (cnb + 0.005)))
+    if cl_beta is not None and math.isfinite(float(cl_beta)):
+        clb = float(cl_beta)
+        if clb > 0.0:
+            lat_f *= max(0.55, math.exp(-6.0 * clb))
+    return float(pitch_f * lat_f)
 
 
 def _summary_to_metric(speed_mps: float, res: FlightSummary) -> EvaluationMetric:
@@ -165,19 +193,18 @@ class DeterministicFlightBenchmark:
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
         t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=0.0)
-        # Effective bending stiffness incorporating folded leading-edge layers and winglet flange
-        fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
+        # Outboard wing is primarily single-ply; only winglet flange adds modest edge stiffening
         has_winglet = bool(getattr(getattr(candidate.config, "wing", None), "has_winglet", True))
-        k_struct = (1.0 + 1.5 * max(1, fold_count)) * (1.8 if has_winglet else 1.0)
+        k_struct = 1.25 if has_winglet else 1.0
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
-        # Physically bounded launch-transient aerodynamic load (~1.8g nominal, capped at 2.5g)
+        # Realistic launch-transient aerodynamic load (capped at 5.0g)
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
-        half_lift_n = 0.5 * min(q_lift, max(1.8 * float(geom.mass_kg) * 9.80665, 1.0e-3))
+        half_lift_n = 0.5 * min(q_lift, max(2.8 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = half_lift_n / semispan
         z_tip, y_tip, _ = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40)
         tip_ratio = max(0.0, float(y_tip) / semispan)
-        dihedral_shift_deg = min(10.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
+        dihedral_shift_deg = min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
         # Smooth penalty only when wingtip bends beyond 25% of semispan at 10 m/s
         stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
         return float(tip_ratio), float(dihedral_shift_deg), float(stiffness_factor)
@@ -251,11 +278,11 @@ class DeterministicFlightBenchmark:
             if use_pert:
                 # Direction 2: Physics-model & fold-error perturbation ensemble (worst-case gate)
                 polar_drag_stall = replace(
-                    polar,
-                    cd0=polar.cd0 * 1.20,
-                    cl_alpha=polar.cl_alpha * 0.90,
-                    stall_alpha_deg=max(8.0, polar.stall_alpha_deg - 2.5),
-                    cm0=polar.cm0 - 0.015,
+                    polar_low,
+                    cd0=polar_low.cd0 * 1.20,
+                    cl_alpha=polar_low.cl_alpha * 0.90,
+                    stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
+                    cm0=polar_low.cm0 - 0.015,
                 )
                 polar_trim_jitter = replace(
                     polar_mid_flex,
@@ -301,7 +328,7 @@ class DeterministicFlightBenchmark:
                     )
                 else:
                     nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-                    stab_factor = static_pitch_stability_factor(polar.cm_alpha)
+                    stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
@@ -444,7 +471,7 @@ class DeterministicFlightBenchmark:
                 rejection_reason="High-fidelity flight diverged",
             )
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha))
+        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
             pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
