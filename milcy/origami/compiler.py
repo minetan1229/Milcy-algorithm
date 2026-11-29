@@ -230,8 +230,7 @@ class ParametricOrigamiCompiler:
         taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
         fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
-        # Clamp eff_nose_v >= 0.48 so folded nose flaps stay physically within A4 210mm width
-        eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.48, 0.76)
+        eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.32, 0.76)
 
         crease_l = _corner_crease(eff_nose_v)
         crease_r = _mirror_crease(crease_l)
