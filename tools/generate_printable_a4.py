@@ -263,14 +263,23 @@ def render_a4_printable_sheet(
     """Generate high-resolution printable A4 paper airplane folding template."""
     if not HAS_MATPLOTLIB:
         raise RuntimeError("matplotlib is required to render printable A4 sheets")
+    if "top_results" in cand_data and isinstance(cand_data["top_results"], list):
+        if not cand_data["top_results"]:
+            raise ValueError("summary.json contains an empty top_results list")
+        cand_data = cand_data["top_results"][0]
+    cfg_d = cand_data.get("config")
+    if not isinstance(cfg_d, dict) or not cfg_d:
+        raise ValueError("Candidate JSON is missing required 'config' dictionary")
     cid = cand_data.get("candidate_id", "map-elite-plane")
-    cfg_d = cand_data.get("config", {})
     bench = cand_data.get("benchmark", {})
     mid = bench.get("mid_speed", {})
-    score = bench.get("composite_score", cand_data.get("composite_score", 0.188))
+    score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
 
+    nose_d = dict(cfg_d.get("nose", {}))
+    if isinstance(nose_d.get("fold_angles_deg"), list):
+        nose_d["fold_angles_deg"] = tuple(float(x) for x in nose_d["fold_angles_deg"])
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**cfg_d.get("nose", {})),
+        nose=ParametricNoseSpec(**nose_d),
         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
