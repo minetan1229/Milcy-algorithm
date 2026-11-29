@@ -233,3 +233,84 @@ def fit_calibration_from_cfd_dataset(
     fitted = _profile_from_vec(opt.x)
     metrics = evaluate_calibration_holdout(points, fitted)
     return fitted, metrics
+
+
+PARSIMONIOUS_CFD_PARAMS: Tuple[str, ...] = (
+    "polhamus_kv",
+    "cd0_form_offset",
+    "oswald_efficiency_cap",
+    "x_ac_shift_c",
+)
+
+_PARAM_BOUNDS_AND_PRIORS: Dict[str, Tuple[float, float, float, float]] = {
+    "low_ar_cl_alpha_blend": (0.0, 1.0, 0.85, 0.35),
+    "polhamus_kv": (0.0, 2.2, 1.10, 0.70),
+    "cd0_form_offset": (0.005, 0.06, 0.014, 0.015),
+    "oswald_efficiency_cap": (0.45, 0.90, 0.65, 0.20),
+    "cl0_bias": (-0.20, 0.25, 0.0, 0.05),
+    "cm0_bias": (-0.10, 0.10, 0.0, 0.03),
+    "x_ac_shift_c": (-0.15, 0.15, 0.0, 0.08),
+}
+
+
+def fit_parsimonious_cfd_calibration(
+    points: Sequence[CFDCalibrationPoint],
+    base: Optional[CFDCalibrationProfile] = None,
+    active_params: Sequence[str] = PARSIMONIOUS_CFD_PARAMS,
+    reg_weight: float = 0.01,
+) -> Tuple[CFDCalibrationProfile, Dict[str, float]]:
+    """Fit a parsimonious subset of physical CFD parameters via MAP-regularized Huber least-squares.
+
+    Locks non-active parameters (e.g. cl0_bias=0, cm0_bias=0, low_ar_cl_alpha_blend=0.85)
+    to prevent overfitting when calibrating against a compact OpenFOAM RANS dataset.
+    """
+    from dataclasses import replace
+    from scipy.optimize import least_squares
+
+    init_prof = base or CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.85,
+        polhamus_kv=1.10,
+        cd0_form_offset=0.014,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.60,
+        cl0_bias=0.0,
+        cm0_bias=0.0,
+        x_ac_shift_c=-0.02,
+    )
+    param_names = [k for k in active_params if k in _PARAM_BOUNDS_AND_PRIORS]
+    if not points or not param_names:
+        return init_prof, evaluate_calibration_holdout(points, init_prof)
+
+    x0 = np.array([float(getattr(init_prof, k)) for k in param_names], dtype=float)
+    lb = np.array([_PARAM_BOUNDS_AND_PRIORS[k][0] for k in param_names], dtype=float)
+    ub = np.array([_PARAM_BOUNDS_AND_PRIORS[k][1] for k in param_names], dtype=float)
+    x0 = np.clip(x0, lb, ub)
+    p_mean = np.array([_PARAM_BOUNDS_AND_PRIORS[k][2] for k in param_names], dtype=float)
+    p_sig = np.array([_PARAM_BOUNDS_AND_PRIORS[k][3] for k in param_names], dtype=float)
+
+    def _profile_from_vec(vec: np.ndarray) -> CFDCalibrationProfile:
+        updates = {k: float(v) for k, v in zip(param_names, vec)}
+        return replace(
+            init_prof,
+            version=f"1.3-openfoam-{len(param_names)}param-map",
+            source="openfoam_parsimonious_map_fit",
+            **updates,
+        )
+
+    def _residuals(vec: np.ndarray) -> np.ndarray:
+        prof = _profile_from_vec(vec)
+        res: List[float] = []
+        for pt in points:
+            pcl, pcd, pcm = _predict_point(pt, prof)
+            res.append(pcl - pt.cfd_cl)
+            res.append(4.0 * (pcd - pt.cfd_cd))
+            res.append(3.0 * (pcm - pt.cfd_cm))
+        if reg_weight > 0.0:
+            for i in range(len(param_names)):
+                res.append(float(reg_weight) * (float(vec[i]) - float(p_mean[i])) / float(p_sig[i]))
+        return np.asarray(res, dtype=float)
+
+    opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="huber", f_scale=0.05, max_nfev=300)
+    fitted = _profile_from_vec(opt.x)
+    metrics = evaluate_calibration_holdout(points, fitted)
+    return fitted, metrics
