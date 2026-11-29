@@ -10,6 +10,7 @@ from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
 from milcy.search.mutation import mutate_parametric_config
+from milcy.search.surrogate import RBFSurrogateModel
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 
 
@@ -25,6 +26,10 @@ class MAPElitesEngine:
         mutation_rate: float = 0.35,
         num_islands: int = 3,
         migration_interval: int = 20,
+        use_surrogate: bool = True,
+        surrogate_oversample: int = 3,
+        surrogate_ucb_kappa: float = 0.5,
+        surrogate_min_samples: int = 12,
     ) -> None:
         self.archive = archive or MAPElitesGridArchive()
         self.adapter = adapter or OrigamiAdapter()
@@ -33,6 +38,10 @@ class MAPElitesEngine:
         self.mutation_rate = float(mutation_rate)
         self.num_islands = max(1, int(num_islands))
         self.migration_interval = max(5, int(migration_interval))
+        self.use_surrogate = bool(use_surrogate)
+        self.surrogate_oversample = max(1, int(surrogate_oversample))
+        self.surrogate_ucb_kappa = float(surrogate_ucb_kappa)
+        self.surrogate = RBFSurrogateModel(min_samples=surrogate_min_samples)
         self._islands: List[Dict[Tuple[int, int, int], AircraftCandidate]] = [
             {} for _ in range(self.num_islands)
         ]
@@ -95,6 +104,8 @@ class MAPElitesEngine:
             valid, _ = validate_tier0(candidate)
             if valid:
                 self.benchmark.evaluate_candidate(candidate)
+                obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
+                self.surrogate.observe(candidate.config, obs_score)
                 if self.archive.add_candidate(candidate) and candidate.descriptor is not None:
                     b_idx = self.archive.get_bin_index(candidate.descriptor)
                     self._islands[idx % self.num_islands][b_idx] = candidate
@@ -203,27 +214,49 @@ class MAPElitesEngine:
                 done += step_n
                 continue
 
-            batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
-            for k in range(step_n):
-                it = done + k
-                island_idx = it % self.num_islands
+            # SAIL-style UCB pre-screening on ParametricOrigamiConfig proposals
+            use_sail = self.use_surrogate and self.surrogate.is_ready and self.surrogate_oversample > 1
+            pool_n = step_n * self.surrogate_oversample if use_sail else step_n
+            proposals: List[Tuple[ParametricOrigamiConfig, int, Optional[Tuple[int, int, int]]]] = []
+            adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
+            for k in range(pool_n):
+                eval_idx = done + k
+                island_idx = eval_idx % self.num_islands
                 parent_bin, parent = self._select_parent_curiosity(island_idx)
                 if parent is None:
                     continue
-                adaptive_rate = min(
-                    0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10))
-                )
                 child_cfg = mutate_parametric_config(
                     parent.config,
                     mutation_rate=adaptive_rate,
                     rng=self.rng,
                 )
+                proposals.append((child_cfg, island_idx, parent_bin))
+
+            if use_sail and len(proposals) > step_n:
+                # Keep 1 pure exploratory slot + (step_n - 1) UCB-selected proposals
+                ucb_k = max(1, step_n - 1)
+                top_idxs = self.surrogate.select_top_indices(
+                    [p[0] for p in proposals], k=ucb_k, kappa=self.surrogate_ucb_kappa
+                )
+                chosen_set = set(top_idxs)
+                remaining = [i for i in range(len(proposals)) if i not in chosen_set]
+                if len(top_idxs) < step_n and remaining:
+                    top_idxs.append(self.rng.choice(remaining))
+                selected_proposals = [proposals[i] for i in top_idxs[:step_n]]
+            else:
+                selected_proposals = proposals[:step_n]
+
+            batch_cands: List[AircraftCandidate] = []
+            batch_meta: List[Tuple[int, Optional[Tuple[int, int, int]]]] = []
+            batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
+            for child_cfg, island_idx, parent_bin in selected_proposals:
                 idx_num = getattr(self, "_batch_eval_counter", 0) + 1
                 self._batch_eval_counter = idx_num
                 cid = f"map-elite-{idx_num:04d}"
                 cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
                 valid, _ = validate_tier0(cand)
                 if not valid:
+                    self.surrogate.observe(child_cfg, 0.0)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=False)
                     stagnation_steps += 1
@@ -238,6 +271,8 @@ class MAPElitesEngine:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
                 for island_idx, parent_bin, c in batch_items:
+                    obs_score = c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0
+                    self.surrogate.observe(c.config, obs_score)
                     improved = self.archive.add_candidate(c)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=improved)

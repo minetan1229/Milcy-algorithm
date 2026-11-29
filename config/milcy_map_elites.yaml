@@ -16,3 +16,9 @@ benchmark:
 trim:
   elevon_bounds: [-4.0, 8.0]
   dihedral_bounds: [0.0, 8.0]
+
+surrogate:
+  enabled: true
+  oversample: 3
+  ucb_kappa: 0.5
+  min_samples: 12

@@ -115,3 +115,12 @@ Phase 1 の物理接続（実メッシュ慣性・横方向安定・摂動ワー
    - バッチ実行経路でも `_select_parent_curiosity`・`record_parent_outcome`・適応変異率・`_migrate_islands` を一貫適用し、GPU/CPU バッチ速度と QD 多様性を両立。
 3. **Stage 2.5 高忠実度 VLM 再評価ゲート (`milcy/aero/vlm.py`, `milcy/aero/benchmark.py`, `milcy/cli.py`)**
    - Stage 2 探索は高速 `8×4` 格子を維持しつつ、Stage 3 トリム後の上位 `top_k` エリートのみ `12×6` 細密格子＋速度別 $Re$ ポーラ（`6.0 m/s` / `10.0 m/s`）で再評価（`evaluate_high_fidelity`）して最終出力を検証。
+
+---
+
+## 6. Phase 3 最適化実装（SAIL 型サロゲート支援 MAP-Elites）
+
+追加依存なし（純 NumPy）の GP/RBF カーネル回帰サロゲート（`milcy/search/surrogate.py`）を導入し、`MAPElitesEngine.run_batch_iterations` へ統合済みです。
+
+- **事前スクリーニング**: `ParametricOrigamiConfig` の 10 次元正規化特徴量に対し、候補を `oversample` 倍（既定 3 倍）生成して UCB（$\mu + \kappa \sigma$）で上位 `batch_size - 1` 件＋純探索枠 1 件を選抜してから折り紙展開・VLM・6DoF へ送ります。
+- **物理厳守ガードレール**: サロゲート予測値はアーカイブへ一切登録せず、すべてのエリート登録は実物理パイプライン（Tier 0 → 3D VLM → Batch 6DoF → 摂動ワーストケース）の実測値のみで行います。

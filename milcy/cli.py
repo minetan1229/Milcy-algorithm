@@ -47,6 +47,7 @@ def run_pipeline(
     me_cfg = cfg.get("map_elites", {})
     bench_cfg = cfg.get("benchmark", {})
     trim_cfg = cfg.get("trim", {})
+    surr_cfg = cfg.get("surrogate", {})
 
     if grid_bins is not None:
         bins: Tuple[int, int, int] = grid_bins
@@ -76,7 +77,16 @@ def run_pipeline(
         perturbation_weight=float(bench_cfg.get("perturbation_weight", 0.25)),
     )
     archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
-    engine = MAPElitesEngine(archive=archive, benchmark=benchmark, adapter=adapter, seed=seed)
+    engine = MAPElitesEngine(
+        archive=archive,
+        benchmark=benchmark,
+        adapter=adapter,
+        seed=seed,
+        use_surrogate=bool(surr_cfg.get("enabled", True)),
+        surrogate_oversample=int(surr_cfg.get("oversample", 3)),
+        surrogate_ucb_kappa=float(surr_cfg.get("ucb_kappa", 0.5)),
+        surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
+    )
 
     # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
     engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
