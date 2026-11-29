@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -41,6 +42,7 @@ def run_pipeline(
     batch_size: int = 8,
     grid_bins: Optional[Tuple[int, int, int]] = None,
     grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
+    use_surrogate: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     cfg = _load_yaml_config(config_path)
@@ -55,9 +57,9 @@ def run_pipeline(
         raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
         bins = (raw_bins[0], raw_bins[1], raw_bins[2])
     if grid_ranges is None:
-        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.14, 0.25])]
-        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.40])]
-        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.70, 0.96])]
+        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.18, 0.34])]
+        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.50])]
+        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.75, 1.85])]
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (wl_raw[0], wl_raw[1]),
             (st_raw[0], st_raw[1]),
@@ -82,7 +84,7 @@ def run_pipeline(
         benchmark=benchmark,
         adapter=adapter,
         seed=seed,
-        use_surrogate=bool(surr_cfg.get("enabled", True)),
+        use_surrogate=bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate),
         surrogate_oversample=int(surr_cfg.get("oversample", 3)),
         surrogate_ucb_kappa=float(surr_cfg.get("ucb_kappa", 0.5)),
         surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
@@ -95,13 +97,22 @@ def run_pipeline(
     else:
         engine.run_iterations(iterations)
 
-    # Stage 3: Nelder-Mead local trim on top-k elites
+    # Stage 2.5 shortlist re-ranking on 12x6 VLM before Stage 3 top-k truncation (prevents rank inversion)
     all_elites = sorted(
         archive.get_elites(),
         key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
         reverse=True,
     )
-    elites = all_elites[:top_k]
+    shortlist_n = min(len(all_elites), max(top_k * 3, 8))
+    shortlist = [copy.deepcopy(e) for e in all_elites[:shortlist_n]]
+    for cand in shortlist:
+        if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
+            benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+    shortlist.sort(
+        key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
+        reverse=True,
+    )
+    elites = shortlist[:top_k]
     elevon_bounds = tuple(float(x) for x in trim_cfg.get("elevon_bounds", [-4.0, 8.0]))
     dihedral_bounds = tuple(float(x) for x in trim_cfg.get("dihedral_bounds", [0.0, 8.0]))
     trimmer = NelderMeadTrimOptimizer(
@@ -139,7 +150,7 @@ def run_pipeline(
         exported.append(entry)
 
     # Re-sort descending after trim optimization so rank order matches final composite_score
-    exported.sort(key=lambda e: float(e.get("composite_score", 0.0)), reverse=True)
+    exported.sort(key=lambda e: float(e.get("composite_score", 0.0)) * (0.65 + 0.35 * float(e.get("robustness_score", 0.0))), reverse=True)
 
     # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):

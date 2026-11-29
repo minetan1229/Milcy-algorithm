@@ -9,7 +9,6 @@ Coordinate convention (matching milcy.aero.vlm and milcy.cfd.stl_export):
 from __future__ import annotations
 
 import math
-import shutil
 import stat
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -51,7 +50,14 @@ def generate_openfoam_case(
         (root / sub).mkdir(parents=True, exist_ok=True)
 
     dst_stl = root / "constant" / "triSurface" / "airframe.stl"
-    shutil.copy2(src_stl, dst_stl)
+    stl_lines = src_stl.read_text(encoding="utf-8").splitlines()
+    if stl_lines and stl_lines[0].startswith("solid "):
+        stl_lines[0] = "solid airframe"
+    for _i in range(len(stl_lines) - 1, -1, -1):
+        if stl_lines[_i].startswith("endsolid "):
+            stl_lines[_i] = "endsolid airframe"
+            break
+    dst_stl.write_text("\n".join(stl_lines) + "\n", encoding="utf-8")
 
     ux, uy, uz = _freestream_vector(speed_mps, alpha_deg, beta_deg)
     a_rad = math.radians(float(alpha_deg))
@@ -432,6 +438,7 @@ functions
 
     # 6. system/fvSchemes & system/fvSolution
     ddt_scheme = "steadyState" if solver == "simpleFoam" else "backward"
+    div_prefix = "bounded " if solver == "simpleFoam" else ""
     (root / "system" / "fvSchemes").write_text(
         f"""FoamFile
 {{
@@ -445,9 +452,9 @@ gradSchemes     {{ default Gauss linear; }}
 divSchemes
 {{
     default         none;
-    div(phi,U)      bounded Gauss linearUpwind grad(U);
-    div(phi,k)      bounded Gauss upwind;
-    div(phi,omega)  bounded Gauss upwind;
+    div(phi,U)      {div_prefix}Gauss linearUpwind grad(U);
+    div(phi,k)      {div_prefix}Gauss upwind;
+    div(phi,omega)  {div_prefix}Gauss upwind;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }}
 laplacianSchemes {{ default Gauss linear corrected; }}
@@ -475,12 +482,25 @@ solvers
         relTol          0.01;
         smoother        GaussSeidel;
     }
+    pFinal
+    {
+        $p;
+        relTol          0;
+    }
     "(U|k|omega)"
     {
         solver          smoothSolver;
         smoother        symGaussSeidel;
         tolerance       1e-7;
         relTol          0.01;
+    }
+    "(U|k|omega)Final"
+    {
+        $U;
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0;
     }
 }
 SIMPLE
@@ -543,23 +563,42 @@ def parse_openfoam_force_coeffs(
         raise FileNotFoundError(f"OpenFOAM coefficient.dat not found: {path}")
 
     rows: List[Tuple[float, float, float, float, float]] = []
+    col_map: Dict[str, int] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#"):
+        if not line:
+            continue
+        if line.startswith("#"):
+            header_tokens = line.lstrip("#").strip().split()
+            if header_tokens and header_tokens[0].lower() == "time":
+                col_map = {tok.lower(): idx for idx, tok in enumerate(header_tokens)}
             continue
         parts = line.split()
         if len(parts) < 5:
             continue
-        # Standard OpenFOAM columns: Time Cd Cs Cl CmRoll CmPitch CmYaw (or Time Cm Cd Cl ...)
         try:
             vals = [float(x) for x in parts]
         except ValueError:
             continue
-        if len(vals) >= 7:
-            # OpenFOAM v2212+ format: Time Cd Cs Cl CmRoll CmPitch CmYaw
+        if col_map and "cd" in col_map and "cl" in col_map:
+            cd_i = col_map["cd"]
+            cl_i = col_map["cl"]
+            cm_p_i = col_map.get("cmpitch", col_map.get("cm", -1))
+            cm_r_i = col_map.get("cmroll", -1)
+            cm_y_i = col_map.get("cmyaw", -1)
+            if max(cd_i, cl_i) < len(vals):
+                rows.append((
+                    vals[cd_i],
+                    vals[cl_i],
+                    vals[cm_p_i] if 0 <= cm_p_i < len(vals) else 0.0,
+                    vals[cm_r_i] if 0 <= cm_r_i < len(vals) else 0.0,
+                    vals[cm_y_i] if 0 <= cm_y_i < len(vals) else 0.0,
+                ))
+        elif len(vals) >= 10:
+            rows.append((vals[1], vals[4], vals[7], vals[8], vals[9]))
+        elif len(vals) >= 7:
             rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 5:
-            # Classic format: Time Cm Cd Cl Cl(f) Cl(r)
             rows.append((vals[2], vals[3], vals[1], 0.0, 0.0))
 
     if not rows:

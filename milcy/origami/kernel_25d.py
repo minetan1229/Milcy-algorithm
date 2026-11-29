@@ -322,7 +322,6 @@ def compile_macro_origami(
     collar_r = _mirror_crease(collar_l)
 
     elevon_v = 0.16
-    trailing_v = 0.055
     winglet_v_max = min(1.0, max(0.5, crease_l[0][1]))
 
     # 1. Build High-Level Human Cognitive MacroFoldSteps (6 to 10 steps)
@@ -403,19 +402,21 @@ def compile_macro_origami(
         )
     )
 
-    # Winglets
-    macro_steps.append(
-        MacroFoldStep(
-            step_index=len(macro_steps) + 1,
-            name="winglet_folds",
-            fold_type="bilateral_symmetric",
-            line_p0=(winglet_u, 0.0),
-            line_p1=(winglet_u, winglet_v_max),
-            angle_deg=winglet_angle,
-            mountain=False,
-            desc=f"翼端ウィングレット（両端を斜め上 {winglet_angle:.1f}° に谷折り立ち上げ）",
+    # Winglets (only emitted when enabled in config)
+    has_winglet = bool(getattr(wing_cfg, "has_winglet", True))
+    if has_winglet:
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="winglet_folds",
+                fold_type="bilateral_symmetric",
+                line_p0=(winglet_u, 0.0),
+                line_p1=(winglet_u, winglet_v_max),
+                angle_deg=winglet_angle,
+                mountain=False,
+                desc=f"翼端ウィングレット（両端を斜め上 {winglet_angle:.1f}° に谷折り立ち上げ）",
+            )
         )
-    )
 
     # Elevons / Reflex trim
     macro_steps.append(
@@ -467,8 +468,7 @@ def compile_macro_origami(
         Crease(key="winglet_r", p0=(1.0 - winglet_u, 0.0), p1=(1.0 - winglet_u, winglet_v_max), angle_deg=winglet_angle, side=-1, up=True, level=0, groups=("wing_r",), set_group="winglet_r"),
         Crease(key="elevon_l", p0=(winglet_u, elevon_v), p1=(wing_u, elevon_v), angle_deg=abs(elevon), side=-1, up=(elevon >= 0.0), level=0, groups=("wing_l", "winglet_l"), set_group="elevon_l"),
         Crease(key="elevon_r", p0=(1.0 - wing_u, elevon_v), p1=(1.0 - winglet_u, elevon_v), angle_deg=abs(elevon), side=-1, up=(elevon >= 0.0), level=0, groups=("wing_r", "winglet_r"), set_group="elevon_r"),
-        Crease(key="trailing_l", p0=(winglet_u, trailing_v), p1=(wing_u, trailing_v), angle_deg=15.0, side=-1, up=False, level=0, groups=("elevon_l",), set_group="trailing_l"),
-        Crease(key="trailing_r", p0=(1.0 - wing_u, trailing_v), p1=(1.0 - winglet_u, trailing_v), angle_deg=15.0, side=-1, up=False, level=0, groups=("elevon_r",), set_group="trailing_r"),
+
     ])
 
     g = genome_from_creases(creases, key="v3_macro_origami")

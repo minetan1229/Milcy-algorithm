@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 import numpy as np
 
 from milcy.interfaces import AircraftCandidate
-from milcy.origami.genome import fold_genome
+from milcy.origami.genome import _separated_polygons, fold_genome
 
 
 def _unit_normal(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> np.ndarray:
@@ -155,8 +155,14 @@ def export_candidate_to_stl(
     out_root = Path(out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     stl_path = out_root / f"{candidate.candidate_id}.stl"
+    # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
+    sep_map = _separated_polygons(folded, alpha=0.35)
+    sep_faces = [
+        type("_SepFace", (), {"poly3d": sep_map.get(f.fid, f.poly3d)})()
+        for f in folded.faces
+    ]
     stl_stats = export_faces_to_stl(
-        faces=folded.faces,
+        faces=sep_faces,
         out_stl_path=stl_path,
         thickness_m=thickness_m,
         solid_name=candidate.candidate_id.replace("-", "_"),

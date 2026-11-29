@@ -415,7 +415,7 @@ def render_a4_printable_sheet(
     )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=dpi, facecolor="#ffffff", bbox_inches="tight")
+    fig.savefig(out_path, dpi=dpi, facecolor="#ffffff")
     plt.close(fig)
     print(f"[+] Successfully exported printable A4 sheet (Page 1): {out_path.resolve()}")
 
@@ -678,7 +678,7 @@ def render_a4_step_manual(
         zorder=2
     )
 
-    fig.savefig(out_path, dpi=dpi, facecolor="#ffffff", bbox_inches="tight")
+    fig.savefig(out_path, dpi=dpi, facecolor="#ffffff")
     plt.close(fig)
     print(f"[+] Successfully exported step-by-step manual (Page 2): {out_path.resolve()}")
     return out_path
