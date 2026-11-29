@@ -103,3 +103,54 @@ def mutate_parametric_config(
         wing=mutated_wing,
         paper_gsm=parent.paper_gsm,
     )
+
+
+def crossover_parametric_config(
+    parent_a: ParametricOrigamiConfig,
+    parent_b: ParametricOrigamiConfig,
+    rng: Optional[random.Random] = None,
+) -> ParametricOrigamiConfig:
+    """Blend/uniform crossover combining nose, keel, and wing traits from two elites."""
+    r = rng or random.Random()
+    w = r.uniform(0.25, 0.75)
+
+    na, nb = parent_a.nose, parent_b.nose
+    nose = ParametricNoseSpec(
+        fold_count=na.fold_count if r.random() < 0.5 else nb.fold_count,
+        taper_ratio=_clamp(w * na.taper_ratio + (1.0 - w) * nb.taper_ratio, 0.45, 0.85),
+        nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.55),
+        nose_ballast_g=_clamp(
+            w * float(getattr(na, "nose_ballast_g", 0.0)) + (1.0 - w) * float(getattr(nb, "nose_ballast_g", 0.0)),
+            0.0,
+            1.5,
+        ),
+        fold_angles_deg=na.fold_angles_deg if r.random() < 0.5 else nb.fold_angles_deg,
+    )
+
+    ka, kb = parent_a.keel, parent_b.keel
+    keel = ParametricKeelSpec(
+        keel_depth_ratio=_clamp(w * ka.keel_depth_ratio + (1.0 - w) * kb.keel_depth_ratio, 0.06, 0.14),
+        has_lock_fold=True,
+        lock_fold_angle_deg=ka.lock_fold_angle_deg if r.random() < 0.5 else kb.lock_fold_angle_deg,
+        keel_layers=ka.keel_layers if r.random() < 0.5 else kb.keel_layers,
+        crease_offset_u=0.5,
+    )
+
+    wa, wb = parent_a.wing, parent_b.wing
+    elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, -4.0, 8.0)
+    elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, -4.0, 8.0)
+    wing = ParametricWingSpec(
+        wingspan_ratio=_clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.88),
+        dihedral_deg=_clamp(w * wa.dihedral_deg + (1.0 - w) * wb.dihedral_deg, 0.0, 8.0),
+        elevon_left_deg=elev_l,
+        elevon_right_deg=elev_r,
+        winglet_angle_deg=_clamp(w * wa.winglet_angle_deg + (1.0 - w) * wb.winglet_angle_deg, 15.0, 80.0),
+        has_winglet=wa.has_winglet if r.random() < 0.5 else wb.has_winglet,
+    )
+
+    return ParametricOrigamiConfig(
+        nose=nose,
+        keel=keel,
+        wing=wing,
+        paper_gsm=parent_a.paper_gsm,
+    )

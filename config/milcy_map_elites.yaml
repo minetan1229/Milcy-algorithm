@@ -1,24 +1,25 @@
-# Milcy-algorithm 3D MAP-Elites & VLM+6DoF configuration
-# Grid bounds calibrated to folded A4 100gsm origami (nose_length_ratio 0.22-0.55,
-# optional nose ballast 0-1.5g) + 3D Mesh-Direct VLM descriptors.
+# Milcy MAP-Elites Configuration
+# All physics are evaluated strictly via 3D Folded-Mesh VLM + 6DoF RK4 (zero surrogate shortcuts in archive)
 
-map_elites:
+archive:
   bins: [6, 6, 6]
-  wing_loading_range: [0.18, 0.34]
-  stability_range: [0.00, 0.50]
-  aspect_ratio_range: [0.75, 1.85]
+  ranges:
+    wing_loading_kg_m2: [0.18, 0.34]
+    static_stability: [0.00, 0.50]
+    aspect_ratio: [0.75, 1.85]
 
-benchmark:
-  duration_s: 6.0
-  dt: 0.002
-  perturbation_weight: 0.25
+search:
+  iterations: 200
+  batch_size: 8
+  bootstrap_count: 8
+  mcts_iterations: 24
+  mutation_rate: 0.35
+  num_islands: 3
+  migration_interval: 16
+  use_surrogate: true
+  surrogate_oversample: 3
+  surrogate_min_samples: 12
 
 trim:
-  elevon_bounds: [-4.0, 8.0]
-  dihedral_bounds: [0.0, 8.0]
-
-surrogate:
-  enabled: true
-  oversample: 3
-  ucb_kappa: 0.5
-  min_samples: 12
+  top_k: 5
+  max_iter: 16

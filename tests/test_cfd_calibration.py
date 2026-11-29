@@ -13,7 +13,6 @@ from milcy.cfd.calibration import (
     CFDCalibrationProfile,
     evaluate_calibration_holdout,
     fit_calibration_from_cfd_dataset,
-    load_calibration_profile,
 )
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
 from milcy.cfd.stl_export import export_candidate_to_stl
@@ -122,7 +121,7 @@ def test_huber_cfd_calibration_fitter_improves_fit_and_rank_correlation() -> Non
 
 
 def test_calibrated_vlm_fixes_low_ar_overprediction_and_cd0_floor_lock() -> None:
-    cal = load_calibration_profile()
+    cal = CFDCalibrationProfile()  # Clean flat-plate analytical baseline
     solver = VLMSolver(device="cpu", calibration=cal)
 
     class _Face:

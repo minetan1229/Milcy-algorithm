@@ -261,7 +261,7 @@ def extract_vlm_panels_from_faces(
 
     elevon_rad = math.radians(float(elevon_deg))
     z_edges = np.linspace(z_min, z_max, n_span + 1)
-    probe_xs = np.linspace(x_min, x_max, 41)
+    probe_xs = np.linspace(x_min, x_max, 81)
 
     panels: List[VLMPanel] = []
     for j in range(n_span):
@@ -586,7 +586,7 @@ class VLMSolver:
         cl_scale = (1.0 - cal.low_ar_cl_alpha_blend) + cal.low_ar_cl_alpha_blend * low_ar_ratio
 
         cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
-        cl0_cal = float(cl0) * cl_scale
+        cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias)
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
