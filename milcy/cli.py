@@ -119,7 +119,8 @@ def run_pipeline(
     exported: list[Dict[str, Any]] = []
     for elite in elites:
         trimmer.optimize_trim(elite)
-        benchmark.evaluate_high_fidelity(elite)
+        if elite.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
+            benchmark.evaluate_high_fidelity(elite)
         rob = evaluator.evaluate(elite, seed=seed)
         entry: Dict[str, Any] = {
             "candidate_id": elite.candidate_id,
