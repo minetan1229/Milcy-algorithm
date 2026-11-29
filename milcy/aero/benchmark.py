@@ -143,6 +143,7 @@ class DeterministicFlightBenchmark:
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            cal_elevon_deg=0.5 * (float(candidate.config.wing.elevon_left_deg) + float(candidate.config.wing.elevon_right_deg)),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
         return polar

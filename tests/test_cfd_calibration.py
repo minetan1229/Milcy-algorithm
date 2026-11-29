@@ -157,3 +157,19 @@ def test_benchmark_uses_speed_specific_cd0_and_loads_default_calibration() -> No
     res = bench.evaluate(cand)
     assert res.valid
     assert cand.metadata["vlm_polar"]["cd0"] > 0.0180
+
+
+def test_elevon_authority_calibration_shifts_cl0_and_cm0() -> None:
+    cal = CFDCalibrationProfile(cl_elevon_per_deg=-0.015, cm_elevon_per_deg=0.004)
+    solver = VLMSolver(device="cpu", calibration=cal)
+
+    class _Face:
+        def __init__(self, poly3d: list[tuple[float, float, float]]) -> None:
+            self.poly3d = poly3d
+
+    c, b = 0.20, 0.16
+    face = _Face([(c / 2, 0.0, -b / 2), (c / 2, 0.0, b / 2), (-c / 2, 0.0, b / 2), (-c / 2, 0.0, -b / 2)])
+    p0 = solver.evaluate_mesh([face], cg_m=(c / 2, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b, cal_elevon_deg=0.0)
+    p8 = solver.evaluate_mesh([face], cg_m=(c / 2, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b, cal_elevon_deg=8.0)
+    assert p8.cl0 < p0.cl0 - 0.10
+    assert p8.cm0 > p0.cm0 + 0.02

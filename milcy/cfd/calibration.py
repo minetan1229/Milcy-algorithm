@@ -34,6 +34,9 @@ class CFDCalibrationProfile:
     cl0_bias: float = 0.0
     cm0_bias: float = 0.0
     x_ac_shift_c: float = 0.0
+    # Viscous elevon camber/pitch authority residual per deg of mean elevon deflection
+    cl_elevon_per_deg: float = 0.0
+    cm_elevon_per_deg: float = 0.0
     stall_alpha_offset_deg: float = 0.0
     # Dynamic damping calibrated from forced-oscillation CFD (replaces overly generous -1.5)
     cm_q_base: float = -0.95
@@ -66,6 +69,7 @@ class CFDCalibrationPoint:
     cfd_cm: float
     reynolds: float = 1.0e5
     layer_count: int = 4
+    elevon_deg: float = 0.0
 
 
 def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
@@ -96,7 +100,7 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     cl_scale = (1.0 - prof.low_ar_cl_alpha_blend) + prof.low_ar_cl_alpha_blend * ratio
     kv_eff = prof.polhamus_kv * max(0.0, 1.0 - ar / 3.0)
     cl_vortex = kv_eff * (math.sin(a_rad) ** 2) * math.cos(a_rad) * (1.0 if a_rad >= 0.0 else -1.0)
-    pred_cl = pt.vlm_cl * cl_scale + cl_vortex + prof.cl0_bias
+    pred_cl = pt.vlm_cl * cl_scale + cl_vortex + prof.cl0_bias + prof.cl_elevon_per_deg * pt.elevon_deg
 
     # Re-dependent viscous drag + Oswald efficiency cap
     re_ratio = max(prof.cd0_re_ref / max(pt.reynolds, 5.0e3), 0.25) ** prof.cd0_re_exp
@@ -193,16 +197,18 @@ def fit_calibration_from_cfd_dataset(
             init_prof.cl0_bias,
             init_prof.cm0_bias,
             init_prof.x_ac_shift_c,
+            init_prof.cl_elevon_per_deg,
+            init_prof.cm_elevon_per_deg,
         ],
         dtype=float,
     )
-    lb = np.array([0.0, 0.0, 0.0, 0.45, -0.20, -0.15, -0.25], dtype=float)
-    ub = np.array([1.0, 2.5, 0.12, 0.95, 0.25, 0.15, 0.25], dtype=float)
+    lb = np.array([0.0, 0.0, 0.0, 0.45, -0.20, -0.15, -0.25, -0.06, -0.03], dtype=float)
+    ub = np.array([1.0, 2.5, 0.12, 0.95, 0.25, 0.15, 0.25, 0.03, 0.03], dtype=float)
 
     def _profile_from_vec(vec: np.ndarray) -> CFDCalibrationProfile:
         return CFDCalibrationProfile(
-            version="1.1-cfd-fitted",
-            source="openfoam_huber_fit",
+            version="1.2-cfd-active-cycle2",
+            source="openfoam_huber_fit_cycle2",
             low_ar_cl_alpha_blend=float(vec[0]),
             polhamus_kv=float(vec[1]),
             cd0_form_offset=float(vec[2]),
@@ -213,6 +219,8 @@ def fit_calibration_from_cfd_dataset(
             cl0_bias=float(vec[4]),
             cm0_bias=float(vec[5]),
             x_ac_shift_c=float(vec[6]),
+            cl_elevon_per_deg=float(vec[7]),
+            cm_elevon_per_deg=float(vec[8]),
             stall_alpha_offset_deg=init_prof.stall_alpha_offset_deg,
             cm_q_base=init_prof.cm_q_base,
             cl_p_base=init_prof.cl_p_base,

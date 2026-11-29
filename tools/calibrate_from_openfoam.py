@@ -79,6 +79,24 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
             ),
             [(8.0, 2.0), (8.0, 6.0), (10.0, 8.0)],
         ),
+        (
+            "cal_high_up_elevon8",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=1.3),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+                wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=2.0, elevon_left_deg=8.0, elevon_right_deg=8.0),
+            ),
+            [(8.0, 2.0), (8.0, 6.0)],
+        ),
+        (
+            "cal_down_elevon_neg2",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=1.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+                wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=3.5, elevon_left_deg=-2.0, elevon_right_deg=-2.0),
+            ),
+            [(8.0, 2.0), (8.0, 6.0)],
+        ),
     ]
 
 
@@ -170,6 +188,7 @@ def run_openfoam_calibration(
                 cfd_cm=cfd["cm_pitch"],
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+                elevon_deg=0.5 * (float(cfg.wing.elevon_left_deg) + float(cfg.wing.elevon_right_deg)),
             )
             points.append(pt)
             case_logs.append(

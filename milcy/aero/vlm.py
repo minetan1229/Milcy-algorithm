@@ -497,6 +497,7 @@ class VLMSolver:
         n_span: int = 8,
         n_chord: int = 4,
         layer_count: int = 4,
+        cal_elevon_deg: float = 0.0,
     ) -> VLMPolar:
         """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
         panels = extract_vlm_panels_from_faces(
@@ -563,9 +564,10 @@ class VLMSolver:
         cl_scale = (1.0 - cal.low_ar_cl_alpha_blend) + cal.low_ar_cl_alpha_blend * low_ar_ratio
 
         cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
-        cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias)
+        eff_elev = float(cal_elevon_deg)
+        cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias) + float(cal.cl_elevon_per_deg) * eff_elev
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
-        cm0_cal = float(cm0) + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
+        cm0_cal = float(cm0) + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal + float(cal.cm_elevon_per_deg) * eff_elev
 
         cl_sq = np.array([c * c for c in cls], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
