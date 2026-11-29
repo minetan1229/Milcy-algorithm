@@ -518,6 +518,10 @@ relaxationFactors
     allrun.write_text(
         f"""#!/usr/bin/env bash
 set -euo pipefail
+if [ -z "${{WM_PROJECT_DIR:-}}" ] && [ -d "/usr/share/openfoam/etc" ]; then
+    export WM_PROJECT_DIR="/usr/share/openfoam"
+    export FOAM_ETC="/usr/share/openfoam/etc"
+fi
 blockMesh
 snappyHexMesh -overwrite
 checkMesh
