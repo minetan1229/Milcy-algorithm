@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional, Tuple
 import yaml
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.eval.calibration import CalibrationProfile
 from milcy.eval.robustness import RobustnessEvaluator
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.search.engine import MAPElitesEngine
@@ -62,11 +63,19 @@ def run_pipeline(
     out.mkdir(parents=True, exist_ok=True)
 
     adapter = OrigamiAdapter()
+    cal_profile = None
+    cal_path_raw = bench_cfg.get("calibration_path")
+    if cal_path_raw:
+        cal_p = Path(str(cal_path_raw))
+        if cal_p.exists():
+            cal_profile = CalibrationProfile.from_yaml(cal_p)
+
     benchmark = DeterministicFlightBenchmark(
         duration_s=float(bench_cfg.get("duration_s", 6.0)),
         dt=float(bench_cfg.get("dt", 0.002)),
         device=device,
         perturbation_weight=float(bench_cfg.get("perturbation_weight", 0.25)),
+        calibration=cal_profile,
     )
     archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
     engine = MAPElitesEngine(

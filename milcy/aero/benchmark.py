@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from milcy.aero.flight_6dof import FlightSummary, LightweightFlight6DoF
 from milcy.aero.vlm import VLMPolar, VLMSolver
@@ -75,11 +75,13 @@ class DeterministicFlightBenchmark:
         vlm_solver: Optional[VLMSolver] = None,
         flight_sim: Optional[LightweightFlight6DoF] = None,
         perturbation_weight: float = 0.25,
+        calibration: Optional[Any] = None,
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
         self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
+        self.calibration = calibration
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
 
@@ -95,7 +97,16 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        cache_key = (candidate.config, float(speed_mps), int(n_span), int(n_chord))
+        cal_key = (
+            (
+                float(self.calibration.cd0_bias),
+                float(self.calibration.cl_alpha_scale),
+                float(self.calibration.cm0_bias),
+            )
+            if (self.calibration is not None and getattr(self.calibration, "accepted", True))
+            else None
+        )
+        cache_key = (candidate.config, float(speed_mps), int(n_span), int(n_chord), cal_key)
         cached = getattr(candidate, "_vlm_polar_cache", None)
         if cached is not None and cached[0] == cache_key:
             return cached[1]
@@ -117,6 +128,8 @@ class DeterministicFlightBenchmark:
             n_span=n_span,
             n_chord=n_chord,
         )
+        if polar.valid and self.calibration is not None and getattr(self.calibration, "accepted", True):
+            polar = self.calibration.apply_to_polar(polar)
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
         return polar
 
@@ -125,6 +138,7 @@ class DeterministicFlightBenchmark:
         candidate: AircraftCandidate,
         polar: VLMPolar,
         speed_mps: float = 10.0,
+        stiffness_scale: float = 1.0,
     ) -> Tuple[float, float, float]:
         """Compute wingtip deflection ratio, effective dihedral shift [deg], and stiffness penalty.
 
@@ -142,7 +156,7 @@ class DeterministicFlightBenchmark:
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
         has_winglet = bool(getattr(getattr(candidate.config, "wing", None), "has_winglet", True))
         k_struct = (1.0 + 1.5 * max(1, fold_count)) * (1.8 if has_winglet else 1.0)
-        ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
+        ei_nm2 = max(float(stiffness_scale), 0.35) * k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Physically bounded launch-transient aerodynamic load (~1.8g nominal, capped at 2.5g)
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
@@ -190,8 +204,13 @@ class DeterministicFlightBenchmark:
                     rejection_reason="Degenerate mesh with insufficient lifting VLM panels",
                 )
                 continue
+            cal_stiff = (
+                float(self.calibration.stiffness_scale)
+                if (self.calibration is not None and getattr(self.calibration, "accepted", True))
+                else 1.0
+            )
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
-                cand, polar, speed_mps=self.MID_SPEED_MPS
+                cand, polar, speed_mps=self.MID_SPEED_MPS, stiffness_scale=cal_stiff
             )
             polar_mid_flex = replace(
                 polar,
@@ -339,8 +358,13 @@ class DeterministicFlightBenchmark:
                 valid=False,
                 rejection_reason="Degenerate mesh under high-fidelity VLM lattice",
             )
+        cal_stiff = (
+            float(self.calibration.stiffness_scale)
+            if (self.calibration is not None and getattr(self.calibration, "accepted", True))
+            else 1.0
+        )
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
-            candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
+            candidate, polar_mid, speed_mps=self.MID_SPEED_MPS, stiffness_scale=cal_stiff
         )
         polar_mid_flex = replace(
             polar_mid,

@@ -12,6 +12,7 @@ benchmark:
   duration_s: 6.0
   dt: 0.002
   perturbation_weight: 0.25
+  calibration_path: null
 
 trim:
   elevon_bounds: [-4.0, 8.0]

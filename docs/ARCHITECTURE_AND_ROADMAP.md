@@ -124,3 +124,13 @@ Phase 1 の物理接続（実メッシュ慣性・横方向安定・摂動ワー
 
 - **事前スクリーニング**: `ParametricOrigamiConfig` の 10 次元正規化特徴量に対し、候補を `oversample` 倍（既定 3 倍）生成して UCB（$\mu + \kappa \sigma$）で上位 `batch_size - 1` 件＋純探索枠 1 件を選抜してから折り紙展開・VLM・6DoF へ送ります。
 - **物理厳守ガードレール**: サロゲート予測値はアーカイブへ一切登録せず、すべてのエリート登録は実物理パイプライン（Tier 0 → 3D VLM → Batch 6DoF → 摂動ワーストケース）の実測値のみで行います。
+
+---
+
+## 7. Phase 4 実装（Sim-to-Real 実測ログ校正モジュール）
+
+実機テストの JSON ログから 4 つの物理残差パラメータ（`cd0_bias`, `cl_alpha_scale`, `cm0_bias`, `stiffness_scale`）を校正する `milcy/eval/calibration.py` を実装・統合済みです。
+
+- **推定手法**: Huber ロバスト損失＋事前分布 L2 正則化（MAP 推定、`scipy.optimize.minimize` Powell + ハード物理バウンド）。
+- **過学習防止**: 2 機体以上の実測ログがある場合は **Leave-One-Candidate-Out (LOCO) 交差検証ゲート** を自動実行し、未知機体の予測 MAE が改善した場合のみ `CalibrationProfile` を採用します。
+- **既存パイプライン連携**: `config/milcy_map_elites.yaml` の `benchmark.calibration_path` へ校正済み YAML を指定するだけで、`DeterministicFlightBenchmark`（`build_polar` / `compute_aeroelastic_flex`）へ非侵襲に反映されます（未指定時は完全恒等変換）。
