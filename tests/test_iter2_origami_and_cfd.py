@@ -31,13 +31,13 @@ def test_elevon_crease_includes_winglet_group_to_prevent_tip_tear() -> None:
         wing=ParametricWingSpec(has_winglet=True, elevon_left_deg=6.0, elevon_right_deg=6.0),
     )
     steps = compiler.compile_steps(cfg)
-    elev_steps = [s for s in steps if s.name in ("elevon_l", "elevon_r")]
+    elev_steps = [s for s in steps if s.label in ("elevon_l", "elevon_r")]
     assert len(elev_steps) == 2
     for s in elev_steps:
-        if s.name == "elevon_l":
-            assert "winglet_l" in s.target_groups
+        if s.label == "elevon_l":
+            assert "winglet_l" in s.group
         else:
-            assert "winglet_r" in s.target_groups
+            assert "winglet_r" in s.group
 
 
 def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
