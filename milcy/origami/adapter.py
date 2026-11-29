@@ -601,7 +601,7 @@ class OrigamiAdapter:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
                 m_tot = m_paper + m_b
-                x_b = min(float(geometry.nose_tip_x_m) * 0.65, 0.13)
+                x_b = min(float(geometry.nose_tip_x_m) * 0.88, 0.135)
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
                 cgy = (m_paper * geometry.cg_m[1]) / m_tot
                 cgz = (m_paper * geometry.cg_m[2]) / m_tot

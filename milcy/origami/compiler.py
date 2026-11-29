@@ -236,7 +236,8 @@ class ParametricOrigamiCompiler:
         lock_angle = _clamp(float(keel_cfg.lock_fold_angle_deg), 90.0, 180.0)
 
         nose_base_v = 0.5 + (_HALF_LENGTH - _HALF_WIDTH) / SHEET_LENGTH_M
-        eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.32, 0.76)
+        # Anchor corner/collar fold at nose_base_v so folded airframe stays strictly within A4 0.297m
+        eff_nose_v = nose_base_v
         taper_offset = (1.0 - taper) * 0.08
 
         crease_l = _corner_crease(eff_nose_v)
@@ -245,7 +246,7 @@ class ParametricOrigamiCompiler:
         collar_r = _mirror_crease(collar_l)
 
         wing_angle = body_half + dihedral
-        wing_l_nose = _clamp(wing_u - 0.05 + taper_offset, 0.20, 0.45)
+        wing_l_nose = _clamp(0.22 + (0.55 - nose_len) * 0.20 + (1.0 - taper) * 0.05, 0.18, 0.36)
         wing_r_nose = 1.0 - wing_l_nose
         elevon_v = 0.16
         trailing_v = 0.055

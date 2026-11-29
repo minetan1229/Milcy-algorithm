@@ -103,10 +103,10 @@ class MAPElitesEngine:
 
         # Add physics-diverse pitch-stable seeds spanning ballast/nose/elevon/dihedral niches
         stable_specs = [
-            (0.42, 0.9, 0.72, 4.5, 2.5),
-            (0.48, 1.2, 0.75, 5.0, 3.5),
-            (0.52, 1.5, 0.78, 5.5, 4.2),
-            (0.36, 1.1, 0.65, 4.0, 2.8),
+            (0.42, 0.9, 0.75, 4.5, 0.8),
+            (0.45, 1.2, 0.78, 5.0, 1.0),
+            (0.50, 1.5, 0.80, 5.5, 1.2),
+            (0.36, 1.1, 0.72, 4.0, 0.5),
         ]
         for s_idx, (nl, bal, span, dih, el) in enumerate(stable_specs):
             cfg = ParametricOrigamiConfig(

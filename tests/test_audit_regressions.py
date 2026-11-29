@@ -307,7 +307,7 @@ def test_pitch_stable_candidate_outscores_unstable_and_preserves_descriptor_afte
     stable_cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.48, nose_ballast_g=1.5),
         keel=ParametricKeelSpec(keel_depth_ratio=0.10),
-        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0, elevon_left_deg=4.0, elevon_right_deg=4.0),
+        wing=ParametricWingSpec(wingspan_ratio=0.80, dihedral_deg=5.0, elevon_left_deg=1.0, elevon_right_deg=1.0),
     )
     c_u = adapter.compile_candidate(unstable_cfg, candidate_id="u")
     c_s = adapter.compile_candidate(stable_cfg, candidate_id="s")
@@ -325,19 +325,26 @@ def test_pitch_stable_candidate_outscores_unstable_and_preserves_descriptor_afte
     assert abs(c_s.descriptor.static_stability - polar_after.static_margin_norm) < 1e-6
 
 
-def test_trailing_edge_reflex_preserves_positive_pitch_trim_authority() -> None:
+def test_trailing_edge_reflex_and_a4_length_envelope() -> None:
     from milcy.interfaces import ParametricKeelSpec, ParametricNoseSpec, ParametricWingSpec
+    from milcy.origami.genome import fold_genome
 
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu", perturbation_weight=0.25)
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.48, nose_ballast_g=1.5),
+        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.75, nose_length_ratio=0.45, nose_ballast_g=1.5),
         keel=ParametricKeelSpec(keel_depth_ratio=0.10),
-        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0, elevon_left_deg=3.5, elevon_right_deg=3.5),
+        wing=ParametricWingSpec(wingspan_ratio=0.80, dihedral_deg=5.0, elevon_left_deg=1.0, elevon_right_deg=1.0),
     )
-    cand = adapter.compile_candidate(cfg, candidate_id="reflex_check")
+    cand = adapter.compile_candidate(cfg, candidate_id="a4_reflex_check")
+    folded = fold_genome(cand.raw_genome, paper_gsm=float(cfg.paper_gsm))
+    xs = [pt[0] for f in folded.faces for pt in f.poly3d]
+    length_m = max(xs) - min(xs)
+    assert length_m <= 0.305, f"Folded airframe exceeds A4 length: {length_m:.4f}m"
+    assert cand.geometry is not None and cand.geometry.penetrations == 0
+
     polar = bench.build_polar(cand, speed_mps=8.0)
     assert polar.valid
     assert polar.cm0 > 0.015, f"Expected positive reflex cm0 > 0.015, got {polar.cm0}"
-    assert polar.cm_alpha < -0.03, f"Expected pitch stability cm_alpha < -0.03, got {polar.cm_alpha}"
-    assert polar.static_margin_norm > 0.08, f"Expected static_margin_norm > 0.08, got {polar.static_margin_norm}"
+    assert polar.cm_alpha < -0.08, f"Expected strong pitch stability cm_alpha < -0.08, got {polar.cm_alpha}"
+    assert polar.static_margin_norm > 0.15, f"Expected static_margin_norm > 0.15, got {polar.static_margin_norm}"
