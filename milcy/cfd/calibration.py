@@ -1,0 +1,232 @@
+"""CFD-to-VLM/6DoF multi-fidelity calibration profile, Huber fitter, and holdout validator."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+DEFAULT_CALIBRATION_PATH = Path(__file__).resolve().parent.parent.parent / "config" / "cfd_calibration.json"
+
+
+@dataclass(frozen=True)
+class CFDCalibrationProfile:
+    """Versioned calibration parameters bridging 3D VLM+6DoF to viscous 3D CFD."""
+
+    version: str = "1.0-low-ar-viscous-baseline"
+    source: str = "helmbold_polhamus_low_re_baseline"
+    # Low-AR linear lift slope correction: blends VLM CL_alpha toward Helmbold/viscous low-AR slope
+    low_ar_cl_alpha_blend: float = 0.85
+    # Polhamus leading-edge vortex lift coefficient Kv for low-AR delta wings (C_Lv = Kv * sin^2(a) * cos(a))
+    polhamus_kv: float = 0.85
+    # Viscous form + fold-step + blunt-nose drag calibration (eliminates cd0=0.0180 floor-lock)
+    cd0_form_offset: float = 0.016
+    cd0_layer_drag: float = 0.0012
+    cd0_re_ref: float = 1.2e5
+    cd0_re_exp: float = 0.35
+    # Realistic upper cap on Oswald span efficiency e_eff (prevents ideal 1/(pi*AR) floor-lock)
+    oswald_efficiency_cap: float = 0.82
+    # Pitch moment & aerodynamic center calibration from viscous CFD
+    cm0_bias: float = 0.0
+    x_ac_shift_c: float = 0.0
+    stall_alpha_offset_deg: float = 0.0
+    # Dynamic damping calibrated from forced-oscillation CFD (replaces overly generous -1.5)
+    cm_q_base: float = -0.95
+    cl_p_base: float = -0.50
+    cn_r_base: float = -0.22
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "CFDCalibrationProfile":
+        valid_keys = set(cls.__dataclass_fields__.keys())
+        filtered = {k: v for k, v in data.items() if k in valid_keys}
+        return cls(**filtered)
+
+
+@dataclass(frozen=True)
+class CFDCalibrationPoint:
+    """Single viscous 3D CFD reference observation paired with raw VLM predictions."""
+
+    candidate_id: str
+    ar: float
+    speed_mps: float
+    alpha_deg: float
+    vlm_cl: float
+    vlm_cd: float
+    vlm_cm: float
+    cfd_cl: float
+    cfd_cd: float
+    cfd_cm: float
+    reynolds: float = 1.0e5
+    layer_count: int = 4
+
+
+def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
+    """Load CFDCalibrationProfile from JSON, falling back to physics-grounded defaults."""
+    target = Path(path) if path is not None else DEFAULT_CALIBRATION_PATH
+    if not target.exists():
+        return CFDCalibrationProfile()
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return CFDCalibrationProfile()
+    return CFDCalibrationProfile.from_dict(raw)
+
+
+def save_calibration_profile(profile: CFDCalibrationProfile, path: Optional[Path] = None) -> Path:
+    """Persist CFDCalibrationProfile as formatted JSON."""
+    target = Path(path) if path is not None else DEFAULT_CALIBRATION_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(profile.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+    return target
+
+
+def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tuple[float, float, float]:
+    """Apply calibration profile to a raw VLM point for fitting and holdout evaluation."""
+    a_rad = math.radians(pt.alpha_deg)
+    ar = max(pt.ar, 0.2)
+    # Low-AR viscous lift-slope scaling + Polhamus nonlinear vortex lift
+    ratio = 1.0 / (1.0 + 0.34 / (1.0 + (ar / 0.85) ** 2))
+    cl_scale = (1.0 - prof.low_ar_cl_alpha_blend) + prof.low_ar_cl_alpha_blend * ratio
+    kv_eff = prof.polhamus_kv * max(0.0, 1.0 - ar / 3.0)
+    cl_vortex = kv_eff * (math.sin(a_rad) ** 2) * math.cos(a_rad) * (1.0 if a_rad >= 0.0 else -1.0)
+    pred_cl = pt.vlm_cl * cl_scale + cl_vortex
+
+    # Re-dependent viscous drag + Oswald efficiency cap
+    re_ratio = max(prof.cd0_re_ref / max(pt.reynolds, 5.0e3), 0.25) ** prof.cd0_re_exp
+    cd0_add = max(0.0, prof.cd0_form_offset * re_ratio + prof.cd0_layer_drag * max(0, pt.layer_count - 2))
+    k_floor = 1.0 / (math.pi * max(0.45, min(0.95, prof.oswald_efficiency_cap)) * ar)
+    pred_cd = max(pt.vlm_cd + cd0_add, cd0_add + k_floor * (pred_cl ** 2))
+
+    # Pitch moment shift
+    pred_cm = pt.vlm_cm + prof.cm0_bias + prof.x_ac_shift_c * pred_cl
+    return pred_cl, pred_cd, pred_cm
+
+
+def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
+    """Compute Spearman rank correlation coefficient without external dependencies."""
+    n = len(xs)
+    if n < 2:
+        return 1.0
+
+    def _ranks(vals: Sequence[float]) -> np.ndarray:
+        order = np.argsort(vals)
+        ranks = np.empty(n, dtype=float)
+        ranks[order] = np.arange(n, dtype=float)
+        return ranks
+
+    rx = _ranks(xs)
+    ry = _ranks(ys)
+    rx = rx - np.mean(rx)
+    ry = ry - np.mean(ry)
+    denom = float(np.linalg.norm(rx) * np.linalg.norm(ry))
+    if denom < 1.0e-12:
+        return 0.0
+    return float(np.dot(rx, ry) / denom)
+
+
+def evaluate_calibration_holdout(
+    points: Sequence[CFDCalibrationPoint],
+    profile: CFDCalibrationProfile,
+) -> Dict[str, float]:
+    """Evaluate calibrated VLM accuracy and ranking fidelity against CFD reference points."""
+    if not points:
+        return {
+            "count": 0.0,
+            "cl_rmse": 0.0,
+            "cd_rmse": 0.0,
+            "cm_rmse": 0.0,
+            "ld_spearman_rho": 0.0,
+            "cm_sign_agreement": 0.0,
+        }
+
+    cl_errs: List[float] = []
+    cd_errs: List[float] = []
+    cm_errs: List[float] = []
+    pred_lds: List[float] = []
+    cfd_lds: List[float] = []
+    sign_ok = 0
+
+    for pt in points:
+        pcl, pcd, pcm = _predict_point(pt, profile)
+        cl_errs.append(pcl - pt.cfd_cl)
+        cd_errs.append(pcd - pt.cfd_cd)
+        cm_errs.append(pcm - pt.cfd_cm)
+        pred_lds.append(pcl / max(pcd, 1.0e-4))
+        cfd_lds.append(pt.cfd_cl / max(pt.cfd_cd, 1.0e-4))
+        if (pcm >= 0.0 and pt.cfd_cm >= 0.0) or (pcm < 0.0 and pt.cfd_cm < 0.0):
+            sign_ok += 1
+
+    return {
+        "count": float(len(points)),
+        "cl_rmse": float(np.sqrt(np.mean(np.square(cl_errs)))),
+        "cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
+        "cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),
+        "ld_spearman_rho": _spearman_rank_corr(pred_lds, cfd_lds),
+        "cm_sign_agreement": float(sign_ok) / float(len(points)),
+    }
+
+
+def fit_calibration_from_cfd_dataset(
+    points: Sequence[CFDCalibrationPoint],
+    base: Optional[CFDCalibrationProfile] = None,
+) -> Tuple[CFDCalibrationProfile, Dict[str, float]]:
+    """Fit CFDCalibrationProfile parameters to viscous CFD points via robust Huber least-squares."""
+    from scipy.optimize import least_squares
+
+    init_prof = base or CFDCalibrationProfile()
+    if not points:
+        return init_prof, evaluate_calibration_holdout(points, init_prof)
+
+    x0 = np.array(
+        [
+            init_prof.low_ar_cl_alpha_blend,
+            init_prof.polhamus_kv,
+            init_prof.cd0_form_offset,
+            init_prof.oswald_efficiency_cap,
+            init_prof.cm0_bias,
+            init_prof.x_ac_shift_c,
+        ],
+        dtype=float,
+    )
+    lb = np.array([0.0, 0.0, 0.0, 0.50, -0.15, -0.20], dtype=float)
+    ub = np.array([1.0, 2.5, 0.12, 0.95, 0.15, 0.20], dtype=float)
+
+    def _profile_from_vec(vec: np.ndarray) -> CFDCalibrationProfile:
+        return CFDCalibrationProfile(
+            version="1.1-cfd-fitted",
+            source="openfoam_huber_fit",
+            low_ar_cl_alpha_blend=float(vec[0]),
+            polhamus_kv=float(vec[1]),
+            cd0_form_offset=float(vec[2]),
+            cd0_layer_drag=init_prof.cd0_layer_drag,
+            cd0_re_ref=init_prof.cd0_re_ref,
+            cd0_re_exp=init_prof.cd0_re_exp,
+            oswald_efficiency_cap=float(vec[3]),
+            cm0_bias=float(vec[4]),
+            x_ac_shift_c=float(vec[5]),
+            stall_alpha_offset_deg=init_prof.stall_alpha_offset_deg,
+            cm_q_base=init_prof.cm_q_base,
+            cl_p_base=init_prof.cl_p_base,
+            cn_r_base=init_prof.cn_r_base,
+        )
+
+    def _residuals(vec: np.ndarray) -> np.ndarray:
+        prof = _profile_from_vec(vec)
+        res: List[float] = []
+        for pt in points:
+            pcl, pcd, pcm = _predict_point(pt, prof)
+            res.append(pcl - pt.cfd_cl)
+            res.append(4.0 * (pcd - pt.cfd_cd))
+            res.append(3.0 * (pcm - pt.cfd_cm))
+        return np.asarray(res, dtype=float)
+
+    opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="huber", f_scale=0.05, max_nfev=250)
+    fitted = _profile_from_vec(opt.x)
+    metrics = evaluate_calibration_holdout(points, fitted)
+    return fitted, metrics

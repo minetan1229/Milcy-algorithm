@@ -1041,6 +1041,11 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
       const massG = geom.mass_kg != null ? (geom.mass_kg * 1000).toFixed(2) : "6.24";
       const planformAR = geom.planform_aspect_ratio != null ? geom.planform_aspect_ratio.toFixed(2) : (geom.wingspan_m != null ? (geom.wingspan_m > 0 ? ((geom.wingspan_m * geom.wingspan_m) / (geom.wingspan_m * ((geom.chord_m != null && geom.chord_m > 0) ? geom.chord_m : 0.28) * 0.52)).toFixed(2) : "0.00") : "0.74");
       const planformAreaCm2 = geom.planform_area_m2 != null ? (geom.planform_area_m2 * 10000).toFixed(0) : (geom.wingspan_m != null ? (geom.wingspan_m * (geom.chord_m ?? 0.28) * 0.52 * 10000).toFixed(0) : "162");
+      const ballastG = (cfg.nose && cfg.nose.nose_ballast_g != null) ? Number(cfg.nose.nose_ballast_g) : 0.0;
+      const noseTipX = geom.nose_tip_x_m != null ? Number(geom.nose_tip_x_m) : 0.26;
+      const ballastOffsetMm = Math.max(5, Math.round((noseTipX - Math.max(0.0, noseTipX - 0.025)) * 1000));
+      const ballastLabel = ballastG > 0.01 ? `${{ballastG.toFixed(2)}} g (先端-${{ballastOffsetMm}}mm)` : "0.00 g (純紙)";
+      const cmAlphaVal = (elite.vlm_polar && elite.vlm_polar.cm_alpha != null) ? Number(elite.vlm_polar.cm_alpha).toFixed(4) : "N/A";
 
       document.getElementById('geom-grid-container').innerHTML = `
         <div class="spec-box"><div class="spec-label">最適エレボン反り</div><div class="spec-value">${{elevon}}°</div></div>
@@ -1049,6 +1054,8 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
         <div class="spec-box"><div class="spec-label">全備質量</div><div class="spec-value">${{massG}} g</div></div>
         <div class="spec-box"><div class="spec-label">平面実効アスペクト比</div><div class="spec-value" style="color: var(--accent);">${{planformAR}}</div></div>
         <div class="spec-box"><div class="spec-label">主翼投影面積</div><div class="spec-value">${{planformAreaCm2}} cm²</div></div>
+        <div class="spec-box"><div class="spec-label">ノーズバラスト</div><div class="spec-value">${{ballastLabel}}</div></div>
+        <div class="spec-box"><div class="spec-label">ピッチ静安定 (Cm_α)</div><div class="spec-value">${{cmAlphaVal}}</div></div>
       `;
 
       // 4. Detailed Step-by-Step Folding Manual (Dynamically populated per elite genome)

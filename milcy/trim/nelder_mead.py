@@ -18,6 +18,33 @@ def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
 
+def estimate_analytical_trim_elevon_deg(
+    polar: object,
+    mass_kg: float,
+    current_elevon_deg: float = 0.0,
+    speed_mps: float = 8.0,
+    elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
+    cm_delta_e_per_deg: float = 0.012,
+    rho: float = 1.225,
+    gravity: float = 9.80665,
+) -> float:
+    """Analytically invert Cm(alpha_trim) = 0 at steady-glide CL to seed elevon trim."""
+    s_ref = max(float(getattr(polar, "ref_area_m2", 0.02)), 1.0e-4)
+    cl_alpha = max(float(getattr(polar, "cl_alpha", 2.0)), 0.3)
+    cl0 = float(getattr(polar, "cl0", 0.0))
+    cl_max = max(float(getattr(polar, "cl_max", 0.9)), 0.2)
+    cm0 = float(getattr(polar, "cm0", 0.0))
+    cm_alpha = float(getattr(polar, "cm_alpha", -0.2))
+
+    q_dyn = 0.5 * rho * max(speed_mps, 1.0) ** 2
+    cl_req = _clamp((max(mass_kg, 1.0e-4) * gravity) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
+    alpha_trim_rad = (cl_req - cl0) / cl_alpha
+    cm_at_trim = cm0 + cm_alpha * alpha_trim_rad
+    # Upward elevon reflex (+deg) produces positive nose-up Cm -> delta_e = -Cm / Cm_delta_e
+    delta_e = -cm_at_trim / max(cm_delta_e_per_deg, 1.0e-4)
+    return _clamp(current_elevon_deg + delta_e, elevon_bounds[0], elevon_bounds[1])
+
+
 class NelderMeadTrimOptimizer:
     """Bounded Nelder-Mead simplex optimizer with stall-plateau restart."""
 
@@ -132,6 +159,46 @@ class NelderMeadTrimOptimizer:
         p1 = (_clamp(e0 + step_e, e_lo, e_hi), d0)
         p2 = (e0, _clamp(d0 + step_d, d_lo, d_hi))
 
+        pts = [p0, p1, p2]
+        if hasattr(self.benchmark, "evaluate_batch"):
+            compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
+            valid_cands: List[AircraftCandidate] = []
+            for e_val, d_val in pts:
+                ce, cd_val, bpen = self._project(e_val, d_val)
+                new_wing = ParametricWingSpec(
+                    wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
+                    dihedral_deg=cd_val,
+                    elevon_left_deg=ce,
+                    elevon_right_deg=ce,
+                    winglet_angle_deg=base_candidate.config.wing.winglet_angle_deg,
+                    has_winglet=base_candidate.config.wing.has_winglet,
+                )
+                new_cfg = ParametricOrigamiConfig(
+                    nose=base_candidate.config.nose,
+                    keel=base_candidate.config.keel,
+                    wing=new_wing,
+                    paper_gsm=base_candidate.config.paper_gsm,
+                )
+                cand = self.adapter.compile_candidate(new_cfg, candidate_id=f"{base_candidate.candidate_id}-trim")
+                ok, reasons = validate_tier0(cand)
+                is_ok = ok and cand.geometry is not None and cand.metadata.get("tier0_valid") is not False
+                if not is_ok:
+                    cand.metadata["tier0_valid"] = False
+                    cand.metadata["tier0_reasons"] = list(reasons)
+                else:
+                    valid_cands.append(cand)
+                compiled.append((bpen, (ce, cd_val), cand, is_ok))
+            if valid_cands:
+                self.benchmark.evaluate_batch(valid_cands)
+            simplex_out: List[Tuple[float, Tuple[float, float], AircraftCandidate]] = []
+            for bpen, pt_v, cand, is_ok in compiled:
+                if not is_ok:
+                    simplex_out.append((1.0 + bpen, pt_v, cand))
+                else:
+                    bench = cand.benchmark
+                    sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
+                    simplex_out.append((-sc + bpen, pt_v, cand))
+            return simplex_out
         c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
         c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
         c2, v2, cand2 = self._evaluate_point(p2[0], p2[1], base_candidate)
@@ -152,6 +219,28 @@ class NelderMeadTrimOptimizer:
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
         initial_score = max(0.0, -(simplex[0][0]))
 
+        # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed
+        e_analytical = e0
+        if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
+            try:
+                polar = self.benchmark.build_polar(candidate, speed_mps=8.0)
+                if polar.valid:
+                    e_analytical = estimate_analytical_trim_elevon_deg(
+                        polar=polar,
+                        mass_kg=candidate.geometry.mass_kg,
+                        current_elevon_deg=e0,
+                        speed_mps=8.0,
+                        elevon_bounds=self.elevon_bounds,
+                    )
+            except Exception:
+                e_analytical = e0
+
+        if abs(e_analytical - e0) > 0.25:
+            c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate)
+            simplex.sort(key=lambda item: item[0])
+            if c_ana < simplex[-1][0]:
+                simplex[-1] = (c_ana, v_ana, cand_ana)
+
         alpha = 1.0
         gamma = 2.0
         rho = 0.5
@@ -164,6 +253,7 @@ class NelderMeadTrimOptimizer:
         e_mid = 0.5 * (self.elevon_bounds[0] + self.elevon_bounds[1])
         d_mid = 0.5 * (self.dihedral_bounds[0] + self.dihedral_bounds[1])
         restart_anchors = [
+            (e_analytical, d0),
             (e_mid, d_mid),
             (
                 _clamp(1.5, self.elevon_bounds[0], self.elevon_bounds[1]),

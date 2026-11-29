@@ -161,13 +161,24 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
                 "title": title,
                 "desc": desc,
             })
+        ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
+        if ballast_g > 0.01:
+            nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
+            x_b = max(0.0, nose_tip_x - 0.025)
+            offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
+            instructions.append({
+                "step": "重り",
+                "type": "重心調整 (Ballast)",
+                "title": f"ノーズバラスト装着（{ballast_g:.2f}g）",
+                "desc": f"機首先端から約{offset_mm:.0f}mm後方の中心線（キール内側）に、{ballast_g:.2f}gのクリップまたはテープ重りを左右対称に装着してピッチ静安定を確保します。",
+            })
         return instructions
 
     dihedral = round(wing.get("dihedral_deg", 3.5), 1)
     winglet = round(wing.get("winglet_angle_deg", 45.0), 1)
     elevon = round(0.5 * (float(wing.get("elevon_left_deg", 2.0)) + float(wing.get("elevon_right_deg", wing.get("elevon_left_deg", 2.0)))), 1)
 
-    return [
+    steps_out = [
         {
             "step": "①",
             "type": "谷折り (Valley)",
@@ -229,6 +240,18 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             "desc": f"正面から見て主翼が水平より約{dihedral}度だけ持ち上がったV字形状になっていることを確認して完成！",
         },
     ]
+    ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
+    if ballast_g > 0.01:
+        nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
+        x_b = max(0.0, nose_tip_x - 0.025)
+        offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
+        steps_out.append({
+            "step": "重り",
+            "type": "重心調整 (Ballast)",
+            "title": f"ノーズバラスト装着（{ballast_g:.2f}g）",
+            "desc": f"機首先端から約{offset_mm:.0f}mm後方の中心線（キール内側）に、{ballast_g:.2f}gのクリップまたはテープ重りを左右対称に装着してピッチ静安定を確保します。",
+        })
+    return steps_out
 
 
 def render_a4_printable_sheet(

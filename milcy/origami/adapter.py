@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import uuid
+import numpy as np
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from milcy.interfaces import (
@@ -194,6 +195,51 @@ def _compute_true_silhouette_area_m2(
     return max(1.0e-5, covered_cells * dx * dz)
 
 
+def _compute_mesh_inertia_diag(
+    faces: Sequence[Any],
+    mass_kg: float,
+    cg_m: Tuple[float, float, float],
+) -> Optional[Tuple[float, float, float]]:
+    """Compute diagonal inertia (Ixx, Iyy, Izz) about cg_m from folded 3D triangles."""
+    if not faces or mass_kg <= 0.0:
+        return None
+    cg = np.asarray(cg_m, dtype=float)
+    tri_areas: List[float] = []
+    tri_m2: List[Tuple[float, float, float]] = []
+    for f in faces:
+        poly = getattr(f, "poly3d", None)
+        if not poly or len(poly) < 3:
+            continue
+        arr = np.asarray(poly, dtype=float)
+        if arr.ndim != 2 or arr.shape[1] != 3:
+            continue
+        v0 = arr[0] - cg
+        for k in range(1, len(arr) - 1):
+            v1 = arr[k] - cg
+            v2 = arr[k + 1] - cg
+            area = 0.5 * float(np.linalg.norm(np.cross(v1 - v0, v2 - v0)))
+            if area <= 1.0e-12:
+                continue
+            # Exact second moment of a uniform triangle: (1/6)*(a^2+b^2+c^2+ab+bc+ca)
+            xx = (v0[0]*v0[0] + v1[0]*v1[0] + v2[0]*v2[0] + v0[0]*v1[0] + v1[0]*v2[0] + v2[0]*v0[0]) / 6.0
+            yy = (v0[1]*v0[1] + v1[1]*v1[1] + v2[1]*v2[1] + v0[1]*v1[1] + v1[1]*v2[1] + v2[1]*v0[1]) / 6.0
+            zz = (v0[2]*v0[2] + v1[2]*v1[2] + v2[2]*v2[2] + v0[2]*v1[2] + v1[2]*v2[2] + v2[2]*v0[2]) / 6.0
+            tri_areas.append(area)
+            tri_m2.append((float(xx), float(yy), float(zz)))
+    total_area = sum(tri_areas)
+    if total_area <= 1.0e-12:
+        return None
+    ixx = 0.0
+    iyy = 0.0
+    izz = 0.0
+    for area, (xx, yy, zz) in zip(tri_areas, tri_m2):
+        mk = mass_kg * (area / total_area)
+        ixx += mk * (yy + zz)
+        iyy += mk * (xx + zz)
+        izz += mk * (xx + yy)
+    return (max(ixx, 1.0e-7), max(iyy, 1.0e-7), max(izz, 1.0e-7))
+
+
 def extract_airframe_geometry(
     geometry_obj: Any,
     step_count: int = 20,
@@ -247,12 +293,14 @@ def extract_airframe_geometry(
     keel_height = 0.0
     keel_length = 0.0
     keel_layers = 0
+    inertia_diag: Optional[Tuple[float, float, float]] = None
 
     if hasattr(geometry_obj, "faces") and hasattr(geometry_obj, "pattern"):
         faces = geometry_obj.faces
         if faces:
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
             planform_area = _compute_true_silhouette_area_m2(faces)
+            inertia_diag = _compute_mesh_inertia_diag(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
             sep_polys = _separated_polygons(geometry_obj)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
@@ -297,6 +345,7 @@ def extract_airframe_geometry(
         thickness_limit_ok=thickness_limit_ok,
         flat_foldable_ok=flat_foldable_ok,
         nose_tip_x_m=nose_tip_x,
+        inertia_kg_m2=inertia_diag,
     )
 
 
@@ -560,10 +609,22 @@ class OrigamiAdapter:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
                 m_tot = m_paper + m_b
-                x_b = min(float(geometry.nose_tip_x_m) * 0.65, 0.13)
+                x_b = max(float(geometry.cg_m[0]), float(geometry.nose_tip_x_m) - 0.025)
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
                 cgy = (m_paper * geometry.cg_m[1]) / m_tot
                 cgz = (m_paper * geometry.cg_m[2]) / m_tot
+                new_inertia: Optional[Tuple[float, float, float]] = geometry.inertia_kg_m2
+                if new_inertia is not None:
+                    dx_p = geometry.cg_m[0] - cgx
+                    dy_p = geometry.cg_m[1] - cgy
+                    dz_p = geometry.cg_m[2] - cgz
+                    dx_b = x_b - cgx
+                    dy_b = 0.0 - cgy
+                    dz_b = 0.0 - cgz
+                    ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + m_b * (dy_b * dy_b + dz_b * dz_b)
+                    iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + m_b * (dx_b * dx_b + dz_b * dz_b)
+                    izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + m_b * (dx_b * dx_b + dy_b * dy_b)
+                    new_inertia = (max(ixx_n, 1.0e-7), max(iyy_n, 1.0e-7), max(izz_n, 1.0e-7))
                 geometry = AirframeGeometry(
                     mass_kg=m_tot, wing_area_m2=geometry.wing_area_m2, wingspan_m=geometry.wingspan_m,
                     chord_m=geometry.chord_m, aspect_ratio=geometry.aspect_ratio, cg_m=(cgx, cgy, cgz),
@@ -573,6 +634,7 @@ class OrigamiAdapter:
                     penetrations=geometry.penetrations, fold_valid=geometry.fold_valid,
                     thickness_limit_ok=geometry.thickness_limit_ok, flat_foldable_ok=geometry.flat_foldable_ok,
                     nose_tip_x_m=geometry.nose_tip_x_m,
+                    inertia_kg_m2=new_inertia,
                 )
         except Exception as e:
             if raise_on_failure:

@@ -1,0 +1,17 @@
+{
+  "version": "1.0-low-ar-viscous-baseline",
+  "source": "helmbold_polhamus_low_re_baseline",
+  "low_ar_cl_alpha_blend": 0.85,
+  "polhamus_kv": 0.85,
+  "cd0_form_offset": 0.016,
+  "cd0_layer_drag": 0.0012,
+  "cd0_re_ref": 120000.0,
+  "cd0_re_exp": 0.35,
+  "oswald_efficiency_cap": 0.82,
+  "cm0_bias": 0.0,
+  "x_ac_shift_c": 0.0,
+  "stall_alpha_offset_deg": 0.0,
+  "cm_q_base": -0.95,
+  "cl_p_base": -0.50,
+  "cn_r_base": -0.22
+}

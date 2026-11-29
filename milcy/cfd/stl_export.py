@@ -1,0 +1,177 @@
+"""Watertight thin-shell 3D STL exporter for folded Milcy origami meshes.
+
+Coordinate convention (matching milcy.origami.domain / milcy.aero.vlm):
+  - +X : forward (nose direction)
+  - +Y : up (lift direction)
+  - +Z : right (spanwise)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Dict, List, Sequence, Tuple
+
+import numpy as np
+
+from milcy.interfaces import AircraftCandidate
+from milcy.origami.genome import fold_genome
+
+
+def _unit_normal(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> np.ndarray:
+    n = np.cross(v1 - v0, v2 - v0)
+    mag = float(np.linalg.norm(n))
+    if mag < 1.0e-12 or not math.isfinite(mag):
+        return np.array([0.0, 0.0, 0.0], dtype=float)
+    return n / mag
+
+
+def _polygon_to_shell_triangles(
+    poly3d: Sequence[Sequence[float]],
+    thickness_m: float,
+) -> List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Extrude a planar 3D polygon into a closed watertight thin-shell prism."""
+    pts = np.asarray(poly3d, dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < 3:
+        return []
+    # Compute robust polygon normal via Newell's method
+    normal = np.zeros(3, dtype=float)
+    m = len(pts)
+    for k in range(m):
+        p_curr = pts[k]
+        p_next = pts[(k + 1) % m]
+        normal[0] += (p_curr[1] - p_next[1]) * (p_curr[2] + p_next[2])
+        normal[1] += (p_curr[2] - p_next[2]) * (p_curr[0] + p_next[0])
+        normal[2] += (p_curr[0] - p_next[0]) * (p_curr[1] + p_next[1])
+    n_mag = float(np.linalg.norm(normal))
+    if n_mag < 1.0e-12 or not math.isfinite(n_mag):
+        return []
+    normal = normal / n_mag
+
+    half_t = 0.5 * max(float(thickness_m), 1.0e-5)
+    top = pts + half_t * normal[None, :]
+    bot = pts - half_t * normal[None, :]
+
+    tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    # Fan triangulation for top (+normal) and bottom (-normal, reversed winding)
+    for k in range(1, m - 1):
+        nt = _unit_normal(top[0], top[k], top[k + 1])
+        if float(np.linalg.norm(nt)) > 0.5:
+            if float(np.dot(nt, normal)) < 0.0:
+                tris.append((-nt, top[0], top[k + 1], top[k]))
+            else:
+                tris.append((nt, top[0], top[k], top[k + 1]))
+
+        nb = _unit_normal(bot[0], bot[k + 1], bot[k])
+        if float(np.linalg.norm(nb)) > 0.5:
+            if float(np.dot(nb, -normal)) < 0.0:
+                tris.append((-nb, bot[0], bot[k], bot[k + 1]))
+            else:
+                tris.append((nb, bot[0], bot[k + 1], bot[k]))
+
+    # Side-wall closing quads along perimeter edges
+    for k in range(m):
+        kn = (k + 1) % m
+        a_top, b_top = top[k], top[kn]
+        a_bot, b_bot = bot[k], bot[kn]
+        n1 = _unit_normal(a_top, a_bot, b_bot)
+        if float(np.linalg.norm(n1)) > 0.5:
+            tris.append((n1, a_top, a_bot, b_bot))
+        n2 = _unit_normal(a_top, b_bot, b_top)
+        if float(np.linalg.norm(n2)) > 0.5:
+            tris.append((n2, a_top, b_bot, b_top))
+
+    return tris
+
+
+def export_faces_to_stl(
+    faces: Sequence[object],
+    out_stl_path: Path,
+    thickness_m: float = 0.0008,
+    solid_name: str = "milcy_origami",
+) -> Dict[str, Any]:
+    """Export FoldedFace sequence to an ASCII watertight thin-shell STL file."""
+    all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    for face in faces:
+        poly = getattr(face, "poly3d", None)
+        if not poly or len(poly) < 3:
+            continue
+        all_tris.extend(_polygon_to_shell_triangles(poly, thickness_m=thickness_m))
+
+    if not all_tris:
+        raise ValueError("No valid folded faces available to export to STL")
+
+    out_path = Path(out_stl_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    verts = np.vstack([np.vstack([v0, v1, v2]) for _, v0, v1, v2 in all_tris])
+    bbox_min = np.min(verts, axis=0)
+    bbox_max = np.max(verts, axis=0)
+
+    lines: List[str] = [f"solid {solid_name}"]
+    for n, v0, v1, v2 in all_tris:
+        lines.append(f"  facet normal {n[0]:.8e} {n[1]:.8e} {n[2]:.8e}")
+        lines.append("    outer loop")
+        lines.append(f"      vertex {v0[0]:.8e} {v0[1]:.8e} {v0[2]:.8e}")
+        lines.append(f"      vertex {v1[0]:.8e} {v1[1]:.8e} {v1[2]:.8e}")
+        lines.append(f"      vertex {v2[0]:.8e} {v2[1]:.8e} {v2[2]:.8e}")
+        lines.append("    endloop")
+        lines.append("  endfacet")
+    lines.append(f"endsolid {solid_name}\n")
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+    return {
+        "stl_path": str(out_path),
+        "triangle_count": len(all_tris),
+        "thickness_m": float(thickness_m),
+        "bbox_min_m": [float(x) for x in bbox_min],
+        "bbox_max_m": [float(x) for x in bbox_max],
+    }
+
+
+def export_candidate_to_stl(
+    candidate: AircraftCandidate,
+    out_dir: Path,
+    thickness_m: float = 0.0008,
+) -> Tuple[Path, Path]:
+    """Export an AircraftCandidate to `<cid>.stl` and `case_meta.json` for CFD."""
+    geom = candidate.geometry
+    if geom is None:
+        raise ValueError(f"Candidate {candidate.candidate_id} has no compiled AirframeGeometry")
+
+    raw_cache: Any = getattr(candidate, "_folded_cache", None)
+    folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
+    if folded is None:
+        if candidate.raw_genome is None:
+            raise ValueError(f"Candidate {candidate.candidate_id} has no raw_genome to fold")
+        folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
+        setattr(candidate, "_folded_cache", folded)
+
+    out_root = Path(out_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    stl_path = out_root / f"{candidate.candidate_id}.stl"
+    stl_stats = export_faces_to_stl(
+        faces=folded.faces,
+        out_stl_path=stl_path,
+        thickness_m=thickness_m,
+        solid_name=candidate.candidate_id.replace("-", "_"),
+    )
+
+    meta_path = out_root / "case_meta.json"
+    meta: Dict[str, Any] = {
+        "candidate_id": candidate.candidate_id,
+        "coordinate_system": {"+X": "forward", "+Y": "up", "+Z": "right"},
+        "stl": stl_stats,
+        "ref_area_m2": float(geom.planform_area_m2 or geom.wing_area_m2),
+        "ref_chord_m": float(geom.chord_m),
+        "ref_span_m": float(geom.wingspan_m),
+        "mass_kg": float(geom.mass_kg),
+        "cg_m": [float(x) for x in geom.cg_m],
+        "nose_ballast_g": float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
+        "vlm_polar": dict(candidate.metadata.get("vlm_polar", {})),
+        "config": asdict(candidate.config),
+    }
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    return stl_path, meta_path

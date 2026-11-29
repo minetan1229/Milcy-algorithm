@@ -311,3 +311,229 @@ def test_p1_grid_defaults_match_yaml_and_mcts_key_includes_winglet_and_gsm() -> 
     c3 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=30.0, has_winglet=True), paper_gsm=120.0)
     assert _config_key(c1) != _config_key(c2)
     assert _config_key(c1) != _config_key(c3)
+def test_mesh_inertia_and_nose_ballast_monotonicity() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    c_base = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
+        candidate_id="inertia_base",
+    )
+    c_ballast = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.0)),
+        candidate_id="inertia_ballast",
+    )
+    assert c_base.geometry is not None and c_ballast.geometry is not None
+    assert c_base.geometry.inertia_kg_m2 is not None
+    assert c_ballast.geometry.inertia_kg_m2 is not None
+    assert all(v > 0.0 and math.isfinite(v) for v in c_base.geometry.inertia_kg_m2)
+    # Adding nose ballast must shift CG forward (+X) and increase pitch inertia Izz
+    assert c_ballast.geometry.cg_m[0] > c_base.geometry.cg_m[0]
+    assert c_ballast.geometry.inertia_kg_m2[2] > c_base.geometry.inertia_kg_m2[2]
+
+
+def test_lateral_derivatives_respond_to_keel_and_winglet_geometry() -> None:
+    from milcy.aero.vlm import estimate_lateral_derivatives_from_faces
+
+    small_keel = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.0), (-0.05, 0.0, 0.0), (-0.05, -0.015, 0.0), (0.0, -0.015, 0.0)]
+    )
+    large_aft_keel = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.0), (-0.12, 0.0, 0.0), (-0.12, -0.035, 0.0), (0.0, -0.035, 0.0)]
+    )
+    cn_s, cy_s, _ = estimate_lateral_derivatives_from_faces([small_keel], (0.04, 0.0, 0.0), 0.02, 0.16, 4.0)
+    cn_l, cy_l, _ = estimate_lateral_derivatives_from_faces([large_aft_keel], (0.04, 0.0, 0.0), 0.02, 0.16, 4.0)
+    # +Y up frame: weathercock stability requires cn_beta < 0, and larger aft keel must be more negative
+    assert cn_s < 0.0 and cn_l < 0.0
+    assert cn_l < cn_s
+    assert cy_l < cy_s < 0.0
+
+
+def test_perturbation_worst_case_benchmark_tracks_nominal_and_perturbed() -> None:
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="pert_probe")
+    w = 0.25
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu", perturbation_weight=w)
+    res = bench.evaluate(cand)
+    assert res.valid is True
+    meta = cand.metadata["vlm_polar"]
+    assert "cn_beta" in meta and "cy_beta" in meta
+    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"] * meta["static_stability_factor"]
+    assert abs(res.composite_score - expected) < 1e-9
+
+
+def test_analytical_trim_elevon_sign_consistency() -> None:
+    from milcy.trim.nelder_mead import estimate_analytical_trim_elevon_deg
+
+    nose_heavy = VLMPolar(
+        cl0=0.0, cl_alpha=2.2, cm0=-0.04, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75,
+    )
+    tail_heavy = VLMPolar(
+        cl0=0.0, cl_alpha=2.2, cm0=0.08, cm_alpha=-0.25, cd0=0.025, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=15.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.75,
+    )
+    e_nose = estimate_analytical_trim_elevon_deg(nose_heavy, mass_kg=0.005, current_elevon_deg=0.0)
+    e_tail = estimate_analytical_trim_elevon_deg(tail_heavy, mass_kg=0.005, current_elevon_deg=0.0)
+    assert e_nose > 0.0
+    assert e_tail < e_nose
+
+
+def test_aeroelastic_flex_responds_to_paper_gsm_and_stiffness() -> None:
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    c_thin = adapter.compile_candidate(ParametricOrigamiConfig(paper_gsm=60.0), candidate_id="thin60")
+    c_thick = adapter.compile_candidate(ParametricOrigamiConfig(paper_gsm=140.0), candidate_id="thick140")
+    p_thin = bench.build_polar(c_thin, speed_mps=8.0)
+    p_thick = bench.build_polar(c_thick, speed_mps=8.0)
+    tip_thin, dih_thin, stiff_thin = bench.compute_aeroelastic_flex(c_thin, p_thin, speed_mps=10.0)
+    tip_thick, dih_thick, stiff_thick = bench.compute_aeroelastic_flex(c_thick, p_thick, speed_mps=10.0)
+    # Thinner paper has lower EI -> strictly larger wingtip deflection and aeroelastic dihedral shift
+    assert tip_thin > tip_thick > 0.0
+    assert dih_thin > dih_thick >= 0.0
+    assert 0.0 < stiff_thin <= stiff_thick <= 1.0
+
+
+def test_high_fidelity_vlm_uses_finer_lattice_and_speed_specific_re() -> None:
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="hifi_probe")
+    res = bench.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+    assert res.valid is True
+    assert res.composite_score > 0.0
+    meta = cand.metadata["vlm_polar"]
+    assert meta["high_fidelity_lattice"] == "12x6"
+    assert meta["panel_count"] > 32
+    # Lower speed -> lower Reynolds number -> higher laminar skin-friction cd0_low >= cd0_mid
+    assert meta["cd0_low"] >= meta["cd0_mid"]
+
+
+def test_batch_iterations_updates_islands_and_curiosity() -> None:
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive(
+        bins=(6, 6, 6),
+        ranges=((0.14, 0.25), (0.00, 0.75), (0.68, 0.98)),
+    )
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    engine = MAPElitesEngine(archive=archive, benchmark=bench, seed=42, num_islands=3)
+    engine.bootstrap_population(count=2, mcts_iterations=6)
+    engine.run_batch_iterations(iterations=4, batch_size=2)
+    assert len(archive.curiosity) >= 1
+    assert sum(len(isl) for isl in engine._islands) >= 1
+
+
+def test_phase1_static_stability_factor_penalizes_unstable_cm_alpha() -> None:
+    from milcy.aero.benchmark import static_pitch_stability_factor
+
+    assert static_pitch_stability_factor(-0.05) == 1.0
+    assert static_pitch_stability_factor(-0.02) == 1.0
+    assert 0.45 < static_pitch_stability_factor(-0.01) < 1.0
+    assert static_pitch_stability_factor(0.0) == 0.45
+    assert static_pitch_stability_factor(0.05) < 0.35
+    assert static_pitch_stability_factor(0.10) < static_pitch_stability_factor(0.05)
+
+
+def test_phase1_mcts_and_mutation_cap_fold_count_and_explore_ballast() -> None:
+    import random
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.origami.mcts import MCTSNode, MCTSOrigamiGenerator
+    from milcy.search.mutation import mutate_parametric_config
+
+    rng = random.Random(123)
+    base = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5, nose_ballast_g=0.0))
+    winglet_states = set()
+    for _ in range(80):
+        child = mutate_parametric_config(base, mutation_rate=0.9, rng=rng)
+        assert 3 <= child.nose.fold_count <= 5
+        winglet_states.add(child.wing.has_winglet)
+    assert len(winglet_states) == 2
+
+    mcts = MCTSOrigamiGenerator(seed=42)
+    root = MCTSNode(config=base)
+    mcts._expand_node(root, visited_keys=set())
+    descs = {c.action_desc for c in root.children}
+    assert "nose_add_ballast" in descs
+    assert all(c.config.nose.fold_count <= 5 for c in root.children)
+
+
+def test_phase1_printable_a4_and_viewer_include_nose_ballast() -> None:
+    from tools.generate_printable_a4 import build_folding_instructions
+
+    cand_no_ballast = {
+        "config": {"nose": {"nose_ballast_g": 0.0}, "keel": {}, "wing": {}},
+        "geometry": {"keel_height_m": 0.014, "nose_tip_x_m": 0.26},
+    }
+    steps_plain = build_folding_instructions(cand_no_ballast)
+    assert not any("ノーズバラスト" in s["title"] for s in steps_plain)
+
+    cand_with_ballast = {
+        "config": {"nose": {"nose_ballast_g": 1.25}, "keel": {}, "wing": {}},
+        "geometry": {"keel_height_m": 0.014, "nose_tip_x_m": 0.26},
+    }
+    steps_ballast = build_folding_instructions(cand_with_ballast)
+    assert any("1.25g" in s["title"] for s in steps_ballast)
+
+    viewer_src = Path("tools/view_milcy_elite.py").read_text(encoding="utf-8")
+    assert "ノーズバラスト" in viewer_src
+    assert "Cm_α" in viewer_src
+def test_surrogate_ucb_prefers_promising_and_uncertain_configs() -> None:
+    from milcy.interfaces import ParametricNoseSpec
+    from milcy.search.surrogate import RBFSurrogateModel
+
+    model = RBFSurrogateModel(min_samples=6)
+    for i in range(6):
+        low_cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=0.0),
+            wing=ParametricWingSpec(elevon_left_deg=-2.0 + 0.1 * i, elevon_right_deg=-2.0 + 0.1 * i),
+        )
+        high_cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=0.8),
+            wing=ParametricWingSpec(elevon_left_deg=3.0 + 0.1 * i, elevon_right_deg=3.0 + 0.1 * i),
+        )
+        model.observe(low_cfg, 0.2)
+        model.observe(high_cfg, 2.5)
+
+    q_low = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=0.0),
+        wing=ParametricWingSpec(elevon_left_deg=-1.8, elevon_right_deg=-1.8),
+    )
+    q_high = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=0.8),
+        wing=ParametricWingSpec(elevon_left_deg=3.2, elevon_right_deg=3.2),
+    )
+    q_far = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=1.5, fold_count=6, nose_length_ratio=0.52),
+        wing=ParametricWingSpec(elevon_left_deg=7.5, elevon_right_deg=7.5, dihedral_deg=7.5),
+    )
+    mu, std = model.predict([q_low, q_high, q_far])
+    assert mu[1] > mu[0]
+    assert std[2] > std[1]
+    top = model.select_top_indices([q_low, q_high, q_far], k=1, kappa=0.2)
+    assert top == [1]
+
+
+def test_batch_surrogate_prescreening_runs_cleanly() -> None:
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive(
+        bins=(6, 6, 6),
+        ranges=((0.14, 0.25), (0.00, 0.75), (0.68, 0.98)),
+    )
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    engine = MAPElitesEngine(
+        archive=archive,
+        benchmark=bench,
+        seed=42,
+        use_surrogate=True,
+        surrogate_oversample=3,
+        surrogate_min_samples=4,
+    )
+    engine.bootstrap_population(count=2, mcts_iterations=6)
+    engine.run_batch_iterations(iterations=8, batch_size=4)
+    assert engine.surrogate.sample_count >= 4
+    assert engine.surrogate.is_ready is True

@@ -11,7 +11,14 @@ map_elites:
 benchmark:
   duration_s: 6.0
   dt: 0.002
+  perturbation_weight: 0.25
 
 trim:
   elevon_bounds: [-4.0, 8.0]
   dihedral_bounds: [0.0, 8.0]
+
+surrogate:
+  enabled: true
+  oversample: 3
+  ucb_kappa: 0.5
+  min_samples: 12
