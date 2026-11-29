@@ -32,7 +32,7 @@ class MAPElitesGridArchive:
             (0.70, 0.96),  # Folded aircraft aspect ratio spectrum
         ),
         min_improvement_eps: float = 1.0e-4,
-        reject_out_of_bounds: bool = True,
+        reject_out_of_bounds: bool = False,
         use_planform_bd: bool = True,
     ) -> None:
         self.bins = bins
@@ -140,10 +140,11 @@ class MAPElitesGridArchive:
             if candidate.geometry is None:
                 self.rejected_evaluations += 1
                 return False
-            conservative_stability = min(
-                float(bench.low_speed.stability),
-                float(bench.mid_speed.stability),
-            )
+            vlm_meta = candidate.metadata.get("vlm_polar", {})
+            if isinstance(vlm_meta, dict) and "static_margin_norm" in vlm_meta:
+                conservative_stability = float(vlm_meta["static_margin_norm"])
+            else:
+                conservative_stability = 0.0
             desc = candidate.geometry.compute_behavior_descriptor(
                 stability=conservative_stability,
                 use_planform=self.use_planform_bd,
@@ -170,7 +171,7 @@ class MAPElitesGridArchive:
         current_score, current_cand = self.cells[bin_idx]
         if score > current_score + self.min_improvement_eps:
             self.cells[bin_idx] = (score, candidate)
-            self.curiosity[bin_idx] = self.curiosity.get(bin_idx, 0.0) + 1.0
+            self.curiosity[bin_idx] = min(5.0, self.curiosity.get(bin_idx, 0.0) + 1.0)
             self.improved_evaluations += 1
             return True
 
@@ -203,7 +204,7 @@ class MAPElitesGridArchive:
     def record_parent_outcome(self, bin_idx: Tuple[int, int, int], succeeded: bool) -> None:
         """Update curiosity score for parent selection."""
         prev = self.curiosity.get(bin_idx, 0.0)
-        self.curiosity[bin_idx] = prev + 1.0 if succeeded else max(-5.0, prev - 0.5)
+        self.curiosity[bin_idx] = min(5.0, prev + 1.0) if succeeded else max(-5.0, prev - 0.5)
 
     def purge_invalid_elites(self) -> int:
         """Audit existing archive cells and expel any invalid or hacking elites."""

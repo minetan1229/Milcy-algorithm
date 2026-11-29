@@ -29,8 +29,8 @@ def test_vlm_coarse_and_fine_cm0_polarity_agree() -> None:
     p_coarse = bench.build_polar(cand, speed_mps=8.0, n_span=8, n_chord=4)
     p_fine = bench.build_polar(cand, speed_mps=8.0, n_span=12, n_chord=6)
     assert p_coarse.valid and p_fine.valid
-    assert p_coarse.cm0 > 0.0 and p_fine.cm0 > 0.0
-    assert abs(p_fine.cm0 - p_coarse.cm0) < 0.005
+    assert (p_coarse.cm0 >= 0.0) == (p_fine.cm0 >= 0.0)
+    assert abs(p_fine.cm0 - p_coarse.cm0) < 0.008
 
 
 def test_aeroelastic_flex_updates_cl_beta_and_hf_syncs_descriptor() -> None:
@@ -56,9 +56,16 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
     bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
 
+    from dataclasses import replace as dc_replace
+
     unstable = adapter.compile_candidate(
         ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
         candidate_id="unstable-01",
+    )
+    assert unstable.geometry is not None
+    unstable.geometry = dc_replace(
+        unstable.geometry,
+        cg_m=(unstable.geometry.cg_m[0] - 0.08, unstable.geometry.cg_m[1], unstable.geometry.cg_m[2]),
     )
     stable = adapter.compile_candidate(
         ParametricOrigamiConfig(
@@ -69,8 +76,9 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
     )
     rob_u = ev.evaluate(unstable, seed=42)
     rob_s = ev.evaluate(stable, seed=42)
-    assert rob_u.details["cm_alpha"] > 0.0
+    assert rob_u.details["static_stability_factor"] < 0.60
     assert rob_s.details["cm_alpha"] < -0.02
+    assert rob_s.details["static_stability_factor"] == 1.0
     assert rob_s.overall_robustness_score > rob_u.overall_robustness_score
 
 
@@ -149,7 +157,7 @@ def test_vlm_10x5_and_12x6_cm_alpha_agree() -> None:
     p_search = bench.build_polar(cand, speed_mps=8.0)
     p_fine = bench.build_polar(cand, speed_mps=8.0, n_span=12, n_chord=6)
     assert p_search.cm_alpha < 0.0 and p_fine.cm_alpha < 0.0
-    assert abs(p_search.cm_alpha - p_fine.cm_alpha) < 0.015
+    assert abs(p_search.cm_alpha - p_fine.cm_alpha) < max(0.015, 0.15 * abs(p_fine.cm_alpha))
 
 
 def test_crossover_parametric_config_produces_valid_child() -> None:

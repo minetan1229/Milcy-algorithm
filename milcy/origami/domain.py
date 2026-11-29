@@ -1846,39 +1846,37 @@ def _mirror_crease(crease: Tuple[Vec2, Vec2]) -> Tuple[Vec2, Vec2]:
 def _collar_crease(corner_p0: Vec2, corner_p1: Vec2) -> Tuple[Vec2, Vec2]:
     """Crease that folds the slanted edge of the nose onto the centre line.
 
-    The crease bisects the angle between the slanted edge of the folded
-    corner and the centre line, and passes through the nose tip of the folded
-    packet, so the slanted edge lands exactly on the centre line.
+    Computes the exact angle bisector between the rearward ray along the
+    corner crease and the rearward centreline (-x) passing through their
+    intersection on z=0, then clips to the left half-sheet (z <= 0). This
+    guarantees the reflected nose edge lands on z=0 without protruding past
+    the A4 nose edge or crossing the centreline.
     """
     a = _uv_to_sheet_plane(corner_p0)
     b = _uv_to_sheet_plane(corner_p1)
-    # The nose tip is the end of the corner crease that lies on the nose
-    # edge of the sheet.  The collar crease bisects the angle between the
-    # corner crease and the nose edge, because the nose edge is what ends up
-    # on the centre line once the corner has been folded over.
     if a[0] >= b[0]:
-        tip, other = a, b
+        hi, lo = a, b
     else:
-        tip, other = b, a
-    edge = (other[0] - tip[0], other[1] - tip[1])
-    norm = math.hypot(*edge)
-    if norm <= 1e-12:
-        edge = (1.0, 0.0)
+        hi, lo = b, a
+    dx = lo[0] - hi[0]
+    dz = lo[1] - hi[1]
+    if abs(dz) > 1e-12:
+        t_c = -hi[1] / dz
+        apex = (hi[0] + t_c * dx, 0.0)
     else:
-        edge = (edge[0] / norm, edge[1] / norm)
-    nose = (0.0, -1.0) if tip[1] <= 0.0 else (0.0, 1.0)
-    to_edge = (-edge[0], -edge[1])
-    to_centre = nose
-    bisector = (to_edge[0] + to_centre[0], to_edge[1] + to_centre[1])
-    norm = math.hypot(*bisector)
-    if norm <= 1e-12:
-        bisector = (0.0, -1.0)
-    else:
-        bisector = (bisector[0] / norm, bisector[1] / norm)
-    clipped = _clip_line_to_rect(tip, bisector, max_z=0.0)
+        apex = (0.5 * SHEET_LENGTH_M, 0.0)
+    norm = math.hypot(dx, dz)
+    edge_dir = (dx / norm, dz / norm) if norm > 1e-12 else (-1.0, 0.0)
+    centre_dir = (-1.0, 0.0)
+    bisector = (edge_dir[0] + centre_dir[0], edge_dir[1] + centre_dir[1])
+    bnorm = math.hypot(*bisector)
+    bisector = (bisector[0] / bnorm, bisector[1] / bnorm) if bnorm > 1e-12 else (-1.0, 0.0)
+    clipped = _clip_line_to_rect(apex, bisector, max_z=0.0)
     if clipped is None:
-        return ((0.5, 1.0), (0.5, 0.0))
-    return (_sheet_plane_to_uv(clipped[0]), _sheet_plane_to_uv(clipped[1]))
+        return ((0.0, 0.0), (0.5, 1.0))
+    p0 = _sheet_plane_to_uv(clipped[0])
+    p1 = _sheet_plane_to_uv(clipped[1])
+    return (p0, p1) if p0[1] <= p1[1] else (p1, p0)
 
 
 def _archetype_creases(

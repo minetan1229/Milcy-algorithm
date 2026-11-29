@@ -22,9 +22,10 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
     keel = cfg.keel
     wing = cfg.wing
     elevon_mean = 0.5 * (float(wing.elevon_left_deg) + float(wing.elevon_right_deg))
+    elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
     raw = np.array(
         [
-            (float(nose.fold_count) - 3.0) / 3.0,
+            (float(nose.fold_count) - 3.0) / 2.0,
             (float(nose.taper_ratio) - 0.45) / 0.40,
             (float(nose.nose_length_ratio) - 0.22) / 0.33,
             float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
@@ -32,6 +33,8 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
             (float(wing.wingspan_ratio) - 0.55) / 0.33,
             float(wing.dihedral_deg) / 8.0,
             (elevon_mean + 4.0) / 12.0,
+            elevon_asym / 12.0,
+            1.0 if bool(getattr(wing, "has_winglet", True)) else 0.0,
             (float(wing.winglet_angle_deg) - 15.0) / 65.0,
             (float(cfg.paper_gsm) - 60.0) / 100.0,
         ],
@@ -57,7 +60,7 @@ class RBFSurrogateModel:
         self._xs: List[np.ndarray] = []
         self._ys: List[float] = []
         self._dirty: bool = False
-        self._X_fit: np.ndarray = np.empty((0, 10), dtype=np.float64)
+        self._X_fit: np.ndarray = np.empty((0, 12), dtype=np.float64)
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
         self._alpha: np.ndarray = np.empty((0,), dtype=np.float64)
         self._y_mean: float = 0.0

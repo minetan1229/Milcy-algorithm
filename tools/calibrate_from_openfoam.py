@@ -27,7 +27,7 @@ from milcy.cfd.calibration import (
     CFDCalibrationPoint,
     CFDCalibrationProfile,
     evaluate_calibration_holdout,
-    fit_calibration_from_cfd_dataset,
+    fit_parsimonious_cfd_calibration,
     save_calibration_profile,
 )
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
@@ -143,7 +143,7 @@ def run_openfoam_calibration(
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
         from milcy.aero.vlm import extract_vlm_panels_from_faces
 
-        panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0)
+        panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=12, n_chord=6)
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
 
@@ -207,12 +207,12 @@ def run_openfoam_calibration(
             )
 
     before_metrics = evaluate_calibration_holdout(points, raw_cal)
-    fitted_profile, after_metrics = fit_calibration_from_cfd_dataset(points)
+    fitted_profile, after_metrics = fit_parsimonious_cfd_calibration(points)
 
     # Leave-one-airframe-out holdout check on the 3rd airframe
     train_pts = [p for p in points if p.candidate_id != "cal_dart_narrow_no_winglet"]
     test_pts = [p for p in points if p.candidate_id == "cal_dart_narrow_no_winglet"]
-    holdout_prof, _ = fit_calibration_from_cfd_dataset(train_pts)
+    holdout_prof, _ = fit_parsimonious_cfd_calibration(train_pts)
     holdout_metrics = evaluate_calibration_holdout(test_pts, holdout_prof)
 
     if write_config:

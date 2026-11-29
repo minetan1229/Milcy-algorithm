@@ -52,7 +52,9 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    if (d0 > eps and d1 > eps) or (d0 < -eps and d1 < -eps):
+    # Require the segment to cross the plane cleanly on both sides beyond paper-stack thickness
+    stack_clear = max(eps, 2.0e-3)
+    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
     denom = d0 - d1
     if abs(denom) <= 1.0e-12:
@@ -302,7 +304,7 @@ def extract_airframe_geometry(
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag = _compute_mesh_inertia_diag(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
-            sep_polys = _separated_polygons(geometry_obj)
+            sep_polys = _separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
             try:
@@ -323,9 +325,8 @@ def extract_airframe_geometry(
 
     if planform_area <= 1.0e-5:
         planform_area = max(1.0e-5, min(wing_area, span * chord * 0.65))
-    safe_area = max(1.0e-5, wing_area)
-    aspect_ratio = (span * span) / safe_area
     planform_ar = (span * span) / planform_area
+    aspect_ratio = planform_ar
 
     return AirframeGeometry(
         mass_kg=mass,
@@ -536,6 +537,10 @@ def validate_tier0(
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
+    # Post-ballast CG must remain physically inside the A4 nose envelope
+    if abs(float(geom.cg_m[0])) > 0.5 * 0.297:
+        reasons.append(f"CG x={geom.cg_m[0]:.4f} m lies outside physical A4 sheet length")
+
     return (len(reasons) == 0), reasons
 
 
@@ -604,23 +609,28 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(2.0, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
                 m_tot = m_paper + m_b
-                x_b = max(float(geometry.cg_m[0]), float(geometry.nose_tip_x_m) - 0.025)
+                # Place ballast physically inside the folded A4 nose keel (25 mm aft of physical nose tip)
+                phys_nose_x = min(float(geometry.nose_tip_x_m), 0.5 * 0.297)
+                x_b = max(float(geometry.cg_m[0]), phys_nose_x - 0.025)
+                y_b = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
+                keel_u = float(getattr(config.keel, "keel_offset_u", 0.5))
+                z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
-                cgy = (m_paper * geometry.cg_m[1]) / m_tot
-                cgz = (m_paper * geometry.cg_m[2]) / m_tot
+                cgy = (m_paper * geometry.cg_m[1] + m_b * y_b) / m_tot
+                cgz = (m_paper * geometry.cg_m[2] + m_b * z_b) / m_tot
                 new_inertia: Optional[Tuple[float, float, float]] = geometry.inertia_kg_m2
                 if new_inertia is not None:
                     dx_p = geometry.cg_m[0] - cgx
                     dy_p = geometry.cg_m[1] - cgy
                     dz_p = geometry.cg_m[2] - cgz
                     dx_b = x_b - cgx
-                    dy_b = 0.0 - cgy
-                    dz_b = 0.0 - cgz
+                    dy_b = y_b - cgy
+                    dz_b = z_b - cgz
                     ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + m_b * (dy_b * dy_b + dz_b * dz_b)
                     iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + m_b * (dx_b * dx_b + dz_b * dz_b)
                     izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + m_b * (dx_b * dx_b + dy_b * dy_b)

@@ -173,3 +173,47 @@ def test_elevon_authority_calibration_shifts_cl0_and_cm0() -> None:
     p8 = solver.evaluate_mesh([face], cg_m=(c / 2, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b, cal_elevon_deg=8.0)
     assert p8.cl0 < p0.cl0 - 0.10
     assert p8.cm0 > p0.cm0 + 0.02
+def test_parsimonious_map_calibration_locks_biases_and_improves_fit() -> None:
+    """4-parameter MAP fitter must lock cl0_bias/cm0_bias at 0.0 and fit physical drag/lift/AC."""
+    from milcy.cfd.calibration import (
+        PARSIMONIOUS_CFD_PARAMS,
+        _predict_point,
+        fit_parsimonious_cfd_calibration,
+    )
+
+    true_prof = CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.85,
+        polhamus_kv=1.60,
+        cd0_form_offset=0.018,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.55,
+        cl0_bias=0.0,
+        cm0_bias=0.0,
+        x_ac_shift_c=-0.025,
+    )
+    pts = []
+    for idx, (ar, alpha) in enumerate([(0.9, 2.0), (0.9, 8.0), (1.2, 4.0), (1.2, 10.0), (1.5, 6.0), (1.5, 8.0)]):
+        raw_cl = 1.6 * ar / (ar + 1.0) * math.radians(alpha)
+        raw_cd = 0.008 + (raw_cl ** 2) / (math.pi * ar)
+        raw_cm = -0.04 * math.radians(alpha)
+        dummy = CFDCalibrationPoint(
+            candidate_id=f"p{idx}", ar=ar, speed_mps=8.0, alpha_deg=alpha,
+            vlm_cl=raw_cl, vlm_cd=raw_cd, vlm_cm=raw_cm, cfd_cl=0.0, cfd_cd=0.0, cfd_cm=0.0,
+        )
+        tcl, tcd, tcm = _predict_point(dummy, true_prof)
+        pts.append(
+            CFDCalibrationPoint(
+                candidate_id=f"p{idx}", ar=ar, speed_mps=8.0, alpha_deg=alpha,
+                vlm_cl=raw_cl, vlm_cd=raw_cd, vlm_cm=raw_cm, cfd_cl=tcl, cfd_cd=tcd, cfd_cm=tcm,
+            )
+        )
+
+    fitted, metrics = fit_parsimonious_cfd_calibration(pts, active_params=PARSIMONIOUS_CFD_PARAMS, reg_weight=0.01)
+    assert len(PARSIMONIOUS_CFD_PARAMS) == 4
+    assert fitted.cl0_bias == 0.0
+    assert fitted.cm0_bias == 0.0
+    assert fitted.low_ar_cl_alpha_blend == 0.85
+    assert fitted.cd0_layer_drag == 0.0
+    assert metrics["cd_rmse"] < 0.003
+    assert metrics["cm_rmse"] < 0.003
+    assert metrics["ld_spearman_rho"] >= 0.95

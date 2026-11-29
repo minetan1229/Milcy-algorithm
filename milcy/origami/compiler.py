@@ -229,8 +229,6 @@ class ParametricOrigamiCompiler:
         nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
         taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
         fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
-        has_lock = bool(keel_cfg.has_lock_fold)
-        lock_angle = _clamp(float(keel_cfg.lock_fold_angle_deg), 90.0, 180.0)
 
         eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.32, 0.76)
         taper_offset = (1.0 - taper) * 0.08
@@ -287,7 +285,7 @@ class ParametricOrigamiCompiler:
                 side=1,
                 up=True,
                 level=2,
-                groups=("flap_l",),
+                groups=("body_l", "flap_l"),
                 set_group="collar_l",
             ),
             Crease(
@@ -298,126 +296,70 @@ class ParametricOrigamiCompiler:
                 side=1,
                 up=False,
                 level=2,
-                groups=("flap_r",),
+                groups=("body_r", "flap_r"),
                 set_group="collar_r",
             ),
         ]
 
         if fold_count >= 4:
-            tip_v = _clamp(eff_nose_v + 0.05, 0.55, 0.88)
-            creases.append(
+            # 4th fold: blunt nose-tip fold back (Nakamura/Suzanne-style forward CG concentration)
+            tip_v = _clamp(eff_nose_v + 0.30, 0.82, 0.92)
+            creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(0.40, tip_v),
-                    p1=(0.50, tip_v + 0.04),
+                    p0=(0.46, tip_v),
+                    p1=(0.5, tip_v),
                     angle_deg=180.0,
                     side=1,
                     up=True,
                     level=3,
-                    groups=("collar_l",),
+                    groups=("body_l", "flap_l", "collar_l"),
                     set_group="nose_tip_l",
-                )
-            )
-            creases.append(
+                ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(0.60, tip_v),
-                    p1=(0.50, tip_v + 0.04),
+                    p0=(0.54, tip_v),
+                    p1=(0.5, tip_v),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
                     level=3,
-                    groups=("collar_r",),
+                    groups=("body_r", "flap_r", "collar_r"),
                     set_group="nose_tip_r",
-                )
-            )
+                ),
+            ])
 
         if fold_count >= 5:
-            creases.append(
+            # 5th fold: compact secondary blunt-nose reinforcement inside the tip packet
+            tip_v2 = _clamp(eff_nose_v + 0.36, 0.88, 0.95)
+            creases.extend([
                 Crease(
                     key="nose_reinforce_l",
-                    p0=(0.35, eff_nose_v * 0.9),
-                    p1=(0.48, eff_nose_v),
-                    angle_deg=120.0,
+                    p0=(0.47, tip_v2),
+                    p1=(0.5, tip_v2),
+                    angle_deg=180.0,
                     side=1,
                     up=True,
-                    level=2,
-                    groups=("flap_l",),
+                    level=4,
+                    groups=("body_l", "flap_l", "collar_l", "nose_tip_l"),
                     set_group="nose_rf_l",
-                )
-            )
-            creases.append(
+                ),
                 Crease(
                     key="nose_reinforce_r",
-                    p0=(0.65, eff_nose_v * 0.9),
-                    p1=(0.52, eff_nose_v),
-                    angle_deg=120.0,
+                    p0=(0.53, tip_v2),
+                    p1=(0.5, tip_v2),
+                    angle_deg=180.0,
                     side=-1,
                     up=False,
-                    level=2,
-                    groups=("flap_r",),
+                    level=4,
+                    groups=("body_r", "flap_r", "collar_r", "nose_tip_r"),
                     set_group="nose_rf_r",
-                )
-            )
+                ),
+            ])
 
-        if has_lock:
-            lock_v = _clamp(eff_nose_v - 0.14, 0.35, 0.65)
-            creases.append(
-                Crease(
-                    key="keel_lock_l",
-                    p0=(0.44, lock_v),
-                    p1=(keel_offset_u, lock_v + 0.03),
-                    angle_deg=lock_angle,
-                    side=1,
-                    up=True,
-                    level=2,
-                    groups=("flap_l",),
-                    set_group="keel_lock_l",
-                )
-            )
-            creases.append(
-                Crease(
-                    key="keel_lock_r",
-                    p0=(0.56, lock_v),
-                    p1=(keel_offset_u, lock_v + 0.03),
-                    angle_deg=lock_angle,
-                    side=-1,
-                    up=False,
-                    level=2,
-                    groups=("flap_r",),
-                    set_group="keel_lock_r",
-                )
-            )
-
-        if fold_count >= 6:
-            creases.append(
-                Crease(
-                    key="nose_cap_l",
-                    p0=(0.30, eff_nose_v * 0.85),
-                    p1=(0.45, eff_nose_v * 0.95),
-                    angle_deg=180.0,
-                    side=1,
-                    up=True,
-                    level=2,
-                    groups=("flap_l",),
-                    set_group="nose_cap_l",
-                )
-            )
-            creases.append(
-                Crease(
-                    key="nose_cap_r",
-                    p0=(0.70, eff_nose_v * 0.85),
-                    p1=(0.55, eff_nose_v * 0.95),
-                    angle_deg=180.0,
-                    side=-1,
-                    up=False,
-                    level=2,
-                    groups=("flap_r",),
-                    set_group="nose_cap_r",
-                )
-            )
-
-        # Wings and control surfaces (folded down from keel)
+        # Wings and control surfaces (single unified crease per side using body_l/r as depth-1 reference)
+        left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l")
+        right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r")
         wing_creases = [
             Crease(
                 key="wing_l",
@@ -427,7 +369,7 @@ class ParametricOrigamiCompiler:
                 side=1,
                 up=True,
                 level=0,
-                groups=("body_l",),
+                groups=left_stack,
                 set_group="wing_l",
             ),
             Crease(
@@ -438,7 +380,7 @@ class ParametricOrigamiCompiler:
                 side=-1,
                 up=True,
                 level=0,
-                groups=("body_r",),
+                groups=right_stack,
                 set_group="wing_r",
             ),
         ]
@@ -471,64 +413,27 @@ class ParametricOrigamiCompiler:
             Crease(
                 key="elevon_l",
                 p0=(0.0, elevon_v),
-                p1=(1.0, elevon_v),
+                p1=(wing_u, elevon_v),
                 angle_deg=abs(elevon_left),
                 side=-1,
                 up=elevon_left >= 0,
                 level=0,
-                groups=("wing_l", "winglet_l") if has_winglet else ("wing_l",),
+                groups=("wing_l",),
                 set_group="elevon_l",
             ),
             Crease(
                 key="elevon_r",
-                p0=(0.0, elevon_v),
+                p0=(1.0 - wing_u, elevon_v),
                 p1=(1.0, elevon_v),
                 angle_deg=abs(elevon_right),
                 side=-1,
                 up=elevon_right >= 0,
                 level=0,
-                groups=("wing_r", "winglet_r") if has_winglet else ("wing_r",),
+                groups=("wing_r",),
                 set_group="elevon_r",
             ),
-
         ])
         creases.extend(wing_creases)
-
-        target_count = 20
-        pair_count = max(0, (target_count - len(creases)) // 2)
-        for k in range(pair_count):
-            if len(creases) + 2 > MAX_FOLD_STEPS:
-                break
-            u_offset = 0.16 + 0.05 * k
-            u_l = u_offset
-            u_r = 1.0 - u_offset
-            angle = 2.0 + 0.5 * k
-            creases.append(
-                Crease(
-                    key=f"camber_l_{k + 1}",
-                    p0=(u_l, 0.20),
-                    p1=(u_l, 0.85),
-                    angle_deg=angle,
-                    side=1,
-                    up=True,
-                    level=0,
-                    groups=("wing_l",),
-                    set_group=f"camber_l_{k + 1}",
-                )
-            )
-            creases.append(
-                Crease(
-                    key=f"camber_r_{k + 1}",
-                    p0=(u_r, 0.20),
-                    p1=(u_r, 0.85),
-                    angle_deg=angle,
-                    side=-1,
-                    up=True,
-                    level=0,
-                    groups=("wing_r",),
-                    set_group=f"camber_r_{k + 1}",
-                )
-            )
 
         g = genome_from_creases(creases, key="v3_origami")
         steps = list(g.steps)

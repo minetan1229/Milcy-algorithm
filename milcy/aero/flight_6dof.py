@@ -248,13 +248,17 @@ class LightweightFlight6DoF:
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
             cl_vortex = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
-            cl_att = xp.clip(cl0 + cl_alpha * alpha + cl_vortex, -cl_max, cl_max)
+            cl_lin = xp.clip(cl0 + cl_alpha * alpha, -cl_max, cl_max)
+            cl_att = xp.clip(cl_lin + cl_vortex, -cl_max, cl_max)
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
-            cd_att = cd0 + induced_k * (cl_att * cl_att)
-            cd_plate = cd0 + 2.0 * (sa * sa)
-            cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0), 0.01)
+            # Dynamic low-Re cd0 scaling with instantaneous airspeed + Polhamus zero-suction vortex drag
+            cd0_dyn = cd0 * xp.clip((8.0 / xp.maximum(safe_speed, 1.5)) ** 0.35, 0.75, 1.85)
+            cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
+            cd_att = cd0_dyn + induced_k * (cl_lin * cl_lin) + cd_vortex
+            cd_plate = cd0_dyn + 2.0 * (sa * sa)
+            cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0_dyn), 0.01)
 
             cm_att = cm0 + cm_alpha * alpha
             cm_plate = -0.35 * sa
@@ -265,9 +269,12 @@ class LightweightFlight6DoF:
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
 
+            # Analytical roll-yaw cross-coupling (Cl_r ~ CL/4, Cn_p ~ -CL/8)
+            cl_r_term = 0.25 * cl * yaw_hat
+            cn_p_term = -0.125 * cl * p_hat
             cm = cm_static + cm_q_arr * pitch_hat
-            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat
-            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat
+            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
+            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
             cy = cy_beta * beta
 
             # Strictly passive body forces
@@ -369,7 +376,7 @@ class LightweightFlight6DoF:
             hit_ground = still_ok & (alt <= 0.0)
             pitch_wrapped = (y[:, 7] + math.pi) % two_pi - math.pi
             pitch_deg = xp.abs(pitch_wrapped) * deg_per_rad
-            is_crash = hit_ground & ((v_norm > 25.0) | (pitch_deg > 70.0))
+            is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (y[:, 4] < -4.0))
             is_land = hit_ground & (~is_crash)
             crashed = crashed | is_crash
             landed = landed | is_land
