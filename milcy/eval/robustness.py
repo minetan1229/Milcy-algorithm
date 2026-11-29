@@ -82,9 +82,9 @@ class RobustnessEvaluator:
             cl_beta=cl_beta_flex,
             cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
         )
-        # Hand-fold asymmetry perturbations (left/right roll & yaw trim bias)
-        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.006, cn_yaw0=polar.cn_yaw0 - 0.0025)
-        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.006, cn_yaw0=polar.cn_yaw0 + 0.0025)
+        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch)
+        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0010)
+        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)
         # CG shift perturbations (+/- 4mm clip/fold shift -> cm_alpha & cm0 variation)
         polar_cg_aft = replace(polar, cm_alpha=polar.cm_alpha + 0.045, cm0=polar.cm0 + 0.012)
         polar_cg_fwd = replace(polar, cm_alpha=polar.cm_alpha - 0.045, cm0=polar.cm0 - 0.012)
@@ -181,7 +181,7 @@ class RobustnessEvaluator:
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
-        ) * stab_gate * stiff_factor
+        ) * stab_gate
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),

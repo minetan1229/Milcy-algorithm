@@ -98,11 +98,13 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     cl_vortex = kv_eff * (math.sin(a_rad) ** 2) * math.cos(a_rad) * (1.0 if a_rad >= 0.0 else -1.0)
     pred_cl = pt.vlm_cl * cl_scale + cl_vortex + prof.cl0_bias
 
-    # Re-dependent viscous drag + Oswald efficiency cap
+    # Re-dependent viscous drag + Oswald efficiency cap + Polhamus vortex drag (matches flight_6dof.py)
     re_ratio = max(prof.cd0_re_ref / max(pt.reynolds, 5.0e3), 0.25) ** prof.cd0_re_exp
     cd0_add = max(0.0, prof.cd0_form_offset * re_ratio + prof.cd0_layer_drag * max(0, pt.layer_count - 2))
     k_floor = 1.0 / (math.pi * max(0.45, min(0.95, prof.oswald_efficiency_cap)) * ar)
-    pred_cd = max(pt.vlm_cd + cd0_add, cd0_add + k_floor * (pred_cl ** 2))
+    cl_lin = pt.vlm_cl * cl_scale + prof.cl0_bias
+    cd_vortex = abs(cl_vortex * math.tan(max(-1.2, min(1.2, a_rad))))
+    pred_cd = max(pt.vlm_cd + cd0_add, cd0_add + k_floor * (cl_lin ** 2)) + cd_vortex
 
     # Pitch moment shift
     pred_cm = pt.vlm_cm * cl_scale + prof.cm0_bias + prof.x_ac_shift_c * pred_cl

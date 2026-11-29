@@ -250,8 +250,8 @@ class DeterministicFlightBenchmark:
             )
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
             re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.018)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.018)
+            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
+            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
             polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
             cl_beta_flex = (
                 max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
@@ -284,12 +284,15 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_low.cl_alpha * 0.90,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.015,
+                    cm_alpha=polar_low.cm_alpha + 0.025,
                 )
                 polar_trim_jitter = replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 )
                 batch_polars.extend([polar_drag_stall, polar_trim_jitter])
                 batch_masses.extend([geom.mass_kg, geom.mass_kg])
@@ -438,12 +441,15 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_low.cl_alpha * 0.90,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.015,
+                    cm_alpha=polar_low.cm_alpha + 0.025,
                 ),
                 replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 ),
             ])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])

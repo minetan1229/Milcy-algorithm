@@ -1045,7 +1045,8 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
       const noseTipX = geom.nose_tip_x_m != null ? Number(geom.nose_tip_x_m) : 0.26;
       const ballastOffsetMm = Math.max(5, Math.round((noseTipX - Math.max(0.0, noseTipX - 0.025)) * 1000));
       const ballastLabel = ballastG > 0.01 ? `${{ballastG.toFixed(2)}} g (先端-${{ballastOffsetMm}}mm)` : "0.00 g (純紙)";
-      const cmAlphaVal = (elite.vlm_polar && elite.vlm_polar.cm_alpha != null) ? Number(elite.vlm_polar.cm_alpha).toFixed(4) : "N/A";
+      const vlmPolar = data.vlm_polar || (data.metadata && data.metadata.vlm_polar) || null;
+      const cmAlphaVal = (vlmPolar && vlmPolar.cm_alpha != null) ? Number(vlmPolar.cm_alpha).toFixed(4) : "N/A";
 
       document.getElementById('geom-grid-container').innerHTML = `
         <div class="spec-box"><div class="spec-label">最適エレボン反り</div><div class="spec-value">${{elevon}}°</div></div>

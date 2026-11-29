@@ -178,3 +178,30 @@ def test_crossover_parametric_config_produces_valid_child() -> None:
     assert 0.65 <= child.wing.wingspan_ratio <= 0.80
     cand = OrigamiAdapter().compile_candidate(child, candidate_id="xover-01")
     assert cand.metadata["tier0_valid"] is True
+
+
+def test_printable_a4_unwraps_summary_json_and_viewer_reads_vlm_polar(tmp_path: Path) -> None:
+    """generate_printable_a4.py must unwrap summary.json top_results and viewer must read data.vlm_polar."""
+    import importlib.util
+    from milcy.cli import run_pipeline
+
+    out_dir = tmp_path / "run"
+    summary = run_pipeline(
+        iterations=4, seed=42, output_dir=str(out_dir), top_k=1,
+        trim_iterations=2, bootstrap_count=2, mcts_iterations=4, device="cpu",
+    )
+    assert summary["top_results"]
+    assert isinstance(summary["top_results"][0]["metadata"].get("macro_steps"), list)
+    spec = importlib.util.spec_from_file_location(
+        "gen_a4_mod", Path(__file__).resolve().parent.parent / "tools" / "generate_printable_a4.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    png_path = tmp_path / "sheet.png"
+    mod.render_a4_printable_sheet(summary, png_path, include_manual_page=True, dpi=72)
+    assert png_path.exists()
+
+    viewer_src = (Path(__file__).resolve().parent.parent / "tools" / "view_milcy_elite.py").read_text(encoding="utf-8")
+    assert "elite.vlm_polar" not in viewer_src
+    assert "data.vlm_polar" in viewer_src
