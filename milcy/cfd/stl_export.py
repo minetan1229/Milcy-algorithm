@@ -142,12 +142,15 @@ def export_candidate_to_stl(
         raise ValueError(f"Candidate {candidate.candidate_id} has no compiled AirframeGeometry")
 
     raw_cache: Any = getattr(candidate, "_folded_cache", None)
-    folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
+    if isinstance(raw_cache, tuple) and len(raw_cache) == 2 and raw_cache[0] == candidate.config:
+        folded: Any = raw_cache[1]
+    else:
+        folded = None
     if folded is None:
         if candidate.raw_genome is None:
             raise ValueError(f"Candidate {candidate.candidate_id} has no raw_genome to fold")
         folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
-        setattr(candidate, "_folded_cache", folded)
+        setattr(candidate, "_folded_cache", (candidate.config, folded))
 
     out_root = Path(out_dir)
     out_root.mkdir(parents=True, exist_ok=True)

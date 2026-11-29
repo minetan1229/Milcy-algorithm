@@ -110,8 +110,11 @@ def run_pipeline(
         max_iter=trim_iterations,
         elevon_bounds=(elevon_bounds[0], elevon_bounds[1]),
         dihedral_bounds=(dihedral_bounds[0], dihedral_bounds[1]),
+        high_fidelity=True,
+        n_span=12,
+        n_chord=6,
     )
-    evaluator = RobustnessEvaluator(benchmark=benchmark)
+    evaluator = RobustnessEvaluator(benchmark=benchmark, n_span=12, n_chord=6)
 
     exported: list[Dict[str, Any]] = []
     for elite in elites:

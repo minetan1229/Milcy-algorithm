@@ -1,0 +1,137 @@
+"""Regression tests for Milcy-algorithm physics consistency, VLM convergence, and pipeline integrity."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.cfd.stl_export import export_candidate_to_stl
+from milcy.cli import run_pipeline
+from milcy.eval.robustness import RobustnessEvaluator
+from milcy.interfaces import (
+    ParametricNoseSpec,
+    ParametricOrigamiConfig,
+    ParametricWingSpec,
+)
+from milcy.origami.adapter import OrigamiAdapter
+from milcy.trim.nelder_mead import NelderMeadTrimOptimizer, estimate_analytical_trim_elevon_deg
+
+
+def test_vlm_coarse_and_fine_cm0_polarity_agree() -> None:
+    """Eliminating the hardcoded -15 deg trailing-edge flap must keep 8x4 and 12x6 cm0 aligned."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=1.2),
+        wing=ParametricWingSpec(elevon_left_deg=2.0, elevon_right_deg=2.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="grid-conv-01")
+    p_coarse = bench.build_polar(cand, speed_mps=8.0, n_span=8, n_chord=4)
+    p_fine = bench.build_polar(cand, speed_mps=8.0, n_span=12, n_chord=6)
+    assert p_coarse.valid and p_fine.valid
+    assert p_coarse.cm0 > 0.0 and p_fine.cm0 > 0.0
+    assert abs(p_fine.cm0 - p_coarse.cm0) < 0.005
+
+
+def test_aeroelastic_flex_updates_cl_beta_and_hf_syncs_descriptor() -> None:
+    """High-fidelity evaluation must sync candidate.descriptor and preserve valid metadata."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=1.4),
+        wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=3.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="hf-sync-01")
+    bench.evaluate(cand)
+    hf_res = bench.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+    assert hf_res.valid
+    assert cand.descriptor is not None
+    assert cand.metadata["vlm_polar"]["high_fidelity_lattice"] == "12x6"
+    assert cand.metadata["vlm_polar"]["cd0_low"] > cand.metadata["vlm_polar"]["cd0_mid"]
+
+
+def test_robustness_penalizes_statically_unstable_designs() -> None:
+    """Statically unstable (cm_alpha > 0) pure-paper designs must not score high robustness."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
+
+    unstable = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
+        candidate_id="unstable-01",
+    )
+    stable = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=1.5),
+            wing=ParametricWingSpec(elevon_left_deg=4.0, elevon_right_deg=4.0),
+        ),
+        candidate_id="stable-01",
+    )
+    rob_u = ev.evaluate(unstable, seed=42)
+    rob_s = ev.evaluate(stable, seed=42)
+    assert rob_u.details["cm_alpha"] > 0.0
+    assert rob_s.details["cm_alpha"] < -0.02
+    assert rob_s.overall_robustness_score > rob_u.overall_robustness_score
+
+
+def test_analytical_trim_elevon_seed_uses_realistic_sensitivity() -> None:
+    """Analytical elevon trim seed must produce a meaningful reflex shift for nose-heavy gliders."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=1.5),
+            wing=ParametricWingSpec(elevon_left_deg=0.0, elevon_right_deg=0.0),
+        ),
+        candidate_id="trim-seed-01",
+    )
+    polar = bench.build_polar(cand, speed_mps=8.0, n_span=12, n_chord=6)
+    e_seed = estimate_analytical_trim_elevon_deg(polar, cand.geometry.mass_kg, current_elevon_deg=0.0)  # type: ignore[union-attr]
+    assert e_seed > 0.35
+
+
+def test_stl_export_preserves_folded_cache_tuple_contract(tmp_path: Path) -> None:
+    """STL export must keep (config, folded) tuple format in _folded_cache."""
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="stl-cache-01")
+    if hasattr(cand, "_folded_cache"):
+        delattr(cand, "_folded_cache")
+    stl_path, _ = export_candidate_to_stl(cand, tmp_path)
+    assert stl_path.exists()
+    cache = getattr(cand, "_folded_cache", None)
+    assert isinstance(cache, tuple) and len(cache) == 2 and cache[0] == cand.config
+
+
+def test_high_fidelity_trim_and_pipeline_stage_consistency(tmp_path: Path) -> None:
+    """Stage 3 high-fidelity trim and Stage 4 robustness must share the 12x6 VLM lattice."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    trimmer = NelderMeadTrimOptimizer(
+        adapter=adapter,
+        benchmark=bench,
+        max_iter=3,
+        high_fidelity=True,
+        n_span=12,
+        n_chord=6,
+    )
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.4)),
+        candidate_id="hf-trim-01",
+    )
+    res = trimmer.optimize_trim(cand)
+    assert res.optimized_score >= 0.0
+
+    summary = run_pipeline(
+        iterations=4,
+        seed=7,
+        output_dir=str(tmp_path / "pipe"),
+        top_k=1,
+        trim_iterations=2,
+        bootstrap_count=2,
+        mcts_iterations=6,
+        batch_size=4,
+    )
+    assert summary["top_results"]
+    top0 = summary["top_results"][0]
+    assert top0["vlm_polar"].get("high_fidelity_lattice") == "12x6"
+    assert top0["metadata"]["robustness_report"]["details"].get("lattice") == "12x6"

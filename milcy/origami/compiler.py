@@ -244,7 +244,6 @@ class ParametricOrigamiCompiler:
         wing_l_nose = _clamp(wing_u - 0.05 + taper_offset, 0.20, 0.45)
         wing_r_nose = 1.0 - wing_l_nose
         elevon_v = 0.16
-        trailing_v = 0.055
 
         creases: List[Crease] = [
             Crease(
@@ -491,28 +490,7 @@ class ParametricOrigamiCompiler:
                 groups=("wing_r", "winglet_r") if has_winglet else ("wing_r",),
                 set_group="elevon_r",
             ),
-            Crease(
-                key="trailing_l",
-                p0=(0.0, trailing_v),
-                p1=(0.5, trailing_v),
-                angle_deg=15.0,
-                side=-1,
-                up=False,
-                level=0,
-                groups=("elevon_l",),
-                set_group="trailing_l",
-            ),
-            Crease(
-                key="trailing_r",
-                p0=(0.5, trailing_v),
-                p1=(1.0, trailing_v),
-                angle_deg=15.0,
-                side=-1,
-                up=False,
-                level=0,
-                groups=("elevon_r",),
-                set_group="trailing_r",
-            ),
+
         ])
         creases.extend(wing_creases)
 

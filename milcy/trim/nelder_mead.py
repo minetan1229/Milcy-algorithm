@@ -24,7 +24,7 @@ def estimate_analytical_trim_elevon_deg(
     current_elevon_deg: float = 0.0,
     speed_mps: float = 8.0,
     elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
-    cm_delta_e_per_deg: float = 0.012,
+    cm_delta_e_per_deg: float = 0.0035,
     rho: float = 1.225,
     gravity: float = 9.80665,
 ) -> float:
@@ -58,6 +58,9 @@ class NelderMeadTrimOptimizer:
         max_restarts: int = 2,
         cost_tol: float = 1.0e-4,
         param_tol: float = 5.0e-2,
+        high_fidelity: bool = False,
+        n_span: int = 12,
+        n_chord: int = 6,
     ) -> None:
         self.adapter = adapter or OrigamiAdapter()
         self.benchmark = benchmark or DeterministicFlightBenchmark()
@@ -67,6 +70,9 @@ class NelderMeadTrimOptimizer:
         self.max_restarts = max(0, int(max_restarts))
         self.cost_tol = float(cost_tol)
         self.param_tol = float(param_tol)
+        self.high_fidelity = bool(high_fidelity)
+        self.n_span = int(n_span)
+        self.n_chord = int(n_chord)
 
     def _project(self, elevon: float, dihedral: float) -> Tuple[float, float, float]:
         """Project (elevon, dihedral) into box bounds and return smooth violation penalty."""
@@ -125,7 +131,10 @@ class NelderMeadTrimOptimizer:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
             return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
-        bench = self.benchmark.evaluate_candidate(cand)
+        if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
+            bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
+        else:
+            bench = self.benchmark.evaluate_candidate(cand)
         cand.benchmark = bench
         score = (
             bench.composite_score
@@ -189,7 +198,11 @@ class NelderMeadTrimOptimizer:
                     valid_cands.append(cand)
                 compiled.append((bpen, (ce, cd_val), cand, is_ok))
             if valid_cands:
-                self.benchmark.evaluate_batch(valid_cands)
+                if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
+                    for vc in valid_cands:
+                        self.benchmark.evaluate_high_fidelity(vc, n_span=self.n_span, n_chord=self.n_chord)
+                else:
+                    self.benchmark.evaluate_batch(valid_cands)
             simplex_out: List[Tuple[float, Tuple[float, float], AircraftCandidate]] = []
             for bpen, pt_v, cand, is_ok in compiled:
                 if not is_ok:
@@ -223,7 +236,11 @@ class NelderMeadTrimOptimizer:
         e_analytical = e0
         if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
             try:
-                polar = self.benchmark.build_polar(candidate, speed_mps=8.0)
+                polar = (
+                    self.benchmark.build_polar(candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
+                    if self.high_fidelity
+                    else self.benchmark.build_polar(candidate, speed_mps=8.0)
+                )
                 if polar.valid:
                     e_analytical = estimate_analytical_trim_elevon_deg(
                         polar=polar,

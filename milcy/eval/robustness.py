@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
 
@@ -23,6 +23,8 @@ class RobustnessEvaluator:
         duration_s: Optional[float] = None,
         dt: Optional[float] = None,
         device: str = "auto",
+        n_span: int = 8,
+        n_chord: int = 4,
     ) -> None:
         default_dur = 6.0 if duration_s is None else float(duration_s)
         default_dt = 0.002 if dt is None else float(dt)
@@ -30,6 +32,8 @@ class RobustnessEvaluator:
         self.sim = sim or self.benchmark.sim
         self.duration_s = float(self.benchmark.duration_s) if duration_s is None else float(duration_s)
         self.dt = float(self.benchmark.dt) if dt is None else float(dt)
+        self.n_span = int(n_span)
+        self.n_chord = int(n_chord)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 10 stress tests in a single vectorized/GPU batch."""
@@ -45,7 +49,12 @@ class RobustnessEvaluator:
                 details={"error": "missing_geometry"},
             )
 
-        polar = self.benchmark.build_polar(candidate, speed_mps=8.0)
+        try:
+            polar = self.benchmark.build_polar(
+                candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord
+            )
+        except TypeError:
+            polar = self.benchmark.build_polar(candidate, speed_mps=8.0)
         if not polar.valid:
             return RobustnessReport(
                 candidate_id=candidate.candidate_id,
@@ -116,7 +125,8 @@ class RobustnessEvaluator:
         else:
             hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
 
-        overall = 0.4 * dryden_rate + 0.35 * jitter_score + 0.25 * hi_recovery
+        stab_gate = static_pitch_stability_factor(polar.cm_alpha)
+        overall = (0.4 * dryden_rate + 0.35 * jitter_score + 0.25 * hi_recovery) * stab_gate
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),
@@ -127,6 +137,9 @@ class RobustnessEvaluator:
             details={
                 "panel_count": polar.panel_count,
                 "static_margin_norm": polar.static_margin_norm,
+                "cm_alpha": polar.cm_alpha,
+                "static_stability_factor": stab_gate,
+                "lattice": f"{self.n_span}x{self.n_chord}",
                 "backend": self.sim.backend.name,
             },
         )

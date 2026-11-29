@@ -104,7 +104,7 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     pred_cd = max(pt.vlm_cd + cd0_add, cd0_add + k_floor * (pred_cl ** 2))
 
     # Pitch moment shift
-    pred_cm = pt.vlm_cm + prof.cm0_bias + prof.x_ac_shift_c * pred_cl
+    pred_cm = pt.vlm_cm * cl_scale + prof.cm0_bias + prof.x_ac_shift_c * pred_cl
     return pred_cl, pred_cd, pred_cm
 
 

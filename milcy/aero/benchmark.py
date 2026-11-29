@@ -189,6 +189,7 @@ class DeterministicFlightBenchmark:
         stride = 4 if use_pert else 2
         batch_indices: List[int] = []
         batch_flex: List[Tuple[float, float, float]] = []
+        batch_base_polars: List[Tuple[VLMPolar, float, float]] = []
         batch_polars: List[VLMPolar] = []
         batch_masses: List[float] = []
         batch_inertias: List[Optional[Tuple[float, float, float]]] = []
@@ -225,13 +226,20 @@ class DeterministicFlightBenchmark:
             cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.018)
             cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.018)
             polar_low = replace(polar, cd0=cd0_low_re)
+            cl_beta_flex = (
+                max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+                if polar.cl_beta is not None
+                else None
+            )
             polar_mid_flex = replace(
                 polar,
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
+                cl_beta=cl_beta_flex,
                 cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
+            batch_base_polars.append((polar, cd0_low_re, cd0_mid_re))
             # Nominal low-speed & mid-speed (with aeroelastic wing flex) flights
             batch_polars.extend([polar_low, polar_mid_flex])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
@@ -279,7 +287,7 @@ class DeterministicFlightBenchmark:
                 geom = cand.geometry
                 assert geom is not None
                 base = stride * k
-                polar = batch_polars[base]
+                polar, cd0_low_val, cd0_mid_val = batch_base_polars[k]
                 low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
                 mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
 
@@ -314,6 +322,8 @@ class DeterministicFlightBenchmark:
                         "cl_alpha": polar.cl_alpha,
                         "cm0": polar.cm0,
                         "cm_alpha": polar.cm_alpha,
+                        "cd0_low": float(cd0_low_val),
+                        "cd0_mid": float(cd0_mid_val),
                         "cd0": polar.cd0,
                         "induced_k": polar.induced_k,
                         "cl_roll0": polar.cl_roll0,
@@ -376,9 +386,15 @@ class DeterministicFlightBenchmark:
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
+        cl_beta_hf_flex = (
+            max(-0.60, min(0.15, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+            if polar_mid.cl_beta is not None
+            else None
+        )
         polar_mid_flex = replace(
             polar_mid,
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
+            cl_beta=cl_beta_hf_flex,
             cd0=polar_mid.cd0 + 0.004 * min(tip_ratio, 0.5),
         )
         polars = [polar_low, polar_mid_flex]
@@ -444,6 +460,12 @@ class DeterministicFlightBenchmark:
             mid_speed=mid_m,
             composite_score=float(composite),
             valid=True,
+        )
+        area_hf = max(geom.planform_area_m2 or geom.wing_area_m2, 1e-4)
+        candidate.descriptor = BehaviorDescriptor(
+            wing_loading_kg_m2=geom.mass_kg / area_hf,
+            static_stability=0.5 * (polar_low.static_margin_norm + polar_mid.static_margin_norm),
+            aspect_ratio=geom.planform_aspect_ratio or geom.aspect_ratio,
         )
         candidate.benchmark = res
         candidate.metadata["vlm_polar"] = {
