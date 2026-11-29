@@ -323,3 +323,21 @@ def test_pitch_stable_candidate_outscores_unstable_and_preserves_descriptor_afte
     polar_after = bench.build_polar(c_s, speed_mps=8.0)
     assert c_s.descriptor is not None
     assert abs(c_s.descriptor.static_stability - polar_after.static_margin_norm) < 1e-6
+
+
+def test_trailing_edge_reflex_preserves_positive_pitch_trim_authority() -> None:
+    from milcy.interfaces import ParametricKeelSpec, ParametricNoseSpec, ParametricWingSpec
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu", perturbation_weight=0.25)
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.48, nose_ballast_g=1.5),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0, elevon_left_deg=3.5, elevon_right_deg=3.5),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="reflex_check")
+    polar = bench.build_polar(cand, speed_mps=8.0)
+    assert polar.valid
+    assert polar.cm0 > 0.015, f"Expected positive reflex cm0 > 0.015, got {polar.cm0}"
+    assert polar.cm_alpha < -0.03, f"Expected pitch stability cm_alpha < -0.03, got {polar.cm_alpha}"
+    assert polar.static_margin_norm > 0.08, f"Expected static_margin_norm > 0.08, got {polar.static_margin_norm}"
