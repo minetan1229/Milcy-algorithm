@@ -250,9 +250,11 @@ class DeterministicFlightBenchmark:
             )
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
             re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.018)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.018)
-            polar_low = replace(polar, cd0=cd0_low_re)
+            ballast_g = max(0.0, float(getattr(cand.config.nose, "nose_ballast_g", 0.0)))
+            ballast_cd0 = 0.002 * ballast_g
+            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp) + ballast_cd0, 0.018)
+            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp) + ballast_cd0, 0.018)
+            polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=float(self.LOW_SPEED_MPS))
             cl_beta_flex = (
                 max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
                 if polar.cl_beta is not None
@@ -263,6 +265,7 @@ class DeterministicFlightBenchmark:
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
                 cl_beta=cl_beta_flex,
                 cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
+                ref_speed_mps=float(self.MID_SPEED_MPS),
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
@@ -418,11 +421,15 @@ class DeterministicFlightBenchmark:
             if polar_mid.cl_beta is not None
             else None
         )
+        ballast_g_hf = max(0.0, float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)))
+        ballast_cd0_hf = 0.002 * ballast_g_hf
+        polar_low = replace(polar_low, cd0=polar_low.cd0 + ballast_cd0_hf, ref_speed_mps=float(self.LOW_SPEED_MPS))
         polar_mid_flex = replace(
             polar_mid,
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_hf_flex,
-            cd0=polar_mid.cd0 + 0.004 * min(tip_ratio, 0.5),
+            cd0=polar_mid.cd0 + ballast_cd0_hf + 0.004 * min(tip_ratio, 0.5),
+            ref_speed_mps=float(self.MID_SPEED_MPS),
         )
         polars = [polar_low, polar_mid_flex]
         speeds = [self.LOW_SPEED_MPS, self.MID_SPEED_MPS]

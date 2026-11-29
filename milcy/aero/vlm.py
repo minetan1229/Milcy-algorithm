@@ -61,6 +61,7 @@ class VLMPolar:
     cm_q: float = -0.95              # Pitch damping derivative (CFD-calibrated)
     cl_p: float = -0.50              # Roll damping derivative (CFD-calibrated)
     cn_r: float = -0.22              # Yaw damping derivative (CFD-calibrated)
+    ref_speed_mps: float = 8.0       # Reference speed at which cd0 was evaluated
     valid: bool = True         # False for degenerate non-lifting meshes
 
 
@@ -532,8 +533,8 @@ class VLMSolver:
                 _mag = float(np.linalg.norm(_n))
                 if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
                     vert_area += 0.5 * _mag
-        vert_wetted = min(vert_area, 0.5 * s_ref)
-        wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 3.5) if panels else 2.0
+        vert_wetted = vert_area
+        wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 5.0) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2)
         cd0 = max(2.0 * cf_lam * wet_ratio + cd0_form, 0.018)
@@ -555,6 +556,7 @@ class VLMSolver:
                 static_margin_norm=0.0,
                 dihedral_deg=dihedral_deg,
                 elevon_deg=elevon_deg,
+                ref_speed_mps=float(speed_mps),
                 valid=False,
             )
 
@@ -647,5 +649,6 @@ class VLMSolver:
             cm_q=float(cm_q_geom),
             cl_p=float(cl_p_geom),
             cn_r=float(cn_r_geom),
+            ref_speed_mps=float(speed_mps),
             valid=True,
         )

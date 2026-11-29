@@ -123,6 +123,7 @@ class LightweightFlight6DoF:
         cm_q_arr = xp.asarray([float(getattr(p, "cm_q", -0.95)) for p in polars], dtype=xp.float64)
         cl_p_arr = xp.asarray([float(getattr(p, "cl_p", -0.50)) for p in polars], dtype=xp.float64)
         cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
+        ref_speed_arr = xp.asarray([max(float(getattr(p, "ref_speed_mps", 8.0)), 1.0) for p in polars], dtype=xp.float64)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
@@ -254,13 +255,13 @@ class LightweightFlight6DoF:
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
             # Dynamic low-Re cd0 scaling with instantaneous airspeed + Polhamus zero-suction vortex drag
-            cd0_dyn = cd0 * xp.clip((8.0 / xp.maximum(safe_speed, 1.5)) ** 0.35, 0.75, 1.85)
+            cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** 0.35, 0.75, 1.85)
             cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
             cd_att = cd0_dyn + induced_k * (cl_lin * cl_lin) + cd_vortex
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
             cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0_dyn), 0.01)
 
-            cm_att = cm0 + cm_alpha * alpha
+            cm_att = cm0 + cm_alpha * alpha + 0.08 * cl_vortex
             cm_plate = -0.35 * sa
             cm_static = (1.0 - w_stall) * cm_att + w_stall * cm_plate
 

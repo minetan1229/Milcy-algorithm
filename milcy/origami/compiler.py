@@ -357,9 +357,37 @@ class ParametricOrigamiCompiler:
                 ),
             ])
 
+        if fold_count >= 6:
+            # 6th fold: compact tertiary nose-tip tuck (physically reachable on thin paper)
+            tip_v3 = _clamp(eff_nose_v + 0.40, 0.91, 0.97)
+            creases.extend([
+                Crease(
+                    key="nose_tuck_l",
+                    p0=(0.48, tip_v3),
+                    p1=(0.5, tip_v3),
+                    angle_deg=180.0,
+                    side=1,
+                    up=True,
+                    level=5,
+                    groups=("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l"),
+                    set_group="nose_tuck_l",
+                ),
+                Crease(
+                    key="nose_tuck_r",
+                    p0=(0.52, tip_v3),
+                    p1=(0.5, tip_v3),
+                    angle_deg=180.0,
+                    side=-1,
+                    up=False,
+                    level=5,
+                    groups=("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r"),
+                    set_group="nose_tuck_r",
+                ),
+            ])
+
         # Wings and control surfaces (single unified crease per side using body_l/r as depth-1 reference)
-        left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l")
-        right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r")
+        left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l", "nose_tuck_l")
+        right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r", "nose_tuck_r")
         wing_creases = [
             Crease(
                 key="wing_l",
