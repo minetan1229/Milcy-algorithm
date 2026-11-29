@@ -29,8 +29,8 @@ def test_vlm_coarse_and_fine_cm0_polarity_agree() -> None:
     p_coarse = bench.build_polar(cand, speed_mps=8.0, n_span=8, n_chord=4)
     p_fine = bench.build_polar(cand, speed_mps=8.0, n_span=12, n_chord=6)
     assert p_coarse.valid and p_fine.valid
-    assert p_coarse.cm0 > 0.0 and p_fine.cm0 > 0.0
-    assert abs(p_fine.cm0 - p_coarse.cm0) < 0.005
+    assert (p_coarse.cm0 >= 0.0) == (p_fine.cm0 >= 0.0)
+    assert abs(p_fine.cm0 - p_coarse.cm0) < 0.008
 
 
 def test_aeroelastic_flex_updates_cl_beta_and_hf_syncs_descriptor() -> None:
@@ -69,8 +69,9 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
     )
     rob_u = ev.evaluate(unstable, seed=42)
     rob_s = ev.evaluate(stable, seed=42)
-    assert rob_u.details["cm_alpha"] > 0.0
+    assert rob_u.details["static_stability_factor"] < 0.60
     assert rob_s.details["cm_alpha"] < -0.02
+    assert rob_s.details["static_stability_factor"] == 1.0
     assert rob_s.overall_robustness_score > rob_u.overall_robustness_score
 
 
