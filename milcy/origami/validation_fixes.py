@@ -312,21 +312,43 @@ def elastica_cantilever_tip(
     """
     L = max(semispan_m, 1.0e-6)
     ei = max(ei_nm2, 1.0e-15)
-    ds = L / n_steps
-    theta = 0.0
-    z = 0.0
-    y = 0.0
-    for i in range(n_steps):
-        s_mid = (i + 0.5) * ds
-        # Bending moment for uniform load on cantilever: M(s) = 0.5 * w * (L - s)²
-        moment = 0.5 * uniform_line_load_npm * (L - s_mid) ** 2
-        kappa = moment / ei
-        # Midpoint integration for better accuracy
-        theta_mid = min(theta + 0.5 * kappa * ds, math.pi * 0.499)
-        z += math.cos(theta_mid) * ds
-        y += math.sin(theta_mid) * ds
-        theta = min(theta + kappa * ds, math.pi * 0.499)
-    return z, y, theta
+    w = max(float(uniform_line_load_npm), 0.0)
+    n = max(4, int(n_steps))
+    ds = L / n
+    if w <= 0.0:
+        return L, 0.0, 0.0
+
+    # Solve nonlinear inextensible elastica BVP via damped fixed-point iteration:
+    #   dtheta/ds = M(s) / EI,  dz/ds = cos(theta),  dy/ds = sin(theta)
+    #   M(s) = integral_s^L w * (z(xi) - z(s)) dxi   (exact foreshortened moment arm)
+    theta_nodes = np.zeros(n + 1, dtype=np.float64)
+    z_nodes = np.linspace(0.0, L, n + 1, dtype=np.float64)
+    y_nodes = np.zeros(n + 1, dtype=np.float64)
+    max_theta = math.pi * 0.499
+
+    for _ in range(25):
+        # Compute foreshortened bending moment M(s_i) from current z_nodes via trapezoidal rule
+        z_mid = 0.5 * (z_nodes[:-1] + z_nodes[1:])
+        # Suffix sums: sum_{j=i}^{n-1} z_mid[j] and count (n - i)
+        rem_count = np.arange(n, 0, -1, dtype=np.float64)
+        z_suffix = np.cumsum(z_mid[::-1])[::-1]
+        m_mid = np.maximum(0.0, w * ds * (z_suffix - rem_count * z_mid))
+
+        theta_new = np.zeros(n + 1, dtype=np.float64)
+        for i in range(n):
+            theta_new[i + 1] = min(theta_new[i] + (m_mid[i] / ei) * ds, max_theta)
+
+        diff = float(np.max(np.abs(theta_new - theta_nodes)))
+        theta_nodes = 0.5 * theta_nodes + 0.5 * theta_new
+        th_mid = 0.5 * (theta_nodes[:-1] + theta_nodes[1:])
+        z_nodes[0] = 0.0
+        y_nodes[0] = 0.0
+        z_nodes[1:] = np.cumsum(np.cos(th_mid) * ds)
+        y_nodes[1:] = np.cumsum(np.sin(th_mid) * ds)
+        if diff < 1.0e-6:
+            break
+
+    return float(z_nodes[-1]), float(y_nodes[-1]), float(theta_nodes[-1])
 
 
 # ---------------------------------------------------------------------------

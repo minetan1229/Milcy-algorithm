@@ -197,7 +197,7 @@ class DeterministicFlightBenchmark:
         has_winglet = bool(getattr(getattr(candidate.config, "wing", None), "has_winglet", True))
         k_struct = 1.25 if has_winglet else 1.0
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
-        # Realistic launch-transient aerodynamic load (capped at 5.0g)
+        # Realistic launch-transient aerodynamic load (capped at 2.8g)
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
         half_lift_n = 0.5 * min(q_lift, max(2.8 * float(geom.mass_kg) * 9.80665, 1.0e-3))
@@ -220,6 +220,7 @@ class DeterministicFlightBenchmark:
         batch_polars: List[VLMPolar] = []
         batch_masses: List[float] = []
         batch_inertias: List[Optional[Tuple[float, float, float]]] = []
+        batch_inertia_tensors: List[Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]]] = []
         batch_speeds: List[float] = []
         batch_pitches: List[float] = []
         batch_rolls: List[float] = []
@@ -252,7 +253,7 @@ class DeterministicFlightBenchmark:
             re_exp = float(self.vlm.calibration.cd0_re_exp)
             cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.018)
             cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.018)
-            polar_low = replace(polar, cd0=cd0_low_re)
+            polar_low = replace(polar, cd0=cd0_low_re, cd0_ref_speed_mps=self.LOW_SPEED_MPS)
             cl_beta_flex = (
                 max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
                 if polar.cl_beta is not None
@@ -263,6 +264,7 @@ class DeterministicFlightBenchmark:
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
                 cl_beta=cl_beta_flex,
                 cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
+                cd0_ref_speed_mps=self.MID_SPEED_MPS,
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
@@ -271,6 +273,7 @@ class DeterministicFlightBenchmark:
             batch_polars.extend([polar_low, polar_mid_flex])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
             batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
+            batch_inertia_tensors.extend([geom.inertia_tensor_kg_m2, geom.inertia_tensor_kg_m2])
             batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
             batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG])
             batch_rolls.extend([0.0, 0.0])
@@ -293,6 +296,7 @@ class DeterministicFlightBenchmark:
                 batch_polars.extend([polar_drag_stall, polar_trim_jitter])
                 batch_masses.extend([geom.mass_kg, geom.mass_kg])
                 batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
+                batch_inertia_tensors.extend([geom.inertia_tensor_kg_m2, geom.inertia_tensor_kg_m2])
                 batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
                 batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
                 batch_rolls.extend([0.0, 4.0])
@@ -308,6 +312,7 @@ class DeterministicFlightBenchmark:
                 duration_s=self.duration_s,
                 dt=self.dt,
                 inertias_kg_m2=batch_inertias,
+                inertia_tensors_kg_m2=batch_inertia_tensors,
             )
             for k, idx in enumerate(batch_indices):
                 cand = candidates[idx]
@@ -459,6 +464,7 @@ class DeterministicFlightBenchmark:
             duration_s=self.duration_s,
             dt=self.dt,
             inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
+            inertia_tensors_kg_m2=[geom.inertia_tensor_kg_m2] * len(polars),
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])

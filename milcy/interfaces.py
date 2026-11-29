@@ -197,6 +197,7 @@ class AirframeGeometry:
     flat_foldable_ok: bool = True
     nose_tip_x_m: float = 0.1485
     inertia_kg_m2: Optional[Tuple[float, float, float]] = None
+    inertia_tensor_kg_m2: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = None
 
     def compute_behavior_descriptor(
         self,
@@ -228,6 +229,7 @@ class AirframeGeometry:
             "penetrations": self.penetrations,
             "cg_m": list(self.cg_m),
             "inertia_kg_m2": list(self.inertia_kg_m2) if self.inertia_kg_m2 is not None else None,
+            "inertia_tensor_kg_m2": [list(row) for row in self.inertia_tensor_kg_m2] if self.inertia_tensor_kg_m2 is not None else None,
             "keel_height_m": self.keel_height_m,
             "keel_length_m": self.keel_length_m,
             "keel_layers": self.keel_layers,

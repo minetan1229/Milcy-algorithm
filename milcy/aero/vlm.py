@@ -58,9 +58,12 @@ class VLMPolar:
     cy_beta: float = -0.25     # Sideforce derivative (<0 opposes positive sideslip)
     cl_beta: Optional[float] = None  # Dihedral + vertical-surface roll-sideslip derivative
     polhamus_kv: float = 0.0         # Polhamus leading-edge vortex lift coefficient (low-AR delta)
-    cm_q: float = -0.95              # Pitch damping derivative (CFD-calibrated)
-    cl_p: float = -0.50              # Roll damping derivative (CFD-calibrated)
-    cn_r: float = -0.22              # Yaw damping derivative (CFD-calibrated)
+    cm_q: float = -0.95              # Pitch damping derivative (strip-theory scaled baseline)
+    cl_p: float = -0.50              # Roll damping derivative (strip-theory scaled baseline)
+    cn_r: float = -0.22              # Yaw damping derivative (strip-theory scaled baseline)
+    cd0_ref_speed_mps: float = 8.0   # Reference airspeed at which cd0 was evaluated (prevents Re double-counting)
+    cd0_re_exp: float = 0.35         # Reynolds scaling exponent for dynamic cd0 in 6DoF
+    x_ac_shift_c: float = 0.0        # Calibrated aerodynamic-center shift (%MAC) applied to vortex lift Cm
     valid: bool = True         # False for degenerate non-lifting meshes
 
 
@@ -555,6 +558,9 @@ class VLMSolver:
                 static_margin_norm=0.0,
                 dihedral_deg=dihedral_deg,
                 elevon_deg=elevon_deg,
+                cd0_ref_speed_mps=float(speed_mps),
+                cd0_re_exp=float(cal.cd0_re_exp),
+                x_ac_shift_c=float(cal.x_ac_shift_c),
                 valid=False,
             )
 
@@ -588,7 +594,7 @@ class VLMSolver:
         cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
         cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias)
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
-        cm0_cal = float(cm0) + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
+        cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
         cl_sq = np.array([c * c for c in cls], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
@@ -647,5 +653,8 @@ class VLMSolver:
             cm_q=float(cm_q_geom),
             cl_p=float(cl_p_geom),
             cn_r=float(cn_r_geom),
+            cd0_ref_speed_mps=float(speed_mps),
+            cd0_re_exp=float(cal.cd0_re_exp),
+            x_ac_shift_c=float(cal.x_ac_shift_c),
             valid=True,
         )

@@ -296,13 +296,26 @@ def extract_airframe_geometry(
     keel_length = 0.0
     keel_layers = 0
     inertia_diag: Optional[Tuple[float, float, float]] = None
+    inertia_tensor: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = None
 
     if hasattr(geometry_obj, "faces") and hasattr(geometry_obj, "pattern"):
         faces = geometry_obj.faces
         if faces:
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
             planform_area = _compute_true_silhouette_area_m2(faces)
-            inertia_diag = _compute_mesh_inertia_diag(faces, mass, cg_tuple)
+            raw_tensor = getattr(geometry_obj, "inertia_tensor_kgm2", None)
+            if raw_tensor is not None:
+                t_arr = np.asarray(raw_tensor, dtype=float)
+                if t_arr.shape == (3, 3) and np.all(np.isfinite(t_arr)):
+                    t_arr = 0.5 * (t_arr + t_arr.T)
+                    inertia_tensor = (
+                        (max(float(t_arr[0, 0]), 1.0e-7), float(t_arr[0, 1]), float(t_arr[0, 2])),
+                        (float(t_arr[1, 0]), max(float(t_arr[1, 1]), 1.0e-7), float(t_arr[1, 2])),
+                        (float(t_arr[2, 0]), float(t_arr[2, 1]), max(float(t_arr[2, 2]), 1.0e-7)),
+                    )
+                    inertia_diag = (inertia_tensor[0][0], inertia_tensor[1][1], inertia_tensor[2][2])
+            if inertia_diag is None:
+                inertia_diag = _compute_mesh_inertia_diag(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
             sep_polys = _separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
@@ -347,6 +360,7 @@ def extract_airframe_geometry(
         flat_foldable_ok=flat_foldable_ok,
         nose_tip_x_m=nose_tip_x,
         inertia_kg_m2=inertia_diag,
+        inertia_tensor_kg_m2=inertia_tensor,
     )
 
 
@@ -618,19 +632,33 @@ class OrigamiAdapter:
                 phys_nose_x = min(float(geometry.nose_tip_x_m), 0.5 * 0.297)
                 x_b = max(float(geometry.cg_m[0]), phys_nose_x - 0.025)
                 y_b = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
-                keel_u = float(getattr(config.keel, "keel_offset_u", 0.5))
+                keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
                 z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
                 cgy = (m_paper * geometry.cg_m[1] + m_b * y_b) / m_tot
                 cgz = (m_paper * geometry.cg_m[2] + m_b * z_b) / m_tot
+                dx_p = geometry.cg_m[0] - cgx
+                dy_p = geometry.cg_m[1] - cgy
+                dz_p = geometry.cg_m[2] - cgz
+                dx_b = x_b - cgx
+                dy_b = y_b - cgy
+                dz_b = z_b - cgz
                 new_inertia: Optional[Tuple[float, float, float]] = geometry.inertia_kg_m2
-                if new_inertia is not None:
-                    dx_p = geometry.cg_m[0] - cgx
-                    dy_p = geometry.cg_m[1] - cgy
-                    dz_p = geometry.cg_m[2] - cgz
-                    dx_b = x_b - cgx
-                    dy_b = y_b - cgy
-                    dz_b = z_b - cgz
+                new_tensor: Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = geometry.inertia_tensor_kg_m2
+                if new_tensor is not None:
+                    base_mat = np.asarray(new_tensor, dtype=float)
+                    dp = np.array([dx_p, dy_p, dz_p], dtype=float)
+                    db = np.array([dx_b, dy_b, dz_b], dtype=float)
+                    shift_p = m_paper * (float(np.dot(dp, dp)) * np.eye(3) - np.outer(dp, dp))
+                    shift_b = m_b * (float(np.dot(db, db)) * np.eye(3) - np.outer(db, db))
+                    tot_mat = base_mat + shift_p + shift_b
+                    new_tensor = (
+                        (max(float(tot_mat[0, 0]), 1.0e-7), float(tot_mat[0, 1]), float(tot_mat[0, 2])),
+                        (float(tot_mat[1, 0]), max(float(tot_mat[1, 1]), 1.0e-7), float(tot_mat[1, 2])),
+                        (float(tot_mat[2, 0]), float(tot_mat[2, 1]), max(float(tot_mat[2, 2]), 1.0e-7)),
+                    )
+                    new_inertia = (new_tensor[0][0], new_tensor[1][1], new_tensor[2][2])
+                elif new_inertia is not None:
                     ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + m_b * (dy_b * dy_b + dz_b * dz_b)
                     iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + m_b * (dx_b * dx_b + dz_b * dz_b)
                     izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + m_b * (dx_b * dx_b + dy_b * dy_b)
@@ -645,6 +673,7 @@ class OrigamiAdapter:
                     thickness_limit_ok=geometry.thickness_limit_ok, flat_foldable_ok=geometry.flat_foldable_ok,
                     nose_tip_x_m=geometry.nose_tip_x_m,
                     inertia_kg_m2=new_inertia,
+                    inertia_tensor_kg_m2=new_tensor,
                 )
         except Exception as e:
             if raise_on_failure:

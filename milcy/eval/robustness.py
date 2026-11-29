@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
 from typing import List, Optional
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
@@ -10,10 +12,11 @@ from milcy.interfaces import AircraftCandidate, RobustnessReport
 
 
 class RobustnessEvaluator:
-    """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb.
+    """Stress-tests top elites under 1st-order OU gust turbulence, throw jitter, and high-pitch climb.
 
-    All 10 stress-test flights (5 Dryden seeds + 4 launch jitters + 1 high-pitch climb)
-    are executed in a single vectorized / GPU batch call via ``simulate_batch``.
+    All 10 stress-test flights (5 OU gust seeds + 4 launch jitters + 1 high-pitch climb)
+    are executed in a single vectorized / GPU batch call via ``simulate_batch`` with
+    Stage-consistent aeroelastic wing flex and full 3x3 inertia tensors.
     """
 
     def __init__(
@@ -66,8 +69,34 @@ class RobustnessEvaluator:
                 details={"error": "degenerate_vlm_mesh"},
             )
 
-        # Batch layout: [0..4]=Dryden(5), [5..8]=Jitter(4), [9]=HighPitch(1)
-        polars = [polar] * 10
+        # Apply Stage-consistent aeroelastic wing flex for 8 m/s (gust+jitter) and 9 m/s (high-pitch)
+        tip8, dih8, stiff8 = self.benchmark.compute_aeroelastic_flex(candidate, polar, speed_mps=8.0)
+        cl_b8 = (
+            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(dih8)))
+            if polar.cl_beta is not None
+            else None
+        )
+        polar_8 = replace(
+            polar,
+            dihedral_deg=polar.dihedral_deg + dih8,
+            cl_beta=cl_b8,
+            cd0=polar.cd0 + 0.004 * min(tip8, 0.5),
+        )
+        tip9, dih9, stiff9 = self.benchmark.compute_aeroelastic_flex(candidate, polar, speed_mps=9.0)
+        cl_b9 = (
+            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(dih9)))
+            if polar.cl_beta is not None
+            else None
+        )
+        polar_9 = replace(
+            polar,
+            dihedral_deg=polar.dihedral_deg + dih9,
+            cl_beta=cl_b9,
+            cd0=polar.cd0 + 0.004 * min(tip9, 0.5),
+        )
+
+        # Batch layout: [0..4]=OU Gust(5), [5..8]=Jitter(4), [9]=HighPitch(1)
+        polars = [polar_8] * 9 + [polar_9]
         masses = [geom.mass_kg] * 10
         speeds = [8.0] * 9 + [9.0]
         pitches = [0.0] * 9 + [18.0]
@@ -97,6 +126,7 @@ class RobustnessEvaluator:
             gust_intensities=gusts,
             seeds=seeds,
             inertias_kg_m2=[geom.inertia_kg_m2] * 10,
+            inertia_tensors_kg_m2=[geom.inertia_tensor_kg_m2] * 10,
         )
 
         # 1. Dryden turbulence (indices 0..4)

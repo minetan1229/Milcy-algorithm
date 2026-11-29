@@ -124,7 +124,10 @@ def _resolve_step_crease_style(
 
 def load_candidate_data(json_path: Path) -> Dict[str, Any]:
     with open(json_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    if isinstance(data, dict) and "config" not in data and isinstance(data.get("top_results"), list) and data["top_results"]:
+        return data["top_results"][0]
+    return data
 
 
 def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -163,8 +166,9 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             })
         ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
         if ballast_g > 0.01:
-            nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
-            x_b = max(0.0, nose_tip_x - 0.025)
+            nose_tip_x = min(float(geometry.get("nose_tip_x_m", 0.1485) or 0.1485), 0.1485)
+            cg_x = float((geometry.get("cg_m") or [0.0])[0])
+            x_b = max(cg_x, nose_tip_x - 0.025)
             offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
             instructions.append({
                 "step": "重り",
@@ -242,8 +246,9 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     ]
     ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
     if ballast_g > 0.01:
-        nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
-        x_b = max(0.0, nose_tip_x - 0.025)
+        nose_tip_x = min(float(geometry.get("nose_tip_x_m", 0.1485) or 0.1485), 0.1485)
+        cg_x = float((geometry.get("cg_m") or [0.0])[0])
+        x_b = max(cg_x, nose_tip_x - 0.025)
         offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
         steps_out.append({
             "step": "重り",
@@ -284,15 +289,11 @@ def render_a4_printable_sheet(
     # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
     fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
 
-    # Margins in normalized coords
-    margin_x = 0.08  # left/right margin
-    margin_top = 0.10
-    margin_bottom = 0.08
-
-    # Paper area on canvas
-    pw = 1.0 - 2 * margin_x
-    ph = 1.0 - margin_top - margin_bottom
-    ax = fig.add_axes([margin_x, margin_bottom, pw, ph])
+    # Uniform 82% preview scale preserving exact 210:297 A4 aspect ratio (use _max_fullsize.png for 100% 1:1 print)
+    preview_scale = 0.82
+    margin_x = 0.5 * (1.0 - preview_scale)
+    margin_bottom = 0.07
+    ax = fig.add_axes([margin_x, margin_bottom, preview_scale, preview_scale])
 
     # Sheet rectangle border (Simulates A4 paper boundary)
     sheet_rect = patches.Rectangle(
@@ -408,7 +409,7 @@ def render_a4_printable_sheet(
     # Footer notice
     fig.text(
         0.5, 0.025,
-        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」でプリントアウトしてご使用ください。",
+        "※このシートは確認用(82%等比)です。実寸1:1折り出しには同梱の *_max_fullsize.png を倍率100%で印刷してください。",
         fontsize=8,
         ha="center",
         color="#64748b"
@@ -563,16 +564,19 @@ def render_a4_step_manual(
         color="#475569"
     )
 
-    # Draw step cards (2 columns x 5 rows)
+    # Draw all step cards dynamically (2 columns x ceil(N/2) rows, never truncating ballast/extra steps)
     cols = 2
+    n_inst = max(1, len(instructions))
+    rows = max(5, (n_inst + cols - 1) // cols)
+    avail_h = 0.72
+    gap_y = 0.018 if rows > 5 else 0.025
+    card_h = (avail_h - gap_y * (rows - 1)) / rows
     card_w = 0.42
-    card_h = 0.14
     start_x = 0.06
-    start_y = 0.76
+    start_y = 0.90 - card_h
     gap_x = 0.04
-    gap_y = 0.025
 
-    for idx, inst in enumerate(instructions[:10]):
+    for idx, inst in enumerate(instructions):
         col = idx % cols
         row = idx // cols
 

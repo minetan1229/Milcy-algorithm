@@ -125,7 +125,7 @@ def run_openfoam_calibration(
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
         from milcy.aero.vlm import extract_vlm_panels_from_faces
 
-        panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0)
+        panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=10, n_chord=5)
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
 
@@ -154,7 +154,23 @@ def run_openfoam_calibration(
             )
             re_val = speed_mps * c_ref / raw_vlm.nu
             cf_lam = 1.328 / (re_val ** 0.5)
-            wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0)
+            import numpy as _np
+            vert_area = 0.0
+            for _f in folded.faces:
+                _poly = getattr(_f, "poly3d", None)
+                if not _poly or len(_poly) < 3:
+                    continue
+                _arr = _np.asarray(_poly, dtype=float)
+                if _arr.ndim != 2 or _arr.shape[1] != 3:
+                    continue
+                _v0 = _arr[0]
+                for _k in range(1, len(_arr) - 1):
+                    _n = _np.cross(_arr[_k] - _v0, _arr[_k + 1] - _v0)
+                    _mag = float(_np.linalg.norm(_n))
+                    if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
+                        vert_area += 0.5 * _mag
+            vert_wetted = min(vert_area, 0.5 * s_ref)
+            wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 3.5)
             v_cd_raw = 2.0 * cf_lam * wet_ratio + v_cdi
 
             pt = CFDCalibrationPoint(

@@ -93,6 +93,7 @@ class LightweightFlight6DoF:
         gust_intensities: Optional[Sequence[float]] = None,
         seeds: Optional[Sequence[int]] = None,
         inertias_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
+        inertia_tensors_kg_m2: Optional[Sequence[Optional[Sequence[Sequence[float]]]]] = None,
     ) -> List[FlightSummary]:
         """Integrate B 6-DoF flights simultaneously as (B, 12) tensors on CPU or CUDA GPU."""
         B = len(polars)
@@ -120,6 +121,9 @@ class LightweightFlight6DoF:
         cl_roll0 = xp.asarray([p.cl_roll0 for p in polars], dtype=xp.float64)
         cn_yaw0 = xp.asarray([p.cn_yaw0 for p in polars], dtype=xp.float64)
         polhamus_kv = xp.asarray([float(getattr(p, "polhamus_kv", 0.0)) for p in polars], dtype=xp.float64)
+        cd0_ref_speed = xp.asarray([max(float(getattr(p, "cd0_ref_speed_mps", 8.0)), 1.0) for p in polars], dtype=xp.float64)
+        cd0_re_exp = xp.asarray([float(getattr(p, "cd0_re_exp", 0.35)) for p in polars], dtype=xp.float64)
+        x_ac_shift_c = xp.asarray([float(getattr(p, "x_ac_shift_c", 0.0)) for p in polars], dtype=xp.float64)
         cm_q_arr = xp.asarray([float(getattr(p, "cm_q", -0.95)) for p in polars], dtype=xp.float64)
         cl_p_arr = xp.asarray([float(getattr(p, "cl_p", -0.50)) for p in polars], dtype=xp.float64)
         cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
@@ -158,6 +162,34 @@ class LightweightFlight6DoF:
             ixx = xp.asarray(ixx_def, dtype=xp.float64)
             iyy = xp.asarray(iyy_def, dtype=xp.float64)
             izz = xp.asarray(izz_def, dtype=xp.float64)
+
+        use_full_inertia = inertia_tensors_kg_m2 is not None and any(t is not None for t in inertia_tensors_kg_m2)
+        if use_full_inertia:
+            assert inertia_tensors_kg_m2 is not None
+            ixx_h = self.backend.to_numpy(ixx)
+            iyy_h = self.backend.to_numpy(iyy)
+            izz_h = self.backend.to_numpy(izz)
+            i_mats = np.zeros((B, 3, 3), dtype=np.float64)
+            i_invs = np.zeros((B, 3, 3), dtype=np.float64)
+            for i in range(B):
+                t_raw = inertia_tensors_kg_m2[i]
+                if t_raw is not None:
+                    mat = np.asarray(t_raw, dtype=np.float64)
+                    if mat.shape == (3, 3) and np.all(np.isfinite(mat)):
+                        mat = 0.5 * (mat + mat.T)
+                        eigvals = np.linalg.eigvalsh(mat)
+                        if float(eigvals[0]) > 1.0e-9:
+                            i_mats[i] = mat
+                            i_invs[i] = np.linalg.inv(mat)
+                            continue
+                diag = np.diag([float(ixx_h[i]), float(iyy_h[i]), float(izz_h[i])])
+                i_mats[i] = diag
+                i_invs[i] = np.diag([1.0 / float(ixx_h[i]), 1.0 / float(iyy_h[i]), 1.0 / float(izz_h[i])])
+            inertia_mat = xp.asarray(i_mats, dtype=xp.float64)
+            inertia_inv = xp.asarray(i_invs, dtype=xp.float64)
+        else:
+            inertia_mat = None
+            inertia_inv = None
 
         pitches = launch_pitches_deg if launch_pitches_deg is not None else [0.0] * B
         rolls = launch_rolls_deg if launch_rolls_deg is not None else [0.0] * B
@@ -253,14 +285,14 @@ class LightweightFlight6DoF:
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
-            # Dynamic low-Re cd0 scaling with instantaneous airspeed + Polhamus zero-suction vortex drag
-            cd0_dyn = cd0 * xp.clip((8.0 / xp.maximum(safe_speed, 1.5)) ** 0.35, 0.75, 1.85)
+            # Dynamic low-Re cd0 scaling anchored to polar's cd0_ref_speed_mps (no Re double-counting)
+            cd0_dyn = cd0 * xp.clip((cd0_ref_speed / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp, 0.75, 1.85)
             cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
             cd_att = cd0_dyn + induced_k * (cl_lin * cl_lin) + cd_vortex
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
             cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0_dyn), 0.01)
 
-            cm_att = cm0 + cm_alpha * alpha
+            cm_att = cm0 + cm_alpha * alpha + x_ac_shift_c * cl_vortex
             cm_plate = -0.35 * sa
             cm_static = (1.0 - w_stall) * cm_att + w_stall * cm_plate
 
@@ -269,9 +301,10 @@ class LightweightFlight6DoF:
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
 
-            # Analytical roll-yaw cross-coupling (Cl_r ~ CL/4, Cn_p ~ -CL/8)
-            cl_r_term = 0.25 * cl * yaw_hat
-            cn_p_term = -0.125 * cl * p_hat
+            # Analytical roll-yaw cross-coupling in +Y up (+X forward, +Z right) right-handed frame:
+            # +q (nose left) advances right wing -> negative roll (-CL/4); +p (right wing down) -> positive yaw (+CL/8)
+            cl_r_term = -0.25 * cl * yaw_hat
+            cn_p_term = 0.125 * cl * p_hat
             cm = cm_static + cm_q_arr * pitch_hat
             c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
             c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
@@ -301,9 +334,17 @@ class LightweightFlight6DoF:
             ty = xp.where(moving, q_dyn * s_ref * b_ref * c_yaw, 0.0)
             tz = xp.where(moving, q_dyn * s_ref * c_ref * cm, 0.0)
 
-            dp = (tx - (izz - iyy) * q * r) / ixx
-            dq = (ty - (ixx - izz) * r * p) / iyy
-            dr = (tz - (iyy - ixx) * p * q) / izz
+            if inertia_mat is not None and inertia_inv is not None:
+                omega_vec = state[:, 9:12]
+                tau_vec = xp.stack([tx, ty, tz], axis=1)
+                iw = xp.einsum("bij,bj->bi", inertia_mat, omega_vec)
+                rhs_rot = tau_vec - xp.cross(omega_vec, iw)
+                d_omega = xp.einsum("bij,bj->bi", inertia_inv, rhs_rot)
+                dp, dq, dr = d_omega[:, 0], d_omega[:, 1], d_omega[:, 2]
+            else:
+                dp = (tx - (izz - iyy) * q * r) / ixx
+                dq = (ty - (ixx - izz) * r * p) / iyy
+                dr = (tz - (iyy - ixx) * p * q) / izz
 
             d = xp.empty_like(state)
             d[:, 0:3] = vel
@@ -331,6 +372,7 @@ class LightweightFlight6DoF:
         diverged = xp.zeros(B, dtype=bool)
 
         deg_per_rad = 180.0 / math.pi
+        # First-order isotropic Ornstein-Uhlenbeck (OU) gust filter (tau=0.5s)
         tau = 0.5
         ou_decay = 1.0 - dt / tau
         ou_sigma = math.sqrt(2.0 * dt / tau)
@@ -439,6 +481,7 @@ class LightweightFlight6DoF:
         gust_intensity: float = 0.0,
         seed: int = 42,
         inertia_kg_m2: Optional[Tuple[float, float, float]] = None,
+        inertia_tensor_kg_m2: Optional[Sequence[Sequence[float]]] = None,
     ) -> FlightSummary:
         """Single-trajectory wrapper delegating to vectorized ``simulate_batch``."""
         return self.simulate_batch(
@@ -455,4 +498,5 @@ class LightweightFlight6DoF:
             gust_intensities=[gust_intensity],
             seeds=[seed],
             inertias_kg_m2=[inertia_kg_m2] if inertia_kg_m2 is not None else None,
+            inertia_tensors_kg_m2=[inertia_tensor_kg_m2] if inertia_tensor_kg_m2 is not None else None,
         )[0]
