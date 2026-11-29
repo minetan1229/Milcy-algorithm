@@ -142,6 +142,7 @@ class DeterministicFlightBenchmark:
             dihedral_deg=float(candidate.config.wing.dihedral_deg),
             n_span=n_span,
             n_chord=n_chord,
+            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
         return polar
@@ -219,15 +220,20 @@ class DeterministicFlightBenchmark:
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
                 cand, polar, speed_mps=self.MID_SPEED_MPS
             )
+            # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
+            re_exp = float(self.vlm.calibration.cd0_re_exp)
+            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.018)
+            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.018)
+            polar_low = replace(polar, cd0=cd0_low_re)
             polar_mid_flex = replace(
                 polar,
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
-                cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
+                cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
             # Nominal low-speed & mid-speed (with aeroelastic wing flex) flights
-            batch_polars.extend([polar, polar_mid_flex])
+            batch_polars.extend([polar_low, polar_mid_flex])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
             batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
             batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])

@@ -159,6 +159,46 @@ class NelderMeadTrimOptimizer:
         p1 = (_clamp(e0 + step_e, e_lo, e_hi), d0)
         p2 = (e0, _clamp(d0 + step_d, d_lo, d_hi))
 
+        pts = [p0, p1, p2]
+        if hasattr(self.benchmark, "evaluate_batch"):
+            compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
+            valid_cands: List[AircraftCandidate] = []
+            for e_val, d_val in pts:
+                ce, cd_val, bpen = self._project(e_val, d_val)
+                new_wing = ParametricWingSpec(
+                    wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
+                    dihedral_deg=cd_val,
+                    elevon_left_deg=ce,
+                    elevon_right_deg=ce,
+                    winglet_angle_deg=base_candidate.config.wing.winglet_angle_deg,
+                    has_winglet=base_candidate.config.wing.has_winglet,
+                )
+                new_cfg = ParametricOrigamiConfig(
+                    nose=base_candidate.config.nose,
+                    keel=base_candidate.config.keel,
+                    wing=new_wing,
+                    paper_gsm=base_candidate.config.paper_gsm,
+                )
+                cand = self.adapter.compile_candidate(new_cfg, candidate_id=f"{base_candidate.candidate_id}-trim")
+                ok, reasons = validate_tier0(cand)
+                is_ok = ok and cand.geometry is not None and cand.metadata.get("tier0_valid") is not False
+                if not is_ok:
+                    cand.metadata["tier0_valid"] = False
+                    cand.metadata["tier0_reasons"] = list(reasons)
+                else:
+                    valid_cands.append(cand)
+                compiled.append((bpen, (ce, cd_val), cand, is_ok))
+            if valid_cands:
+                self.benchmark.evaluate_batch(valid_cands)
+            simplex_out: List[Tuple[float, Tuple[float, float], AircraftCandidate]] = []
+            for bpen, pt_v, cand, is_ok in compiled:
+                if not is_ok:
+                    simplex_out.append((1.0 + bpen, pt_v, cand))
+                else:
+                    bench = cand.benchmark
+                    sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
+                    simplex_out.append((-sc + bpen, pt_v, cand))
+            return simplex_out
         c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
         c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
         c2, v2, cand2 = self._evaluate_point(p2[0], p2[1], base_candidate)

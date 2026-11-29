@@ -1,0 +1,574 @@
+"""OpenFOAM incompressible viscous 3D RANS/URANS case generator & forceCoeffs parser.
+
+Coordinate convention (matching milcy.aero.vlm and milcy.cfd.stl_export):
+  - +X : forward (nose) -> freestream flows toward -X at alpha=0, beta=0
+  - +Y : up (lift)
+  - +Z : right (spanwise)
+"""
+
+from __future__ import annotations
+
+import math
+import shutil
+import stat
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+
+def _freestream_vector(speed_mps: float, alpha_deg: float, beta_deg: float) -> Tuple[float, float, float]:
+    """Compute freestream velocity vector in body frame (+X nose, +Y up, +Z right)."""
+    a = math.radians(float(alpha_deg))
+    b = math.radians(float(beta_deg))
+    ux = -speed_mps * math.cos(a) * math.cos(b)
+    uy = speed_mps * math.sin(a) * math.cos(b)
+    uz = -speed_mps * math.sin(b)
+    return ux, uy, uz
+
+
+def generate_openfoam_case(
+    stl_path: Path,
+    case_dir: Path,
+    speed_mps: float = 8.0,
+    alpha_deg: float = 4.0,
+    beta_deg: float = 0.0,
+    cg_m: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ref_area_m2: float = 0.04,
+    ref_chord_m: float = 0.25,
+    nu_m2_s: float = 1.5e-5,
+    solver: str = "simpleFoam",
+    end_time: int = 600,
+) -> Path:
+    """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
+    if solver not in ("simpleFoam", "pimpleFoam"):
+        raise ValueError(f"Unsupported OpenFOAM solver '{solver}'. Use 'simpleFoam' or 'pimpleFoam'.")
+
+    src_stl = Path(stl_path)
+    if not src_stl.exists():
+        raise FileNotFoundError(f"STL file not found: {src_stl}")
+
+    root = Path(case_dir)
+    for sub in ("0", "constant/triSurface", "system"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+
+    dst_stl = root / "constant" / "triSurface" / "airframe.stl"
+    shutil.copy2(src_stl, dst_stl)
+
+    ux, uy, uz = _freestream_vector(speed_mps, alpha_deg, beta_deg)
+    a_rad = math.radians(float(alpha_deg))
+    lift_dir = (math.sin(a_rad), math.cos(a_rad), 0.0)
+    drag_dir = (-math.cos(a_rad), math.sin(a_rad), 0.0)
+
+    # Turbulence inflow estimates (I = 1%, length scale = 0.05 * c_ref)
+    ti = 0.01
+    k_in = max(1.5 * (speed_mps * ti) ** 2, 1.0e-5)
+    l_turb = max(0.05 * ref_chord_m, 1.0e-3)
+    omega_in = max(math.sqrt(k_in) / (0.09 ** 0.25 * l_turb), 1.0)
+
+    # Wind-tunnel domain scaled to reference chord
+    c = max(float(ref_chord_m), 0.10)
+    xmin, xmax = cg_m[0] - 8.0 * c, cg_m[0] + 5.0 * c
+    ymin, ymax = cg_m[1] - 4.0 * c, cg_m[1] + 4.0 * c
+    zmin, zmax = cg_m[2] - 4.0 * c, cg_m[2] + 4.0 * c
+    loc_in_mesh = (cg_m[0] + 3.5 * c, cg_m[1] + 2.5 * c, cg_m[2] + 2.5 * c)
+
+    # 1. 0/U, 0/p, 0/k, 0/omega, 0/nut
+    (root / "0" / "U").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       volVectorField;
+    object      U;
+}}
+dimensions      [0 1 -1 0 0 0 0];
+internalField   uniform ({ux:.6f} {uy:.6f} {uz:.6f});
+boundaryField
+{{
+    farfield
+    {{
+        type            freestreamVelocity;
+        freestreamValue uniform ({ux:.6f} {uy:.6f} {uz:.6f});
+    }}
+    airframe
+    {{
+        type            noSlip;
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+
+    (root / "0" / "p").write_text(
+        """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      p;
+}
+dimensions      [0 2 -2 0 0 0 0];
+internalField   uniform 0;
+boundaryField
+{
+    farfield
+    {
+        type            freestreamPressure;
+        freestreamValue uniform 0;
+    }
+    airframe
+    {
+        type            zeroGradient;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    (root / "0" / "k").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      k;
+}}
+dimensions      [0 2 -2 0 0 0 0];
+internalField   uniform {k_in:.6e};
+boundaryField
+{{
+    farfield
+    {{
+        type            inletOutlet;
+        inletValue      uniform {k_in:.6e};
+        value           uniform {k_in:.6e};
+    }}
+    airframe
+    {{
+        type            kqRWallFunction;
+        value           uniform {k_in:.6e};
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+
+    (root / "0" / "omega").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      omega;
+}}
+dimensions      [0 0 -1 0 0 0 0];
+internalField   uniform {omega_in:.6e};
+boundaryField
+{{
+    farfield
+    {{
+        type            inletOutlet;
+        inletValue      uniform {omega_in:.6e};
+        value           uniform {omega_in:.6e};
+    }}
+    airframe
+    {{
+        type            omegaWallFunction;
+        value           uniform {omega_in:.6e};
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+
+    (root / "0" / "nut").write_text(
+        """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      nut;
+}
+dimensions      [0 2 -1 0 0 0 0];
+internalField   uniform 0;
+boundaryField
+{
+    farfield
+    {
+        type            calculated;
+        value           uniform 0;
+    }
+    airframe
+    {
+        type            nutUSpaldingWallFunction;
+        value           uniform 0;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    # 2. constant/transportProperties & constant/turbulenceProperties
+    (root / "constant" / "transportProperties").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      transportProperties;
+}}
+transportModel  Newtonian;
+nu              [0 2 -1 0 0 0 0] {nu_m2_s:.6e};
+""",
+        encoding="utf-8",
+    )
+
+    (root / "constant" / "turbulenceProperties").write_text(
+        """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      turbulenceProperties;
+}
+simulationType  RAS;
+RAS
+{
+    RASModel        kOmegaSST;
+    turbulence      on;
+    printCoeffs     on;
+}
+""",
+        encoding="utf-8",
+    )
+
+    # 3. system/blockMeshDict
+    (root / "system" / "blockMeshDict").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      blockMeshDict;
+}}
+scale 1.0;
+vertices
+(
+    ({xmin:.5f} {ymin:.5f} {zmin:.5f})
+    ({xmax:.5f} {ymin:.5f} {zmin:.5f})
+    ({xmax:.5f} {ymax:.5f} {zmin:.5f})
+    ({xmin:.5f} {ymax:.5f} {zmin:.5f})
+    ({xmin:.5f} {ymin:.5f} {zmax:.5f})
+    ({xmax:.5f} {ymin:.5f} {zmax:.5f})
+    ({xmax:.5f} {ymax:.5f} {zmax:.5f})
+    ({xmin:.5f} {ymax:.5f} {zmax:.5f})
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (48 32 32) simpleGrading (1 1 1)
+);
+boundary
+(
+    farfield
+    {{
+        type patch;
+        faces
+        (
+            (0 4 7 3)
+            (1 2 6 5)
+            (0 1 5 4)
+            (3 7 6 2)
+            (0 3 2 1)
+            (4 5 6 7)
+        );
+    }}
+);
+""",
+        encoding="utf-8",
+    )
+
+    # 4. system/snappyHexMeshDict
+    (root / "system" / "snappyHexMeshDict").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      snappyHexMeshDict;
+}}
+castellatedMesh true;
+snap            true;
+addLayers       true;
+geometry
+{{
+    airframe.stl
+    {{
+        type triSurfaceMesh;
+        name airframe;
+    }}
+}};
+castellatedMeshControls
+{{
+    maxLocalCells 500000;
+    maxGlobalCells 2000000;
+    minRefinementCells 10;
+    nCellsBetweenLevels 3;
+    features ();
+    refinementSurfaces
+    {{
+        airframe
+        {{
+            level (3 4);
+            patchInfo {{ type wall; }}
+        }}
+    }}
+    resolveFeatureAngle 30;
+    refinementRegions {{}}
+    locationInMesh ({loc_in_mesh[0]:.5f} {loc_in_mesh[1]:.5f} {loc_in_mesh[2]:.5f});
+    allowFreeStandingZoneFaces true;
+}}
+snapControls
+{{
+    nSmoothPatch 3;
+    tolerance 2.0;
+    nSolveIter 30;
+    nRelaxIter 5;
+}}
+addLayersControls
+{{
+    relativeSizes true;
+    layers
+    {{
+        airframe
+        {{
+            nSurfaceLayers 4;
+        }}
+    }}
+    expansionRatio 1.2;
+    finalLayerThickness 0.3;
+    minThickness 0.05;
+    nGrow 0;
+    featureAngle 60;
+    nRelaxIter 3;
+    nSmoothSurfaceNormals 1;
+    nSmoothNormals 3;
+    nSmoothThickness 10;
+    maxFaceThicknessRatio 0.5;
+    maxThicknessToMedialRatio 0.3;
+    minMedialAxisAngle 90;
+    nBufferCellsNoExtrude 0;
+    nLayerIter 50;
+}}
+meshQualityControls
+{{
+    maxNonOrtho 65;
+    maxBoundarySkewness 20;
+    maxInternalSkewness 4;
+    maxConcave 80;
+    minVol 1e-13;
+    minTetQuality 1e-15;
+    minArea -1;
+    minTwist 0.02;
+    minDeterminant 0.001;
+    minFaceWeight 0.05;
+    minVolRatio 0.01;
+    minTriangleTwist -1;
+    nSmoothScale 4;
+    errorReduction 0.75;
+}}
+mergeTolerance 1e-6;
+""",
+        encoding="utf-8",
+    )
+
+    # 5. system/controlDict
+    dt_val = "1" if solver == "simpleFoam" else "0.0005"
+    end_val = str(int(end_time)) if solver == "simpleFoam" else "0.5"
+    (root / "system" / "controlDict").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}}
+application     {solver};
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         {end_val};
+deltaT          {dt_val};
+writeControl    timeStep;
+writeInterval   100;
+purgeWrite      2;
+writeFormat     ascii;
+writePrecision  7;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable true;
+functions
+{{
+    forceCoeffs
+    {{
+        type            forceCoeffs;
+        libs            ("libforces.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        patches         (airframe);
+        rho             rhoInf;
+        rhoInf          1.225;
+        liftDir         ({lift_dir[0]:.6f} {lift_dir[1]:.6f} {lift_dir[2]:.6f});
+        dragDir         ({drag_dir[0]:.6f} {drag_dir[1]:.6f} {drag_dir[2]:.6f});
+        CofR            ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
+        pitchAxis       (0 0 1);
+        magUInf         {speed_mps:.6f};
+        lRef            {ref_chord_m:.6f};
+        Aref            {ref_area_m2:.6f};
+    }}
+}}
+""",
+        encoding="utf-8",
+    )
+
+    # 6. system/fvSchemes & system/fvSolution
+    ddt_scheme = "steadyState" if solver == "simpleFoam" else "backward"
+    (root / "system" / "fvSchemes").write_text(
+        f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSchemes;
+}}
+ddtSchemes      {{ default {ddt_scheme}; }}
+gradSchemes     {{ default Gauss linear; }}
+divSchemes
+{{
+    default         none;
+    div(phi,U)      bounded Gauss linearUpwind grad(U);
+    div(phi,k)      bounded Gauss upwind;
+    div(phi,omega)  bounded Gauss upwind;
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}}
+laplacianSchemes {{ default Gauss linear corrected; }}
+interpolationSchemes {{ default linear; }}
+snGradSchemes   {{ default corrected; }}
+wallDist        {{ method meshWave; }}
+""",
+        encoding="utf-8",
+    )
+
+    (root / "system" / "fvSolution").write_text(
+        """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+solvers
+{
+    p
+    {
+        solver          GAMG;
+        tolerance       1e-7;
+        relTol          0.01;
+        smoother        GaussSeidel;
+    }
+    "(U|k|omega)"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0.01;
+    }
+}
+SIMPLE
+{
+    nNonOrthogonalCorrectors 1;
+    consistent      yes;
+    residualControl
+    {
+        p               1e-5;
+        U               1e-5;
+        "(k|omega)"     1e-5;
+    }
+}
+PIMPLE
+{
+    nOuterCorrectors 2;
+    nCorrectors      2;
+    nNonOrthogonalCorrectors 1;
+}
+relaxationFactors
+{
+    equations
+    {
+        U               0.7;
+        k               0.7;
+        omega           0.7;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    # 7. Executable Allrun script
+    allrun = root / "Allrun"
+    allrun.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+blockMesh
+snappyHexMesh -overwrite
+checkMesh
+{solver}
+""",
+        encoding="utf-8",
+    )
+    allrun.chmod(allrun.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return root
+
+
+def parse_openfoam_force_coeffs(
+    coeff_dat_path: Path,
+    tail_fraction: float = 0.25,
+) -> Dict[str, float]:
+    """Parse OpenFOAM `forceCoeffs` `coefficient.dat` and average converged tail samples."""
+    path = Path(coeff_dat_path)
+    if not path.exists():
+        raise FileNotFoundError(f"OpenFOAM coefficient.dat not found: {path}")
+
+    rows: List[Tuple[float, float, float, float, float]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        # Standard OpenFOAM columns: Time Cd Cs Cl CmRoll CmPitch CmYaw (or Time Cm Cd Cl ...)
+        try:
+            vals = [float(x) for x in parts]
+        except ValueError:
+            continue
+        if len(vals) >= 7:
+            # OpenFOAM v2212+ format: Time Cd Cs Cl CmRoll CmPitch CmYaw
+            rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
+        elif len(vals) >= 5:
+            # Classic format: Time Cm Cd Cl Cl(f) Cl(r)
+            rows.append((vals[2], vals[3], vals[1], 0.0, 0.0))
+
+    if not rows:
+        raise ValueError(f"No valid numeric rows found in {path}")
+
+    n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
+    tail = rows[-n_tail:]
+    inv = 1.0 / float(len(tail))
+    return {
+        "cd": sum(r[0] for r in tail) * inv,
+        "cl": sum(r[1] for r in tail) * inv,
+        "cm_pitch": sum(r[2] for r in tail) * inv,
+        "cm_roll": sum(r[3] for r in tail) * inv,
+        "cm_yaw": sum(r[4] for r in tail) * inv,
+        "samples": float(len(tail)),
+    }

@@ -119,6 +119,10 @@ class LightweightFlight6DoF:
         a_blend = math.radians(45.0)
         cl_roll0 = xp.asarray([p.cl_roll0 for p in polars], dtype=xp.float64)
         cn_yaw0 = xp.asarray([p.cn_yaw0 for p in polars], dtype=xp.float64)
+        polhamus_kv = xp.asarray([float(getattr(p, "polhamus_kv", 0.0)) for p in polars], dtype=xp.float64)
+        cm_q_arr = xp.asarray([float(getattr(p, "cm_q", -0.95)) for p in polars], dtype=xp.float64)
+        cl_p_arr = xp.asarray([float(getattr(p, "cl_p", -0.50)) for p in polars], dtype=xp.float64)
+        cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
@@ -242,8 +246,9 @@ class LightweightFlight6DoF:
             t_s = xp.clip((a_abs - a_stall) / xp.maximum(a_blend - a_stall, 1e-6), 0.0, 1.0)
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
-            cl_att = xp.clip(cl0 + cl_alpha * alpha, -cl_max, cl_max)
             sa, ca = xp.sin(alpha), xp.cos(alpha)
+            cl_vortex = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
+            cl_att = xp.clip(cl0 + cl_alpha * alpha + cl_vortex, -cl_max, cl_max)
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
@@ -260,9 +265,9 @@ class LightweightFlight6DoF:
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
 
-            cm = cm_static - 1.5 * pitch_hat
-            c_roll = cl_roll0 + cl_beta * beta - 0.55 * p_hat
-            c_yaw = cn_yaw0 + cn_beta * beta - 0.25 * yaw_hat
+            cm = cm_static + cm_q_arr * pitch_hat
+            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat
+            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat
             cy = cy_beta * beta
 
             # Strictly passive body forces

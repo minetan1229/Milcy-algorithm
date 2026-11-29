@@ -1043,7 +1043,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
       const planformAreaCm2 = geom.planform_area_m2 != null ? (geom.planform_area_m2 * 10000).toFixed(0) : (geom.wingspan_m != null ? (geom.wingspan_m * (geom.chord_m ?? 0.28) * 0.52 * 10000).toFixed(0) : "162");
       const ballastG = (cfg.nose && cfg.nose.nose_ballast_g != null) ? Number(cfg.nose.nose_ballast_g) : 0.0;
       const noseTipX = geom.nose_tip_x_m != null ? Number(geom.nose_tip_x_m) : 0.26;
-      const ballastOffsetMm = Math.max(5, Math.round((noseTipX - Math.min(noseTipX * 0.65, 0.13)) * 1000));
+      const ballastOffsetMm = Math.max(5, Math.round((noseTipX - Math.max(0.0, noseTipX - 0.025)) * 1000));
       const ballastLabel = ballastG > 0.01 ? `${{ballastG.toFixed(2)}} g (先端-${{ballastOffsetMm}}mm)` : "0.00 g (純紙)";
       const cmAlphaVal = (elite.vlm_polar && elite.vlm_polar.cm_alpha != null) ? Number(elite.vlm_polar.cm_alpha).toFixed(4) : "N/A";
 

@@ -247,7 +247,6 @@ class MAPElitesEngine:
                 selected_proposals = proposals[:step_n]
 
             batch_cands: List[AircraftCandidate] = []
-            batch_meta: List[Tuple[int, Optional[Tuple[int, int, int]]]] = []
             batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
             for child_cfg, island_idx, parent_bin in selected_proposals:
                 idx_num = getattr(self, "_batch_eval_counter", 0) + 1

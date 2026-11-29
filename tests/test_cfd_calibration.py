@@ -1,0 +1,160 @@
+"""Tests for Phase 2-4 CFD STL export, OpenFOAM case generation, and VLM/6DoF calibration."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.aero.flight_6dof import LightweightFlight6DoF
+from milcy.aero.vlm import VLMSolver
+from milcy.cfd.calibration import (
+    CFDCalibrationPoint,
+    CFDCalibrationProfile,
+    evaluate_calibration_holdout,
+    fit_calibration_from_cfd_dataset,
+    load_calibration_profile,
+)
+from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
+from milcy.cfd.stl_export import export_candidate_to_stl
+from milcy.interfaces import ParametricOrigamiConfig
+from milcy.origami.adapter import OrigamiAdapter
+
+
+def test_stl_export_and_openfoam_case_generation(tmp_path: Path) -> None:
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="cfd-test-01")
+    assert cand.geometry is not None
+
+    stl_path, meta_path = export_candidate_to_stl(cand, tmp_path / "stl_out", thickness_m=0.0008)
+    assert stl_path.exists()
+    assert meta_path.exists()
+    stl_text = stl_path.read_text(encoding="utf-8")
+    assert stl_text.startswith("solid ")
+    assert "facet normal" in stl_text
+    assert stl_text.strip().endswith("endsolid cfd_test_01")
+
+    case_dir = generate_openfoam_case(
+        stl_path=stl_path,
+        case_dir=tmp_path / "of_case",
+        speed_mps=8.0,
+        alpha_deg=6.0,
+        cg_m=cand.geometry.cg_m,
+        ref_area_m2=cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2,
+        ref_chord_m=cand.geometry.chord_m,
+        solver="simpleFoam",
+    )
+    assert (case_dir / "constant" / "triSurface" / "airframe.stl").exists()
+    assert (case_dir / "system" / "controlDict").exists()
+    assert (case_dir / "system" / "snappyHexMeshDict").exists()
+    assert (case_dir / "Allrun").exists()
+
+
+def test_parse_openfoam_force_coeffs_averages_converged_tail(tmp_path: Path) -> None:
+    dat = tmp_path / "coefficient.dat"
+    dat.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.120 0.000 0.300 0.001 -0.050 0.000\n"
+        "200 0.090 0.000 0.400 0.000 -0.040 0.000\n"
+        "300 0.082 0.000 0.420 0.000 -0.036 0.000\n"
+        "400 0.080 0.000 0.424 0.000 -0.034 0.000\n",
+        encoding="utf-8",
+    )
+    parsed = parse_openfoam_force_coeffs(dat, tail_fraction=0.5)
+    assert abs(parsed["cd"] - 0.081) < 1e-9
+    assert abs(parsed["cl"] - 0.422) < 1e-9
+    assert abs(parsed["cm_pitch"] - (-0.035)) < 1e-9
+    assert parsed["samples"] == 2.0
+
+
+def test_huber_cfd_calibration_fitter_improves_fit_and_rank_correlation() -> None:
+    true_prof = CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.90,
+        polhamus_kv=1.10,
+        cd0_form_offset=0.022,
+        oswald_efficiency_cap=0.76,
+        cm0_bias=-0.012,
+        x_ac_shift_c=-0.03,
+    )
+    from milcy.cfd.calibration import _predict_point
+
+    pts = []
+    for idx, (ar, alpha) in enumerate([(0.65, 2.0), (0.65, 8.0), (0.80, 4.0), (0.80, 12.0), (1.0, 6.0), (1.2, 10.0)]):
+        raw_cl = 1.6 * ar / (ar + 1.0) * math.radians(alpha)
+        raw_cd = 0.015 + (raw_cl ** 2) / (math.pi * ar)
+        raw_cm = -0.04 * math.radians(alpha)
+        dummy = CFDCalibrationPoint(
+            candidate_id=f"c{idx}",
+            ar=ar,
+            speed_mps=8.0,
+            alpha_deg=alpha,
+            vlm_cl=raw_cl,
+            vlm_cd=raw_cd,
+            vlm_cm=raw_cm,
+            cfd_cl=0.0,
+            cfd_cd=0.0,
+            cfd_cm=0.0,
+        )
+        tcl, tcd, tcm = _predict_point(dummy, true_prof)
+        pts.append(
+            CFDCalibrationPoint(
+                candidate_id=f"c{idx}",
+                ar=ar,
+                speed_mps=8.0,
+                alpha_deg=alpha,
+                vlm_cl=raw_cl,
+                vlm_cd=raw_cd,
+                vlm_cm=raw_cm,
+                cfd_cl=tcl,
+                cfd_cd=tcd,
+                cfd_cm=tcm,
+            )
+        )
+
+    fitted, metrics = fit_calibration_from_cfd_dataset(pts)
+    assert metrics["cl_rmse"] < 1e-3
+    assert metrics["cd_rmse"] < 1e-3
+    assert metrics["cm_rmse"] < 1e-3
+    assert metrics["ld_spearman_rho"] >= 0.99
+    assert metrics["cm_sign_agreement"] == 1.0
+    holdout = evaluate_calibration_holdout(pts, fitted)
+    assert holdout["ld_spearman_rho"] >= 0.99
+
+
+def test_calibrated_vlm_fixes_low_ar_overprediction_and_cd0_floor_lock() -> None:
+    cal = load_calibration_profile()
+    solver = VLMSolver(device="cpu", calibration=cal)
+
+    class _Face:
+        def __init__(self, poly3d: list[tuple[float, float, float]]) -> None:
+            self.poly3d = poly3d
+
+    c = 0.20
+    ar = 0.8
+    b = ar * c
+    face = _Face([(c / 2, 0.0, -b / 2), (c / 2, 0.0, b / 2), (-c / 2, 0.0, b / 2), (-c / 2, 0.0, -b / 2)])
+    pol_low = solver.evaluate_mesh([face], cg_m=(c / 2, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b, speed_mps=6.0, layer_count=5)
+    pol_mid = solver.evaluate_mesh([face], cg_m=(c / 2, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b, speed_mps=10.0, layer_count=5)
+
+    helmbold = (2.0 * math.pi * ar) / (2.0 + math.sqrt(ar * ar + 4.0))
+    rel_err = abs(pol_low.cl_alpha - helmbold) / helmbold
+    assert rel_err < 0.08
+    # cd0 is no longer locked at 0.0180 and decreases with higher speed / Re
+    assert pol_low.cd0 > pol_mid.cd0 > 0.0180
+    # induced_k reflects realistic Oswald cap (< 1.0)
+    assert pol_low.induced_k > 1.0 / (math.pi * ar)
+    # Polhamus vortex lift is active for low-AR wings and energy-passive in 6DoF
+    assert pol_low.polhamus_kv > 0.0
+    sim = LightweightFlight6DoF(device="cpu")
+    res = sim.simulate(pol_low, mass_kg=0.006, launch_speed_mps=8.0, duration_s=2.0)
+    assert not res.diverged
+    assert res.flight_time_s > 0.2
+
+
+def test_benchmark_uses_speed_specific_cd0_and_loads_default_calibration() -> None:
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="cal-bench-01")
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    res = bench.evaluate(cand)
+    assert res.valid
+    assert cand.metadata["vlm_polar"]["cd0"] > 0.0180

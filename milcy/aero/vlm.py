@@ -18,6 +18,7 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 
 from milcy.aero.backend import ComputeBackend, resolve_backend
+from milcy.cfd.calibration import CFDCalibrationProfile, load_calibration_profile
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,10 @@ class VLMPolar:
     cn_beta: float = -0.08     # Directional stability derivative (<0 = weathercock stable in +Y up)
     cy_beta: float = -0.25     # Sideforce derivative (<0 opposes positive sideslip)
     cl_beta: Optional[float] = None  # Dihedral + vertical-surface roll-sideslip derivative
+    polhamus_kv: float = 0.0         # Polhamus leading-edge vortex lift coefficient (low-AR delta)
+    cm_q: float = -0.95              # Pitch damping derivative (CFD-calibrated)
+    cl_p: float = -0.50              # Roll damping derivative (CFD-calibrated)
+    cn_r: float = -0.22              # Yaw damping derivative (CFD-calibrated)
     valid: bool = True         # False for degenerate non-lifting meshes
 
 
@@ -281,11 +286,22 @@ def extract_vlm_panels_from_faces(
             x_qc = xf - 0.25 * dc
             x_tc = xf - 0.75 * dc
 
-            samp_c = sample_surface(x_tc, zm) or sample_surface(0.5 * (xf + xb), zm)
-            if samp_c is None:
+            # 3-point chordwise anti-aliased surface sampling so coarse (8x4) and fine (12x6)
+            # lattices converge smoothly across sharp origami fold creases without aliasing jumps.
+            s_pts = [
+                sample_surface(xf - 0.25 * dc, zm),
+                sample_surface(xf - 0.50 * dc, zm),
+                sample_surface(x_tc, zm),
+            ]
+            valid_s = [s for s in s_pts if s is not None]
+            if not valid_s:
                 continue
-            yc, normal = samp_c
-            normal = normal.copy()
+            yc = float(valid_s[-1][0])
+            n_avg = np.mean(np.stack([s[1] for s in valid_s], axis=0), axis=0)
+            n_norm = float(np.linalg.norm(n_avg))
+            if n_norm < 1.0e-9:
+                continue
+            normal = (n_avg / n_norm).copy()
 
             ny_safe = max(abs(float(normal[1])), 0.25)
             dy_dz = -float(normal[2]) / ny_safe
@@ -332,12 +348,14 @@ class VLMSolver:
         core_eps: float = 2.5e-3,
         tikhonov_reg: float = 1.0e-4,
         device: str = "auto",
+        calibration: Optional[CFDCalibrationProfile] = None,
     ) -> None:
         self.rho = float(air_density)
         self.nu = float(kinematic_viscosity)
         self.core_eps = float(core_eps)
         self.tikhonov_reg = float(tikhonov_reg)
         self.backend: ComputeBackend = resolve_backend(device)
+        self.calibration: CFDCalibrationProfile = calibration or load_calibration_profile()
 
     def _trailing_wake_tensor(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         """Vectorized (M, N, 3) trailing-vortex induced velocity tensor on active backend."""
@@ -478,6 +496,7 @@ class VLMSolver:
         dihedral_deg: float = 0.0,
         n_span: int = 8,
         n_chord: int = 4,
+        layer_count: int = 4,
     ) -> VLMPolar:
         """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
         panels = extract_vlm_panels_from_faces(
@@ -488,10 +507,13 @@ class VLMSolver:
         b_ref = max(float(ref_span_m), 1e-3)
         ar = (b_ref * b_ref) / s_ref
 
+        cal = self.calibration
         re = max(speed_mps * c_ref / self.nu, 1.0e3)
         cf_lam = 1.328 / math.sqrt(re)
         wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0) if panels else 2.0
-        cd0 = max(2.0 * cf_lam * wet_ratio + 0.012, 0.018)
+        re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
+        cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2)
+        cd0 = max(2.0 * cf_lam * wet_ratio + cd0_form, 0.018)
 
         if len(panels) < 2:
             return VLMPolar(
@@ -535,27 +557,36 @@ class VLMSolver:
         cl_slope, cl0 = np.polyfit(alphas_rad, cls, 1)
         cm_slope, cm0 = np.polyfit(alphas_rad, cms, 1)
 
-        cl_alpha = float(np.clip(cl_slope, 0.3, 2.0 * math.pi))
-        cm_alpha = float(np.clip(cm_slope, -3.0, 1.0))
+        # Low-AR viscous correction (eliminates +16..+26% linear VLM overprediction at AR 0.5-0.9)
+        ar_safe = max(ar, 0.2)
+        low_ar_ratio = 1.0 / (1.0 + 0.34 / (1.0 + (ar_safe / 0.85) ** 2))
+        cl_scale = (1.0 - cal.low_ar_cl_alpha_blend) + cal.low_ar_cl_alpha_blend * low_ar_ratio
+
+        cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
+        cl0_cal = float(cl0) * cl_scale
+        cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
+        cm0_cal = float(cm0) + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
         cl_sq = np.array([c * c for c in cls], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
-        k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * max(ar, 0.2))
-        induced_k = max(k_fit, 1.0 / (math.pi * max(ar, 0.2)))
+        e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
+        k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)
+        induced_k = max(k_fit, 1.0 / (math.pi * e_cap * ar_safe))
 
         sm = -cm_alpha / max(cl_alpha, 0.2)
         static_margin_norm = float(np.clip(sm / 0.30, 0.0, 1.0)) if sm > 0.0 else 0.0
 
-        stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar, 12.0, 22.0))
-        cl_max = float(np.clip(float(cl0) + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.35))
+        stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
+        polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
+        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
         cn_beta, cy_beta, cl_beta = estimate_lateral_derivatives_from_faces(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
 
         return VLMPolar(
-            cl0=float(cl0),
+            cl0=cl0_cal,
             cl_alpha=cl_alpha,
-            cm0=float(cm0),
+            cm0=cm0_cal,
             cm_alpha=cm_alpha,
             cd0=float(cd0),
             induced_k=float(induced_k),
@@ -573,5 +604,9 @@ class VLMSolver:
             cn_beta=cn_beta,
             cy_beta=cy_beta,
             cl_beta=cl_beta,
+            polhamus_kv=polhamus_kv,
+            cm_q=float(cal.cm_q_base),
+            cl_p=float(cal.cl_p_base),
+            cn_r=float(cal.cn_r_base),
             valid=True,
         )

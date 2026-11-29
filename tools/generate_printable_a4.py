@@ -164,7 +164,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
         ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
         if ballast_g > 0.01:
             nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
-            x_b = min(nose_tip_x * 0.65, 0.13)
+            x_b = max(0.0, nose_tip_x - 0.025)
             offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
             instructions.append({
                 "step": "重り",
@@ -243,7 +243,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
     if ballast_g > 0.01:
         nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
-        x_b = min(nose_tip_x * 0.65, 0.13)
+        x_b = max(0.0, nose_tip_x - 0.025)
         offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
         steps_out.append({
             "step": "重り",

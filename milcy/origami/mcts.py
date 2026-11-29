@@ -111,12 +111,12 @@ class MCTSOrigamiGenerator:
         cg_sym = max(0.0, 1.0 - lateral_cg_err * 5.0)
         symmetry_score = 0.5 * elevon_sym + 0.5 * cg_sym
 
-        # 3. Wing loading score: typical paper plane is 0.10 - 0.20 kg/m^2 (10-20 g/dm^2)
-        loading = geom.mass_kg / max(1.0e-5, geom.wing_area_m2)
-        if 0.10 <= loading <= 0.20:
-            loading_score = 1.0 - abs(loading - 0.14) / 0.08
+        # 3. Wing loading score: calibrated to folded 100gsm A4 ([0.14, 0.25] kg/m^2)
+        loading = geom.mass_kg / max(1.0e-5, geom.planform_area_m2 or geom.wing_area_m2)
+        if 0.12 <= loading <= 0.24:
+            loading_score = max(0.2, 1.0 - abs(loading - 0.18) / 0.10)
         else:
-            loading_score = max(0.0, 1.0 - abs(loading - 0.14) / 0.15)
+            loading_score = max(0.0, 1.0 - abs(loading - 0.18) / 0.18)
 
         return GeometricStaticScore(
             cg_margin_score=cg_score,
@@ -139,6 +139,8 @@ class MCTSOrigamiGenerator:
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.20, base.nose.nose_length_ratio - 0.03)))),
             ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
+            ("nose_ballast_12g", replace(base, nose=replace(base.nose, nose_ballast_g=1.2))),
+            ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),
             ("nose_less_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=max(0.0, float(getattr(base.nose, "nose_ballast_g", 0.0)) - 0.5)))),
             # Phase 2 Keel variations
             ("keel_deeper_locked", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02), has_lock_fold=True))),

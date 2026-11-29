@@ -333,9 +333,9 @@ class GeometricStaticScore:
         if not self.tier0_passed:
             return 0.0
         return float(
-            0.4 * max(0.0, self.cg_margin_score)
-            + 0.3 * max(0.0, self.symmetry_score)
-            + 0.3 * max(0.0, self.wing_loading_score)
+            0.55 * max(0.0, self.cg_margin_score)
+            + 0.25 * max(0.0, self.symmetry_score)
+            + 0.20 * max(0.0, self.wing_loading_score)
         )
 
 
