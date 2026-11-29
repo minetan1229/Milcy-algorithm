@@ -135,6 +135,63 @@ class NelderMeadTrimOptimizer:
         cost = -score + barrier_penalty
         return cost, (clamped_e, clamped_d), cand
 
+    def _evaluate_points_batch(
+        self,
+        points: List[Tuple[float, float]],
+        base_candidate: AircraftCandidate,
+    ) -> List[Tuple[float, Tuple[float, float], AircraftCandidate]]:
+        """Evaluate multiple (elevon, dihedral) points in a single batched 6-DoF call."""
+        compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
+        valid_cands: List[AircraftCandidate] = []
+        valid_slots: List[int] = []
+
+        for idx, (elevon, dihedral) in enumerate(points):
+            clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
+            new_wing = ParametricWingSpec(
+                wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
+                dihedral_deg=clamped_d,
+                elevon_left_deg=clamped_e,
+                elevon_right_deg=clamped_e,
+                winglet_angle_deg=base_candidate.config.wing.winglet_angle_deg,
+                has_winglet=base_candidate.config.wing.has_winglet,
+            )
+            new_cfg = ParametricOrigamiConfig(
+                nose=base_candidate.config.nose,
+                keel=base_candidate.config.keel,
+                wing=new_wing,
+                paper_gsm=base_candidate.config.paper_gsm,
+            )
+            cand = self.adapter.compile_candidate(
+                new_cfg,
+                candidate_id=f"{base_candidate.candidate_id}-trim",
+            )
+            tier0_ok, tier0_reasons = validate_tier0(cand)
+            if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
+                cand.metadata["tier0_valid"] = False
+                cand.metadata["tier0_reasons"] = list(tier0_reasons)
+                compiled.append((1.0 + barrier_penalty, (clamped_e, clamped_d), cand, False))
+            else:
+                compiled.append((barrier_penalty, (clamped_e, clamped_d), cand, True))
+                valid_cands.append(cand)
+                valid_slots.append(idx)
+
+        if valid_cands:
+            if hasattr(self.benchmark, "evaluate_batch"):
+                benches = self.benchmark.evaluate_batch(valid_cands)
+            else:
+                benches = [self.benchmark.evaluate_candidate(c) for c in valid_cands]
+            for slot_idx, cand, bench in zip(valid_slots, valid_cands, benches):
+                cand.benchmark = bench
+                barrier_penalty, pt, _, _ = compiled[slot_idx]
+                score = (
+                    bench.composite_score
+                    if (bench.valid and math.isfinite(bench.composite_score))
+                    else 0.0
+                )
+                compiled[slot_idx] = (-score + barrier_penalty, pt, cand, True)
+
+        return [(cost, pt, cand) for cost, pt, cand, _ in compiled]
+
     def _build_simplex(
         self,
         e_center: float,
@@ -159,10 +216,7 @@ class NelderMeadTrimOptimizer:
         p1 = (_clamp(e0 + step_e, e_lo, e_hi), d0)
         p2 = (e0, _clamp(d0 + step_d, d_lo, d_hi))
 
-        c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
-        c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
-        c2, v2, cand2 = self._evaluate_point(p2[0], p2[1], base_candidate)
-        return [(c0, v0, cand0), (c1, v1, cand1), (c2, v2, cand2)]
+        return self._evaluate_points_batch([p0, p1, p2], base_candidate)
 
     def optimize_trim(self, candidate: AircraftCandidate) -> TrimResult:
         """Optimize candidate's elevon and dihedral angles via bounded Nelder-Mead."""
@@ -176,9 +230,6 @@ class NelderMeadTrimOptimizer:
             self.dihedral_bounds[0],
             self.dihedral_bounds[1],
         )
-        simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
-        initial_score = max(0.0, -(simplex[0][0]))
-
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed
         e_analytical = e0
         if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
@@ -195,11 +246,62 @@ class NelderMeadTrimOptimizer:
             except Exception:
                 e_analytical = e0
 
-        if abs(e_analytical - e0) > 0.25:
-            c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate)
-            simplex.sort(key=lambda item: item[0])
-            if c_ana < simplex[-1][0]:
-                simplex[-1] = (c_ana, v_ana, cand_ana)
+        # Batched Coarse-to-Fine 2D probe: evaluates initial point + physics-guided 2D grid in ONE batch
+        e_lo, e_hi = self.elevon_bounds
+        d_lo, d_hi = self.dihedral_bounds
+        probe_e_vals = [
+            e0,
+            _clamp(e_analytical, e_lo, e_hi),
+            _clamp(e_analytical + 1.8, e_lo, e_hi),
+            _clamp(e_analytical - 1.5, e_lo, e_hi),
+        ]
+        probe_d_vals = [
+            d0,
+            _clamp(max(3.5, d0), d_lo, d_hi),
+            _clamp(min(d_hi, max(5.5, d0 + 2.0)), d_lo, d_hi),
+        ]
+        coarse_pts: List[Tuple[float, float]] = [(e0, d0)]
+        seen_pts = {(round(e0, 3), round(d0, 3))}
+        for pe in probe_e_vals:
+            for pd in probe_d_vals:
+                key = (round(pe, 3), round(pd, 3))
+                if key not in seen_pts:
+                    seen_pts.add(key)
+                    coarse_pts.append((pe, pd))
+                if len(coarse_pts) >= 9:
+                    break
+            if len(coarse_pts) >= 9:
+                break
+
+        coarse_eval = self._evaluate_points_batch(coarse_pts, candidate)
+        initial_score = max(0.0, -(coarse_eval[0][0]))
+        coarse_eval.sort(key=lambda item: item[0])
+
+        # Second batched fine probe around the best coarse point
+        best_e, best_d = coarse_eval[0][1]
+        fine_pts: List[Tuple[float, float]] = []
+        for de, dd in [(-0.7, 0.0), (0.7, 0.0), (0.0, -1.0), (0.0, 1.0), (0.5, 0.7)]:
+            pe = _clamp(best_e + de, e_lo, e_hi)
+            pd = _clamp(best_d + dd, d_lo, d_hi)
+            key = (round(pe, 3), round(pd, 3))
+            if key not in seen_pts:
+                seen_pts.add(key)
+                fine_pts.append((pe, pd))
+        all_eval = list(coarse_eval)
+        if fine_pts:
+            all_eval.extend(self._evaluate_points_batch(fine_pts, candidate))
+        all_eval.sort(key=lambda item: item[0])
+
+        # Build well-conditioned initial simplex from best distinct probed points
+        simplex = [all_eval[0]]
+        for item in all_eval[1:]:
+            if len(simplex) == 3:
+                break
+            if all(math.hypot(item[1][0] - s[1][0], item[1][1] - s[1][1]) > 0.15 for s in simplex):
+                simplex.append(item)
+        while len(simplex) < 3:
+            simplex = self._build_simplex(best_e, best_d, scale=0.08, base_candidate=candidate)
+            break
 
         alpha = 1.0
         gamma = 2.0
@@ -223,7 +325,8 @@ class NelderMeadTrimOptimizer:
 
         global_best = min(simplex, key=lambda item: item[0])
 
-        for _ in range(self.max_iter):
+        polish_iters = min(self.max_iter, 4)
+        for _ in range(polish_iters):
             iterations += 1
             simplex.sort(key=lambda item: item[0])
             best_cost, best_v, best_cand = simplex[0]
@@ -291,10 +394,9 @@ class NelderMeadTrimOptimizer:
                 best_v[0] + sigma * (simplex[2][1][0] - best_v[0]),
                 best_v[1] + sigma * (simplex[2][1][1] - best_v[1]),
             )
-            cost1_new, v1_new, cand1_new = self._evaluate_point(v1_raw[0], v1_raw[1], candidate)
-            cost2_new, v2_new, cand2_new = self._evaluate_point(v2_raw[0], v2_raw[1], candidate)
-            simplex[1] = (cost1_new, v1_new, cand1_new)
-            simplex[2] = (cost2_new, v2_new, cand2_new)
+            shrunk = self._evaluate_points_batch([v1_raw, v2_raw], candidate)
+            simplex[1] = shrunk[0]
+            simplex[2] = shrunk[1]
 
         simplex.sort(key=lambda item: item[0])
         if simplex[0][0] < global_best[0]:
@@ -319,12 +421,7 @@ class NelderMeadTrimOptimizer:
                 candidate.metadata["vlm_polar"] = dict(final_cand.metadata["vlm_polar"])
             if final_cand.descriptor is not None:
                 candidate.descriptor = final_cand.descriptor
-            candidate.step_count = final_cand.step_count
-            candidate.metadata["tier0_valid"] = True
-            candidate.metadata["tier0_reasons"] = list(final_reasons)
-            if getattr(final_cand, "raw_genome", None) is not None:
-                candidate.raw_genome = final_cand.raw_genome
-            if candidate.geometry and candidate.benchmark:
+            elif candidate.geometry and candidate.benchmark:
                 try:
                     stability = min(
                         float(candidate.benchmark.low_speed.stability),
@@ -332,9 +429,18 @@ class NelderMeadTrimOptimizer:
                     )
                     candidate.descriptor = candidate.geometry.compute_behavior_descriptor(stability=stability, use_planform=True)
                 except Exception:
-                    candidate.descriptor = getattr(final_cand, "descriptor", None)
-            else:
-                candidate.descriptor = getattr(final_cand, "descriptor", None)
+                    candidate.descriptor = None
+            candidate.step_count = final_cand.step_count
+            candidate.metadata["tier0_valid"] = True
+            candidate.metadata["tier0_reasons"] = list(final_reasons)
+            if getattr(final_cand, "raw_genome", None) is not None:
+                candidate.raw_genome = final_cand.raw_genome
+            # Sync or clear cached 3D mesh and VLM polar so Stage 4 evaluates trimmed geometry
+            for cache_attr in ("_folded_cache", "_vlm_polar_cache"):
+                if hasattr(final_cand, cache_attr):
+                    setattr(candidate, cache_attr, getattr(final_cand, cache_attr))
+                elif hasattr(candidate, cache_attr):
+                    delattr(candidate, cache_attr)
 
         return TrimResult(
             candidate_id=candidate.candidate_id,

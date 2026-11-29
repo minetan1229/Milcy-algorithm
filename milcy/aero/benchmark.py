@@ -168,6 +168,7 @@ class DeterministicFlightBenchmark:
         batch_speeds: List[float] = []
         batch_pitches: List[float] = []
         batch_rolls: List[float] = []
+        batch_yaws: List[float] = []
 
         for idx, cand in enumerate(candidates):
             geom = cand.geometry
@@ -207,6 +208,7 @@ class DeterministicFlightBenchmark:
             batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
             batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG])
             batch_rolls.extend([0.0, 0.0])
+            batch_yaws.extend([0.0, 0.0])
 
             if use_pert:
                 # Direction 2: Physics-model & fold-error perturbation ensemble (worst-case gate)
@@ -215,7 +217,7 @@ class DeterministicFlightBenchmark:
                     cd0=polar.cd0 * 1.20,
                     cl_alpha=polar.cl_alpha * 0.90,
                     stall_alpha_deg=max(8.0, polar.stall_alpha_deg - 2.5),
-                    cm0=polar.cm0 - 0.015,
+                    cm0=polar.cm0 - 0.025,
                 )
                 polar_trim_jitter = replace(
                     polar_mid_flex,
@@ -228,7 +230,8 @@ class DeterministicFlightBenchmark:
                 batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
                 batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
                 batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
-                batch_rolls.extend([0.0, 4.0])
+                batch_rolls.extend([-5.0, 5.0])
+                batch_yaws.extend([3.0, -3.0])
 
         if batch_polars:
             summaries = self.sim.simulate_batch(
@@ -237,6 +240,7 @@ class DeterministicFlightBenchmark:
                 launch_speeds_mps=batch_speeds,
                 launch_pitches_deg=batch_pitches,
                 launch_rolls_deg=batch_rolls,
+                launch_yaws_deg=batch_yaws,
                 launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(batch_polars),
                 duration_s=self.duration_s,
                 dt=self.dt,
@@ -261,15 +265,21 @@ class DeterministicFlightBenchmark:
                     )
                 else:
                     nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+                    # Smooth static pitch stability factor: penalize pitch-unstable (cm_alpha >= 0)
+                    sm_raw = -polar.cm_alpha / max(polar.cl_alpha, 0.2)
+                    if sm_raw <= 0.0:
+                        pitch_stab_factor = 0.50 * math.exp(10.0 * sm_raw)
+                    else:
+                        pitch_stab_factor = 0.50 + 0.50 * min(1.0, sm_raw / 0.03)
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
                         worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
                         w = self.perturbation_weight
-                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2]
+                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2] * pitch_stab_factor
                     else:
                         worst_pert = nominal_score
-                        composite = nominal_score * batch_flex[k][2]
+                        composite = nominal_score * batch_flex[k][2] * pitch_stab_factor
                     area = max(geom.planform_area_m2 or geom.wing_area_m2, 1e-4)
                     cand.descriptor = BehaviorDescriptor(
                         wing_loading_kg_m2=geom.mass_kg / area,
@@ -294,6 +304,7 @@ class DeterministicFlightBenchmark:
                         "aeroelastic_tip_ratio": float(batch_flex[k][0]),
                         "aeroelastic_dihedral_deg": float(batch_flex[k][1]),
                         "stiffness_factor": float(batch_flex[k][2]),
+                        "pitch_stability_factor": float(pitch_stab_factor),
                     }
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
@@ -394,15 +405,20 @@ class DeterministicFlightBenchmark:
                 rejection_reason="High-fidelity flight diverged",
             )
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+        sm_raw = -polar_mid.cm_alpha / max(polar_mid.cl_alpha, 0.2)
+        if sm_raw <= 0.0:
+            pitch_stab_factor = 0.50 * math.exp(10.0 * sm_raw)
+        else:
+            pitch_stab_factor = 0.50 + 0.50 * min(1.0, sm_raw / 0.03)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
             pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
             worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
             w = self.perturbation_weight
-            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor
+            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * pitch_stab_factor
         else:
             worst_pert = nominal_score
-            composite = nominal_score * stiff_factor
+            composite = nominal_score * stiff_factor * pitch_stab_factor
 
         res = FlightBenchmarkResult(
             low_speed=low_m,

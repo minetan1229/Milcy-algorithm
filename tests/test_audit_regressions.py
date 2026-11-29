@@ -165,7 +165,7 @@ def test_perturbation_worst_case_benchmark_tracks_nominal_and_perturbed() -> Non
     assert res.valid is True
     meta = cand.metadata["vlm_polar"]
     assert "cn_beta" in meta and "cy_beta" in meta
-    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"]
+    expected = ((1.0 - w) * meta["nominal_score"] + w * meta["perturbation_worst_score"]) * meta["stiffness_factor"] * meta["pitch_stability_factor"]
     assert abs(res.composite_score - expected) < 1e-9
 
 
@@ -290,3 +290,36 @@ def test_batch_surrogate_prescreening_runs_cleanly() -> None:
     engine.run_batch_iterations(iterations=8, batch_size=4)
     assert engine.surrogate.sample_count >= 4
     assert engine.surrogate.is_ready is True
+
+
+def test_pitch_stable_candidate_outscores_unstable_and_preserves_descriptor_after_trim() -> None:
+    from milcy.interfaces import ParametricKeelSpec, ParametricNoseSpec, ParametricWingSpec
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu", perturbation_weight=0.25)
+
+    unstable_cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=0.0),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=4.0, elevon_left_deg=2.0, elevon_right_deg=2.0),
+    )
+    stable_cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.48, nose_ballast_g=1.5),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0, elevon_left_deg=4.0, elevon_right_deg=4.0),
+    )
+    c_u = adapter.compile_candidate(unstable_cfg, candidate_id="u")
+    c_s = adapter.compile_candidate(stable_cfg, candidate_id="s")
+    r_u = bench.evaluate(c_u)
+    r_s = bench.evaluate(c_s)
+    assert r_u.valid and r_s.valid
+    assert c_s.metadata["vlm_polar"]["cm_alpha"] < -0.01
+    assert c_u.metadata["vlm_polar"]["cm_alpha"] > 0.0
+    assert r_s.composite_score > r_u.composite_score
+
+    trimmer = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=6)
+    trimmer.optimize_trim(c_s)
+    polar_after = bench.build_polar(c_s, speed_mps=8.0)
+    assert c_s.descriptor is not None
+    assert abs(c_s.descriptor.static_stability - polar_after.static_margin_norm) < 1e-6

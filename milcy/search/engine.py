@@ -5,7 +5,7 @@ import math
 import random
 from typing import Callable, Dict, List, Optional, Tuple
 
-from milcy.interfaces import AircraftCandidate, ParametricOrigamiConfig
+from milcy.interfaces import AircraftCandidate, ParametricKeelSpec, ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
@@ -97,13 +97,38 @@ class MAPElitesEngine:
                 self._islands[target_idx][b_idx] = cand
 
     def bootstrap_population(self, count: int = 5, mcts_iterations: int = 30) -> None:
-        """Seed the archive and islands using high-quality MCTS skeletons."""
+        """Seed the archive and islands using MCTS skeletons plus diverse pitch-stable seeds."""
         mcts = MCTSOrigamiGenerator(adapter=self.adapter, seed=self.rng.randint(1, 100000))
-        seeds = mcts.search_valid_candidates(iterations=mcts_iterations, top_k=count)
-        for idx, candidate in enumerate(seeds):
+        seeds = list(mcts.search_valid_candidates(iterations=mcts_iterations, top_k=count))
+
+        # Add physics-diverse pitch-stable seeds spanning ballast/nose/elevon/dihedral niches
+        stable_specs = [
+            (0.42, 0.9, 0.72, 4.5, 2.5),
+            (0.48, 1.2, 0.75, 5.0, 3.5),
+            (0.52, 1.5, 0.78, 5.5, 4.2),
+            (0.36, 1.1, 0.65, 4.0, 2.8),
+        ]
+        for s_idx, (nl, bal, span, dih, el) in enumerate(stable_specs):
+            cfg = ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=nl, nose_ballast_g=bal),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(wingspan_ratio=span, dihedral_deg=dih, elevon_left_deg=el, elevon_right_deg=el),
+            )
+            seeds.append(self.adapter.compile_candidate(cfg, candidate_id=f"stable-seed-{s_idx+1:03d}"))
+
+        valid_seeds = []
+        for candidate in seeds:
             valid, _ = validate_tier0(candidate)
             if valid:
-                self.benchmark.evaluate_candidate(candidate)
+                valid_seeds.append(candidate)
+
+        if valid_seeds:
+            if hasattr(self.benchmark, "evaluate_batch"):
+                self.benchmark.evaluate_batch(valid_seeds)
+            else:
+                for c in valid_seeds:
+                    self.benchmark.evaluate_candidate(c)
+            for idx, candidate in enumerate(valid_seeds):
                 obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
                 self.surrogate.observe(candidate.config, obs_score)
                 if self.archive.add_candidate(candidate) and candidate.descriptor is not None:

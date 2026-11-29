@@ -41,11 +41,17 @@ def mutate_parametric_config(
     if r.random() < mutation_rate:
         new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.55)
 
+    old_ballast = float(getattr(nose, "nose_ballast_g", 0.0))
+    new_ballast = old_ballast
+    if r.random() < max(mutation_rate, 0.45):
+        new_ballast = _clamp(old_ballast + r.gauss(0.0, 0.40), 0.0, 1.5)
+    delta_ballast = new_ballast - old_ballast
+
     mutated_nose = ParametricNoseSpec(
         fold_count=new_fold_count,
         taper_ratio=new_taper,
         nose_length_ratio=new_nose_len,
-        nose_ballast_g=_clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < 0.5 else 0.0), 0.0, 1.5),
+        nose_ballast_g=new_ballast,
         fold_angles_deg=nose.fold_angles_deg,
     )
 
@@ -79,8 +85,10 @@ def mutate_parametric_config(
 
     new_elevon_l = wing.elevon_left_deg
     new_elevon_r = wing.elevon_right_deg
-    if r.random() < mutation_rate:
-        delta_e = r.gauss(0.0, 1.2)
+    if r.random() < mutation_rate or abs(delta_ballast) > 0.05:
+        # Physics-coupled trim compensation: forward CG ballast requires up-elevon trim
+        trim_bias = 2.0 * delta_ballast
+        delta_e = trim_bias + r.gauss(0.0, 1.2)
         new_elevon_l = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
         # Keep symmetric by default with occasional slight trim
         new_elevon_r = new_elevon_l if (r.random() > 0.15) else _clamp(
