@@ -1,5 +1,7 @@
 """Minimal, energy-passive 6-DoF RK4 flight integrator driven by VLM polars.
 
+Uses singularity-free unit quaternions ``q = (qw, qx, qy, qz)`` for rigid-body
+attitude kinematics (eliminating gimbal lock and Euler ``cos(theta)`` clamping).
 Supports both single-trajectory ``simulate(...)`` and vectorized / GPU-accelerated
 ``simulate_batch(...)`` on NumPy (CPU) or CuPy (CUDA GPU) via ``milcy.aero.backend``.
 """
@@ -55,6 +57,61 @@ def _rotation_body_to_world(phi: float, theta: float, psi: float) -> np.ndarray:
     return r_yaw @ r_pitch @ r_roll
 
 
+def quaternion_from_euler(phi: float, theta: float, psi: float) -> Tuple[float, float, float, float]:
+    """Convert Euler angles (phi, theta, psi) to unit quaternion (qw, qx, qy, qz) for R = R_y(psi) @ R_z(theta) @ R_x(phi)."""
+    cp, sp = math.cos(0.5 * phi), math.sin(0.5 * phi)
+    ct, st = math.cos(0.5 * theta), math.sin(0.5 * theta)
+    cy, sy = math.cos(0.5 * psi), math.sin(0.5 * psi)
+
+    # q = q_y(psi) * q_z(theta) * q_x(phi)
+    # First q_yz = (cy, 0, sy, 0) * (ct, 0, 0, st) = (cy*ct, sy*st, sy*ct, cy*st)
+    w_yz = cy * ct
+    x_yz = sy * st
+    y_yz = sy * ct
+    z_yz = cy * st
+
+    # Then q = q_yz * (cp, sp, 0, 0)
+    qw = w_yz * cp - x_yz * sp
+    qx = w_yz * sp + x_yz * cp
+    qy = y_yz * cp + z_yz * sp
+    qz = z_yz * cp - y_yz * sp
+    norm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    if norm <= 1.0e-15:
+        return (1.0, 0.0, 0.0, 0.0)
+    inv = 1.0 / norm
+    return (qw * inv, qx * inv, qy * inv, qz * inv)
+
+
+def rotation_matrix_from_quaternion(q: Sequence[float]) -> np.ndarray:
+    """Convert unit quaternion (qw, qx, qy, qz) to 3x3 body-to-world rotation matrix."""
+    qw, qx, qy, qz = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    norm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    if norm <= 1.0e-15:
+        return np.eye(3, dtype=float)
+    inv = 1.0 / norm
+    w, x, y, z = qw * inv, qx * inv, qy * inv, qz * inv
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+            [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+            [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=float,
+    )
+
+
+def quaternion_rates_from_body_omega(
+    quat: Sequence[float], p: float, q: float, r: float
+) -> Tuple[float, float, float, float]:
+    """Exact singularity-free quaternion derivative dq/dt = 0.5 * q (*) (0, p, q, r)."""
+    qw, qx, qy, qz = float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])
+    dqw = 0.5 * (-qx * p - qy * q - qz * r)
+    dqx = 0.5 * (qw * p + qy * r - qz * q)
+    dqy = 0.5 * (qw * q - qx * r + qz * p)
+    dqz = 0.5 * (qw * r + qx * q - qy * p)
+    return dqw, dqx, dqy, dqz
+
+
 def euler_rates_from_body_omega(
     phi: float, theta: float, p: float, q: float, r: float
 ) -> Tuple[float, float, float]:
@@ -71,7 +128,7 @@ def euler_rates_from_body_omega(
 
 
 class LightweightFlight6DoF:
-    """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
+    """Vectorized, energy-passive quaternion 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
         self.rho = float(rho)
@@ -94,7 +151,7 @@ class LightweightFlight6DoF:
         seeds: Optional[Sequence[int]] = None,
         inertias_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
     ) -> List[FlightSummary]:
-        """Integrate B 6-DoF flights simultaneously as (B, 12) tensors on CPU or CUDA GPU."""
+        """Integrate B 6-DoF flights simultaneously as (B, 13) quaternion state tensors on CPU or CUDA GPU."""
         B = len(polars)
         if B == 0:
             return []
@@ -169,16 +226,17 @@ class LightweightFlight6DoF:
         gusts = gust_intensities if gust_intensities is not None else [0.0] * B
         seed_list = seeds if seeds is not None else [42 + i for i in range(B)]
 
-        # Initial state on host then transfer once
-        y0_np = np.zeros((B, 12), dtype=np.float64)
+        # Initial state (B, 13): [x, y, z, vx_w, vy_w, vz_w, qw, qx, qy, qz, p, q, r]
+        y0_np = np.zeros((B, 13), dtype=np.float64)
         for i in range(B):
             phi0 = math.radians(float(rolls[i]))
             th0 = math.radians(float(pitches[i]))
             psi0 = math.radians(float(yaws[i]))
-            r0 = _rotation_body_to_world(phi0, th0, psi0)
+            q0 = quaternion_from_euler(phi0, th0, psi0)
+            r0 = rotation_matrix_from_quaternion(q0)
             y0_np[i, 0:3] = [0.0, float(alts[i]), 0.0]
             y0_np[i, 3:6] = r0 @ np.array([float(launch_speeds_mps[i]), 0.0, 0.0])
-            y0_np[i, 6:9] = [phi0, th0, psi0]
+            y0_np[i, 6:10] = q0
 
         y = xp.asarray(y0_np, dtype=xp.float64)
         base_wind = xp.asarray(winds, dtype=xp.float64)
@@ -197,36 +255,44 @@ class LightweightFlight6DoF:
 
         def deriv_batch(state, wind_vec):
             vel = state[:, 3:6]
-            phi = state[:, 6]
-            theta = state[:, 7]
-            psi = state[:, 8]
-            p = state[:, 9]
-            q = state[:, 10]
-            r = state[:, 11]
+            qw_raw = state[:, 6]
+            qx_raw = state[:, 7]
+            qy_raw = state[:, 8]
+            qz_raw = state[:, 9]
+            p = state[:, 10]
+            q = state[:, 11]
+            r = state[:, 12]
 
-            cphi, sphi = xp.cos(phi), xp.sin(phi)
-            cth, sth = xp.cos(theta), xp.sin(theta)
-            cpsi, spsi = xp.cos(psi), xp.sin(psi)
+            # Normalize quaternion at each RK4 stage to keep R(q) strictly on SO(3)
+            q_inv_norm = 1.0 / xp.maximum(
+                xp.sqrt(qw_raw * qw_raw + qx_raw * qx_raw + qy_raw * qy_raw + qz_raw * qz_raw),
+                1.0e-12,
+            )
+            qw = qw_raw * q_inv_norm
+            qx = qx_raw * q_inv_norm
+            qy = qy_raw * q_inv_norm
+            qz = qz_raw * q_inv_norm
 
-            # Exact Euler kinematics
-            cth_sign = xp.where(cth >= 0.0, 1.0, -1.0)
-            cth_safe = cth_sign * xp.maximum(xp.abs(cth), 0.05)
-            tan_th = sth / cth_safe
-            cphi_q_m_sphi_r = cphi * q - sphi * r
-            dtheta = sphi * q + cphi * r
-            dpsi = cphi_q_m_sphi_r / cth_safe
-            dphi = p - tan_th * cphi_q_m_sphi_r
+            # Singularity-free quaternion kinematics: dq/dt = 0.5 * q (*) (0, p, q, r)
+            dqw = 0.5 * (-qx * p - qy * q - qz * r)
+            dqx = 0.5 * (qw * p + qy * r - qz * q)
+            dqy = 0.5 * (qw * q - qx * r + qz * p)
+            dqz = 0.5 * (qw * r + qx * q - qy * p)
 
-            # R = R_y(psi) @ R_z(theta) @ R_x(phi) components (3x3 per batch element)
-            r00 = cpsi * cth
-            r01 = -cpsi * sth * cphi + spsi * sphi
-            r02 = cpsi * sth * sphi + spsi * cphi
-            r10 = sth
-            r11 = cth * cphi
-            r12 = -cth * sphi
-            r20 = -spsi * cth
-            r21 = spsi * sth * cphi + cpsi * sphi
-            r22 = -spsi * sth * sphi + cpsi * cphi
+            # Body-to-world rotation matrix R(q)
+            xx, yy, zz = qx * qx, qy * qy, qz * qz
+            xy, xz, yz = qx * qy, qx * qz, qy * qz
+            wx, wy, wz = qw * qx, qw * qy, qw * qz
+
+            r00 = 1.0 - 2.0 * (yy + zz)
+            r01 = 2.0 * (xy - wz)
+            r02 = 2.0 * (xz + wy)
+            r10 = 2.0 * (xy + wz)
+            r11 = 1.0 - 2.0 * (xx + zz)
+            r12 = 2.0 * (yz - wx)
+            r20 = 2.0 * (xz - wy)
+            r21 = 2.0 * (yz + wx)
+            r22 = 1.0 - 2.0 * (xx + yy)
 
             # v_body = R^T @ (vel - wind_vec)
             va = vel - wind_vec
@@ -314,12 +380,13 @@ class LightweightFlight6DoF:
             d[:, 3] = fwx / m
             d[:, 4] = fwy / m - self.g
             d[:, 5] = fwz / m
-            d[:, 6] = dphi
-            d[:, 7] = dtheta
-            d[:, 8] = dpsi
-            d[:, 9] = dp
-            d[:, 10] = dq
-            d[:, 11] = dr
+            d[:, 6] = dqw
+            d[:, 7] = dqx
+            d[:, 8] = dqy
+            d[:, 9] = dqz
+            d[:, 10] = dp
+            d[:, 11] = dq
+            d[:, 12] = dr
             return d, cl / xp.maximum(cd, 1e-6), alpha, vx
 
         active = xp.ones(B, dtype=bool)
@@ -339,7 +406,6 @@ class LightweightFlight6DoF:
         ou_decay = 1.0 - dt / tau
         ou_sigma = math.sqrt(2.0 * dt / tau)
 
-        two_pi = 2.0 * math.pi
         sync_stride = 64 if self.backend.is_gpu else 1
         for step_idx in range(steps):
             if step_idx % sync_stride == 0 and not bool(xp.any(active)):
@@ -355,8 +421,13 @@ class LightweightFlight6DoF:
             k4, _, _, _ = deriv_batch(y + dt * k3, wind_now)
             y_next = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
 
+            # Renormalize unit quaternion after RK4 update
+            q_next = y_next[:, 6:10]
+            q_norm = xp.sqrt(xp.sum(q_next * q_next, axis=1, keepdims=True))
+            y_next[:, 6:10] = q_next / xp.maximum(q_norm, 1.0e-12)
+
             v_norm = xp.sqrt(xp.sum(y_next[:, 3:6] ** 2, axis=1))
-            w_norm = xp.sqrt(xp.sum(y_next[:, 9:12] ** 2, axis=1))
+            w_norm = xp.sqrt(xp.sum(y_next[:, 10:13] ** 2, axis=1))
             finite_ok = xp.all(xp.isfinite(y_next), axis=1)
             bad_now = active & ((~finite_ok) | (v_norm > 80.0) | (w_norm > 90.0))
             diverged = diverged | bad_now
@@ -368,8 +439,14 @@ class LightweightFlight6DoF:
 
             alt = y[:, 1]
             max_alt = xp.where(still_ok, xp.maximum(max_alt, alt), max_alt)
-            roll_wrapped = (y[:, 6] + math.pi) % two_pi - math.pi
-            roll_deg = xp.abs(roll_wrapped) * deg_per_rad
+
+            # Extract attitude angles directly from R(q) row 1: r10=sin(theta), r11=cos(theta)cos(phi), r12=-cos(theta)sin(phi)
+            qw_s, qx_s, qy_s, qz_s = y[:, 6], y[:, 7], y[:, 8], y[:, 9]
+            r10_s = 2.0 * (qx_s * qy_s + qw_s * qz_s)
+            r11_s = 1.0 - 2.0 * (qx_s * qx_s + qz_s * qz_s)
+            r12_s = 2.0 * (qy_s * qz_s - qw_s * qx_s)
+            roll_rad = xp.arctan2(-r12_s, r11_s)
+            roll_deg = xp.abs(roll_rad) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)
 
             is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (vx1 > 1.0)
@@ -378,8 +455,7 @@ class LightweightFlight6DoF:
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
-            pitch_wrapped = (y[:, 7] + math.pi) % two_pi - math.pi
-            pitch_deg = xp.abs(pitch_wrapped) * deg_per_rad
+            pitch_deg = xp.abs(xp.arcsin(xp.clip(r10_s, -1.0, 1.0))) * deg_per_rad
             is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (y[:, 4] < -4.0))
             is_land = hit_ground & (~is_crash)
             crashed = crashed | is_crash
