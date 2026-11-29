@@ -302,6 +302,7 @@ class MAPElitesEngine:
                 else:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
+                batch_improved = False
                 for island_idx, parent_bin, c in batch_items:
                     obs_score = c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0
                     self.surrogate.observe(c.config, obs_score)
@@ -311,9 +312,8 @@ class MAPElitesEngine:
                     if improved and c.descriptor is not None:
                         b_idx = self.archive.get_bin_index(c.descriptor)
                         self._islands[island_idx][b_idx] = c
-                        stagnation_steps = 0
-                    else:
-                        stagnation_steps += 1
+                        batch_improved = True
+                stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
 
             prev_bucket = done // self.migration_interval
             done += step_n

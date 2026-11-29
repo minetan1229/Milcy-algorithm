@@ -254,9 +254,15 @@ class NelderMeadTrimOptimizer:
 
         if abs(e_analytical - e0) > 0.25:
             c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate)
-            simplex.sort(key=lambda item: item[0])
-            if c_ana < simplex[-1][0]:
-                simplex[-1] = (c_ana, v_ana, cand_ana)
+            # Replace a d==d0 vertex so the 2D simplex never collapses collinearly
+            same_d_indices = [idx for idx, item in enumerate(simplex) if abs(item[1][1] - d0) < 1.0e-6]
+            target_idx = max(same_d_indices, key=lambda idx: simplex[idx][0]) if same_d_indices else len(simplex) - 1
+            if c_ana < simplex[target_idx][0]:
+                trial = list(simplex)
+                trial[target_idx] = (c_ana, v_ana, cand_ana)
+                _, trial_area = self._simplex_geometry(trial)
+                if trial_area >= 1.0e-5:
+                    simplex = trial
 
         alpha = 1.0
         gamma = 2.0
@@ -374,6 +380,8 @@ class NelderMeadTrimOptimizer:
             candidate.benchmark = final_cand.benchmark
             if "vlm_polar" in final_cand.metadata:
                 candidate.metadata["vlm_polar"] = dict(final_cand.metadata["vlm_polar"])
+            if "macro_steps" in final_cand.metadata:
+                candidate.metadata["macro_steps"] = list(final_cand.metadata["macro_steps"])
             if final_cand.descriptor is not None:
                 candidate.descriptor = final_cand.descriptor
             candidate.step_count = final_cand.step_count

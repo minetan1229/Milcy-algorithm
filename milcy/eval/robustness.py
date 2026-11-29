@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
 from typing import List, Optional
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
@@ -66,22 +68,59 @@ class RobustnessEvaluator:
                 details={"error": "degenerate_vlm_mesh"},
             )
 
-        # Batch layout: [0..4]=Dryden(5), [5..8]=Jitter(4), [9]=HighPitch(1)
-        polars = [polar] * 10
-        masses = [geom.mass_kg] * 10
-        speeds = [8.0] * 9 + [9.0]
-        pitches = [0.0] * 9 + [18.0]
-        rolls = [0.0] * 5 + [5.0, -5.0, 5.0, -5.0] + [0.0]
-        yaws = [0.0] * 5 + [-3.0, 3.0, 3.0, -3.0] + [0.0]
+        tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
+            candidate, polar, speed_mps=10.0
+        )
+        cl_beta_flex = (
+            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+            if polar.cl_beta is not None
+            else None
+        )
+        polar_flex = replace(
+            polar,
+            dihedral_deg=polar.dihedral_deg + flex_dih_deg,
+            cl_beta=cl_beta_flex,
+            cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
+        )
+        # Hand-fold asymmetry perturbations (left/right roll & yaw trim bias)
+        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.006, cn_yaw0=polar.cn_yaw0 - 0.0025)
+        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.006, cn_yaw0=polar.cn_yaw0 + 0.0025)
+        # CG shift perturbations (+/- 4mm clip/fold shift -> cm_alpha & cm0 variation)
+        polar_cg_aft = replace(polar, cm_alpha=polar.cm_alpha + 0.045, cm0=polar.cm0 + 0.012)
+        polar_cg_fwd = replace(polar, cm_alpha=polar.cm_alpha - 0.045, cm0=polar.cm0 - 0.012)
+
+        # Batch layout (16 flights):
+        # [0..4]=Dryden(5, incl. vertical draft), [5..8]=LaunchJitter(4, incl. speed/pitch spread),
+        # [9]=HighPitch(1), [10..11]=FoldAsymmetry(2), [12..13]=CGShift(2), [14..15]=CombinedDisturbance(2)
+        polars = (
+            [polar] * 5
+            + [polar, polar, polar_flex, polar_flex]
+            + [polar_flex]
+            + [polar_asym_pos, polar_asym_neg]
+            + [polar_cg_aft, polar_cg_fwd]
+            + [polar_asym_pos, polar_flex]
+        )
+        masses = [geom.mass_kg] * 16
+        speeds = [8.0] * 5 + [6.0, 8.0, 10.5, 8.0] + [9.0] + [8.0, 8.0] + [8.0, 8.0] + [6.5, 10.0]
+        pitches = [0.0] * 5 + [-4.0, 4.0, 0.0, 0.0] + [18.0] + [0.0, 0.0] + [0.0, 0.0] + [-5.0, 3.0]
+        rolls = [0.0] * 5 + [5.0, -5.0, 5.0, -5.0] + [0.0] + [2.0, -2.0] + [0.0, 0.0] + [4.0, -4.0]
+        yaws = [0.0] * 5 + [-3.0, 3.0, 3.0, -3.0] + [0.0] + [0.0, 0.0] + [0.0, 0.0] + [-2.0, 2.0]
         winds = [
-            (-1.5, 0.0, 1.3),
-            (-1.5, 0.0, -1.3),
-            (1.2, 0.0, 1.0),
-            (1.2, 0.0, -1.0),
+            (-1.5, 0.25, 1.3),
+            (-1.5, -0.25, -1.3),
+            (1.2, 0.20, 1.0),
+            (1.2, -0.20, -1.0),
             (0.0, 0.0, 1.5),
-        ] + [(0.0, 0.0, 0.0)] * 5
-        gusts = [0.8] * 5 + [0.0] * 5
-        seeds = [seed + i for i in range(5)] + [seed] * 5
+        ] + [(0.0, 0.0, 0.0)] * 5 + [
+            (-0.6, 0.0, 0.5),
+            (0.6, 0.0, -0.5),
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            (-1.0, -0.2, 0.8),
+            (0.8, 0.2, -0.8),
+        ]
+        gusts = [0.8] * 5 + [0.0] * 5 + [0.3, 0.3, 0.2, 0.2, 0.6, 0.6]
+        seeds = [seed + i for i in range(16)]
 
         results = self.sim.simulate_batch(
             polars=polars,
@@ -90,13 +129,13 @@ class RobustnessEvaluator:
             launch_pitches_deg=pitches,
             launch_rolls_deg=rolls,
             launch_yaws_deg=yaws,
-            launch_altitudes_m=[1.5] * 10,
+            launch_altitudes_m=[1.5] * 16,
             duration_s=self.duration_s,
             dt=self.dt,
             winds_mps=winds,
             gust_intensities=gusts,
             seeds=seeds,
-            inertias_kg_m2=[geom.inertia_kg_m2] * 10,
+            inertias_kg_m2=[geom.inertia_kg_m2] * 16,
         )
 
         # 1. Dryden turbulence (indices 0..4)
@@ -115,14 +154,13 @@ class RobustnessEvaluator:
         dryden_rate = dryden_survived / 5.0
         dryden_mean_t = sum(dryden_times) / 5.0
 
+        def _flight_quality(r: object) -> float:
+            if getattr(r, "diverged", True) or getattr(r, "crashed", True) or getattr(r, "flight_time_s", 0.0) < 1.0 or getattr(r, "distance_m", 0.0) < 2.5:
+                return 0.0
+            return float(getattr(r, "stability", 0.0)) * float(getattr(r, "steady_glide_fraction", 0.0))
+
         # 2. Launch perturbation jitter (indices 5..8)
-        jitter_scores: List[float] = []
-        for r in results[5:9]:
-            if r.diverged or r.crashed or r.flight_time_s < 1.0 or r.distance_m < 2.5:
-                jitter_scores.append(0.0)
-            else:
-                jitter_scores.append(r.stability * r.steady_glide_fraction)
-        jitter_score = sum(jitter_scores) / 4.0
+        jitter_score = sum(_flight_quality(r) for r in results[5:9]) / 4.0
 
         # 3. High-pitch launch recovery (index 9)
         r_hi = results[9]
@@ -131,8 +169,19 @@ class RobustnessEvaluator:
         else:
             hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
 
+        # 4. Real-world manufacturing & combined disturbances (indices 10..15)
+        fold_asym_score = sum(_flight_quality(r) for r in results[10:12]) / 2.0
+        cg_shift_score = sum(_flight_quality(r) for r in results[12:14]) / 2.0
+        combined_score = sum(_flight_quality(r) for r in results[14:16]) / 2.0
+        real_world_score = 0.35 * fold_asym_score + 0.35 * cg_shift_score + 0.30 * combined_score
+
         stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
-        overall = (0.4 * dryden_rate + 0.35 * jitter_score + 0.25 * hi_recovery) * stab_gate
+        overall = (
+            0.30 * dryden_rate
+            + 0.25 * jitter_score
+            + 0.15 * hi_recovery
+            + 0.30 * real_world_score
+        ) * stab_gate * stiff_factor
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),
@@ -145,6 +194,10 @@ class RobustnessEvaluator:
                 "static_margin_norm": polar.static_margin_norm,
                 "cm_alpha": polar.cm_alpha,
                 "static_stability_factor": stab_gate,
+                "stiffness_factor": stiff_factor,
+                "fold_asymmetry_score": float(fold_asym_score),
+                "cg_shift_score": float(cg_shift_score),
+                "combined_disturbance_score": float(combined_score),
                 "lattice": f"{self.n_span}x{self.n_chord}",
                 "backend": self.sim.backend.name,
             },

@@ -311,6 +311,12 @@ geometry
         type triSurfaceMesh;
         name airframe;
     }}
+    wakeBox
+    {{
+        type searchableBox;
+        min ({cg_m[0] - 1.8 * c:.5f} {cg_m[1] - 0.65 * c:.5f} {cg_m[2] - 0.75 * c:.5f});
+        max ({cg_m[0] + 0.9 * c:.5f} {cg_m[1] + 0.65 * c:.5f} {cg_m[2] + 0.75 * c:.5f});
+    }}
 }};
 castellatedMeshControls
 {{
@@ -323,12 +329,19 @@ castellatedMeshControls
     {{
         airframe
         {{
-            level (3 4);
+            level (4 5);
             patchInfo {{ type wall; }}
         }}
     }}
     resolveFeatureAngle 30;
-    refinementRegions {{}}
+    refinementRegions
+    {{
+        wakeBox
+        {{
+            mode inside;
+            levels ((1E15 2));
+        }}
+    }}
     locationInMesh ({loc_in_mesh[0]:.5f} {loc_in_mesh[1]:.5f} {loc_in_mesh[2]:.5f});
     allowFreeStandingZoneFaces true;
 }}

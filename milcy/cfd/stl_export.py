@@ -71,34 +71,84 @@ def _polygon_to_shell_triangles(
             else:
                 tris.append((nb, bot[0], bot[k + 1], bot[k]))
 
-    # Side-wall closing quads along perimeter edges
+    centroid = np.mean(pts, axis=0)
+    # Side-wall closing quads along perimeter edges with guaranteed outward normals
     for k in range(m):
         kn = (k + 1) % m
         a_top, b_top = top[k], top[kn]
         a_bot, b_bot = bot[k], bot[kn]
+        out_hint = 0.5 * (pts[k] + pts[kn]) - centroid
         n1 = _unit_normal(a_top, a_bot, b_bot)
         if float(np.linalg.norm(n1)) > 0.5:
-            tris.append((n1, a_top, a_bot, b_bot))
+            if float(np.dot(n1, out_hint)) < 0.0:
+                tris.append((-n1, a_top, b_bot, a_bot))
+            else:
+                tris.append((n1, a_top, a_bot, b_bot))
         n2 = _unit_normal(a_top, b_bot, b_top)
         if float(np.linalg.norm(n2)) > 0.5:
-            tris.append((n2, a_top, b_bot, b_top))
+            if float(np.dot(n2, out_hint)) < 0.0:
+                tris.append((-n2, a_top, b_top, b_bot))
+            else:
+                tris.append((n2, a_top, b_bot, b_top))
 
     return tris
+
+
+def _newell_normal(pts: np.ndarray) -> np.ndarray:
+    normal = np.zeros(3, dtype=float)
+    m = len(pts)
+    for k in range(m):
+        p_curr = pts[k]
+        p_next = pts[(k + 1) % m]
+        normal[0] += (p_curr[1] - p_next[1]) * (p_curr[2] + p_next[2])
+        normal[1] += (p_curr[2] - p_next[2]) * (p_curr[0] + p_next[0])
+        normal[2] += (p_curr[0] - p_next[0]) * (p_curr[1] + p_next[1])
+    mag = float(np.linalg.norm(normal))
+    if mag < 1.0e-12 or not math.isfinite(mag):
+        return np.zeros(3, dtype=float)
+    return normal / mag
 
 
 def export_faces_to_stl(
     faces: Sequence[object],
     out_stl_path: Path,
-    thickness_m: float = 0.0008,
+    thickness_m: float = 0.0012,
     solid_name: str = "milcy_origami",
 ) -> Dict[str, Any]:
-    """Export FoldedFace sequence to an ASCII watertight thin-shell STL file."""
+    """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    plane_buckets: Dict[Tuple[int, int, int, int], int] = {}
+    layer_sep = min(0.00018, 0.25 * max(float(thickness_m), 1.0e-4))
     for face in faces:
         poly = getattr(face, "poly3d", None)
         if not poly or len(poly) < 3:
             continue
-        all_tris.extend(_polygon_to_shell_triangles(poly, thickness_m=thickness_m))
+        pts = np.asarray(poly, dtype=float)
+        if pts.ndim != 2 or pts.shape[1] != 3:
+            continue
+        n = _newell_normal(pts)
+        if float(np.linalg.norm(n)) < 0.5:
+            continue
+        n_canon = n.copy()
+        for ax in range(3):
+            if abs(n_canon[ax]) > 1.0e-4:
+                if n_canon[ax] < 0.0:
+                    n_canon = -n_canon
+                break
+        d_plane = float(np.dot(n_canon, np.mean(pts, axis=0)))
+        key = (
+            int(round(n_canon[0] * 20.0)),
+            int(round(n_canon[1] * 20.0)),
+            int(round(n_canon[2] * 20.0)),
+            int(round(d_plane * 500.0)),
+        )
+        stack_idx = plane_buckets.get(key, 0)
+        plane_buckets[key] = stack_idx + 1
+        if stack_idx > 0:
+            sign = 1.0 if (stack_idx % 2 == 1) else -1.0
+            step = (stack_idx + 1) // 2
+            pts = pts + (sign * step * layer_sep) * n_canon[None, :]
+        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=thickness_m))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")

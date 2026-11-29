@@ -61,6 +61,8 @@ class VLMPolar:
     cm_q: float = -0.95              # Pitch damping derivative (CFD-calibrated)
     cl_p: float = -0.50              # Roll damping derivative (CFD-calibrated)
     cn_r: float = -0.22              # Yaw damping derivative (CFD-calibrated)
+    ref_speed_mps: float = 8.0       # Reference speed at which cd0 was evaluated
+    cd0_re_exp: float = 0.35         # Reynolds scaling exponent for dynamic cd0
     valid: bool = True         # False for degenerate non-lifting meshes
 
 
@@ -532,8 +534,8 @@ class VLMSolver:
                 _mag = float(np.linalg.norm(_n))
                 if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
                     vert_area += 0.5 * _mag
-        vert_wetted = min(vert_area, 0.5 * s_ref)
-        wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 3.5) if panels else 2.0
+        vert_wetted = vert_area
+        wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2)
         cd0 = max(2.0 * cf_lam * wet_ratio + cd0_form, 0.018)
@@ -588,7 +590,7 @@ class VLMSolver:
         cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
         cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias)
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
-        cm0_cal = float(cm0) + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
+        cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
         cl_sq = np.array([c * c for c in cls], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
@@ -647,5 +649,7 @@ class VLMSolver:
             cm_q=float(cm_q_geom),
             cl_p=float(cl_p_geom),
             cn_r=float(cn_r_geom),
+            ref_speed_mps=float(speed_mps),
+            cd0_re_exp=float(cal.cd0_re_exp),
             valid=True,
         )
