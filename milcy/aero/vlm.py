@@ -254,7 +254,7 @@ def extract_vlm_panels_from_faces(
 
     elevon_rad = math.radians(float(elevon_deg))
     z_edges = np.linspace(z_min, z_max, n_span + 1)
-    probe_xs = np.linspace(x_min, x_max, 41)
+    probe_xs = np.linspace(x_min, x_max, 81)
 
     panels: List[VLMPanel] = []
     for j in range(n_span):

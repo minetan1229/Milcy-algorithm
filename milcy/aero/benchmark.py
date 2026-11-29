@@ -105,8 +105,8 @@ class DeterministicFlightBenchmark:
         self,
         candidate: AircraftCandidate,
         speed_mps: float = 8.0,
-        n_span: int = 8,
-        n_chord: int = 4,
+        n_span: int = 10,
+        n_chord: int = 5,
     ) -> VLMPolar:
         """Compute (or reuse cached) VLMPolar directly from candidate's folded 3D origami faces."""
         geom = candidate.geometry

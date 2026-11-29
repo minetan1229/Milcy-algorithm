@@ -5,11 +5,11 @@ import math
 import random
 from typing import Callable, Dict, List, Optional, Tuple
 
-from milcy.interfaces import AircraftCandidate, ParametricOrigamiConfig
+from milcy.interfaces import AircraftCandidate, ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import mutate_parametric_config
+from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
 from milcy.search.surrogate import RBFSurrogateModel
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 
@@ -110,6 +110,26 @@ class MAPElitesEngine:
                     b_idx = self.archive.get_bin_index(candidate.descriptor)
                     self._islands[idx % self.num_islands][b_idx] = candidate
 
+        # Ensure at least one statically stable nose-ballasted seed enters the initial archive
+        has_stable_seed = any(
+            (c.descriptor is not None and c.descriptor.static_stability > 0.05)
+            for _, c in self.archive.cells.values()
+        )
+        if not has_stable_seed:
+            stable_cfg = ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=1.3),
+                wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=3.0, elevon_right_deg=3.0),
+            )
+            stable_cand = self.adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed")
+            valid_s, _ = validate_tier0(stable_cand)
+            if valid_s and stable_cand.geometry is not None and (stable_cand.metadata.get("tier0_valid") is not False):
+                self.benchmark.evaluate_candidate(stable_cand)
+                obs_s = stable_cand.benchmark.composite_score if (stable_cand.benchmark and stable_cand.benchmark.valid) else 0.0
+                self.surrogate.observe(stable_cand.config, obs_s)
+                if self.archive.add_candidate(stable_cand) and stable_cand.descriptor is not None:
+                    b_idx = self.archive.get_bin_index(stable_cand.descriptor)
+                    self._islands[0][b_idx] = stable_cand
+
         if not self.archive.cells:
             default_cand = self.adapter.compile_candidate(
                 ParametricOrigamiConfig(), candidate_id="init-seed-001"
@@ -143,8 +163,13 @@ class MAPElitesEngine:
                 continue
 
             adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
+            base_cfg = parent.config
+            if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
+                _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+                if mate is not None and mate is not parent:
+                    base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
             mutated_cfg = mutate_parametric_config(
-                parent.config,
+                base_cfg,
                 mutation_rate=adaptive_rate,
                 rng=self.rng,
             )
@@ -154,12 +179,15 @@ class MAPElitesEngine:
             )
             valid, _ = validate_tier0(candidate)
             if not valid:
+                self.surrogate.observe(mutated_cfg, 0.0)
                 if parent_bin is not None:
                     self.archive.record_parent_outcome(parent_bin, succeeded=False)
                 stagnation_steps += 1
                 continue
 
             self.benchmark.evaluate_candidate(candidate)
+            obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
+            self.surrogate.observe(candidate.config, obs_score)
             improved = self.archive.add_candidate(candidate)
             if parent_bin is not None:
                 self.archive.record_parent_outcome(parent_bin, succeeded=improved)
@@ -225,8 +253,13 @@ class MAPElitesEngine:
                 parent_bin, parent = self._select_parent_curiosity(island_idx)
                 if parent is None:
                     continue
+                base_cfg = parent.config
+                if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
+                    _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+                    if mate is not None and mate is not parent:
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
                 child_cfg = mutate_parametric_config(
-                    parent.config,
+                    base_cfg,
                     mutation_rate=adaptive_rate,
                     rng=self.rng,
                 )
