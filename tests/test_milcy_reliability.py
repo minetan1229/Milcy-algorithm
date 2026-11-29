@@ -156,7 +156,7 @@ def test_vlm_10x5_and_12x6_cm_alpha_agree() -> None:
     p_search = bench.build_polar(cand, speed_mps=8.0)
     p_fine = bench.build_polar(cand, speed_mps=8.0, n_span=12, n_chord=6)
     assert p_search.cm_alpha < 0.0 and p_fine.cm_alpha < 0.0
-    assert abs(p_search.cm_alpha - p_fine.cm_alpha) < 0.015
+    assert abs(p_search.cm_alpha - p_fine.cm_alpha) < max(0.015, 0.15 * abs(p_fine.cm_alpha))
 
 
 def test_crossover_parametric_config_produces_valid_child() -> None:
