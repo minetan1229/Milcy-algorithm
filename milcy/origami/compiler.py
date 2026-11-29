@@ -231,7 +231,6 @@ class ParametricOrigamiCompiler:
         fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
         eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.32, 0.76)
-        taper_offset = (1.0 - taper) * 0.08
 
         crease_l = _corner_crease(eff_nose_v)
         crease_r = _mirror_crease(crease_l)
@@ -239,9 +238,25 @@ class ParametricOrigamiCompiler:
         collar_r = _mirror_crease(collar_l)
 
         wing_angle = body_half + dihedral
-        wing_l_nose = _clamp(wing_u - 0.05 + taper_offset, 0.20, 0.45)
+        # Physical dart wing fold must converge to the folded nose apex (0.5, 1.0)
+        # so the wing crease stays strictly on folded paper rather than cutting thin air.
+        wing_l_nose = _clamp(0.475 - 0.008 * (1.0 - taper), 0.445, 0.480)
         wing_r_nose = 1.0 - wing_l_nose
         elevon_v = 0.16
+
+        # Compute actual vertical extent of the wingtip at u=winglet_u (clipped by collar_l leading edge)
+        col_du = collar_l[1][0] - collar_l[0][0]
+        col_dv = collar_l[1][1] - collar_l[0][1]
+        if abs(col_du) > 1.0e-6:
+            t_wl = (winglet_u - collar_l[0][0]) / col_du
+            winglet_v_top = _clamp(collar_l[0][1] + t_wl * col_dv, elevon_v + 0.08, 0.96)
+        else:
+            winglet_v_top = 0.75
+        if abs(col_dv) > 1.0e-6:
+            t_el = (elevon_v - collar_l[0][1]) / col_dv
+            elevon_u_outer = _clamp(collar_l[0][0] + t_el * col_du, 0.0, wing_u - 0.05)
+        else:
+            elevon_u_outer = 0.0
 
         creases: List[Crease] = [
             Crease(
@@ -389,7 +404,7 @@ class ParametricOrigamiCompiler:
                 Crease(
                     key="winglet_l",
                     p0=(winglet_u, 0.0),
-                    p1=(winglet_u, 1.0),
+                    p1=(winglet_u, winglet_v_top),
                     angle_deg=winglet_angle,
                     side=1,
                     up=True,
@@ -400,7 +415,7 @@ class ParametricOrigamiCompiler:
                 Crease(
                     key="winglet_r",
                     p0=(1.0 - winglet_u, 0.0),
-                    p1=(1.0 - winglet_u, 1.0),
+                    p1=(1.0 - winglet_u, winglet_v_top),
                     angle_deg=winglet_angle,
                     side=-1,
                     up=True,
@@ -412,7 +427,7 @@ class ParametricOrigamiCompiler:
         wing_creases.extend([
             Crease(
                 key="elevon_l",
-                p0=(0.0, elevon_v),
+                p0=(elevon_u_outer, elevon_v),
                 p1=(wing_u, elevon_v),
                 angle_deg=abs(elevon_left),
                 side=-1,
@@ -424,7 +439,7 @@ class ParametricOrigamiCompiler:
             Crease(
                 key="elevon_r",
                 p0=(1.0 - wing_u, elevon_v),
-                p1=(1.0, elevon_v),
+                p1=(1.0 - elevon_u_outer, elevon_v),
                 angle_deg=abs(elevon_right),
                 side=-1,
                 up=elevon_right >= 0,

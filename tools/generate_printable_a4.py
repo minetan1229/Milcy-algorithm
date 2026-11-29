@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import textwrap
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     import matplotlib
@@ -106,12 +107,71 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
         return (raw_mountain, "", label)
 
 
+def _clip_segment_below_collar(
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+    collar_pts: Optional[Tuple[Tuple[float, float], Tuple[float, float]]],
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip a wing/winglet crease (p0 bottom -> p1 top) at its intersection with the collar leading edge."""
+    if collar_pts is None:
+        return p0, p1
+    (ax, ay), (bx, by) = p0, p1
+    (cx, cy), (dx, dy) = collar_pts
+    denom = (ax - bx) * (cy - dy) - (ay - by) * (cx - dx)
+    if abs(denom) < 1.0e-9:
+        return p0, p1
+    t = ((ax - cx) * (cy - dy) - (ay - cy) * (cx - dx)) / denom
+    if 0.05 < t < 0.995:
+        ix = ax + t * (bx - ax)
+        iy = ay + t * (by - ay)
+        return p0, (ix, iy)
+    return p0, p1
+
+
+def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
+    """Build contiguous 1-to-1 step badges matching Page 2 manual numbering."""
+    badges = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
+    present_groups: List[str] = []
+    for st in steps:
+        k = str(getattr(st, "label", "")).lower()
+        if "body" in k:
+            g = "body"
+        elif "corner" in k:
+            g = "corner"
+        elif "collar" in k:
+            g = "collar"
+        elif "nose_lock" in k:
+            g = "nose_lock"
+        elif "nose_reinforce" in k or "nose_rf" in k:
+            g = "nose_reinforce"
+        elif "wing" in k and "winglet" not in k:
+            g = "wing"
+        elif "winglet" in k:
+            g = "winglet"
+        elif "elevon" in k:
+            g = "elevon"
+        else:
+            continue
+        if g not in present_groups:
+            present_groups.append(g)
+    # Page 2 inserts "胴体キール折り (half-fold along center line)" right before "wing"
+    idx = 0
+    mapping: Dict[str, str] = {}
+    for g in present_groups:
+        if g == "wing":
+            idx += 1  # reserve badge for Step "胴体キール折り (半分に山折り)"
+        mapping[g] = badges[idx] if idx < len(badges) else f"({idx + 1})"
+        idx += 1
+    return mapping
+
+
 def _resolve_step_crease_style(
     step_label: str,
     step_mountain: bool,
     wing_cfg: ParametricWingSpec,
+    badge_map: Optional[Dict[str, str]] = None,
 ) -> Tuple[bool, str, str]:
-    """Resolve crease style for a FoldStep, aligning elevon sense with Page 2 instructions."""
+    """Resolve crease style for a FoldStep, aligning badges & elevon sense 1-to-1 with Page 2."""
     raw_mtn = step_mountain
     key = str(step_label).lower()
     if "elevon" in key:
@@ -119,7 +179,15 @@ def _resolve_step_crease_style(
             raw_mtn = float(wing_cfg.elevon_right_deg) < 0.0
         else:
             raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
-    return resolve_canonical_crease_style(step_label, raw_mtn)
+    is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
+    if badge_map:
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+            if grp == "wing" and "winglet" in key:
+                continue
+            if grp in key and grp in badge_map:
+                badge = badge_map[grp]
+                break
+    return is_mtn, badge, name
 
 
 def load_candidate_data(json_path: Path) -> Dict[str, Any]:
@@ -311,14 +379,22 @@ def render_a4_printable_sheet(
     ax.plot([0, 0], [0, 1], color="#94a3b8", linestyle=":", linewidth=1)
     ax.plot([1, 1], [0, 1], color="#94a3b8", linestyle=":", linewidth=1)
 
-    # Draw Creases with canonical mountain / valley styles
+    # Draw Creases with canonical mountain / valley styles, 1-to-1 Page 2 badges, and physical leading-edge clipping
+    badge_map = _build_dynamic_badge_map(genome.steps)
+    collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
+    collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
     for step in genome.steps:
         p0, p1 = step.crease_line
+        slabel = str(step.label).lower()
+        if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
+            p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
+        elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
+            p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
         # Coordinate map: u in [0, 1], v in [0, 1] where v=1 is nose
         x0, y0 = p0[0], p0[1]
         x1, y1 = p1[0], p1[1]
 
-        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing)
+        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
         ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
         lw = 2.2 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.6
@@ -366,7 +442,7 @@ def render_a4_printable_sheet(
     ax.text(
         0.5, 0.04,
         "【線の見方】  赤の破線 ( - - - ) : 山折り (Mountain Fold)    ／    青の一点鎖線 ( - · - · ) : 谷折り (Valley Fold)\n"
-        "番号順（① → ② → ... → ⑯）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
+        "番号順（① → ② → ③ → ④胴体半分折り → ⑤主翼...）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
         fontsize=8.5,
         ha="center",
         va="center",
@@ -630,7 +706,7 @@ def render_a4_step_manual(
         # Description
         ax.text(
             0.05, 0.38,
-            inst["desc"],
+            textwrap.fill(str(inst["desc"]), width=25),
             color="#334155",
             fontsize=8.0,
             ha="left",
