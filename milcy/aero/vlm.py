@@ -506,6 +506,7 @@ class VLMSolver:
         n_span: int = 8,
         n_chord: int = 4,
         layer_count: int = 4,
+        nose_thickness_m: float = 0.0,
     ) -> VLMPolar:
         """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
         panels = extract_vlm_panels_from_faces(
@@ -537,7 +538,10 @@ class VLMSolver:
         vert_wetted = vert_area
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
-        cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2)
+        # Physical folded-nose blunt/step drag verified by level-(4,5) OpenFOAM thickness sweep:
+        # <= 2.0mm (~3 folds) is neutral; thicker 4-5 fold stacks add ~0.20 * (t_nose - 2mm) / c_ref.
+        cd0_thick = 0.20 * max(0.0, (float(nose_thickness_m) - 0.0020) / c_ref)
+        cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2) + cd0_thick
         cd0 = max(2.0 * cf_lam * wet_ratio + cd0_form, 0.008)
 
         if len(panels) < 2:

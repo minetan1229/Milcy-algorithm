@@ -16,6 +16,7 @@ from milcy.interfaces import (
     EvaluationMetric,
     FlightBenchmarkResult,
 )
+from milcy.cfd.stl_export import folded_nose_thickness_m
 from milcy.origami.compiler import paper_thickness_m
 from milcy.origami.genome import fold_genome
 from milcy.origami.validation_fixes import elastica_cantilever_tip, orthotropic_spanwise_modulus
@@ -171,6 +172,10 @@ class DeterministicFlightBenchmark:
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            nose_thickness_m=folded_nose_thickness_m(
+                paper_gsm=float(candidate.config.paper_gsm),
+                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+            ),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
         return polar
