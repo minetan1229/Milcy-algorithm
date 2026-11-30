@@ -85,9 +85,14 @@ class RobustnessEvaluator:
         # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch)
         polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0010)
         polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)
-        # CG shift perturbations (+/- 4mm clip/fold shift -> cm_alpha & cm0 variation)
-        polar_cg_aft = replace(polar, cm_alpha=polar.cm_alpha + 0.045, cm0=polar.cm0 + 0.012)
-        polar_cg_fwd = replace(polar, cm_alpha=polar.cm_alpha - 0.045, cm0=polar.cm0 - 0.012)
+        # Physics-scaled CG shift perturbations (+/- 4mm clip/fold shift):
+        #   dCm_alpha = (dx_cg / c_ref) * CL_alpha,  dCm0 = (dx_cg / c_ref) * CL0
+        dx_cg_m = 0.004
+        c_ref_safe = max(float(polar.ref_chord_m), 0.05)
+        d_cm_alpha = (dx_cg_m / c_ref_safe) * float(polar.cl_alpha)
+        d_cm0 = (dx_cg_m / c_ref_safe) * float(polar.cl0)
+        polar_cg_aft = replace(polar, cm_alpha=polar.cm_alpha + d_cm_alpha, cm0=polar.cm0 + d_cm0)
+        polar_cg_fwd = replace(polar, cm_alpha=polar.cm_alpha - d_cm_alpha, cm0=polar.cm0 - d_cm0)
 
         # Batch layout (16 flights):
         # [0..4]=Dryden(5, incl. vertical draft), [5..8]=LaunchJitter(4, incl. speed/pitch spread),
@@ -136,6 +141,7 @@ class RobustnessEvaluator:
             gust_intensities=gusts,
             seeds=seeds,
             inertias_kg_m2=[geom.inertia_kg_m2] * 16,
+            inertia_products_kg_m2=[geom.inertia_products_kg_m2] * 16,
         )
 
         # 1. Dryden turbulence (indices 0..4)
