@@ -264,14 +264,15 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.84 - 0.35 * nose_len, 0.6465, 0.80)
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)
     collar_l = _collar_crease(crease_l[0], crease_l[1])
     collar_r = _mirror_crease(collar_l)
 
-    wing_l_nose = _clamp(0.475 - 0.008 * (1.0 - taper), 0.445, 0.480)
+    # Parallel wing fold (wing_l_nose == wing_u) eliminates built-in nose-up stall incidence
+    wing_l_nose = _clamp(wing_u, 0.36, 0.46)
     wing_r_nose = 1.0 - wing_l_nose
     elevon_v = 0.16
 
@@ -499,7 +500,8 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        if p.has_winglet:
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        if has_winglet_eff:
             wing_creases.extend([
                 Crease(
                     key="winglet_l",
@@ -533,7 +535,7 @@ class ParametricOrigamiCompiler:
                 side=-1,
                 up=p.elevon_left >= 0,
                 level=0,
-                groups=("wing_l", "winglet_l") if p.has_winglet else ("wing_l",),
+                groups=("wing_l", "winglet_l") if has_winglet_eff else ("wing_l",),
                 set_group="elevon_l",
             ),
             Crease(
@@ -544,7 +546,7 @@ class ParametricOrigamiCompiler:
                 side=-1,
                 up=p.elevon_right >= 0,
                 level=0,
-                groups=("wing_r", "winglet_r") if p.has_winglet else ("wing_r",),
+                groups=("wing_r", "winglet_r") if has_winglet_eff else ("wing_r",),
                 set_group="elevon_r",
             ),
         ])

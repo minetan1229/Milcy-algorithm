@@ -41,6 +41,29 @@ def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMe
     )
 
 
+def stall_and_zoom_factor(
+    polar: VLMPolar,
+    low_max_alt_m: float,
+    mid_max_alt_m: float,
+    launch_alt_m: float = 1.5,
+) -> float:
+    """Penalize pitch-up zoom-climb stall on level throws and narrow trim-to-stall margins."""
+    # Level-throw zoom-climb penalty (climbing >0.35m at 6 m/s or >0.55m at 10 m/s induces phugoid stall)
+    zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
+    zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
+    zoom_f = math.exp(-1.1 * zoom_low) * math.exp(-0.85 * zoom_mid)
+    # Trim angle of attack & stall margin check
+    if polar.cm_alpha < -1.0e-4:
+        alpha_trim_deg = math.degrees(-polar.cm0 / polar.cm_alpha)
+        excess_trim = max(0.0, alpha_trim_deg - 8.5)
+        stall_margin = float(polar.stall_alpha_deg) - alpha_trim_deg
+        margin_deficit = max(0.0, 8.0 - stall_margin)
+        trim_f = math.exp(-0.18 * excess_trim) * math.exp(-0.22 * margin_deficit)
+    else:
+        trim_f = 0.5
+    return float(max(0.05, min(1.0, zoom_f * trim_f)))
+
+
 def static_pitch_stability_factor(
     cm_alpha: float,
     cl_alpha: Optional[float] = None,
@@ -78,12 +101,12 @@ def static_pitch_stability_factor(
     lat_f = 1.0
     if cn_beta is not None and math.isfinite(float(cn_beta)):
         cnb = float(cn_beta)
-        if cnb > -0.005:
-            lat_f *= max(0.55, math.exp(-6.0 * (cnb + 0.005)))
+        if cnb > 0.0:
+            lat_f *= max(0.55, math.exp(-6.0 * cnb))
     if cl_beta is not None and math.isfinite(float(cl_beta)):
         clb = float(cl_beta)
-        if clb > 0.0:
-            lat_f *= max(0.55, math.exp(-6.0 * clb))
+        if clb > 0.005:
+            lat_f *= max(0.55, math.exp(-6.0 * (clb - 0.005)))
     return float(pitch_f * lat_f)
 
 
@@ -344,7 +367,7 @@ class DeterministicFlightBenchmark:
                     )
                 else:
                     nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-                    stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
+                    stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta) * stall_and_zoom_factor(polar, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
@@ -491,7 +514,7 @@ class DeterministicFlightBenchmark:
                 rejection_reason="High-fidelity flight diverged",
             )
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta)
+        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
             pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])

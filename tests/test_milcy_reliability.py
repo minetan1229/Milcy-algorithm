@@ -205,3 +205,18 @@ def test_printable_a4_unwraps_summary_json_and_viewer_reads_vlm_polar(tmp_path: 
     viewer_src = (Path(__file__).resolve().parent.parent / "tools" / "view_milcy_elite.py").read_text(encoding="utf-8")
     assert "elite.vlm_polar" not in viewer_src
     assert "data.vlm_polar" in viewer_src
+
+
+def test_corner_and_collar_creases_reach_a4_top_edge_without_tear() -> None:
+    """Corner and collar folds must always hit the A4 top edge (v=1.0) so real paper folds cleanly without tearing."""
+    adapter = OrigamiAdapter()
+    for nose_len in (0.22, 0.28, 0.40, 0.55):
+        cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=nose_len))
+        cand = adapter.compile_candidate(cfg, candidate_id=f"fold-top-{nose_len:.2f}")
+        assert cand.metadata["tier0_valid"] is True
+        assert cand.raw_genome is not None
+        for st in cand.raw_genome.steps:
+            lbl = str(st.label).lower()
+            if "corner_" in lbl or "collar_" in lbl:
+                v_max = max(st.crease_line[0][1], st.crease_line[1][1])
+                assert v_max >= 0.999, f"{lbl} at nose_len={nose_len} stops below top edge: v_max={v_max}"
