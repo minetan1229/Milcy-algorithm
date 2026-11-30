@@ -1,0 +1,83 @@
+"""Shared helpers for .agents guardrail scripts."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+def get_repo_root(start: Path | None = None) -> Path:
+    """Resolve the repository root directory."""
+    anchor = (start or Path(__file__)).resolve()
+    for candidate in [anchor, *anchor.parents]:
+        if (candidate / ".agents" / "policy.yaml").is_file():
+            return candidate
+        if (candidate / "pyproject.toml").is_file() and (candidate / "milcy").is_dir():
+            return candidate
+    return Path.cwd().resolve()
+
+
+def load_policy(repo_root: Path | None = None) -> dict[str, Any]:
+    """Load .agents/policy.yaml."""
+    root = repo_root or get_repo_root()
+    policy_path = root / ".agents" / "policy.yaml"
+    with policy_path.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid policy format in {policy_path}")
+    return data
+
+
+def normalize_relpath(path_str: str, repo_root: Path) -> str:
+    """Return a POSIX-style path relative to repo_root when possible."""
+    raw = Path(path_str)
+    try:
+        resolved = raw.resolve() if raw.is_absolute() else (repo_root / raw).resolve()
+        rel = resolved.relative_to(repo_root.resolve())
+        return rel.as_posix()
+    except ValueError:
+        return Path(path_str).as_posix().lstrip("./")
+
+
+def get_staged_files(repo_root: Path) -> list[str]:
+    """Return POSIX relative paths of staged files in git."""
+    proc = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMRD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def get_current_branch(repo_root: Path) -> str | None:
+    """Return the current git branch name, or None if detached HEAD."""
+    proc = subprocess.run(
+        ["git", "symbolic-ref", "--short", "HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    branch = proc.stdout.strip()
+    return branch or None
+
+
+def iter_python_files(repo_root: Path, roots: list[str]) -> list[Path]:
+    """Collect sorted .py files under the configured root directories."""
+    files: list[Path] = []
+    for rel_root in roots:
+        base = repo_root / rel_root
+        if base.is_file() and base.suffix == ".py":
+            files.append(base)
+        elif base.is_dir():
+            files.extend(sorted(p for p in base.rglob("*.py") if "__pycache__" not in p.parts))
+    return files

@@ -1,0 +1,75 @@
+# Single source of truth for mechanical agent guardrails in Milcy-algorithm.
+# Verified automatically by `.agents/run_checks.py`, Git hooks, and CI.
+
+protected_files:
+  # Editing these files is blocked unless MILCY_ALLOW_PROTECTED_EDIT=1 is set explicitly.
+  hard_block:
+    - AGENTS.md
+    - .agents/policy.yaml
+
+  # Single-source-of-truth contracts and CI config.
+  # Blocked unless MILCY_ALLOW_GUARDED_EDIT=1 or accompanied by test changes under tests/.
+  guarded:
+    - milcy/interfaces.py
+    - config/milcy_map_elites.yaml
+    - .github/workflows/ci.yml
+
+forbidden_commands:
+  - pattern: '(^|[;&|]\s*)rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\s+(/|~|\.\s*$|\.$|\*)'
+    reason: "Recursive forced deletion of root, home, or workspace root is forbidden."
+  - pattern: '(^|[;&|]\s*)git\s+push\b[^\n]*(\s--force\b|\s-f\b)'
+    reason: "Force-pushing git history is forbidden."
+  - pattern: '(^|[;&|]\s*)git\s+push\b[^\n]*\s(main|master)(\s|$)'
+    reason: "Direct push to main/master is forbidden; use a mission/* or fix/* branch."
+  - pattern: '(^|[;&|]\s*)git\s+reset\s+--hard\b'
+    reason: "Destructive git reset --hard is forbidden."
+  - pattern: '(^|[;&|]\s*)git\s+clean\s+-[a-zA-Z]*f'
+    reason: "Destructive git clean -f is forbidden."
+  - pattern: '(^|[;&|]\s*)git\s+(checkout\s+--\s+\.|restore\s+\.)(\s|$)'
+    reason: "Bulk discard of working tree changes is forbidden."
+  - pattern: '(^|[;&|]\s*)chmod\s+(-R\s+)?777\b'
+    reason: "Setting world-writable 777 permissions is forbidden."
+  - pattern: '(curl|wget)\b[^\n]*\|\s*(ba)?sh\b'
+    reason: "Piping remote scripts directly into a shell is forbidden."
+  - pattern: '(^|[;&|]\s*)(mkfs(\.[a-z0-9]+)?|dd\s+if=)'
+    reason: "Low-level disk/device write commands are forbidden."
+
+forbidden_imports:
+  # Direct imports from separated air_simulation internals are strictly prohibited.
+  - air_simulation
+  - physics
+  - core
+  - geometry
+  - optimization
+
+import_scan_roots:
+  - milcy
+  - tools
+  - tests
+
+placeholder_scan_roots:
+  - milcy
+
+placeholder_markers:
+  - TODO
+  - FIXME
+  - XXX
+
+branch_policy:
+  protected_branches:
+    - main
+    - master
+  allowed_prefixes:
+    - mission/
+    - fix/
+    - feat/
+    - refactor/
+
+ci_policy:
+  workflows_dir: .github/workflows
+  required_shell: bash
+
+physics_invariants:
+  flight_6dof_path: milcy/aero/flight_6dof.py
+  benchmark_path: milcy/aero/benchmark.py
+  max_dt_seconds: 0.002
