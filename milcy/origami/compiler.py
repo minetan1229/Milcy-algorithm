@@ -227,12 +227,11 @@ class ParametricOrigamiCompiler:
         body_half = body_angle * 0.5
 
         nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
-        taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
         fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
         # Clamp eff_nose_v >= 0.48 so folded nose flaps stay physically within A4 210mm width
         # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-        eff_nose_v = _clamp(0.84 - 0.35 * nose_len, 0.6465, 0.80)
+        eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
 
         crease_l = _corner_crease(eff_nose_v)
         crease_r = _mirror_crease(crease_l)
@@ -242,7 +241,8 @@ class ParametricOrigamiCompiler:
         wing_angle = body_half + dihedral
         # Physical dart wing fold must converge to the folded nose apex (0.5, 1.0)
         # so the wing crease stays strictly on folded paper rather than cutting thin air.
-        wing_l_nose = _clamp(0.475 - 0.008 * (1.0 - taper), 0.445, 0.480)
+        # Parallel wing fold (wing_l_nose == wing_u) eliminates built-in nose-up stall incidence and is easiest to fold straight
+        wing_l_nose = _clamp(wing_u, 0.36, 0.46)
         wing_r_nose = 1.0 - wing_l_nose
         elevon_v = 0.16
 
@@ -401,7 +401,7 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        if has_winglet:
+        if has_winglet and winglet_v_top >= 0.28:
             wing_creases.extend([
                 Crease(
                     key="winglet_l",
