@@ -314,7 +314,7 @@ def compile_macro_origami(
     nose_len = max(0.22, min(0.55, float(nose_cfg.nose_length_ratio)))
     fold_count = int(max(3, min(6, float(nose_cfg.fold_count))))
 
-    eff_nose_v = max(0.32, min(0.76, 0.82 - 0.90 * nose_len))
+    eff_nose_v = max(0.6465, min(0.80, 0.84 - 0.35 * nose_len))
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)

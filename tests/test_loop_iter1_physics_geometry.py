@@ -98,3 +98,16 @@ def test_steep_nose_dive_marked_crashed() -> None:
     )
     res = sim.simulate(polar, mass_kg=0.008, launch_speed_mps=9.0, launch_pitch_deg=-55.0, duration_s=3.0)
     assert res.crashed is True
+
+
+def test_uncut_a4_corner_and_collar_hit_top_edge() -> None:
+    """Corner and collar creases must hit the A4 top edge (v=1.0) so an uncut sheet never tears at the nose."""
+    adapter = OrigamiAdapter()
+    for nr in (0.22, 0.30, 0.40, 0.55):
+        cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=3, nose_length_ratio=nr))
+        cand = adapter.compile_candidate(cfg, candidate_id=f"uncut-{nr:.2f}")
+        assert cand.raw_genome is not None
+        for step in cand.raw_genome.steps:
+            if step.label in ("corner_l", "collar_l"):
+                v_top = max(step.crease_line[0][1], step.crease_line[1][1])
+                assert v_top >= 0.999, f"{step.label} for nr={nr} meets centerline below top edge (v={v_top:.4f})"

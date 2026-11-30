@@ -231,7 +231,8 @@ class ParametricOrigamiCompiler:
         fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
         # Clamp eff_nose_v >= 0.48 so folded nose flaps stay physically within A4 210mm width
-        eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.48, 0.76)
+        # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
+        eff_nose_v = _clamp(0.84 - 0.35 * nose_len, 0.6465, 0.80)
 
         crease_l = _corner_crease(eff_nose_v)
         crease_r = _mirror_crease(crease_l)
