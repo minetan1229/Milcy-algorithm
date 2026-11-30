@@ -325,8 +325,10 @@ def extract_vlm_panels_from_faces(
             continue
 
         # Share edge (x_le, x_te) with adjacent strips when valid; fall back to strip midpoint at tips
-        x_le_a, x_te_a = edge_chords[j] if edge_chords[j] is not None else (x_le_m, x_te_m)
-        x_le_b, x_te_b = edge_chords[j + 1] if edge_chords[j + 1] is not None else (x_le_m, x_te_m)
+        ec_a = edge_chords[j]
+        ec_b = edge_chords[j + 1]
+        x_le_a, x_te_a = ec_a if ec_a is not None else (x_le_m, x_te_m)
+        x_le_b, x_te_b = ec_b if ec_b is not None else (x_le_m, x_te_m)
         if (x_le_a - x_te_a) < 4.0e-3:
             x_le_a, x_te_a = x_le_m, x_te_m
         if (x_le_b - x_te_b) < 4.0e-3:

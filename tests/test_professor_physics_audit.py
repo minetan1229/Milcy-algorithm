@@ -12,8 +12,8 @@ from milcy.aero.vlm import VLMPolar, VLMSolver, extract_vlm_panels_from_faces
 from milcy.cfd.calibration import CFDCalibrationPoint, CFDCalibrationProfile, _predict_point
 from milcy.cfd.openfoam_case import generate_openfoam_case
 from milcy.cfd.stl_export import export_candidate_to_stl
-from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
-from milcy.origami.adapter import OrigamiAdapter, _compute_mesh_inertia_tensor
+from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
+from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import ParametricOrigamiCompiler
 from milcy.origami.kernel_25d import compile_macro_origami
 from milcy.origami.validation_fixes import elastica_cantilever_tip
