@@ -24,7 +24,7 @@ def estimate_analytical_trim_elevon_deg(
     current_elevon_deg: float = 0.0,
     speed_mps: float = 8.0,
     elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
-    cm_delta_e_per_deg: float = 0.0035,
+    cm_delta_e_per_deg: float = 0.0080,
     rho: float = 1.225,
     gravity: float = 9.80665,
 ) -> float:
@@ -121,6 +121,7 @@ class NelderMeadTrimOptimizer:
             keel=base_candidate.config.keel,
             wing=new_wing,
             paper_gsm=base_candidate.config.paper_gsm,
+            grain_angle_deg=base_candidate.config.grain_angle_deg,
         )
         cand = self.adapter.compile_candidate(
             new_cfg,
@@ -187,6 +188,7 @@ class NelderMeadTrimOptimizer:
                     keel=base_candidate.config.keel,
                     wing=new_wing,
                     paper_gsm=base_candidate.config.paper_gsm,
+                    grain_angle_deg=base_candidate.config.grain_angle_deg,
                 )
                 cand = self.adapter.compile_candidate(new_cfg, candidate_id=f"{base_candidate.candidate_id}-trim")
                 ok, reasons = validate_tier0(cand)

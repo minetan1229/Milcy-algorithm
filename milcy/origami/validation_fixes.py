@@ -318,9 +318,9 @@ def elastica_cantilever_tip(
         return L, 0.0, 0.0
 
     ds = L / n
-    # Solve the true nonlinear inextensible elastica BVP:
-    #   d(theta)/ds = M(s) / EI,  dM/ds = -w * (L - s) * cos(theta(s))
-    #   (equivalently M(s) = integral_s^L w * (z(xi) - z(s)) dxi)
+    # Solve the true nonlinear inextensible elastica BVP under aerodynamic follower load:
+    #   Normal load vector at arc-length xi: dF = w * dxi * (-sin(theta(xi)), cos(theta(xi)))
+    #   M(s) = integral_s^L w * ((z(xi) - z(s)) * cos(theta(xi)) + (y(xi) - y(s)) * sin(theta(xi))) dxi
     #   theta(0) = 0, M(L) = 0, dz/ds = cos(theta), dy/ds = sin(theta)
     # via under-relaxed fixed-point iteration on theta(s).
     theta = np.zeros(n + 1, dtype=np.float64)
@@ -328,13 +328,17 @@ def elastica_cantilever_tip(
     y = np.zeros(n + 1, dtype=np.float64)
     max_theta = math.pi * 0.499
 
-    for _ in range(60):
-        # Compute exact nonlinear moment M(s_i) = sum_{j>=i} w * (z_mid_j - z_i) * ds
+    for _ in range(80):
         z_mid = 0.5 * (z[:-1] + z[1:])
-        # Reverse cumulative sums of (w * ds) and (w * ds * z_mid)
-        load_tail = w * ds * np.arange(n, 0, -1, dtype=np.float64)
-        z_load_tail = np.cumsum((w * ds * z_mid)[::-1])[::-1]
-        moment = z_load_tail - z[:-1] * load_tail  # length n, at node i = 0..n-1
+        y_mid = 0.5 * (y[:-1] + y[1:])
+        th_mid = 0.5 * (theta[:-1] + theta[1:])
+        fz_elem = w * ds * np.cos(th_mid)
+        fy_elem = w * ds * np.sin(th_mid)
+        fz_tail = np.cumsum(fz_elem[::-1])[::-1]
+        fy_tail = np.cumsum(fy_elem[::-1])[::-1]
+        z_fz_tail = np.cumsum((z_mid * fz_elem)[::-1])[::-1]
+        y_fy_tail = np.cumsum((y_mid * fy_elem)[::-1])[::-1]
+        moment = (z_fz_tail - z[:-1] * fz_tail) + (y_fy_tail - y[:-1] * fy_tail)
         moment_end = np.append(moment, 0.0)
         kappa_mid = 0.5 * (moment_end[:-1] + moment_end[1:]) / ei
 

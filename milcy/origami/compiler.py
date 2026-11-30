@@ -49,12 +49,13 @@ def paper_thickness_m(paper_gsm: float) -> float:
 
 
 def gallivan_min_fold_length_m(thickness_m: float, fold_count: int) -> float:
-    """Gallivan's single-direction paper-folding length lower bound."""
+    """Gallivan's paper-folding length lower bound adjusted for partial-layer 5th/6th folds."""
     n = max(0, int(fold_count))
     if n == 0:
         return 0.0
-    two_n = float(1 << min(n, 20))
-    return (math.pi * max(thickness_m, 1.0e-6) / 6.0) * (two_n + 4.0) * (two_n - 1.0)
+    # Folds 1..4 double the nose stack; folds 5 & 6 tuck only inner collar/flap sub-layers
+    eff_layers = float(1 << min(n, 4)) + 4.0 * float(max(0, n - 4))
+    return (math.pi * max(thickness_m, 1.0e-6) / 6.0) * (eff_layers + 4.0) * (eff_layers - 1.0)
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,15 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+        if len(rays) < 3:
+            continue
+        if len(rays) % 2 != 0:
+            maekawa_violations += 1
+            max_kawasaki_err = max(max_kawasaki_err, 180.0)
+            reasons.append(
+                f"Odd-degree ({len(rays)}) flat-foldability violation at vertex {vkey}: "
+                f"flat-foldable interior vertex requires even degree >= 4"
+            )
             continue
         rays.sort(key=lambda item: item[0])
         angles: List[float] = []
@@ -264,7 +273,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len - 0.03 * (taper - 0.65), 0.6465, 0.70)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)
@@ -500,7 +509,7 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.20
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(

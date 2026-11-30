@@ -12,8 +12,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -84,9 +86,11 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
 
 def run_openfoam_calibration(
     work_dir: Path,
-    end_time: int = 120,
+    end_time: int = 240,
     thickness_m: float = 0.002,
     write_config: bool = True,
+    turbulence_model: str = "kOmegaSSTLM",
+    max_workers: int = 2,
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -129,6 +133,25 @@ def run_openfoam_calibration(
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
 
+        # Build polyMesh ONCE per airframe and reuse across (speed, alpha) sweeps
+        mesh_template_dir = cand_dir / "_mesh_template"
+        generate_openfoam_case(
+            stl_path=stl_path,
+            case_dir=mesh_template_dir,
+            speed_mps=sweeps[0][0],
+            alpha_deg=sweeps[0][1],
+            cg_m=geom.cg_m,
+            ref_area_m2=s_ref,
+            ref_chord_m=c_ref,
+            solver="simpleFoam",
+            end_time=end_time,
+            turbulence_model=turbulence_model,
+        )
+        subprocess.run(["blockMesh"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["snappyHexMesh", "-overwrite"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        template_polymesh = mesh_template_dir / "constant" / "polyMesh"
+
+        sweep_dirs: List[Tuple[float, float, Path]] = []
         for speed_mps, alpha_deg in sweeps:
             case_dir = cand_dir / f"u{speed_mps:.0f}_a{alpha_deg:+.0f}"
             generate_openfoam_case(
@@ -141,10 +164,22 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 solver="simpleFoam",
                 end_time=end_time,
+                turbulence_model=turbulence_model,
             )
-            subprocess.run(["blockMesh"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["snappyHexMesh", "-overwrite"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["simpleFoam"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            dst_polymesh = case_dir / "constant" / "polyMesh"
+            if dst_polymesh.exists():
+                shutil.rmtree(dst_polymesh)
+            shutil.copytree(template_polymesh, dst_polymesh)
+            sweep_dirs.append((speed_mps, alpha_deg, case_dir))
+
+        def _solve_one(item: Tuple[float, float, Path]) -> None:
+            _, _, cdir = item
+            subprocess.run(["simpleFoam"], cwd=cdir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as ex:
+            list(ex.map(_solve_one, sweep_dirs))
+
+        for speed_mps, alpha_deg, case_dir in sweep_dirs:
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
@@ -154,8 +189,26 @@ def run_openfoam_calibration(
             )
             re_val = speed_mps * c_ref / raw_vlm.nu
             cf_lam = 1.328 / (re_val ** 0.5)
-            wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0)
+            import numpy as _np
+            from milcy.cfd.stl_export import folded_nose_thickness_m
+            vert_area = 0.0
+            for _f in folded.faces:
+                _poly = getattr(_f, "poly3d", None)
+                if not _poly or len(_poly) < 3:
+                    continue
+                _arr = _np.asarray(_poly, dtype=float)
+                _v0 = _arr[0]
+                for _k in range(1, len(_arr) - 1):
+                    _n = _np.cross(_arr[_k] - _v0, _arr[_k + 1] - _v0)
+                    _mag = float(_np.linalg.norm(_n))
+                    if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
+                        vert_area += 0.5 * _mag
+            wet_ratio = min(max((sum(p.area for p in panels) + vert_area) / s_ref, 1.0), 4.5)
             v_cd_raw = 2.0 * cf_lam * wet_ratio + v_cdi
+            nose_t_m = folded_nose_thickness_m(
+                paper_gsm=float(cfg.paper_gsm),
+                fold_count=int(getattr(cfg.nose, "fold_count", 4)),
+            )
 
             pt = CFDCalibrationPoint(
                 candidate_id=cid,
@@ -170,6 +223,8 @@ def run_openfoam_calibration(
                 cfd_cm=cfd["cm_pitch"],
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+                nose_thickness_m=nose_t_m,
+                ref_chord_m=c_ref,
             )
             points.append(pt)
             case_logs.append(
@@ -184,6 +239,8 @@ def run_openfoam_calibration(
                     "cfd_cd": round(cfd["cd"], 4),
                     "vlm_cm": round(v_cm, 4),
                     "cfd_cm": round(cfd["cm_pitch"], 4),
+                    "cd_tail_drift": round(cfd["cd_tail_drift"], 4),
+                    "cl_tail_drift": round(cfd["cl_tail_drift"], 4),
                 }
             )
 
@@ -217,7 +274,7 @@ def run_openfoam_calibration(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run live OpenFOAM 3D viscous CFD calibration suite")
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_cal")
-    parser.add_argument("--end-time", type=int, default=120)
+    parser.add_argument("--end-time", type=int, default=300)
     parser.add_argument("--no-write-config", action="store_true")
     args = parser.parse_args()
     rep = run_openfoam_calibration(

@@ -37,6 +37,8 @@ def generate_openfoam_case(
     solver: str = "simpleFoam",
     end_time: int = 600,
     turbulence_model: str = "kOmegaSST",
+    base_cells: Tuple[int, int, int] = (48, 32, 32),
+    refinement_level: Tuple[int, int] = (4, 5),
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -187,6 +189,60 @@ boundaryField
         encoding="utf-8",
     )
 
+    if turbulence_model == "kOmegaSSTLM":
+        (root / "0" / "gammaInt").write_text(
+            """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      gammaInt;
+}
+dimensions      [0 0 0 0 0 0 0];
+internalField   uniform 1;
+boundaryField
+{
+    farfield
+    {
+        type            inletOutlet;
+        inletValue      uniform 1;
+        value           uniform 1;
+    }
+    airframe
+    {
+        type            zeroGradient;
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        (root / "0" / "ReThetat").write_text(
+            """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      ReThetat;
+}
+dimensions      [0 0 0 0 0 0 0];
+internalField   uniform 500;
+boundaryField
+{
+    farfield
+    {
+        type            inletOutlet;
+        inletValue      uniform 500;
+        value           uniform 500;
+    }
+    airframe
+    {
+        type            zeroGradient;
+    }
+}
+""",
+            encoding="utf-8",
+        )
+
     (root / "0" / "nut").write_text(
         """FoamFile
 {
@@ -271,7 +327,7 @@ vertices
 );
 blocks
 (
-    hex (0 1 2 3 4 5 6 7) (48 32 32) simpleGrading (1 1 1)
+    hex (0 1 2 3 4 5 6 7) ({base_cells[0]} {base_cells[1]} {base_cells[2]}) simpleGrading (1 1 1)
 );
 boundary
 (
@@ -321,8 +377,8 @@ geometry
 }};
 castellatedMeshControls
 {{
-    maxLocalCells 500000;
-    maxGlobalCells 2000000;
+    maxLocalCells 1000000;
+    maxGlobalCells 4000000;
     minRefinementCells 10;
     nCellsBetweenLevels 3;
     features ();
@@ -330,7 +386,7 @@ castellatedMeshControls
     {{
         airframe
         {{
-            level (4 5);
+            level ({refinement_level[0]} {refinement_level[1]});
             patchInfo {{ type wall; }}
         }}
     }}
@@ -469,6 +525,8 @@ divSchemes
     div(phi,U)      {div_prefix}Gauss linearUpwind grad(U);
     div(phi,k)      {div_prefix}Gauss limitedLinear 1;
     div(phi,omega)  {div_prefix}Gauss limitedLinear 1;
+    div(phi,gammaInt) {div_prefix}Gauss upwind;
+    div(phi,ReThetat) {div_prefix}Gauss upwind;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }}
 laplacianSchemes {{ default Gauss linear corrected; }}
@@ -510,7 +568,20 @@ solvers
     }
     "(U|k|omega)Final"
     {
-        $U;
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0;
+    }
+    "(gammaInt|ReThetat)"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0.01;
+    }
+    "(gammaInt|ReThetat)Final"
+    {
         solver          smoothSolver;
         smoother        symGaussSeidel;
         tolerance       1e-7;
@@ -536,11 +607,17 @@ PIMPLE
 }
 relaxationFactors
 {
+    fields
+    {
+        p               0.3;
+    }
     equations
     {
         U               0.7;
         k               0.7;
         omega           0.7;
+        gammaInt        0.5;
+        ReThetat        0.5;
     }
 }
 """,
@@ -621,11 +698,17 @@ def parse_openfoam_force_coeffs(
     n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
     tail = rows[-n_tail:]
     inv = 1.0 / float(len(tail))
+    cd_mean = sum(r[0] for r in tail) * inv
+    cl_mean = sum(r[1] for r in tail) * inv
+    cd_drift = abs(tail[-1][0] - tail[0][0]) / max(abs(cd_mean), 1.0e-5)
+    cl_drift = abs(tail[-1][1] - tail[0][1]) / max(abs(cl_mean), 1.0e-3)
     return {
-        "cd": sum(r[0] for r in tail) * inv,
-        "cl": sum(r[1] for r in tail) * inv,
+        "cd": cd_mean,
+        "cl": cl_mean,
         "cm_pitch": sum(r[2] for r in tail) * inv,
         "cm_roll": sum(r[3] for r in tail) * inv,
         "cm_yaw": sum(r[4] for r in tail) * inv,
+        "cd_tail_drift": cd_drift,
+        "cl_tail_drift": cl_drift,
         "samples": float(len(tail)),
     }

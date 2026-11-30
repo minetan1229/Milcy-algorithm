@@ -385,8 +385,8 @@ def extract_vlm_panels_from_faces(
             bound_a = np.array([x_qc_a, ya, za], dtype=float)
             bound_b = np.array([x_qc_b, yb, zb], dtype=float)
             colloc = np.array([x_tc, yc, zm], dtype=float)
-            width_3d = float(np.linalg.norm(bound_b - bound_a))
-            area = dc * max(width_3d, dz)
+            dy_span = float(yb - ya)
+            area = dc * math.hypot(dz, dy_span)
 
             panels.append(
                 VLMPanel(
@@ -502,7 +502,9 @@ class VLMSolver:
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
         mids = 0.5 * (a + b)
-        return self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
+        v_trail = self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
+        v_bound = self._bound_vortex_tensor(mids, a, b, zero_diag=True)
+        return v_trail + v_bound
 
     def solve_alpha(
         self,
@@ -666,7 +668,8 @@ class VLMSolver:
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        cl_sq = np.array([c * c for c in cls], dtype=float)
+        cls_cal = [float(c) * cl_scale + float(cal.cl0_bias) for c in cls]
+        cl_sq = np.array([c * c for c in cls_cal], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
         e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
         k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)
@@ -677,13 +680,19 @@ class VLMSolver:
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
-        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
+        stall_rad = math.radians(stall_alpha_deg)
+        cl_vortex_stall = polhamus_kv * (math.sin(stall_rad) ** 2) * math.cos(stall_rad)
+        cl_max = float(np.clip(cl0_cal + cl_alpha * stall_rad * 0.85 + cl_vortex_stall, 0.55, 1.75))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
         # Geometry-scaled dynamic damping derivatives (quadratic moment-arm strip theory)
         cg_x_val = float(cg_m[0])
         cg_z_val = float(cg_m[2])
+        panel_area_sum = max(sum(p.area for p in panels), 1.0e-7)
+        x_panel_mean = sum(p.area * (0.5 * (float(p.bound_a[0]) + float(p.bound_b[0]))) for p in panels) / panel_area_sum
+        x_ac_vortex = x_panel_mean + 0.10 * c_ref
+        polhamus_cm_coeff = float(np.clip((x_ac_vortex - cg_x_val) / c_ref, -0.35, 0.35))
         x_arm_sq = sum(p.area * ((float(p.collocation[0]) - cg_x_val) ** 2) for p in panels)
         z_arm_sq = sum(p.area * ((float(p.collocation[2]) - cg_z_val) ** 2) for p in panels)
         cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
@@ -728,7 +737,7 @@ class VLMSolver:
             ref_speed_mps=float(speed_mps),
             cd0_re_exp=float(cal.cd0_re_exp),
             x_ac_shift_c=float(cal.x_ac_shift_c),
-            polhamus_cm_coeff=0.08,
+            polhamus_cm_coeff=polhamus_cm_coeff,
             cm_alpha_dot=float(cm_alpha_dot_geom),
             valid=True,
         )

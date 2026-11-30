@@ -17,7 +17,7 @@ from milcy.interfaces import ParametricOrigamiConfig
 
 
 def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
-    """Map a ``ParametricOrigamiConfig`` to a normalized 10D feature vector in ~[0, 1]."""
+    """Map a ``ParametricOrigamiConfig`` to a normalized 12D feature vector in ~[0, 1]."""
     nose = cfg.nose
     keel = cfg.keel
     wing = cfg.wing

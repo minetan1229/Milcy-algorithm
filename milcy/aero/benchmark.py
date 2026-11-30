@@ -228,11 +228,12 @@ class DeterministicFlightBenchmark:
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
         k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
-        # Realistic launch-transient aerodynamic load (capped at 3.5g)
+        # Realistic launch-transient aerodynamic load (capped at 3.5g), tapered for delta planform
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
-        w_npm = half_lift_n / semispan
+        # Tapered delta-wing spanwise loading produces ~0.62x root-bending moment vs uniform load
+        w_npm = 0.62 * half_lift_n / semispan
         z_tip, y_tip, _ = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40)
         tip_ratio = max(0.0, float(y_tip) / semispan)
         dihedral_shift_deg = min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
@@ -290,9 +291,12 @@ class DeterministicFlightBenchmark:
                 if polar.cl_beta is not None
                 else None
             )
+            span_foreshorten = max(0.75, math.cos(math.radians(min(flex_dih_deg * 2.0, 40.0))))
             polar_mid_flex = replace(
                 polar,
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
+                ref_span_m=polar.ref_span_m * span_foreshorten,
+                induced_k=polar.induced_k / (span_foreshorten * span_foreshorten),
                 cl_beta=cl_beta_flex,
                 cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
                 ref_speed_mps=self.MID_SPEED_MPS,
@@ -457,9 +461,12 @@ class DeterministicFlightBenchmark:
             if polar_mid.cl_beta is not None
             else None
         )
+        span_foreshorten_hf = max(0.75, math.cos(math.radians(min(flex_dih_deg * 2.0, 40.0))))
         polar_mid_flex = replace(
             polar_mid,
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
+            ref_span_m=polar_mid.ref_span_m * span_foreshorten_hf,
+            induced_k=polar_mid.induced_k / (span_foreshorten_hf * span_foreshorten_hf),
             cl_beta=cl_beta_hf_flex,
             cd0=polar_mid.cd0 + 0.004 * min(tip_ratio, 0.5),
         )

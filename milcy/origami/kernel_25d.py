@@ -391,7 +391,7 @@ def compile_macro_origami(
         )
     )
 
-    if p.has_winglet and p.winglet_v_top >= 0.28:
+    if p.has_winglet and p.winglet_v_top >= 0.20:
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,

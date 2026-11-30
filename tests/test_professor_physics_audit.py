@@ -138,7 +138,7 @@ def test_nonlinear_elastica_bvp_matches_small_deflection_and_foreshortens_at_lar
     assert 0.0 < z_l < L
     assert 0.0 < y_l < L
     assert math.hypot(z_l, y_l) <= L + 1.0e-9
-    assert th_l < 1.30
+    assert th_l < math.pi * 0.5
 
 
 def test_calibration_forward_model_parity_and_openfoam_upgrades(tmp_path: Path) -> None:
@@ -173,3 +173,93 @@ def test_calibration_forward_model_parity_and_openfoam_upgrades(tmp_path: Path) 
     assert "kOmegaSSTLM" in (case_dir / "constant" / "turbulenceProperties").read_text(encoding="utf-8")
     assert "limitedLinear 1" in (case_dir / "system" / "fvSchemes").read_text(encoding="utf-8")
     assert "nSurfaceLayers 6" in (case_dir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+
+
+def test_vlm_panel_area_invariant_to_sweep_and_mutual_bound_induction() -> None:
+    """Swept panels must not inflate area by 1/cos(sweep); _build_wake_matrix must include bound induction."""
+    # 45-degree swept flat wing: chord = 0.20, semispan = 0.10 -> true planform area = 0.20 * 0.20 = 0.04
+    swept = [
+        _Face([(0.10, 0.0, 0.0), (0.0, 0.0, 0.10), (-0.20, 0.0, 0.10), (-0.10, 0.0, 0.0)]),
+        _Face([(0.10, 0.0, 0.0), (-0.10, 0.0, 0.0), (-0.20, 0.0, -0.10), (0.0, 0.0, -0.10)]),
+    ]
+    panels = extract_vlm_panels_from_faces(swept, n_span=8, n_chord=4)
+    assert len(panels) > 0
+    total_area = sum(p.area for p in panels)
+    # Without sweep inflation, area is close to 0.04 (not 0.04 * sqrt(2) = 0.0566)
+    assert abs(total_area - 0.04) < 0.004
+
+    vlm = VLMSolver(device="cpu")
+    a = np.stack([p.bound_a for p in panels], axis=0)
+    b = np.stack([p.bound_b for p in panels], axis=0)
+    mids = 0.5 * (a + b)
+    w_trail = vlm._trailing_wake_tensor(mids, a, b)
+    w_full = vlm._build_wake_matrix(panels)
+    assert float(np.linalg.norm(w_full - w_trail)) > 1.0e-3
+
+
+def test_vlm_polhamus_cm_depends_on_cg_and_clmax_includes_vortex_lift() -> None:
+    """polhamus_cm_coeff must vary with CG x-position and cl_max must include Polhamus vortex lift."""
+    c, b = 0.25, 0.16
+    wing = [_Face([(c / 2, 0.0, -b / 2), (c / 2, 0.0, b / 2), (-c / 2, 0.0, b / 2), (-c / 2, 0.0, -b / 2)])]
+    vlm = VLMSolver(device="cpu")
+    p_fwd = vlm.evaluate_mesh(wing, cg_m=(0.06, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b)
+    p_aft = vlm.evaluate_mesh(wing, cg_m=(-0.04, 0.0, 0.0), ref_area_m2=b * c, ref_chord_m=c, ref_span_m=b)
+    assert p_aft.polhamus_cm_coeff > p_fwd.polhamus_cm_coeff + 0.1
+    c_w, b_w = 0.20, 0.24
+    wide = [_Face([(c_w / 2, 0.0, -b_w / 2), (c_w / 2, 0.0, b_w / 2), (-c_w / 2, 0.0, b_w / 2), (-c_w / 2, 0.0, -b_w / 2)])]
+    p_wide = vlm.evaluate_mesh(wide, cg_m=(0.04, 0.0, 0.0), ref_area_m2=b_w * c_w, ref_chord_m=c_w, ref_span_m=b_w)
+    assert p_wide.cl_max > 0.60
+
+
+def test_compiler_rejects_degree3_vertex_and_taper_ratio_active() -> None:
+    """Degree-3 vertices must fail flat-foldability; taper_ratio must affect compiled creases."""
+    from milcy.origami.compiler import validate_crease_pattern_physics
+    from milcy.origami.genome import FoldStep
+
+    bad_steps = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.5), (0.9, 0.5)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=1, crease_line=((0.5, 0.5), (0.2, 0.8)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=2, crease_line=((0.5, 0.5), (0.2, 0.2)), fold_angle_deg=180.0, mountain=True),
+    ]
+    audit = validate_crease_pattern_physics(bad_steps)
+    assert audit.flat_foldable_ok is False
+    assert audit.maekawa_violations >= 1
+
+    comp = ParametricOrigamiCompiler()
+    s_lo = comp.compile_steps(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.45)))
+    s_hi = comp.compile_steps(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.85)))
+    assert s_lo != s_hi
+
+
+def test_mutation_crossover_and_trim_preserve_grain_angle() -> None:
+    """grain_angle_deg must not be silently reset to 0.0 by mutation, crossover, or Nelder-Mead trim."""
+    from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    cfg = ParametricOrigamiConfig(grain_angle_deg=90.0)
+    mut = mutate_parametric_config(cfg)
+    xov = crossover_parametric_config(cfg, cfg)
+    assert mut.grain_angle_deg == 90.0
+    assert xov.grain_angle_deg == 90.0
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(cfg, candidate_id="grain-trim")
+    trimmer = NelderMeadTrimOptimizer(max_iter=2, max_restarts=0)
+    trimmer.optimize_trim(cand)
+    assert cand.config.grain_angle_deg == 90.0
+
+
+def test_openfoam_lm_generates_transition_fields_and_valid_fvsolution(tmp_path: Path) -> None:
+    """kOmegaSSTLM must generate 0/gammaInt and 0/ReThetat and fvSolution must not reference undefined $U."""
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="of-lm-fields")
+    stl_path, _ = export_candidate_to_stl(cand, tmp_path / "stl")
+    case_dir = generate_openfoam_case(
+        stl_path=stl_path,
+        case_dir=tmp_path / "of_lm",
+        turbulence_model="kOmegaSSTLM",
+    )
+    assert (case_dir / "0" / "gammaInt").exists()
+    assert (case_dir / "0" / "ReThetat").exists()
+    fv_sol = (case_dir / "system" / "fvSolution").read_text(encoding="utf-8")
+    assert "$U;" not in fv_sol

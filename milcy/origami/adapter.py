@@ -668,9 +668,13 @@ class OrigamiAdapter:
                     dx_b = x_b - cgx
                     dy_b = y_b - cgy
                     dz_b = z_b - cgz
-                    ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + m_b * (dy_b * dy_b + dz_b * dz_b)
-                    iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + m_b * (dx_b * dx_b + dz_b * dz_b)
-                    izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + m_b * (dx_b * dx_b + dy_b * dy_b)
+                    # Include finite clip ballast self-inertia (r=4mm, L=18mm cylinder along X)
+                    r_b, l_b = 0.004, 0.018
+                    ib_xx = 0.5 * m_b * r_b * r_b
+                    ib_yz = (1.0 / 12.0) * m_b * (3.0 * r_b * r_b + l_b * l_b)
+                    ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + ib_xx + m_b * (dy_b * dy_b + dz_b * dz_b)
+                    iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + ib_yz + m_b * (dx_b * dx_b + dz_b * dz_b)
+                    izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + ib_yz + m_b * (dx_b * dx_b + dy_b * dy_b)
                     new_inertia = (max(ixx_n, 1.0e-7), max(iyy_n, 1.0e-7), max(izz_n, 1.0e-7))
                     p_ixy, p_ixz, p_iyz = new_products if new_products is not None else (0.0, 0.0, 0.0)
                     ixy_n = p_ixy - m_paper * dx_p * dy_p - m_b * dx_b * dy_b
