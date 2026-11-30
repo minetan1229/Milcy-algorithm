@@ -54,6 +54,7 @@ class EvaluationMetric:
     bounce_count: int = 0
     max_abs_roll_deg: float = 0.0
     ground_skim_fraction: float = 0.0
+    launch_altitude_m: float = LAUNCH_HEIGHT_M
 
     @property
     def deterministic_score(self) -> float:
@@ -71,7 +72,7 @@ class EvaluationMetric:
             return 0.0
 
         ld_clamped = max(0.0, min(self.max_ld_ratio, 40.0))
-        eff_ld = max(0.1, min(ld_clamped, max(0.5, self.distance_m / 1.5), 25.0))
+        eff_ld = max(0.1, min(ld_clamped, max(0.5, self.distance_m / max(0.25, float(self.launch_altitude_m))), 25.0))
         glide_clamped = max(0.0, min(self.steady_glide_fraction, 1.0))
         stability_clamped = max(0.0, min(self.stability, 1.0))
 
@@ -197,6 +198,7 @@ class AirframeGeometry:
     flat_foldable_ok: bool = True
     nose_tip_x_m: float = 0.1485
     inertia_kg_m2: Optional[Tuple[float, float, float]] = None
+    inertia_products_kg_m2: Optional[Tuple[float, float, float]] = None  # (Ixy, Ixz, Iyz) with I_ij = -int(x_i x_j dm)
 
     def compute_behavior_descriptor(
         self,
@@ -228,6 +230,7 @@ class AirframeGeometry:
             "penetrations": self.penetrations,
             "cg_m": list(self.cg_m),
             "inertia_kg_m2": list(self.inertia_kg_m2) if self.inertia_kg_m2 is not None else None,
+            "inertia_products_kg_m2": list(self.inertia_products_kg_m2) if self.inertia_products_kg_m2 is not None else None,
             "keel_height_m": self.keel_height_m,
             "keel_length_m": self.keel_length_m,
             "keel_layers": self.keel_layers,
@@ -287,6 +290,7 @@ class ParametricOrigamiConfig:
     keel: ParametricKeelSpec = field(default_factory=ParametricKeelSpec)
     wing: ParametricWingSpec = field(default_factory=ParametricWingSpec)
     paper_gsm: float = 100.0
+    grain_angle_deg: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -313,6 +317,7 @@ class ParametricOrigamiConfig:
                 "has_winglet": self.wing.has_winglet,
             },
             "paper_gsm": self.paper_gsm,
+            "grain_angle_deg": self.grain_angle_deg,
         }
 
 

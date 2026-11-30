@@ -29,6 +29,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,tools]"
 
+      - name: Agent Guardrail Checks
+        run: python .agents/run_checks.py
+
       - name: Syntax & Style Lint (Ruff)
         run: ruff check .
 
@@ -66,4 +69,4 @@ jobs:
         run: |
           SMOKE_DIR="${RUNNER_TEMP:-/tmp}/milcy_ci_smoke"
           python -m milcy.cli --iterations 4 --seed 42 --top-k 2 --trim-iterations 3 --bootstrap-count 2 --mcts-iterations 6 --output-dir "$SMOKE_DIR"
-          test -f "$SMOKE_DIR/summary.json"
+          python -c "import json; d = json.load(open('$SMOKE_DIR/summary.json')); assert d['top_results'], 'empty top_results'; assert d['top_results'][0]['vlm_polar']['cm_alpha'] < 0.0, d['top_results'][0]['vlm_polar']"

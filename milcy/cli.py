@@ -145,6 +145,7 @@ def run_pipeline(
             "metadata": {
                 "vlm_polar": dict(elite.metadata.get("vlm_polar", {})),
                 "robustness_report": rob.to_dict(),
+                "macro_steps": list(elite.metadata.get("macro_steps", [])),
             },
         }
         exported.append(entry)

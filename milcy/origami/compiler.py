@@ -198,58 +198,148 @@ def validate_crease_pattern_physics(
     )
 
 
+@dataclass(frozen=True)
+class OrigamiLayoutParams:
+    """Single Source of Truth geometric parameters shared by 3D compiler and 2.5D macro instructions."""
+
+    keel_depth_ratio: float
+    keel_beta: float
+    keel_offset_u: float
+    span_ratio: float
+    wing_u: float
+    dihedral: float
+    elevon_left: float
+    elevon_right: float
+    winglet_u: float
+    winglet_angle: float
+    has_winglet: bool
+    body_angle: float
+    body_half: float
+    wing_angle: float
+    nose_len: float
+    taper: float
+    fold_count: int
+    eff_nose_v: float
+    crease_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    crease_r: Tuple[Tuple[float, float], Tuple[float, float]]
+    collar_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    collar_r: Tuple[Tuple[float, float], Tuple[float, float]]
+    wing_l_nose: float
+    wing_r_nose: float
+    elevon_v: float
+    winglet_v_top: float
+    elevon_u_outer: float
+    tip_v: float
+    tip_v2: float
+    tip_v3: float
+
+
+def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLayoutParams:
+    """Compute canonical origami fold coordinates used identically by 3D VLM/6DoF and A4 macro steps."""
+    keel_cfg = config.keel
+    wing_cfg = config.wing
+    nose_cfg = config.nose
+
+    keel_depth_ratio = _clamp(float(keel_cfg.keel_depth_ratio), 0.05, 0.15)
+    keel_beta = _clamp(keel_depth_ratio * 40.0, 1.0, 15.0)
+    keel_offset_u = _clamp(float(keel_cfg.crease_offset_u), 0.48, 0.52)
+
+    span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)
+    wing_u = _clamp(0.30 + 0.18 * span_ratio, 0.30, 0.48)
+    crease_offset = _clamp(float(keel_cfg.crease_offset_u), 0.4, 0.6)
+    wing_u = _clamp(wing_u + (crease_offset - 0.5) * 0.05, 0.30, 0.48)
+    dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
+    elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
+    elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
+    winglet_u = _clamp(0.08 * (1.0 - span_ratio * 0.2), 0.04, 0.12)
+    winglet_angle = _clamp(float(wing_cfg.winglet_angle_deg), 10.0, 85.0)
+    has_winglet = bool(wing_cfg.has_winglet)
+
+    body_angle = 180.0 - keel_beta
+    body_half = body_angle * 0.5
+    wing_angle = body_half + dihedral
+
+    nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
+    taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
+    fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
+
+    # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+
+    crease_l = _corner_crease(eff_nose_v)
+    crease_r = _mirror_crease(crease_l)
+    collar_l = _collar_crease(crease_l[0], crease_l[1])
+    collar_r = _mirror_crease(collar_l)
+
+    # Parallel wing fold (wing_l_nose == wing_u) eliminates built-in nose-up stall incidence
+    wing_l_nose = _clamp(wing_u, 0.36, 0.46)
+    wing_r_nose = 1.0 - wing_l_nose
+    elevon_v = 0.16
+
+    col_du = collar_l[1][0] - collar_l[0][0]
+    col_dv = collar_l[1][1] - collar_l[0][1]
+    if abs(col_du) > 1.0e-6:
+        t_wl = (winglet_u - collar_l[0][0]) / col_du
+        winglet_v_top = _clamp(collar_l[0][1] + t_wl * col_dv, elevon_v + 0.08, 0.96)
+    else:
+        winglet_v_top = 0.75
+    if abs(col_dv) > 1.0e-6:
+        t_el = (elevon_v - collar_l[0][1]) / col_dv
+        elevon_u_outer = _clamp(collar_l[0][0] + t_el * col_du, 0.0, wing_u - 0.05)
+    else:
+        elevon_u_outer = 0.0
+
+    tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
+    tip_v2 = _clamp(eff_nose_v - 0.08, 0.55, 0.65)
+    tip_v3 = _clamp(eff_nose_v - 0.03, 0.60, 0.70)
+
+    return OrigamiLayoutParams(
+        keel_depth_ratio=keel_depth_ratio,
+        keel_beta=keel_beta,
+        keel_offset_u=keel_offset_u,
+        span_ratio=span_ratio,
+        wing_u=wing_u,
+        dihedral=dihedral,
+        elevon_left=elevon_left,
+        elevon_right=elevon_right,
+        winglet_u=winglet_u,
+        winglet_angle=winglet_angle,
+        has_winglet=has_winglet,
+        body_angle=body_angle,
+        body_half=body_half,
+        wing_angle=wing_angle,
+        nose_len=nose_len,
+        taper=taper,
+        fold_count=fold_count,
+        eff_nose_v=eff_nose_v,
+        crease_l=crease_l,
+        crease_r=crease_r,
+        collar_l=collar_l,
+        collar_r=collar_r,
+        wing_l_nose=wing_l_nose,
+        wing_r_nose=wing_r_nose,
+        elevon_v=elevon_v,
+        winglet_v_top=winglet_v_top,
+        elevon_u_outer=elevon_u_outer,
+        tip_v=tip_v,
+        tip_v2=tip_v2,
+        tip_v3=tip_v3,
+    )
+
+
 class ParametricOrigamiCompiler:
     """Compiles high-level parametric aircraft configs into 16-24 FoldStep sequences."""
 
     def compile_steps(self, config: ParametricOrigamiConfig) -> List[FoldStep]:
         """Compile the configuration into an ordered list of 16-24 FoldStep objects."""
-        keel_cfg = config.keel
-        wing_cfg = config.wing
-        nose_cfg = config.nose
-
-        keel_depth_ratio = _clamp(float(keel_cfg.keel_depth_ratio), 0.05, 0.15)
-        keel_beta = _clamp(keel_depth_ratio * 40.0, 1.0, 15.0)
-        keel_offset_u = _clamp(float(keel_cfg.crease_offset_u), 0.48, 0.52)
-
-        span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)
-        wing_u = _clamp(0.30 + 0.18 * span_ratio, 0.30, 0.48)
-        # Apply keel crease offset to shift wing fold line slightly
-        crease_offset = _clamp(float(keel_cfg.crease_offset_u), 0.4, 0.6)
-        wing_u = _clamp(wing_u + (crease_offset - 0.5) * 0.05, 0.30, 0.48)
-        dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
-        elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
-        elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
-        winglet_u = _clamp(0.08 * (1.0 - span_ratio * 0.2), 0.04, 0.12)
-        winglet_angle = _clamp(float(wing_cfg.winglet_angle_deg), 10.0, 85.0)
-        has_winglet = bool(wing_cfg.has_winglet)
-
-        body_angle = 180.0 - keel_beta
-        body_half = body_angle * 0.5
-
-        nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
-        taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
-        fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
-
-        # Clamp eff_nose_v >= 0.48 so folded nose flaps stay physically within A4 210mm width
-        eff_nose_v = _clamp(0.82 - 0.90 * nose_len, 0.48, 0.76)
-        taper_offset = (1.0 - taper) * 0.08
-
-        crease_l = _corner_crease(eff_nose_v)
-        crease_r = _mirror_crease(crease_l)
-        collar_l = _collar_crease(crease_l[0], crease_l[1])
-        collar_r = _mirror_crease(collar_l)
-
-        wing_angle = body_half + dihedral
-        wing_l_nose = _clamp(wing_u - 0.05 + taper_offset, 0.20, 0.45)
-        wing_r_nose = 1.0 - wing_l_nose
-        elevon_v = 0.16
+        p = compute_origami_layout_params(config)
 
         creases: List[Crease] = [
             Crease(
                 key="body",
-                p0=(keel_offset_u, 0.0),
-                p1=(keel_offset_u, 1.0),
-                angle_deg=body_angle,
+                p0=(p.keel_offset_u, 0.0),
+                p1=(p.keel_offset_u, 1.0),
+                angle_deg=p.body_angle,
                 side=0,
                 up=False,
                 level=0,
@@ -258,8 +348,8 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="corner_l",
-                p0=crease_l[0],
-                p1=crease_l[1],
+                p0=p.crease_l[0],
+                p1=p.crease_l[1],
                 angle_deg=180.0,
                 side=1,
                 up=True,
@@ -269,8 +359,8 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="corner_r",
-                p0=crease_r[0],
-                p1=crease_r[1],
+                p0=p.crease_r[0],
+                p1=p.crease_r[1],
                 angle_deg=180.0,
                 side=1,
                 up=False,
@@ -280,8 +370,8 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="collar_l",
-                p0=collar_l[0],
-                p1=collar_l[1],
+                p0=p.collar_l[0],
+                p1=p.collar_l[1],
                 angle_deg=180.0,
                 side=1,
                 up=True,
@@ -291,8 +381,8 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="collar_r",
-                p0=collar_r[0],
-                p1=collar_r[1],
+                p0=p.collar_r[0],
+                p1=p.collar_r[1],
                 angle_deg=180.0,
                 side=1,
                 up=False,
@@ -302,14 +392,13 @@ class ParametricOrigamiCompiler:
             ),
         ]
 
-        if fold_count >= 4:
+        if p.fold_count >= 4:
             # 4th fold: blunt nose-tip fold back (Nakamura/Suzanne-style forward CG concentration)
-            tip_v = _clamp(eff_nose_v + 0.30, 0.82, 0.92)
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(0.46, tip_v),
-                    p1=(0.5, tip_v),
+                    p0=(0.46, p.tip_v),
+                    p1=(0.5, p.tip_v),
                     angle_deg=180.0,
                     side=1,
                     up=True,
@@ -319,8 +408,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(0.54, tip_v),
-                    p1=(0.5, tip_v),
+                    p0=(0.54, p.tip_v),
+                    p1=(0.5, p.tip_v),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
@@ -330,43 +419,69 @@ class ParametricOrigamiCompiler:
                 ),
             ])
 
-        if fold_count >= 5:
-            # 5th fold: compact secondary blunt-nose reinforcement inside the tip packet
-            tip_v2 = _clamp(eff_nose_v + 0.36, 0.88, 0.95)
+        if p.fold_count >= 5:
+            # 5th fold: inner collar-layer forward tuck inside the nose-keel pocket (zero self-penetration)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
-                    p0=(0.47, tip_v2),
-                    p1=(0.5, tip_v2),
+                    p0=(0.47, p.tip_v2),
+                    p1=(0.5, p.tip_v2),
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=True,
                     level=4,
-                    groups=("body_l", "flap_l", "collar_l", "nose_tip_l"),
+                    groups=("collar_l",),
                     set_group="nose_rf_l",
                 ),
                 Crease(
                     key="nose_reinforce_r",
-                    p0=(0.53, tip_v2),
-                    p1=(0.5, tip_v2),
+                    p0=(0.53, p.tip_v2),
+                    p1=(0.5, p.tip_v2),
                     angle_deg=180.0,
-                    side=-1,
+                    side=1,
                     up=False,
                     level=4,
-                    groups=("body_r", "flap_r", "collar_r", "nose_tip_r"),
+                    groups=("collar_r",),
                     set_group="nose_rf_r",
                 ),
             ])
 
+        if p.fold_count >= 6:
+            # 6th fold: inner corner-flap forward tuck for maximum nose density
+            creases.extend([
+                Crease(
+                    key="nose_tuck_l",
+                    p0=(0.48, p.tip_v3),
+                    p1=(0.5, p.tip_v3),
+                    angle_deg=180.0,
+                    side=-1,
+                    up=True,
+                    level=5,
+                    groups=("flap_l",),
+                    set_group="nose_tuck_l",
+                ),
+                Crease(
+                    key="nose_tuck_r",
+                    p0=(0.52, p.tip_v3),
+                    p1=(0.5, p.tip_v3),
+                    angle_deg=180.0,
+                    side=1,
+                    up=False,
+                    level=5,
+                    groups=("flap_r",),
+                    set_group="nose_tuck_r",
+                ),
+            ])
+
         # Wings and control surfaces (single unified crease per side using body_l/r as depth-1 reference)
-        left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l")
-        right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r")
+        left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l", "nose_tuck_l")
+        right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r", "nose_tuck_r")
         wing_creases = [
             Crease(
                 key="wing_l",
-                p0=(wing_u, 0.0),
-                p1=(wing_l_nose, 1.0),
-                angle_deg=wing_angle,
+                p0=(p.wing_u, 0.0),
+                p1=(p.wing_l_nose, 1.0),
+                angle_deg=p.wing_angle,
                 side=1,
                 up=True,
                 level=0,
@@ -375,9 +490,9 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="wing_r",
-                p0=(1.0 - wing_u, 0.0),
-                p1=(wing_r_nose, 1.0),
-                angle_deg=wing_angle,
+                p0=(1.0 - p.wing_u, 0.0),
+                p1=(p.wing_r_nose, 1.0),
+                angle_deg=p.wing_angle,
                 side=-1,
                 up=True,
                 level=0,
@@ -385,13 +500,14 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        if has_winglet:
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        if has_winglet_eff:
             wing_creases.extend([
                 Crease(
                     key="winglet_l",
-                    p0=(winglet_u, 0.0),
-                    p1=(winglet_u, 1.0),
-                    angle_deg=winglet_angle,
+                    p0=(p.winglet_u, 0.0),
+                    p1=(p.winglet_u, p.winglet_v_top),
+                    angle_deg=p.winglet_angle,
                     side=1,
                     up=True,
                     level=0,
@@ -400,9 +516,9 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="winglet_r",
-                    p0=(1.0 - winglet_u, 0.0),
-                    p1=(1.0 - winglet_u, 1.0),
-                    angle_deg=winglet_angle,
+                    p0=(1.0 - p.winglet_u, 0.0),
+                    p1=(1.0 - p.winglet_u, p.winglet_v_top),
+                    angle_deg=p.winglet_angle,
                     side=-1,
                     up=True,
                     level=0,
@@ -413,24 +529,24 @@ class ParametricOrigamiCompiler:
         wing_creases.extend([
             Crease(
                 key="elevon_l",
-                p0=(0.0, elevon_v),
-                p1=(wing_u, elevon_v),
-                angle_deg=abs(elevon_left),
+                p0=(p.elevon_u_outer, p.elevon_v),
+                p1=(p.wing_u, p.elevon_v),
+                angle_deg=abs(p.elevon_left),
                 side=-1,
-                up=elevon_left >= 0,
+                up=p.elevon_left >= 0,
                 level=0,
-                groups=("wing_l", "winglet_l") if has_winglet else ("wing_l",),
+                groups=("wing_l", "winglet_l") if has_winglet_eff else ("wing_l",),
                 set_group="elevon_l",
             ),
             Crease(
                 key="elevon_r",
-                p0=(1.0 - wing_u, elevon_v),
-                p1=(1.0, elevon_v),
-                angle_deg=abs(elevon_right),
+                p0=(1.0 - p.wing_u, p.elevon_v),
+                p1=(1.0 - p.elevon_u_outer, p.elevon_v),
+                angle_deg=abs(p.elevon_right),
                 side=-1,
-                up=elevon_right >= 0,
+                up=p.elevon_right >= 0,
                 level=0,
-                groups=("wing_r", "winglet_r") if has_winglet else ("wing_r",),
+                groups=("wing_r", "winglet_r") if has_winglet_eff else ("wing_r",),
                 set_group="elevon_r",
             ),
         ])
@@ -446,7 +562,6 @@ class ParametricOrigamiCompiler:
         """Compatibility fallback to 2.5D kernel macro origami compiler."""
         from milcy.origami.kernel_25d import compile_macro_origami
         return compile_macro_origami(config)
-
 
 def compile_steps(config: ParametricOrigamiConfig) -> List[FoldStep]:
     compiler = ParametricOrigamiCompiler()

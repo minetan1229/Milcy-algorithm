@@ -16,6 +16,7 @@ from milcy.interfaces import (
     EvaluationMetric,
     FlightBenchmarkResult,
 )
+from milcy.cfd.stl_export import folded_nose_thickness_m
 from milcy.origami.compiler import paper_thickness_m
 from milcy.origami.genome import fold_genome
 from milcy.origami.validation_fixes import elastica_cantilever_tip, orthotropic_spanwise_modulus
@@ -38,6 +39,29 @@ def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMe
         max_abs_roll_deg=0.0,
         ground_skim_fraction=0.0,
     )
+
+
+def stall_and_zoom_factor(
+    polar: VLMPolar,
+    low_max_alt_m: float,
+    mid_max_alt_m: float,
+    launch_alt_m: float = 1.5,
+) -> float:
+    """Penalize pitch-up zoom-climb stall on level throws and narrow trim-to-stall margins."""
+    # Level-throw zoom-climb penalty (climbing >0.35m at 6 m/s or >0.55m at 10 m/s induces phugoid stall)
+    zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
+    zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
+    zoom_f = math.exp(-1.1 * zoom_low) * math.exp(-0.85 * zoom_mid)
+    # Trim angle of attack & stall margin check
+    if polar.cm_alpha < -1.0e-4:
+        alpha_trim_deg = math.degrees(-polar.cm0 / polar.cm_alpha)
+        excess_trim = max(0.0, alpha_trim_deg - 8.5)
+        stall_margin = float(polar.stall_alpha_deg) - alpha_trim_deg
+        margin_deficit = max(0.0, 8.0 - stall_margin)
+        trim_f = math.exp(-0.18 * excess_trim) * math.exp(-0.22 * margin_deficit)
+    else:
+        trim_f = 0.5
+    return float(max(0.05, min(1.0, zoom_f * trim_f)))
 
 
 def static_pitch_stability_factor(
@@ -77,16 +101,16 @@ def static_pitch_stability_factor(
     lat_f = 1.0
     if cn_beta is not None and math.isfinite(float(cn_beta)):
         cnb = float(cn_beta)
-        if cnb > -0.005:
-            lat_f *= max(0.55, math.exp(-6.0 * (cnb + 0.005)))
+        if cnb > 0.0:
+            lat_f *= max(0.55, math.exp(-6.0 * cnb))
     if cl_beta is not None and math.isfinite(float(cl_beta)):
         clb = float(cl_beta)
-        if clb > 0.0:
-            lat_f *= max(0.55, math.exp(-6.0 * clb))
+        if clb > 0.005:
+            lat_f *= max(0.55, math.exp(-6.0 * (clb - 0.005)))
     return float(pitch_f * lat_f)
 
 
-def _summary_to_metric(speed_mps: float, res: FlightSummary) -> EvaluationMetric:
+def _summary_to_metric(speed_mps: float, res: FlightSummary, launch_altitude_m: float = 1.5) -> EvaluationMetric:
     return EvaluationMetric(
         speed_mps=speed_mps,
         flight_time_s=res.flight_time_s,
@@ -102,6 +126,7 @@ def _summary_to_metric(speed_mps: float, res: FlightSummary) -> EvaluationMetric
         bounce_count=0,
         max_abs_roll_deg=res.max_abs_roll_deg,
         ground_skim_fraction=res.ground_skim_fraction,
+        launch_altitude_m=launch_altitude_m,
     )
 
 
@@ -171,6 +196,10 @@ class DeterministicFlightBenchmark:
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            nose_thickness_m=folded_nose_thickness_m(
+                paper_gsm=float(candidate.config.paper_gsm),
+                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+            ),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
         return polar
@@ -192,15 +221,17 @@ class DeterministicFlightBenchmark:
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
         t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
-        e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=0.0)
-        # Outboard wing is primarily single-ply; only winglet flange adds modest edge stiffening
+        grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
+        e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
+        # Winglet flange + multi-ply folded leading-edge root stiffening
         has_winglet = bool(getattr(getattr(candidate.config, "wing", None), "has_winglet", True))
-        k_struct = 1.25 if has_winglet else 1.0
+        fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
+        k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
-        # Realistic launch-transient aerodynamic load (capped at 5.0g)
+        # Realistic launch-transient aerodynamic load (capped at 3.5g)
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
-        half_lift_n = 0.5 * min(q_lift, max(2.8 * float(geom.mass_kg) * 9.80665, 1.0e-3))
+        half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = half_lift_n / semispan
         z_tip, y_tip, _ = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40)
         tip_ratio = max(0.0, float(y_tip) / semispan)
@@ -220,6 +251,7 @@ class DeterministicFlightBenchmark:
         batch_polars: List[VLMPolar] = []
         batch_masses: List[float] = []
         batch_inertias: List[Optional[Tuple[float, float, float]]] = []
+        batch_inertia_products: List[Optional[Tuple[float, float, float]]] = []
         batch_speeds: List[float] = []
         batch_pitches: List[float] = []
         batch_rolls: List[float] = []
@@ -272,6 +304,7 @@ class DeterministicFlightBenchmark:
             batch_polars.extend([polar_low, polar_mid_flex])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
             batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
+            batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
             batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
             batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG])
             batch_rolls.extend([0.0, 0.0])
@@ -297,6 +330,7 @@ class DeterministicFlightBenchmark:
                 batch_polars.extend([polar_drag_stall, polar_trim_jitter])
                 batch_masses.extend([geom.mass_kg, geom.mass_kg])
                 batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
+                batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
                 batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
                 batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
                 batch_rolls.extend([0.0, 4.0])
@@ -312,6 +346,7 @@ class DeterministicFlightBenchmark:
                 duration_s=self.duration_s,
                 dt=self.dt,
                 inertias_kg_m2=batch_inertias,
+                inertia_products_kg_m2=batch_inertia_products,
             )
             for k, idx in enumerate(batch_indices):
                 cand = candidates[idx]
@@ -332,7 +367,7 @@ class DeterministicFlightBenchmark:
                     )
                 else:
                     nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-                    stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
+                    stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta) * stall_and_zoom_factor(polar, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
@@ -466,6 +501,7 @@ class DeterministicFlightBenchmark:
             duration_s=self.duration_s,
             dt=self.dt,
             inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
+            inertia_products_kg_m2=[geom.inertia_products_kg_m2] * len(polars),
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
@@ -478,7 +514,7 @@ class DeterministicFlightBenchmark:
                 rejection_reason="High-fidelity flight diverged",
             )
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta)
+        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
             pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])

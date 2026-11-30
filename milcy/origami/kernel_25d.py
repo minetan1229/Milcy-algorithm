@@ -275,63 +275,28 @@ class Sequential2DOrigamiKernel:
 def compile_macro_origami(
     config: Any,
 ) -> Tuple[List[MacroFoldStep], List[Any]]:
-    """Compile parametric configuration into MacroFoldSteps and corresponding FoldSteps.
+    """Compile parametric configuration into MacroFoldSteps and identical 3D FoldSteps.
 
-    Bilevel architecture:
-      - MacroFoldSteps: 6 to 10 human cognitive steps (bilateral & axis symmetric)
-      - FoldSteps: 10 to 16 atomic steps for 3D physics engine and 6DoF RK4 simulation.
+    Uses ``compute_origami_layout_params`` and ``ParametricOrigamiCompiler.compile_steps``
+    as the Single Source of Truth so human-printable folding instructions and 3D physics
+    meshes share exact crease coordinates, angles, and fold counts (3..6).
     """
-    from milcy.origami.domain import (
-        RESIDUAL_CREASE_DEG,
-        _collar_crease,
-        _corner_crease,
-        _mirror_crease,
-        Crease,
+    from milcy.origami.compiler import (
+        ParametricOrigamiCompiler,
+        compute_origami_layout_params,
     )
-    from milcy.origami.genome import genome_from_creases
 
-    keel_cfg = config.keel
-    wing_cfg = config.wing
-    nose_cfg = config.nose
+    p = compute_origami_layout_params(config)
+    elevon = 0.5 * (p.elevon_left + p.elevon_right)
 
-    keel_depth_ratio = max(0.05, min(0.15, float(keel_cfg.keel_depth_ratio)))
-    keel_beta = max(1.0, min(15.0, keel_depth_ratio * 40.0))
-
-    span_ratio = max(0.5, min(0.9, float(wing_cfg.wingspan_ratio)))
-    wing_u = max(0.30, min(0.48, 0.30 + 0.18 * span_ratio))
-    dihedral = max(-5.0, min(15.0, float(wing_cfg.dihedral_deg)))
-    elevon = 0.5 * (
-        max(-10.0, min(15.0, float(wing_cfg.elevon_left_deg)))
-        + max(-10.0, min(15.0, float(wing_cfg.elevon_right_deg)))
-    )
-    winglet_u = max(0.04, min(0.12, 0.08 * (1.0 - span_ratio * 0.2)))
-    winglet_angle = max(10.0, min(85.0, float(wing_cfg.winglet_angle_deg)))
-
-    body_angle = 180.0 - keel_beta
-    body_half = body_angle * 0.5
-    wing_angle = body_half + dihedral
-
-    nose_len = max(0.22, min(0.55, float(nose_cfg.nose_length_ratio)))
-    fold_count = int(max(3, min(6, float(nose_cfg.fold_count))))
-
-    eff_nose_v = max(0.32, min(0.76, 0.82 - 0.90 * nose_len))
-
-    crease_l = _corner_crease(eff_nose_v)
-    crease_r = _mirror_crease(crease_l)
-    collar_l = _collar_crease(crease_l[0], crease_l[1])
-    collar_r = _mirror_crease(collar_l)
-
-    elevon_v = 0.16
-    winglet_v_max = min(1.0, max(0.5, crease_l[0][1]))
-
-    # 1. Build High-Level Human Cognitive MacroFoldSteps (6 to 10 steps)
+    # 1. Build High-Level Human Cognitive MacroFoldSteps matching exact compiler coordinates
     macro_steps: List[MacroFoldStep] = [
         MacroFoldStep(
             step_index=1,
             name="centerline_crease",
             fold_type="axis_symmetric",
-            line_p0=(0.5, 0.0),
-            line_p1=(0.5, 1.0),
+            line_p0=(p.keel_offset_u, 0.0),
+            line_p1=(p.keel_offset_u, 1.0),
             angle_deg=180.0,
             mountain=False,
             desc="センターラインの谷折り（中央の折り目付け）",
@@ -340,8 +305,8 @@ def compile_macro_origami(
             step_index=2,
             name="nose_corner_folds",
             fold_type="bilateral_symmetric",
-            line_p0=crease_l[0],
-            line_p1=crease_l[1],
+            line_p0=p.crease_l[0],
+            line_p1=p.crease_l[1],
             angle_deg=180.0,
             mountain=False,
             desc="機首斜め三角折り（左右対称に中央へ手前折り）",
@@ -350,128 +315,109 @@ def compile_macro_origami(
             step_index=3,
             name="nose_collar_folds",
             fold_type="bilateral_symmetric",
-            line_p0=collar_l[0],
-            line_p1=collar_l[1],
+            line_p0=p.collar_l[0],
+            line_p1=p.collar_l[1],
             angle_deg=180.0,
             mountain=False,
             desc="機首サイド襟折り（二重ロック折り）",
         ),
     ]
 
-    # Optional nose lock
-    if fold_count >= 4:
-        tip_v = eff_nose_v + 0.05
+    if p.fold_count >= 4:
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="nose_lock_fold",
                 fold_type="axis_symmetric",
-                line_p0=(0.40, tip_v),
-                line_p1=(0.60, tip_v),
+                line_p0=(0.46, p.tip_v),
+                line_p1=(0.54, p.tip_v),
                 angle_deg=180.0,
                 mountain=True,
-                desc="先端ロック折り（機首の剛性向上と重心前方化）",
+                desc="先端ロック折り（機首先端を折り返し剛性向上と重心前方化）",
             )
         )
 
-    # Body keel fold
+    if p.fold_count >= 5:
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_reinforce_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=(0.47, p.tip_v2),
+                line_p1=(0.50, p.tip_v2),
+                angle_deg=180.0,
+                mountain=False,
+                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
+            )
+        )
+
+    if p.fold_count >= 6:
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_tuck_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=(0.48, p.tip_v3),
+                line_p1=(0.50, p.tip_v3),
+                angle_deg=180.0,
+                mountain=False,
+                desc="機首内側タック折り（6段目・最大前方質量集中）",
+            )
+        )
+
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
             name="body_keel_fold",
             fold_type="axis_symmetric",
-            line_p0=(0.5, 0.0),
-            line_p1=(0.5, 1.0),
-            angle_deg=body_angle,
-            mountain=True,
-            desc=f"胴体キール折り（裏返して半分に山折り、キール角 {keel_beta:.1f}°）",
+            line_p0=(p.keel_offset_u, 0.0),
+            line_p1=(p.keel_offset_u, 1.0),
+            angle_deg=p.body_angle,
+            mountain=False,
+            desc=f"胴体キール折り（①の線で半分に谷折りし機首を内側に挟む、キール角 {p.keel_beta:.1f}°）",
         )
     )
 
-    # Wings fold down
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
             name="wing_folds",
             fold_type="bilateral_symmetric",
-            line_p0=(wing_u, 0.0),
-            line_p1=(0.5, 1.0),
-            angle_deg=wing_angle,
+            line_p0=(p.wing_u, 0.0),
+            line_p1=(p.wing_l_nose, 1.0),
+            angle_deg=p.wing_angle,
             mountain=True,
             desc="主翼の折り下げ（持ち手キールを残して外側へ水平折り）",
         )
     )
 
-    # Winglets (only emitted when enabled in config)
-    has_winglet = bool(getattr(wing_cfg, "has_winglet", True))
-    if has_winglet:
+    if p.has_winglet and p.winglet_v_top >= 0.28:
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="winglet_folds",
                 fold_type="bilateral_symmetric",
-                line_p0=(winglet_u, 0.0),
-                line_p1=(winglet_u, winglet_v_max),
-                angle_deg=winglet_angle,
+                line_p0=(p.winglet_u, 0.0),
+                line_p1=(p.winglet_u, p.winglet_v_top),
+                angle_deg=p.winglet_angle,
                 mountain=False,
-                desc=f"翼端ウィングレット（両端を斜め上 {winglet_angle:.1f}° に谷折り立ち上げ）",
+                desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に谷折り立ち上げ）",
             )
         )
 
-    # Elevons / Reflex trim
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
             name="elevon_reflex_trim",
             fold_type="bilateral_symmetric",
-            line_p0=(winglet_u, elevon_v),
-            line_p1=(wing_u, elevon_v),
+            line_p0=(p.elevon_u_outer, p.elevon_v),
+            line_p1=(p.wing_u, p.elevon_v),
             angle_deg=abs(elevon),
             mountain=(elevon < 0.0),
             desc=f"エレボントリム（主翼後縁を指先で約1〜2mm反らせる {elevon:.1f}°）",
         )
     )
 
-    # 2. Decompose MacroFoldSteps into Atomic Creases for 3D physics genome
-    creases: List[Crease] = [
-        Crease(key="body", p0=(0.5, 0.0), p1=(0.5, 1.0), angle_deg=body_angle, side=0, up=False, level=0, set_group_pair=("body_l", "body_r"), residual_deg=RESIDUAL_CREASE_DEG),
-        Crease(key="corner_l", p0=crease_l[0], p1=crease_l[1], angle_deg=180.0, side=1, up=True, level=1, groups=("body_l",), set_group="flap_l"),
-        Crease(key="corner_r", p0=crease_r[0], p1=crease_r[1], angle_deg=180.0, side=1, up=False, level=1, groups=("body_r",), set_group="flap_r"),
-        Crease(key="collar_l", p0=collar_l[0], p1=collar_l[1], angle_deg=180.0, side=1, up=True, level=2, groups=("flap_l",), set_group="collar_l"),
-        Crease(key="collar_r", p0=collar_r[0], p1=collar_r[1], angle_deg=180.0, side=1, up=False, level=2, groups=("flap_r",), set_group="collar_r"),
-    ]
-
-    if fold_count >= 4:
-        tip_v = eff_nose_v + 0.05
-        creases.append(
-            Crease(key="nose_lock_l", p0=(0.40, tip_v), p1=(0.50, tip_v + 0.04), angle_deg=180.0, side=1, up=True, level=3, groups=("collar_l",), set_group="nose_tip_l")
-        )
-        creases.append(
-            Crease(key="nose_lock_r", p0=(0.60, tip_v), p1=(0.50, tip_v + 0.04), angle_deg=180.0, side=-1, up=False, level=3, groups=("collar_r",), set_group="nose_tip_r")
-        )
-
-    has_lock = bool(keel_cfg.has_lock_fold) and (float(keel_cfg.keel_depth_ratio) > 0.09 or float(keel_cfg.lock_fold_angle_deg) != 180.0)
-    lock_angle = max(90.0, min(180.0, float(keel_cfg.lock_fold_angle_deg)))
-    if has_lock:
-        lock_v = max(0.35, min(0.65, eff_nose_v - 0.14))
-        creases.append(
-            Crease(key="keel_lock_l", p0=(0.44, lock_v), p1=(0.50, lock_v + 0.03), angle_deg=lock_angle, side=1, up=True, level=2, groups=("flap_l",), set_group="keel_lock_l")
-        )
-        creases.append(
-            Crease(key="keel_lock_r", p0=(0.56, lock_v), p1=(0.50, lock_v + 0.03), angle_deg=lock_angle, side=-1, up=False, level=2, groups=("flap_r",), set_group="keel_lock_r")
-        )
-
-    creases.extend([
-        Crease(key="wing_l", p0=(wing_u, 0.0), p1=(0.5, 1.0), angle_deg=wing_angle, side=1, up=True, level=0, groups=("body_l",), set_group="wing_l"),
-        Crease(key="wing_r", p0=(1.0 - wing_u, 0.0), p1=(0.5, 1.0), angle_deg=wing_angle, side=-1, up=True, level=0, groups=("body_r",), set_group="wing_r"),
-        Crease(key="winglet_l", p0=(winglet_u, 0.0), p1=(winglet_u, winglet_v_max), angle_deg=winglet_angle, side=1, up=True, level=0, groups=("wing_l",), set_group="winglet_l"),
-        Crease(key="winglet_r", p0=(1.0 - winglet_u, 0.0), p1=(1.0 - winglet_u, winglet_v_max), angle_deg=winglet_angle, side=-1, up=True, level=0, groups=("wing_r",), set_group="winglet_r"),
-        Crease(key="elevon_l", p0=(winglet_u, elevon_v), p1=(wing_u, elevon_v), angle_deg=abs(elevon), side=-1, up=(elevon >= 0.0), level=0, groups=("wing_l", "winglet_l"), set_group="elevon_l"),
-        Crease(key="elevon_r", p0=(1.0 - wing_u, elevon_v), p1=(1.0 - winglet_u, elevon_v), angle_deg=abs(elevon), side=-1, up=(elevon >= 0.0), level=0, groups=("wing_r", "winglet_r"), set_group="elevon_r"),
-
-    ])
-
-    g = genome_from_creases(creases, key="v3_macro_origami")
-    fold_steps = list(g.steps)
-
+    # 2. Exact Single Source of Truth: reuse ParametricOrigamiCompiler.compile_steps
+    fold_steps = ParametricOrigamiCompiler().compile_steps(config)
     return macro_steps, fold_steps

@@ -310,23 +310,51 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
-    L = max(semispan_m, 1.0e-6)
-    ei = max(ei_nm2, 1.0e-15)
-    ds = L / n_steps
-    theta = 0.0
-    z = 0.0
-    y = 0.0
-    for i in range(n_steps):
-        s_mid = (i + 0.5) * ds
-        # Bending moment for uniform load on cantilever: M(s) = 0.5 * w * (L - s)²
-        moment = 0.5 * uniform_line_load_npm * (L - s_mid) ** 2
-        kappa = moment / ei
-        # Midpoint integration for better accuracy
-        theta_mid = min(theta + 0.5 * kappa * ds, math.pi * 0.499)
-        z += math.cos(theta_mid) * ds
-        y += math.sin(theta_mid) * ds
-        theta = min(theta + kappa * ds, math.pi * 0.499)
-    return z, y, theta
+    L = max(float(semispan_m), 1.0e-6)
+    ei = max(float(ei_nm2), 1.0e-15)
+    w = float(uniform_line_load_npm)
+    n = max(8, int(n_steps))
+    if abs(w) < 1.0e-15:
+        return L, 0.0, 0.0
+
+    ds = L / n
+    # Solve the true nonlinear inextensible elastica BVP:
+    #   d(theta)/ds = M(s) / EI,  dM/ds = -w * (L - s) * cos(theta(s))
+    #   (equivalently M(s) = integral_s^L w * (z(xi) - z(s)) dxi)
+    #   theta(0) = 0, M(L) = 0, dz/ds = cos(theta), dy/ds = sin(theta)
+    # via under-relaxed fixed-point iteration on theta(s).
+    theta = np.zeros(n + 1, dtype=np.float64)
+    z = np.linspace(0.0, L, n + 1, dtype=np.float64)
+    y = np.zeros(n + 1, dtype=np.float64)
+    max_theta = math.pi * 0.499
+
+    for _ in range(60):
+        # Compute exact nonlinear moment M(s_i) = sum_{j>=i} w * (z_mid_j - z_i) * ds
+        z_mid = 0.5 * (z[:-1] + z[1:])
+        # Reverse cumulative sums of (w * ds) and (w * ds * z_mid)
+        load_tail = w * ds * np.arange(n, 0, -1, dtype=np.float64)
+        z_load_tail = np.cumsum((w * ds * z_mid)[::-1])[::-1]
+        moment = z_load_tail - z[:-1] * load_tail  # length n, at node i = 0..n-1
+        moment_end = np.append(moment, 0.0)
+        kappa_mid = 0.5 * (moment_end[:-1] + moment_end[1:]) / ei
+
+        theta_new = np.zeros(n + 1, dtype=np.float64)
+        theta_new[1:] = np.clip(np.cumsum(kappa_mid * ds), -max_theta, max_theta)
+
+        diff = float(np.max(np.abs(theta_new - theta)))
+        # Adaptive under-relaxation for large-deflection stability
+        omega = 0.45 if diff > 0.1 else 0.65
+        theta = (1.0 - omega) * theta + omega * theta_new
+
+        theta_mid = 0.5 * (theta[:-1] + theta[1:])
+        z[0] = 0.0
+        y[0] = 0.0
+        z[1:] = np.cumsum(np.cos(theta_mid) * ds)
+        y[1:] = np.cumsum(np.sin(theta_mid) * ds)
+        if diff < 1.0e-7:
+            break
+
+    return float(z[-1]), float(y[-1]), float(theta[-1])
 
 
 # ---------------------------------------------------------------------------

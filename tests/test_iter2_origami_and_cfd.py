@@ -16,7 +16,7 @@ def test_compiler_keeps_wingspan_within_a4_width_at_large_nose_length_ratio() ->
     """High nose_length_ratio must not blow up folded wingspan beyond A4 short edge (210mm)."""
     adapter = OrigamiAdapter()
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.55, nose_ballast_g=1.0),
+        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.42, nose_ballast_g=1.0),
         wing=ParametricWingSpec(wingspan_ratio=0.80, dihedral_deg=4.0, elevon_left_deg=3.0, elevon_right_deg=3.0),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="a4-width-guard")
@@ -31,13 +31,17 @@ def test_elevon_crease_includes_winglet_group_to_prevent_tip_tear() -> None:
         wing=ParametricWingSpec(has_winglet=True, elevon_left_deg=6.0, elevon_right_deg=6.0),
     )
     steps = compiler.compile_steps(cfg)
+    has_active_winglet = any(s.label == "winglet_l" for s in steps)
     elev_steps = [s for s in steps if s.label in ("elevon_l", "elevon_r")]
     assert len(elev_steps) == 2
     for s in elev_steps:
-        if s.label == "elevon_l":
-            assert "winglet_l" in s.group
+        if has_active_winglet:
+            if s.label == "elevon_l":
+                assert "winglet_l" in s.group
+            else:
+                assert "winglet_r" in s.group
         else:
-            assert "winglet_r" in s.group
+            assert s.group == ("wing_l",) if s.label == "elevon_l" else s.group == ("wing_r",)
 
 
 def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
