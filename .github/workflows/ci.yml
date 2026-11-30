@@ -29,6 +29,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,tools]"
 
+      - name: Agent Guardrail Checks
+        run: python .agents/run_checks.py
+
       - name: Syntax & Style Lint (Ruff)
         run: ruff check .
 
