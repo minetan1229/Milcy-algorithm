@@ -223,7 +223,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             if m_name == "keel_center_fold":
                 # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so Step ⑤ Mountain fold opens outward
                 is_mtn_step = False
-                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む）")
+                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
             elif m_name == "winglet_folds":
                 desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
             fold_type_str = "山折り (Mountain)" if is_mtn_step else "谷折り (Valley)"
@@ -554,7 +554,7 @@ def render_a4_max_fullsize_sheet(
     cfg_d = cand_data.get("config", {})
 
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**cfg_d.get("nose", {})),
+        nose=ParametricNoseSpec(**{**cfg_d.get("nose", {}), "fold_angles_deg": tuple(float(x) for x in cfg_d.get("nose", {}).get("fold_angles_deg", (180.0, -180.0, 180.0, -180.0)))}),
         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
@@ -576,16 +576,37 @@ def render_a4_max_fullsize_sheet(
     # Outer border (Exact A4 paper edges)
     ax.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], color="#94a3b8", linestyle="-", linewidth=1.5, zorder=2)
 
-    # Draw Crease Lines exactly scaled across full A4 sheet with canonical styles
+    # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and green inboard elevons
+    badge_map = _build_dynamic_badge_map(genome.steps)
+    collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
+    collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
+    wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
+    wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
     for step in genome.steps:
         p0, p1 = step.crease_line
+        slabel = str(step.label).lower()
+        if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
+            p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
+        elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
+            p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
         x0, y0 = p0[0], p0[1]
         x1, y1 = p1[0], p1[1]
 
-        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing)
-        color = "#dc2626" if is_mtn else "#2563eb"
-        ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
-        lw = 2.4 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.8
+        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
+        if "elevon" in slabel:
+            if "elevon_l" in slabel and wl_l_u is not None:
+                x0 = max(x0, wl_l_u + 0.025)
+                x1 = max(x0 + 0.02, x1 - 0.015)
+            elif "elevon_r" in slabel and wl_r_u is not None:
+                x1 = min(x1, wl_r_u - 0.025)
+                x0 = min(x1 - 0.02, x0 + 0.015)
+            color = "#059669"
+            ls = (0, (2, 2))
+            lw = 2.0
+        else:
+            color = "#dc2626" if is_mtn else "#2563eb"
+            ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
+            lw = 2.4 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.8
 
         ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
 
