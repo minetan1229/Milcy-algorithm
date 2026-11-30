@@ -232,7 +232,8 @@ def export_candidate_to_stl(
     out_root.mkdir(parents=True, exist_ok=True)
     stl_path = out_root / f"{candidate.candidate_id}.stl"
     # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
-    sep_map = _separated_polygons(folded, alpha=0.35)
+    sep_alpha = max(0.35, (float(thickness_m) * 1.15) / 0.00042)
+    sep_map = _separated_polygons(folded, alpha=sep_alpha)
     nose_t = folded_nose_thickness_m(
         paper_gsm=float(candidate.config.paper_gsm),
         fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),

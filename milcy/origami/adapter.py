@@ -25,6 +25,7 @@ from milcy.origami.genome import (
     evaluate_grip,
     fold_genome,
 )
+from milcy.origami.validation_fixes import _coplanar_polys_strict_overlap
 from milcy.origami.compiler import (
     ParametricOrigamiCompiler,
     validate_crease_pattern_physics,
@@ -37,6 +38,7 @@ def _segment_pierces_polygon_3d(
     polygon: Sequence[Vec3],
     normal: Vec3,
     eps: float = 1.0e-6,
+    stack_clear_m: float = 5.0e-4,
 ) -> bool:
     """Return True if segment (p0, p1) strictly pierces the interior of planar polygon."""
     if len(polygon) < 3:
@@ -53,7 +55,7 @@ def _segment_pierces_polygon_3d(
         + normal[2] * (p1[2] - origin[2])
     )
     # Require the segment to cross the plane cleanly on both sides beyond paper-stack thickness
-    stack_clear = max(eps, 2.0e-3)
+    stack_clear = max(eps, float(stack_clear_m))
     if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
     denom = d0 - d1
@@ -108,13 +110,22 @@ def detect_strict_self_intersections(
                 continue
 
             pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
+            pair_clear = 2.0e-3 if polygons is not None else 5.0e-4
+            if polygons is None:
+                na_v = np.asarray(fi.normal, dtype=np.float64)
+                nb_v = np.asarray(fj.normal, dtype=np.float64)
+                if abs(float(np.dot(na_v, nb_v))) > 0.9999:
+                    plane_dist = abs(float(np.dot(np.asarray(pj[0], dtype=np.float64) - np.asarray(pi[0], dtype=np.float64), na_v)))
+                    if plane_dist <= tolerance and _coplanar_polys_strict_overlap(pi, pj, na_v, eps=max(tolerance, 1.0e-7)):
+                        pierced = True
+            if not pierced:
+                for k in range(len(pi)):
+                    if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance, stack_clear_m=pair_clear):
+                        pierced = True
+                        break
             if not pierced:
                 for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
+                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance, stack_clear_m=pair_clear):
                         pierced = True
                         break
 
