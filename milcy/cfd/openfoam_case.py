@@ -36,6 +36,7 @@ def generate_openfoam_case(
     nu_m2_s: float = 1.5e-5,
     solver: str = "simpleFoam",
     end_time: int = 600,
+    turbulence_model: str = "kOmegaSST",
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -72,10 +73,10 @@ def generate_openfoam_case(
 
     # Wind-tunnel domain scaled to reference chord
     c = max(float(ref_chord_m), 0.10)
-    xmin, xmax = cg_m[0] - 8.0 * c, cg_m[0] + 5.0 * c
-    ymin, ymax = cg_m[1] - 4.0 * c, cg_m[1] + 4.0 * c
-    zmin, zmax = cg_m[2] - 4.0 * c, cg_m[2] + 4.0 * c
-    loc_in_mesh = (cg_m[0] + 3.5 * c, cg_m[1] + 2.5 * c, cg_m[2] + 2.5 * c)
+    xmin, xmax = cg_m[0] - 12.0 * c, cg_m[0] + 8.0 * c
+    ymin, ymax = cg_m[1] - 6.0 * c, cg_m[1] + 6.0 * c
+    zmin, zmax = cg_m[2] - 6.0 * c, cg_m[2] + 6.0 * c
+    loc_in_mesh = (cg_m[0] + 5.5 * c, cg_m[1] + 4.0 * c, cg_m[2] + 4.0 * c)
 
     # 1. 0/U, 0/p, 0/k, 0/omega, 0/nut
     (root / "0" / "U").write_text(
@@ -229,20 +230,20 @@ nu              [0 2 -1 0 0 0 0] {nu_m2_s:.6e};
     )
 
     (root / "constant" / "turbulenceProperties").write_text(
-        """FoamFile
-{
+        f"""FoamFile
+{{
     version     2.0;
     format      ascii;
     class       dictionary;
     object      turbulenceProperties;
-}
+}}
 simulationType  RAS;
 RAS
-{
-    RASModel        kOmegaSST;
+{{
+    RASModel        {turbulence_model};
     turbulence      on;
     printCoeffs     on;
-}
+}}
 """,
         encoding="utf-8",
     )
@@ -359,7 +360,7 @@ addLayersControls
     {{
         airframe
         {{
-            nSurfaceLayers 4;
+            nSurfaceLayers 6;
         }}
     }}
     expansionRatio 1.2;
@@ -466,8 +467,8 @@ divSchemes
 {{
     default         none;
     div(phi,U)      {div_prefix}Gauss linearUpwind grad(U);
-    div(phi,k)      {div_prefix}Gauss upwind;
-    div(phi,omega)  {div_prefix}Gauss upwind;
+    div(phi,k)      {div_prefix}Gauss limitedLinear 1;
+    div(phi,omega)  {div_prefix}Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }}
 laplacianSchemes {{ default Gauss linear corrected; }}
