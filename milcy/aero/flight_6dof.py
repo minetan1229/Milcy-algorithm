@@ -130,6 +130,44 @@ def _safe_symmetric_inertia_inv(
     return mat, np.linalg.inv(mat)
 
 
+
+
+def quaternion_from_euler(phi: float, theta: float, psi: float) -> Tuple[float, float, float, float]:
+    """Convert Euler angles (phi, theta, psi) to unit quaternion (qw, qx, qy, qz) for R = R_y(psi) @ R_z(theta) @ R_x(phi)."""
+    return _quat_from_euler(phi, theta, psi)
+
+
+def rotation_matrix_from_quaternion(q: Tuple[float, float, float, float]) -> np.ndarray:
+    """Convert unit quaternion (qw, qx, qy, qz) to 3x3 body-to-world rotation matrix R."""
+    qw, qx, qy, qz = (float(q[0]), float(q[1]), float(q[2]), float(q[3]))
+    n = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    if n > 1.0e-12:
+        qw, qx, qy, qz = qw / n, qx / n, qy / n, qz / n
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    return np.array(
+        [
+            [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+            [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+            [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+        ],
+        dtype=float,
+    )
+
+
+def quaternion_rates_from_body_omega(
+    quat: Sequence[float], p: float, q: float, r: float
+) -> Tuple[float, float, float, float]:
+    """Exact singularity-free quaternion derivative dq/dt = 0.5 * q (*) (0, p, q, r)."""
+    qw, qx, qy, qz = float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])
+    dqw = 0.5 * (-qx * p - qy * q - qz * r)
+    dqx = 0.5 * (qw * p + qy * r - qz * q)
+    dqy = 0.5 * (qw * q - qx * r + qz * p)
+    dqz = 0.5 * (qw * r + qx * q - qy * p)
+    return dqw, dqx, dqy, dqz
+
+
 class LightweightFlight6DoF:
     """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
 
