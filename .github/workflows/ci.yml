@@ -69,4 +69,4 @@ jobs:
         run: |
           SMOKE_DIR="${RUNNER_TEMP:-/tmp}/milcy_ci_smoke"
           python -m milcy.cli --iterations 4 --seed 42 --top-k 2 --trim-iterations 3 --bootstrap-count 2 --mcts-iterations 6 --output-dir "$SMOKE_DIR"
-          python -c "import json; d = json.load(open('$SMOKE_DIR/summary.json')); assert d['top_results'], 'empty top_results'; assert d['top_results'][0]['vlm_polar']['cm_alpha'] < 0.0, d['top_results'][0]['vlm_polar']"
+          SMOKE_DIR="$SMOKE_DIR" python -c "import json, os, pathlib; d = json.loads((pathlib.Path(os.environ['SMOKE_DIR']) / 'summary.json').read_text(encoding='utf-8')); assert d['top_results'], 'empty top_results'; assert d['top_results'][0]['vlm_polar']['cm_alpha'] < 0.0, d['top_results'][0]['vlm_polar']"
