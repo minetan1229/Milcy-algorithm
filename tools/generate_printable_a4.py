@@ -93,8 +93,8 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
         # Folding wings downward from keel forms a mountain ridge at wing crease
         return (True, "⑥", "主翼折り下げ")
     elif "winglet" in key:
-        # Folding wingtips upward from wing plane is valley fold
-        return (False, "⑦", "翼端ウィングレット")
+        # With flaps tucked inside keel (Valley Step ④), printed side is wing bottom -> upward winglet is Mountain on printed face
+        return (True, "⑦", "翼端ウィングレット")
     elif "elevon" in key:
         # Preserve actual elevon deflection sense (mountain vs valley) from genome
         return (bool(raw_mountain), "⑧", "エレボントリム反り")
@@ -217,8 +217,16 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
         for m in stored_macros:
             s_idx = m.get("step_index", 1)
             b_sym = badge_map.get(s_idx, f"({s_idx})")
-            fold_type_str = "山折り (Mountain)" if m.get("mountain", False) else "谷折り (Valley)"
-            desc = m.get("desc", "")
+            m_name = str(m.get("name", ""))
+            is_mtn_step = bool(m.get("mountain", False))
+            desc = str(m.get("desc", ""))
+            if m_name == "keel_center_fold":
+                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so Step ⑤ Mountain fold opens outward
+                is_mtn_step = False
+                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む）")
+            elif m_name == "winglet_folds":
+                desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
+            fold_type_str = "山折り (Mountain)" if is_mtn_step else "谷折り (Valley)"
             title = desc.split("（")[0] if "（" in desc else m.get("name", "")
             if m.get("name") == "wing_folds" and "mm" not in desc:
                 title = f"{title}（持ち手キール {keel_mm}mm）"
@@ -404,9 +412,23 @@ def render_a4_printable_sheet(
         x1, y1 = p1[0], p1[1]
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
-        color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
-        ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
-        lw = 2.2 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.6
+        if "elevon" in slabel:
+            # Keep elevon fingertip-curl guide strictly inboard of winglet to avoid non-developable 90-deg crease crossing
+            wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
+            wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
+            if "elevon_l" in slabel and wl_l_u is not None:
+                x0 = max(x0, wl_l_u + 0.025)
+                x1 = max(x0 + 0.02, x1 - 0.015)
+            elif "elevon_r" in slabel and wl_r_u is not None:
+                x1 = min(x1, wl_r_u - 0.025)
+                x0 = min(x1 - 0.02, x0 + 0.015)
+            color = "#059669"  # Green = gentle fingertip curl (no sharp crease)
+            ls = (0, (2, 2))
+            lw = 1.8
+        else:
+            color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
+            ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
+            lw = 2.2 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.6
 
         ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
 

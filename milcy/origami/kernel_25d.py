@@ -383,8 +383,8 @@ def compile_macro_origami(
             line_p0=(0.5, 0.0),
             line_p1=(0.5, 1.0),
             angle_deg=body_angle,
-            mountain=True,
-            desc=f"胴体キール折り（裏返して半分に山折り、キール角 {keel_beta:.1f}°）",
+            mountain=False,
+            desc=f"胴体キール折り（①の線で半分に谷折りし②③を内側に挟む、キール角 {keel_beta:.1f}°）",
         )
     )
 
