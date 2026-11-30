@@ -151,7 +151,7 @@ def test_p1_trim_preserves_vlm_static_margin_descriptor() -> None:
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(device="cpu")
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(nose_length_ratio=0.45, nose_ballast_g=1.0),
+        nose=ParametricNoseSpec(nose_length_ratio=0.35, nose_ballast_g=1.0),
         wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="desc_check")
