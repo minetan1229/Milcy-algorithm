@@ -12,12 +12,30 @@ import json
 import math
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from milcy.interfaces import AircraftCandidate
+from milcy.origami.compiler import paper_thickness_m
 from milcy.origami.genome import _separated_polygons, fold_genome
+
+
+_NOSE_KEEL_GROUP_PREFIXES: Tuple[str, ...] = ("body_", "flap_", "collar_", "nose_", "keel_")
+
+
+def folded_nose_thickness_m(
+    paper_gsm: float,
+    fold_count: int,
+    min_thickness_m: float = 0.0008,
+    max_thickness_m: float = 0.0080,
+    springback_factor: float = 1.8,
+) -> float:
+    """Estimate physical folded nose/keel stack thickness [m] including paper springback."""
+    n_folds = max(1, min(6, int(fold_count)))
+    t_sheet = paper_thickness_m(float(paper_gsm))
+    t_stack = float(springback_factor) * t_sheet * float(1 << n_folds)
+    return max(float(min_thickness_m), min(float(max_thickness_m), t_stack))
 
 
 def _unit_normal(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> np.ndarray:
@@ -114,6 +132,7 @@ def export_faces_to_stl(
     out_stl_path: Path,
     thickness_m: float = 0.0012,
     solid_name: str = "milcy_origami",
+    nose_thickness_m: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
@@ -148,7 +167,13 @@ def export_faces_to_stl(
             sign = 1.0 if (stack_idx % 2 == 1) else -1.0
             step = (stack_idx + 1) // 2
             pts = pts + (sign * step * layer_sep) * n_canon[None, :]
-        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=thickness_m))
+        grp = str(getattr(face, "group", ""))
+        face_t = (
+            max(float(thickness_m), float(nose_thickness_m))
+            if (nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES))
+            else float(thickness_m)
+        )
+        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")
@@ -176,6 +201,7 @@ def export_faces_to_stl(
         "stl_path": str(out_path),
         "triangle_count": len(all_tris),
         "thickness_m": float(thickness_m),
+        "nose_thickness_m": float(nose_thickness_m) if nose_thickness_m is not None else float(thickness_m),
         "bbox_min_m": [float(x) for x in bbox_min],
         "bbox_max_m": [float(x) for x in bbox_max],
     }
@@ -207,8 +233,13 @@ def export_candidate_to_stl(
     stl_path = out_root / f"{candidate.candidate_id}.stl"
     # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
     sep_map = _separated_polygons(folded, alpha=0.35)
+    nose_t = folded_nose_thickness_m(
+        paper_gsm=float(candidate.config.paper_gsm),
+        fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+        min_thickness_m=thickness_m,
+    )
     sep_faces = [
-        type("_SepFace", (), {"poly3d": sep_map.get(f.fid, f.poly3d)})()
+        type("_SepFace", (), {"poly3d": sep_map.get(f.fid, f.poly3d), "group": getattr(f, "group", "")})()
         for f in folded.faces
     ]
     stl_stats = export_faces_to_stl(
@@ -216,6 +247,7 @@ def export_candidate_to_stl(
         out_stl_path=stl_path,
         thickness_m=thickness_m,
         solid_name=candidate.candidate_id.replace("-", "_"),
+        nose_thickness_m=nose_t,
     )
 
     meta_path = out_root / "case_meta.json"

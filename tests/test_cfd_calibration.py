@@ -203,3 +203,28 @@ def test_parsimonious_map_calibration_locks_biases_and_improves_fit() -> None:
     assert metrics["cd_rmse"] < 0.003
     assert metrics["cm_rmse"] < 0.003
     assert metrics["ld_spearman_rho"] >= 0.95
+
+
+def test_folded_nose_thickness_reflected_in_stl_and_vlm_drag(tmp_path: Path) -> None:
+    """5-fold bulky nose stack must produce thicker STL metadata and higher VLM cd0 than 3-fold."""
+    from milcy.cfd.stl_export import folded_nose_thickness_m
+    from milcy.interfaces import ParametricNoseSpec
+
+    t3 = folded_nose_thickness_m(100.0, fold_count=3)
+    t5 = folded_nose_thickness_m(100.0, fold_count=5)
+    assert t5 > t3 + 0.003
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    c3 = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=3)), candidate_id="f3")
+    c5 = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5)), candidate_id="f5")
+    _, meta3 = export_candidate_to_stl(c3, tmp_path / "f3")
+    _, meta5 = export_candidate_to_stl(c5, tmp_path / "f5")
+    import json
+    m3 = json.loads(meta3.read_text(encoding="utf-8"))
+    m5 = json.loads(meta5.read_text(encoding="utf-8"))
+    assert m5["stl"]["nose_thickness_m"] > m3["stl"]["nose_thickness_m"]
+
+    p3 = bench.build_polar(c3, speed_mps=8.0, n_span=10, n_chord=5)
+    p5 = bench.build_polar(c5, speed_mps=8.0, n_span=10, n_chord=5)
+    assert p5.cd0 > p3.cd0 + 0.002
