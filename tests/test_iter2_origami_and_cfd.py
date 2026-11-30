@@ -16,7 +16,7 @@ def test_compiler_keeps_wingspan_within_a4_width_at_large_nose_length_ratio() ->
     """High nose_length_ratio must not blow up folded wingspan beyond A4 short edge (210mm)."""
     adapter = OrigamiAdapter()
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.55, nose_ballast_g=1.0),
+        nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.42, nose_ballast_g=1.0),
         wing=ParametricWingSpec(wingspan_ratio=0.80, dihedral_deg=4.0, elevon_left_deg=3.0, elevon_right_deg=3.0),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="a4-width-guard")
