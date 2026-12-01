@@ -549,6 +549,8 @@ divSchemes
     div(phi,U)      {div_prefix}Gauss linearUpwind grad(U);
     div(phi,k)      {div_prefix}Gauss limitedLinear 1;
     div(phi,omega)  {div_prefix}Gauss limitedLinear 1;
+    div(phi,ReThetat) {div_prefix}Gauss limitedLinear 1;
+    div(phi,gammaInt) {div_prefix}Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }}
 laplacianSchemes {{ default Gauss linear corrected; }}
@@ -581,14 +583,14 @@ solvers
         $p;
         relTol          0;
     }
-    "(U|k|omega)"
+    "(U|k|omega|ReThetat|gammaInt)"
     {
         solver          smoothSolver;
         smoother        symGaussSeidel;
         tolerance       1e-7;
         relTol          0.01;
     }
-    "(U|k|omega)Final"
+    "(U|k|omega|ReThetat|gammaInt)Final"
     {
         solver          smoothSolver;
         smoother        symGaussSeidel;
@@ -604,7 +606,7 @@ SIMPLE
     {
         p               1e-5;
         U               1e-5;
-        "(k|omega)"     1e-5;
+        "(k|omega|ReThetat|gammaInt)" 1e-5;
     }
 }
 PIMPLE
@@ -620,6 +622,8 @@ relaxationFactors
         U               0.7;
         k               0.7;
         omega           0.7;
+        ReThetat        0.7;
+        gammaInt        0.7;
     }
 }
 """,
