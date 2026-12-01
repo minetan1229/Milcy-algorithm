@@ -191,6 +191,7 @@ def evaluate_calibration_holdout(
 def fit_calibration_from_cfd_dataset(
     points: Sequence[CFDCalibrationPoint],
     base: Optional[CFDCalibrationProfile] = None,
+    _run_cv: bool = True,
 ) -> Tuple[CFDCalibrationProfile, Dict[str, float]]:
     """Fit CFDCalibrationProfile parameters to viscous CFD points via robust Huber least-squares."""
     from scipy.optimize import least_squares
@@ -247,7 +248,57 @@ def fit_calibration_from_cfd_dataset(
     opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="huber", f_scale=0.05, max_nfev=250)
     fitted = _profile_from_vec(opt.x)
     metrics = evaluate_calibration_holdout(points, fitted)
+    if _run_cv and len(points) >= 4:
+        cv = evaluate_calibration_kfold(points, base=init_prof, parsimonious=False)
+        metrics.update(cv)
     return fitted, metrics
+
+
+def evaluate_calibration_kfold(
+    points: Sequence[CFDCalibrationPoint],
+    base: Optional[CFDCalibrationProfile] = None,
+    active_params: Optional[Sequence[str]] = None,
+    reg_weight: float = 0.01,
+    k_folds: int = 5,
+    parsimonious: bool = True,
+) -> Dict[str, float]:
+    """Compute out-of-sample K-fold cross-validation metrics to prevent training-error optimism."""
+    n = len(points)
+    if n < 2:
+        return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
+    folds = max(2, min(int(k_folds), n))
+    cl_errs: List[float] = []
+    cd_errs: List[float] = []
+    cm_errs: List[float] = []
+    pred_lds: List[float] = []
+    cfd_lds: List[float] = []
+    for f_idx in range(folds):
+        val_pts = [pt for idx, pt in enumerate(points) if idx % folds == f_idx]
+        trn_pts = [pt for idx, pt in enumerate(points) if idx % folds != f_idx]
+        if not val_pts or not trn_pts:
+            continue
+        if parsimonious:
+            params_eff = PARSIMONIOUS_CFD_PARAMS if active_params is None else active_params
+            prof, _ = fit_parsimonious_cfd_calibration(
+                trn_pts, base=base, active_params=params_eff, reg_weight=reg_weight, _run_cv=False
+            )
+        else:
+            prof, _ = fit_calibration_from_cfd_dataset(trn_pts, base=base, _run_cv=False)
+        for pt in val_pts:
+            pcl, pcd, pcm = _predict_point(pt, prof)
+            cl_errs.append(pcl - pt.cfd_cl)
+            cd_errs.append(pcd - pt.cfd_cd)
+            cm_errs.append(pcm - pt.cfd_cm)
+            pred_lds.append(pcl / max(pcd, 1.0e-4))
+            cfd_lds.append(pt.cfd_cl / max(pt.cfd_cd, 1.0e-4))
+    if not cl_errs:
+        return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
+    return {
+        "cv_cl_rmse": float(np.sqrt(np.mean(np.square(cl_errs)))),
+        "cv_cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
+        "cv_cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),
+        "cv_ld_spearman_rho": _spearman_rank_corr(pred_lds, cfd_lds),
+    }
 
 
 PARSIMONIOUS_CFD_PARAMS: Tuple[str, ...] = (
@@ -273,6 +324,7 @@ def fit_parsimonious_cfd_calibration(
     base: Optional[CFDCalibrationProfile] = None,
     active_params: Sequence[str] = PARSIMONIOUS_CFD_PARAMS,
     reg_weight: float = 0.01,
+    _run_cv: bool = True,
 ) -> Tuple[CFDCalibrationProfile, Dict[str, float]]:
     """Fit a parsimonious subset of physical CFD parameters via MAP-regularized Huber least-squares.
 
@@ -328,4 +380,9 @@ def fit_parsimonious_cfd_calibration(
     opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="huber", f_scale=0.05, max_nfev=300)
     fitted = _profile_from_vec(opt.x)
     metrics = evaluate_calibration_holdout(points, fitted)
+    if _run_cv and len(points) >= 4:
+        cv = evaluate_calibration_kfold(
+            points, base=init_prof, active_params=param_names, reg_weight=reg_weight, parsimonious=True
+        )
+        metrics.update(cv)
     return fitted, metrics

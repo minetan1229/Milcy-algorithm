@@ -52,8 +52,8 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond paper-stack thickness
-    stack_clear = max(eps, 2.0e-3)
+    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
+    stack_clear = max(eps, 1.6e-3)
     if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
     denom = d0 - d1

@@ -186,3 +186,65 @@ def test_grid_default_bounds_match_yaml_and_robustness_applies_stiffness() -> No
     rep = ev.evaluate(cand, seed=42)
     assert math.isfinite(rep.overall_robustness_score)
     assert "stiffness_factor" in rep.details
+
+
+def test_phase2_fold_count_5_and_6_no_upward_protrusion_and_parallel_wing_fold() -> None:
+    """5th/6th nose folds must tuck inside the keel without +83mm upward protrusion; wing fold stays parallel."""
+    from milcy.origami.compiler import compute_origami_layout_params
+
+    adapter = OrigamiAdapter()
+    for fc in (3, 4, 5, 6):
+        cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35))
+        cand = adapter.compile_candidate(cfg, candidate_id=f"p2-fc{fc}")
+        assert cand.geometry is not None
+        assert cand.geometry.penetrations == 0
+        assert cand.geometry.keel_height_m < 0.025
+        folded = getattr(cand, "_folded_cache")[1]
+        max_y = max(pt[1] for f in folded.faces for pt in f.poly3d)
+        assert max_y < 0.005
+
+    # Full wingspan_ratio range must keep wing_l_nose == wing_u (no unintended incidence)
+    for span_r in (0.55, 0.88):
+        p = compute_origami_layout_params(ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=span_r)))
+        assert abs(p.wing_l_nose - p.wing_u) < 1.0e-9
+
+
+def test_phase2_openfoam_transition_fields_and_feature_extract(tmp_path: Path) -> None:
+    """kOmegaSSTLM cases must include 0/gammaInt, 0/ReThetat, surfaceFeatureExtractDict, and wakeBox level 3."""
+    stl_path = tmp_path / "wing.stl"
+    export_faces_to_stl(
+        [_Face([(0.1, 0.0, 0.0), (0.0, 0.0, 0.1), (0.0, 0.0, -0.1)])],
+        stl_path,
+        thickness_m=0.0008,
+    )
+    case_dir = generate_openfoam_case(
+        stl_path=stl_path,
+        case_dir=tmp_path / "of_lm_p2",
+        turbulence_model="kOmegaSSTLM",
+    )
+    assert (case_dir / "0" / "gammaInt").is_file()
+    assert (case_dir / "0" / "ReThetat").is_file()
+    assert (case_dir / "system" / "surfaceFeatureExtractDict").is_file()
+    assert "surfaceFeatureExtract" in (case_dir / "Allrun").read_text(encoding="utf-8")
+    snappy = (case_dir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+    assert 'file "airframe.eMesh";' in snappy
+    assert "levels ((1E15 3));" in snappy
+
+
+def test_phase2_calibration_kfold_out_of_sample_metrics() -> None:
+    """fit_parsimonious_cfd_calibration must report genuine out-of-sample K-fold CV RMSE metrics."""
+    from milcy.cfd.calibration import fit_parsimonious_cfd_calibration
+
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id=f"c{i}", ar=0.8 + 0.1 * (i % 3), speed_mps=8.0, alpha_deg=2.0 + 2.0 * i,
+            vlm_cl=0.10 + 0.08 * i, vlm_cd=0.02 + 0.008 * i, vlm_cm=-0.01 - 0.005 * i,
+            cfd_cl=0.11 + 0.085 * i, cfd_cd=0.035 + 0.011 * i, cfd_cm=-0.015 - 0.006 * i,
+        )
+        for i in range(6)
+    ]
+    _, metrics = fit_parsimonious_cfd_calibration(pts)
+    assert "cv_cl_rmse" in metrics and math.isfinite(metrics["cv_cl_rmse"])
+    assert "cv_cd_rmse" in metrics and math.isfinite(metrics["cv_cd_rmse"])
+    assert "cv_cm_rmse" in metrics and math.isfinite(metrics["cv_cm_rmse"])
+    assert "cv_ld_spearman_rho" in metrics and math.isfinite(metrics["cv_ld_spearman_rho"])

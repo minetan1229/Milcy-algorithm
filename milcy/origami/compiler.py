@@ -272,7 +272,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     collar_r = _mirror_crease(collar_l)
 
     # Parallel wing fold (wing_l_nose == wing_u) eliminates built-in nose-up stall incidence
-    wing_l_nose = _clamp(wing_u, 0.36, 0.46)
+    wing_l_nose = _clamp(wing_u, 0.30, 0.48)
     wing_r_nose = 1.0 - wing_l_nose
     elevon_v = 0.16
 
@@ -420,14 +420,14 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 5:
-            # 5th fold: inner collar-layer forward tuck inside the nose-keel pocket (zero self-penetration)
+            # 5th fold: inner collar-layer nose-tip fold back inside nose-keel pocket (zero upward protrusion)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
                     p0=(0.47, p.tip_v2),
                     p1=(0.5, p.tip_v2),
                     angle_deg=180.0,
-                    side=-1,
+                    side=1,
                     up=True,
                     level=4,
                     groups=("collar_l",),
@@ -438,7 +438,7 @@ class ParametricOrigamiCompiler:
                     p0=(0.53, p.tip_v2),
                     p1=(0.5, p.tip_v2),
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=False,
                     level=4,
                     groups=("collar_r",),
@@ -447,14 +447,14 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: inner corner-flap forward tuck for maximum nose density
+            # 6th fold: inner corner-flap nose-tip fold back for maximum nose density without keel protrusion
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
                     p0=(0.48, p.tip_v3),
                     p1=(0.5, p.tip_v3),
                     angle_deg=180.0,
-                    side=-1,
+                    side=1,
                     up=True,
                     level=5,
                     groups=("flap_l",),
@@ -465,7 +465,7 @@ class ParametricOrigamiCompiler:
                     p0=(0.52, p.tip_v3),
                     p1=(0.5, p.tip_v3),
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=False,
                     level=5,
                     groups=("flap_r",),
