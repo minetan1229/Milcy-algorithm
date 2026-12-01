@@ -80,4 +80,5 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
     )
     rep = ev.evaluate(cand, seed=42)
     assert rep.overall_robustness_score > 0.35
-    assert rep.details["fold_asymmetry_score"] > 0.25
+    # Threshold calibrated after removing 1/cos(sweep) panel-area inflation in VLM Cl_p damping
+    assert rep.details["fold_asymmetry_score"] > 0.20

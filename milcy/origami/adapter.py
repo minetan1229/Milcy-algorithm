@@ -653,7 +653,11 @@ class OrigamiAdapter:
                 # Place ballast physically inside the folded A4 nose keel (25 mm aft of physical nose tip)
                 phys_nose_x = min(float(geometry.nose_tip_x_m), 0.5 * 0.297)
                 x_b = max(float(geometry.cg_m[0]), phys_nose_x - 0.025)
-                y_b = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
+                all_ys = [pt[1] for _f in geometry_obj.faces for pt in getattr(_f, "poly3d", ())]
+                y_lo = min(all_ys) if all_ys else -0.02
+                y_hi = max(all_ys) if all_ys else 0.0
+                y_b_raw = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
+                y_b = max(y_lo, min(y_hi, y_b_raw))
                 keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
                 z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot

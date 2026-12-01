@@ -108,7 +108,8 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     k_floor = 1.0 / (math.pi * max(0.45, min(0.95, prof.oswald_efficiency_cap)) * ar)
     cl_lin = pt.vlm_cl * cl_scale + prof.cl0_bias
     cd_vortex = abs(cl_vortex * math.tan(max(-1.2, min(1.2, a_rad))))
-    pred_cd = max(pt.vlm_cd + cd0_add, cd0_add + k_floor * (cl_lin ** 2)) + cd_vortex
+    cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * ar), 0.0)
+    pred_cd = max(pt.vlm_cd + cd0_add, cd0_base + cd0_add + k_floor * (cl_lin ** 2)) + cd_vortex
 
     # Pitch moment shift including Polhamus leading-edge vortex pitch coupling (exact parity with flight_6dof.py)
     pred_cm = pt.vlm_cm * cl_scale + prof.cm0_bias + prof.x_ac_shift_c * pred_cl + 0.08 * cl_vortex
@@ -122,9 +123,17 @@ def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
         return 1.0
 
     def _ranks(vals: Sequence[float]) -> np.ndarray:
-        order = np.argsort(vals)
+        arr = np.asarray(vals, dtype=float)
+        order = np.argsort(arr, kind="mergesort")
         ranks = np.empty(n, dtype=float)
-        ranks[order] = np.arange(n, dtype=float)
+        i = 0
+        while i < n:
+            j = i
+            while j + 1 < n and arr[order[j + 1]] == arr[order[i]]:
+                j += 1
+            avg_rank = 0.5 * (i + j)
+            ranks[order[i : j + 1]] = avg_rank
+            i = j + 1
         return ranks
 
     rx = _ranks(xs)
