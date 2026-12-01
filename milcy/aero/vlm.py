@@ -424,14 +424,14 @@ class VLMSolver:
         self.backend: ComputeBackend = resolve_backend(device)
         self.calibration: CFDCalibrationProfile = calibration or load_calibration_profile()
 
-    def _trailing_wake_tensor(
+    def _trailing_wake_tensor_xp(
         self,
         pts: np.ndarray,
         a: np.ndarray,
         b: np.ndarray,
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
-    ) -> np.ndarray:
-        """Vectorized (M, N, 3) trailing-vortex induced velocity tensor on active backend."""
+    ):
+        """On-device vectorized (M, N, 3) trailing-vortex induced velocity tensor."""
         xp = self.backend.xp
         P = xp.asarray(pts, dtype=xp.float64)[:, None, :]  # (M, 1, 3)
         A = xp.asarray(a, dtype=xp.float64)[None, :, :]    # (1, N, 3)
@@ -449,11 +449,20 @@ class VLMSolver:
             denom = r_norm * (r_norm - dot_wr) + eps2
             return cross / (4.0 * math.pi * denom)
 
-        v_wake = _semi_inf(B) - _semi_inf(A)
-        return self.backend.to_numpy(v_wake)
+        return _semi_inf(B) - _semi_inf(A)
 
-    def _bound_vortex_tensor(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False) -> np.ndarray:
-        """Vectorized (M, N, 3) finite bound-vortex induced velocity tensor (Biot-Savart)."""
+    def _trailing_wake_tensor(
+        self,
+        pts: np.ndarray,
+        a: np.ndarray,
+        b: np.ndarray,
+        wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
+    ) -> np.ndarray:
+        """Vectorized (M, N, 3) trailing-vortex induced velocity tensor on active backend."""
+        return self.backend.to_numpy(self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir))
+
+    def _bound_vortex_tensor_xp(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False):
+        """On-device vectorized (M, N, 3) finite bound-vortex induced velocity tensor."""
         xp = self.backend.xp
         P = xp.asarray(pts, dtype=xp.float64)[:, None, :]
         A = xp.asarray(a, dtype=xp.float64)[None, :, :]
@@ -473,14 +482,18 @@ class VLMSolver:
         if zero_diag and pts.shape[0] == a.shape[0]:
             eye_mask = xp.eye(pts.shape[0], dtype=bool)[:, :, None]
             v_bound = xp.where(eye_mask, 0.0, v_bound)
-        return self.backend.to_numpy(v_bound)
+        return v_bound
+
+    def _bound_vortex_tensor(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False) -> np.ndarray:
+        """Vectorized (M, N, 3) finite bound-vortex induced velocity tensor (Biot-Savart)."""
+        return self.backend.to_numpy(self._bound_vortex_tensor_xp(pts, a, b, zero_diag=zero_diag))
 
     def _build_aic(
         self,
         panels: Sequence[VLMPanel],
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
     ) -> np.ndarray:
-        """Vectorized Aerodynamic Influence Coefficient matrix A_ij = V_ind(j -> i) . n_i."""
+        """Vectorized Aerodynamic Influence Coefficient matrix A_ij = V_ind(j -> i) . n_i (zero Host<->Device round-trips)."""
         xp = self.backend.xp
         n = len(panels)
         pts = np.stack([p.collocation for p in panels], axis=0)
@@ -488,8 +501,8 @@ class VLMSolver:
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
 
-        v_bound = xp.asarray(self._bound_vortex_tensor(pts, a, b, zero_diag=False), dtype=xp.float64)
-        v_wake = xp.asarray(self._trailing_wake_tensor(pts, a, b, wake_dir=wake_dir), dtype=xp.float64)
+        v_bound = self._bound_vortex_tensor_xp(pts, a, b, zero_diag=False)
+        v_wake = self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir)
         N_vec = xp.asarray(norms, dtype=xp.float64)[:, None, :]
         aic = xp.sum((v_bound + v_wake) * N_vec, axis=-1)
         diag_scale = xp.maximum(xp.mean(xp.abs(xp.diag(aic))), 1.0)

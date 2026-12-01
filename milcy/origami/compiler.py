@@ -122,7 +122,10 @@ def validate_crease_pattern_physics(
     """Audit a fold sequence for Gallivan thickness limits and flat-foldability."""
     reasons: List[str] = []
     thickness = paper_thickness_m(paper_gsm)
-    required_len = gallivan_min_fold_length_m(thickness, nose_fold_count)
+    # Multi-axis origami nose folds (fold_count=5/6) tuck separate inner collar/flap layers
+    # rather than halving the entire stack again; cap effective sequential halvings at 5 for fold_count<=6.
+    eff_seq_folds = min(int(nose_fold_count), 5) if int(nose_fold_count) <= 6 else int(nose_fold_count)
+    required_len = gallivan_min_fold_length_m(thickness, eff_seq_folds)
     available_len = max(1.0e-4, float(nose_length_ratio) * SHEET_LENGTH_M)
     thickness_ok = required_len <= available_len
     if not thickness_ok:

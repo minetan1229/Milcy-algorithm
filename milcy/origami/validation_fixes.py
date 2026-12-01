@@ -291,6 +291,7 @@ def elastica_cantilever_tip(
     uniform_line_load_npm: float,
     ei_nm2: float,
     n_steps: int = 80,
+    follower_load: bool = False,
 ) -> Tuple[float, float, float]:
     """Compute tip deflection of an inextensible elastica cantilever.
 
@@ -329,12 +330,24 @@ def elastica_cantilever_tip(
     max_theta = math.pi * 0.499
 
     for _ in range(60):
-        # Compute exact nonlinear moment M(s_i) = sum_{j>=i} w * (z_mid_j - z_i) * ds
         z_mid = 0.5 * (z[:-1] + z[1:])
-        # Reverse cumulative sums of (w * ds) and (w * ds * z_mid)
-        load_tail = w * ds * np.arange(n, 0, -1, dtype=np.float64)
-        z_load_tail = np.cumsum((w * ds * z_mid)[::-1])[::-1]
-        moment = z_load_tail - z[:-1] * load_tail  # length n, at node i = 0..n-1
+        if follower_load:
+            # Normal follower aerodynamic lift f_n(xi) = w * (-sin(theta(xi)), cos(theta(xi)))
+            # Exact moment M(s_i) = sum_{j>=i} [(z_j - z_i) * w*cos(th_j) + (y_j - y_i) * w*sin(th_j)] * ds
+            y_mid = 0.5 * (y[:-1] + y[1:])
+            th_m = 0.5 * (theta[:-1] + theta[1:])
+            fy = w * ds * np.cos(th_m)
+            fz = -w * ds * np.sin(th_m)
+            fy_tail = np.cumsum(fy[::-1])[::-1]
+            fz_tail = np.cumsum(fz[::-1])[::-1]
+            z_fy_tail = np.cumsum((z_mid * fy)[::-1])[::-1]
+            y_fz_tail = np.cumsum((y_mid * fz)[::-1])[::-1]
+            moment = (z_fy_tail - z[:-1] * fy_tail) - (y_fz_tail - y[:-1] * fz_tail)
+        else:
+            # Dead vertical load: M(s_i) = sum_{j>=i} w * (z_mid_j - z_i) * ds
+            load_tail = w * ds * np.arange(n, 0, -1, dtype=np.float64)
+            z_load_tail = np.cumsum((w * ds * z_mid)[::-1])[::-1]
+            moment = z_load_tail - z[:-1] * load_tail
         moment_end = np.append(moment, 0.0)
         kappa_mid = 0.5 * (moment_end[:-1] + moment_end[1:]) / ei
 

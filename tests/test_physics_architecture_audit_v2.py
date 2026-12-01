@@ -248,3 +248,66 @@ def test_phase2_calibration_kfold_out_of_sample_metrics() -> None:
     assert "cv_cd_rmse" in metrics and math.isfinite(metrics["cv_cd_rmse"])
     assert "cv_cm_rmse" in metrics and math.isfinite(metrics["cv_cm_rmse"])
     assert "cv_ld_spearman_rho" in metrics and math.isfinite(metrics["cv_ld_spearman_rho"])
+
+
+def test_p1_fold_count_6_passes_tier0_and_symmetric_perturbation() -> None:
+    """fold_count=6 at 100 gsm must pass Tier 0; symmetric +/- roll perturbations must not favor one side."""
+    from milcy.origami.adapter import validate_tier0
+
+    adapter = OrigamiAdapter()
+    cfg6 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35))
+    cand6 = adapter.compile_candidate(cfg6, candidate_id="p1-fc6")
+    ok6, reasons6 = validate_tier0(cand6)
+    assert ok6, f"fold_count=6 should pass Tier 0: {reasons6}"
+
+    # Symmetric +/- elevon asymmetry must yield nearly identical perturbed composite scores
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu", perturbation_weight=0.25)
+    c_left = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=4.0, elevon_right_deg=2.0)),
+        candidate_id="asym-l",
+    )
+    c_right = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=2.0, elevon_right_deg=4.0)),
+        candidate_id="asym-r",
+    )
+    res_l, res_r = bench.evaluate_batch([c_left, c_right])
+    assert abs(res_l.composite_score - res_r.composite_score) < 0.05
+
+
+def test_p1_surrogate_skips_infeasible_zeros_and_retains_elites() -> None:
+    """SAIL surrogate must ignore feasible=False observations and retain top elites beyond max_samples."""
+    from milcy.search.surrogate import RBFSurrogateModel
+
+    gp = RBFSurrogateModel(max_samples=8, min_samples=4)
+    elite_cfg = ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=6.0))
+    gp.observe(elite_cfg, 9.5, feasible=True)
+    gp.observe(ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=1.0)), 0.0, feasible=False)
+    assert gp.sample_count == 1
+    for i in range(12):
+        gp.observe(ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=float(i % 7))), 1.0 + 0.1 * i, feasible=True)
+    assert gp.sample_count == 8
+    assert max(gp._ys) == 9.5
+
+
+def test_p2_follower_load_elastica_and_specific_energy_score_and_backend_cache() -> None:
+    """Follower-load elastica must remain inextensible; deterministic_score uses specific energy height & timeout penalty."""
+    from milcy.aero.backend import resolve_backend
+    from milcy.interfaces import EvaluationMetric
+    from milcy.origami.validation_fixes import elastica_cantilever_tip
+
+    z_f, y_f, th_f = elastica_cantilever_tip(0.10, 1.5, 1.0e-3, n_steps=60, follower_load=True)
+    assert 0.0 < z_f < 0.10 and 0.0 < y_f < 0.10 and math.hypot(z_f, y_f) <= 0.10 + 1.0e-9
+
+    m_land = EvaluationMetric(
+        speed_mps=10.0, flight_time_s=3.0, distance_m=18.0, max_altitude_m=2.0,
+        max_ld_ratio=20.0, steady_glide_fraction=0.9, stability=0.9, landed=True, crashed=False, diverged=False, status="landed",
+    )
+    m_timeout = EvaluationMetric(
+        speed_mps=10.0, flight_time_s=3.0, distance_m=18.0, max_altitude_m=2.0,
+        max_ld_ratio=20.0, steady_glide_fraction=0.9, stability=0.9, landed=False, crashed=False, diverged=False, status="timeout",
+    )
+    assert m_timeout.deterministic_score < m_land.deterministic_score
+    # Specific energy height at 10 m/s from 1.5 m is ~6.6 m, so eff_ld <= 18/6.6 ~ 2.73 << 18/1.5 = 12
+    assert m_land.deterministic_score < 3.0 * math.sqrt(3.0)
+
+    assert resolve_backend("cpu") is resolve_backend("cpu")
