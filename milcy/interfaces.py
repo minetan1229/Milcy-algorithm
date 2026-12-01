@@ -72,7 +72,9 @@ class EvaluationMetric:
             return 0.0
 
         ld_clamped = max(0.0, min(self.max_ld_ratio, 40.0))
-        eff_ld = max(0.1, min(ld_clamped, max(0.5, self.distance_m / max(0.25, float(self.launch_altitude_m))), 25.0))
+        # Total specific energy height h_E = h0 + v0^2 / (2g) prevents launch-KE L/D inflation
+        h_energy = max(0.25, float(self.launch_altitude_m)) + (max(0.0, float(self.speed_mps)) ** 2) / (2.0 * 9.80665)
+        eff_ld = max(0.1, min(ld_clamped, max(0.5, self.distance_m / h_energy), 25.0))
         glide_clamped = max(0.0, min(self.steady_glide_fraction, 1.0))
         stability_clamped = max(0.0, min(self.stability, 1.0))
 
@@ -87,6 +89,7 @@ class EvaluationMetric:
 
         skim = max(0.0, min(1.0, float(self.ground_skim_fraction)))
         skim_penalty = math.exp(-3.0 * max(0.0, skim - 0.15))
+        timeout_penalty = 0.85 if self.status == "timeout" else 1.0
 
         return float(
             self.flight_time_s
@@ -97,6 +100,7 @@ class EvaluationMetric:
             * bounce_penalty
             * attitude_penalty
             * skim_penalty
+            * timeout_penalty
         )
 
     def to_dict(self) -> Dict[str, Any]:

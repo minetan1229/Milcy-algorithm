@@ -74,16 +74,27 @@ class RBFSurrogateModel:
     def is_ready(self) -> bool:
         return len(self._ys) >= self.min_samples
 
-    def observe(self, cfg: ParametricOrigamiConfig, score: float) -> None:
-        """Record a verified physical evaluation outcome (0.0 for rejected/invalid)."""
-        if not np.isfinite(score):
+    def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
+        """Record a verified physical evaluation outcome (skips infeasible Tier-0 zeros to prevent GP distortion)."""
+        if not feasible or not np.isfinite(score):
             return
         feat = extract_config_features(cfg)
         self._xs.append(feat)
         self._ys.append(float(score))
         if len(self._ys) > self.max_samples:
-            self._xs = self._xs[-self.max_samples :]
-            self._ys = self._ys[-self.max_samples :]
+            # Retain top-25% elites plus most recent 75% to avoid FIFO forgetting of high-performing regions
+            n_elite = max(1, self.max_samples // 4)
+            ys_arr = np.asarray(self._ys, dtype=np.float64)
+            elite_idxs = set(int(i) for i in np.argsort(-ys_arr)[:n_elite])
+            keep_idxs = sorted(elite_idxs)
+            for i in range(len(self._ys) - 1, -1, -1):
+                if len(keep_idxs) >= self.max_samples:
+                    break
+                if i not in elite_idxs:
+                    keep_idxs.append(i)
+            keep_idxs.sort()
+            self._xs = [self._xs[i] for i in keep_idxs]
+            self._ys = [self._ys[i] for i in keep_idxs]
         self._dirty = True
 
     def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:

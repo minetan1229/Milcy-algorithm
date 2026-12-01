@@ -235,7 +235,7 @@ class DeterministicFlightBenchmark:
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = half_lift_n / semispan
-        z_tip, y_tip, _ = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40)
+        z_tip, y_tip, _ = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
         tip_ratio = max(0.0, float(y_tip) / semispan)
         dihedral_shift_deg = min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
         # Smooth penalty only when wingtip bends beyond 25% of semispan at 10 m/s
@@ -246,7 +246,7 @@ class DeterministicFlightBenchmark:
         """Evaluate multiple candidates simultaneously in one vectorized/GPU 6-DoF batch."""
         results: List[Optional[FlightBenchmarkResult]] = [None] * len(candidates)
         use_pert = self.perturbation_weight > 0.0
-        stride = 4 if use_pert else 2
+        stride = 5 if use_pert else 2
         batch_indices: List[int] = []
         batch_flex: List[Tuple[float, float, float]] = []
         batch_base_polars: List[Tuple[VLMPolar, float, float]] = []
@@ -325,7 +325,8 @@ class DeterministicFlightBenchmark:
                     cm0=polar_low.cm0 - 0.015,
                     cm_alpha=polar_low.cm_alpha + 0.025,
                 )
-                polar_trim_jitter = replace(
+                # Symmetric +/- roll/yaw trim jitter prevents asymmetric-elevon reward hacking
+                polar_trim_pos = replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
@@ -333,13 +334,21 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 )
-                batch_polars.extend([polar_drag_stall, polar_trim_jitter])
-                batch_masses.extend([geom.mass_kg, geom.mass_kg])
-                batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
-                batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
-                batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
-                batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
-                batch_rolls.extend([0.0, 4.0])
+                polar_trim_neg = replace(
+                    polar_mid_flex,
+                    cd0=polar_mid_flex.cd0 * 1.15,
+                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                )
+                batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
+                batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
+                batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2, geom.inertia_kg_m2])
+                batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
+                batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
+                batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
+                batch_rolls.extend([0.0, 4.0, -4.0])
 
         if batch_polars:
             summaries = self.sim.simulate_batch(
@@ -377,8 +386,13 @@ class DeterministicFlightBenchmark:
                     stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta) * stall_and_zoom_factor(polar, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
-                        pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
-                        worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
+                        pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
+                        pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 4])
+                        worst_pert = min(
+                            pert_a.deterministic_score,
+                            pert_b_pos.deterministic_score,
+                            pert_b_neg.deterministic_score,
+                        )
                         w = self.perturbation_weight
                         composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2] * stab_factor
                     else:

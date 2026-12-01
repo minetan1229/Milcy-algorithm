@@ -235,6 +235,47 @@ nu              [0 2 -1 0 0 0 0] {nu_m2_s:.6e};
         encoding="utf-8",
     )
 
+    if turbulence_model == "kOmegaSSTLM":
+        # Langtry-Menter gamma-ReThetat transition model requires 0/gammaInt and 0/ReThetat fields
+        tu_pct = max(ti * 100.0, 0.027)
+        re_thetat_in = 1173.51 - 589.428 * tu_pct + 0.2196 / (tu_pct * tu_pct) if tu_pct <= 1.3 else 331.50 * ((tu_pct - 0.5658) ** -0.671)
+        (root / "0" / "gammaInt").write_text(
+            f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      gammaInt;
+}}
+dimensions      [0 0 0 0 0 0 0];
+internalField   uniform 1.0;
+boundaryField
+{{
+    farfield {{ type inletOutlet; inletValue uniform 1.0; value uniform 1.0; }}
+    airframe {{ type zeroGradient; }}
+}}
+""",
+            encoding="utf-8",
+        )
+        (root / "0" / "ReThetat").write_text(
+            f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      ReThetat;
+}}
+dimensions      [0 0 0 0 0 0 0];
+internalField   uniform {re_thetat_in:.4f};
+boundaryField
+{{
+    farfield {{ type inletOutlet; inletValue uniform {re_thetat_in:.4f}; value uniform {re_thetat_in:.4f}; }}
+    airframe {{ type zeroGradient; }}
+}}
+""",
+            encoding="utf-8",
+        )
+
     (root / "constant" / "turbulenceProperties").write_text(
         f"""FoamFile
 {{
@@ -299,6 +340,28 @@ boundary
         encoding="utf-8",
     )
 
+    # 3b. system/surfaceFeatureExtractDict (preserves sharp paper-airplane leading/trailing edges)
+    (root / "system" / "surfaceFeatureExtractDict").write_text(
+        """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      surfaceFeatureExtractDict;
+}
+airframe.stl
+{
+    extractionMethod    extractFromSurface;
+    extractFromSurfaceCoeffs
+    {
+        includedAngle   150;
+    }
+    writeObj            no;
+}
+""",
+        encoding="utf-8",
+    )
+
     # 4. system/snappyHexMeshDict
     (root / "system" / "snappyHexMeshDict").write_text(
         f"""FoamFile
@@ -331,7 +394,13 @@ castellatedMeshControls
     maxGlobalCells 2000000;
     minRefinementCells 10;
     nCellsBetweenLevels 3;
-    features ();
+    features
+    (
+        {{
+            file "airframe.eMesh";
+            level 5;
+        }}
+    );
     refinementSurfaces
     {{
         airframe
@@ -346,7 +415,7 @@ castellatedMeshControls
         wakeBox
         {{
             mode inside;
-            levels ((1E15 2));
+            levels ((1E15 3));
         }}
     }}
     locationInMesh ({loc_in_mesh[0]:.5f} {loc_in_mesh[1]:.5f} {loc_in_mesh[2]:.5f});
@@ -369,8 +438,8 @@ addLayersControls
             nSurfaceLayers 6;
         }}
     }}
-    expansionRatio 1.2;
-    finalLayerThickness 0.3;
+    expansionRatio 1.15;
+    finalLayerThickness 0.20;
     minThickness 0.05;
     nGrow 0;
     featureAngle 60;
@@ -567,8 +636,9 @@ if [ -z "${{WM_PROJECT_DIR:-}}" ] && [ -d "/usr/share/openfoam/etc" ]; then
     export FOAM_ETC="/usr/share/openfoam/etc"
 fi
 blockMesh
+surfaceFeatureExtract
 snappyHexMesh -overwrite
-checkMesh
+checkMesh -allGeometry -allTopology
 {solver}
 """,
         encoding="utf-8",

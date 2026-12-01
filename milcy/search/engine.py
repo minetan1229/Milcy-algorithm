@@ -179,7 +179,7 @@ class MAPElitesEngine:
             )
             valid, _ = validate_tier0(candidate)
             if not valid:
-                self.surrogate.observe(mutated_cfg, 0.0)
+                self.surrogate.observe(mutated_cfg, 0.0, feasible=False)
                 if parent_bin is not None:
                     self.archive.record_parent_outcome(parent_bin, succeeded=False)
                 stagnation_steps += 1
@@ -192,9 +192,14 @@ class MAPElitesEngine:
             if parent_bin is not None:
                 self.archive.record_parent_outcome(parent_bin, succeeded=improved)
 
-            if improved and candidate.descriptor is not None:
+            # Update local island independently of global archive dominance to preserve island diversity
+            if candidate.descriptor is not None and candidate.benchmark and candidate.benchmark.valid and candidate.benchmark.composite_score > 1.0e-6:
                 b_idx = self.archive.get_bin_index(candidate.descriptor)
-                self._islands[island_idx][b_idx] = candidate
+                prev_local = self._islands[island_idx].get(b_idx)
+                prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
+                if candidate.benchmark.composite_score > prev_score + self.archive.min_improvement_eps:
+                    self._islands[island_idx][b_idx] = candidate
+            if improved:
                 stagnation_steps = 0
             else:
                 stagnation_steps += 1
@@ -288,7 +293,7 @@ class MAPElitesEngine:
                 cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
                 valid, _ = validate_tier0(cand)
                 if not valid:
-                    self.surrogate.observe(child_cfg, 0.0)
+                    self.surrogate.observe(child_cfg, 0.0, feasible=False)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=False)
                     stagnation_steps += 1
@@ -309,9 +314,13 @@ class MAPElitesEngine:
                     improved = self.archive.add_candidate(c)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=improved)
-                    if improved and c.descriptor is not None:
+                    if c.descriptor is not None and c.benchmark and c.benchmark.valid and c.benchmark.composite_score > 1.0e-6:
                         b_idx = self.archive.get_bin_index(c.descriptor)
-                        self._islands[island_idx][b_idx] = c
+                        prev_local = self._islands[island_idx].get(b_idx)
+                        prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
+                        if c.benchmark.composite_score > prev_score + self.archive.min_improvement_eps:
+                            self._islands[island_idx][b_idx] = c
+                    if improved:
                         batch_improved = True
                 stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
 

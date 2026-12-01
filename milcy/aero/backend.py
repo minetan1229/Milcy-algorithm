@@ -9,6 +9,7 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -31,6 +32,7 @@ class ComputeBackend:
         return self.xp.asarray(obj, dtype=dtype)
 
 
+@lru_cache(maxsize=1)
 def _try_import_cupy() -> Any:
     try:
         import cupy as cp  # type: ignore[import-not-found]
@@ -44,6 +46,7 @@ def _try_import_cupy() -> Any:
     return None
 
 
+@lru_cache(maxsize=8)
 def resolve_backend(device: str = "auto") -> ComputeBackend:
     """Resolve requested compute device ('auto', 'cpu', or 'cuda')."""
     dev = (device or "auto").strip().lower()
