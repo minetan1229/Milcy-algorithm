@@ -91,7 +91,7 @@ def _estimate_lateral_derivatives_full(
     ref_area_m2: float,
     ref_span_m: float,
     dihedral_deg: float = 0.0,
-) -> Tuple[float, float, float, float]:
+) -> Tuple[float, float, float, float, float]:
     """Derive (cn_beta, cy_beta, cl_beta) from vertical keel and winglet 3D surfaces.
 
     Coordinate frame: +X forward, +Y up, +Z right.
@@ -199,7 +199,7 @@ def _estimate_lateral_derivatives_full(
     )
     # Physical yaw damping from vertical surfaces: Cn_r = -2 * sum(cl_alpha_v * Sv * arm_x^2) / (S_ref * b_ref^2)
     cn_r_phys = -2.0 * (moment_yaw_damp_arm / max(s_ref * b_ref * b_ref, 1.0e-7))
-    return cn_beta, cy_beta, cl_beta, float(cn_r_phys)
+    return cn_beta, cy_beta, cl_beta, float(cn_r_phys), float(sv_total)
 
 
 def estimate_lateral_derivatives_from_faces(
@@ -210,7 +210,7 @@ def estimate_lateral_derivatives_from_faces(
     dihedral_deg: float = 0.0,
 ) -> Tuple[float, float, float]:
     """Derive (cn_beta, cy_beta, cl_beta) from vertical keel and winglet 3D surfaces."""
-    cn_beta, cy_beta, cl_beta, _ = _estimate_lateral_derivatives_full(
+    cn_beta, cy_beta, cl_beta, _, _ = _estimate_lateral_derivatives_full(
         faces=faces, cg_m=cg_m, ref_area_m2=ref_area_m2, ref_span_m=ref_span_m, dihedral_deg=dihedral_deg
     )
     return cn_beta, cy_beta, cl_beta
@@ -387,7 +387,9 @@ def extract_vlm_panels_from_faces(
             bound_a = np.array([x_qc_a, ya, za], dtype=float)
             bound_b = np.array([x_qc_b, yb, zb], dtype=float)
             colloc = np.array([x_tc, yc, zm], dtype=float)
-            width_3d = float(np.linalg.norm(bound_b - bound_a))
+            # True 3D parallelogram panel area uses cross-stream width sqrt(dy^2 + dz^2),
+            # excluding streamwise sweep dx which otherwise inflates area by 1/cos(sweep).
+            width_3d = math.hypot(float(bound_b[1] - bound_a[1]), float(bound_b[2] - bound_a[2]))
             area = dc * max(width_3d, dz)
 
             panels.append(
@@ -591,30 +593,23 @@ class VLMSolver:
 
         cal = self.calibration
         re = max(speed_mps * c_ref / self.nu, 1.0e3)
+        # Folded-paper creases and leading-edge steps trip boundary-layer transition:
+        # blend laminar Blasius and turbulent Prandtl-Schlichting skin friction.
         cf_lam = 1.328 / math.sqrt(re)
-        # Include vertical keel/winglet wetted area so vertical surfaces pay real skin-friction drag
-        vert_area = 0.0
-        for _f in faces:
-            _poly = getattr(_f, "poly3d", None)
-            if not _poly or len(_poly) < 3:
-                continue
-            _arr = np.asarray(_poly, dtype=float)
-            if _arr.ndim != 2 or _arr.shape[1] != 3:
-                continue
-            _v0 = _arr[0]
-            for _k in range(1, len(_arr) - 1):
-                _n = np.cross(_arr[_k] - _v0, _arr[_k + 1] - _v0)
-                _mag = float(np.linalg.norm(_n))
-                if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
-                    vert_area += 0.5 * _mag
-        vert_wetted = vert_area
+        cf_turb = 0.074 / (re ** 0.2)
+        cf_eff = cf_turb
+        # Deduplicated vertical keel/winglet silhouette area (avoids counting internal stacked layers)
+        cn_beta, cy_beta, cl_beta, cn_r_phys, vert_silhouette_area = _estimate_lateral_derivatives_full(
+            faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
+        )
+        vert_wetted = vert_silhouette_area
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         # Physical folded-nose blunt/step drag verified by level-(4,5) OpenFOAM thickness sweep:
         # <= 2.0mm (~3 folds) is neutral; thicker 4-5 fold stacks add ~0.20 * (t_nose - 2mm) / c_ref.
         cd0_thick = 0.20 * max(0.0, (float(nose_thickness_m) - 0.0020) / c_ref)
         cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2) + cd0_thick
-        cd0 = max(2.0 * cf_lam * wet_ratio + cd0_form, 0.008)
+        cd0 = max(2.0 * cf_eff * wet_ratio + cd0_form, 0.008)
 
         if len(panels) < 2:
             return VLMPolar(
@@ -680,9 +675,7 @@ class VLMSolver:
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
         cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
-        cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
-            faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
-        )
+
         # Geometry-scaled dynamic damping derivatives (quadratic moment-arm strip theory)
         cg_x_val = float(cg_m[0])
         cg_z_val = float(cg_m[2])

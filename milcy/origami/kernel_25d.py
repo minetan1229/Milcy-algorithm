@@ -45,19 +45,46 @@ def identity3() -> Mat3:
     )
 
 
-def make_reflection_matrix(p0: Vec2, d: Vec2) -> Mat3:
-    """Create 3x3 homogeneous matrix for 2D reflection across line through p0 along direction d."""
-    norm = math.hypot(d[0], d[1])
+#: Physical A4 sheet dimensions [m] for strictly isometric reflections in UV space.
+_A4_WIDTH_M: float = 0.210
+_A4_LENGTH_M: float = 0.297
+
+
+def make_reflection_matrix(
+    p0: Vec2,
+    d: Vec2,
+    sheet_width_m: float = _A4_WIDTH_M,
+    sheet_length_m: float = _A4_LENGTH_M,
+) -> Mat3:
+    """Create 3x3 homogeneous matrix for an isometric 2D reflection in physical A4 metric space.
+
+    Maps UV -> physical (x=u*W, y=v*L), reflects isometrically across the line
+    through (p0[0]*W, p0[1]*L) along (d[0]*W, d[1]*L), and maps back to UV:
+        R_uv = S^{-1} @ R_metric @ S
+    so physical edge lengths, angles, and areas on the A4 sheet are strictly preserved.
+    """
+    w = max(float(sheet_width_m), 1.0e-9)
+    h = max(float(sheet_length_m), 1.0e-9)
+    dx_m = d[0] * w
+    dy_m = d[1] * h
+    norm = math.hypot(dx_m, dy_m)
     if norm < 1e-12:
         return identity3()
-    dx, dy = d[0] / norm, d[1] / norm
-    # Unit normal vector
-    nx, ny = -dy, dx
-    dot_p0_n = p0[0] * nx + p0[1] * ny
+    ux, uy = dx_m / norm, dy_m / norm
+    nx, ny = -uy, ux
+    p0x, p0y = p0[0] * w, p0[1] * h
+    dot_p0_n = p0x * nx + p0y * ny
+
+    r00 = 1.0 - 2.0 * nx * nx
+    r01 = -2.0 * nx * ny
+    r02 = 2.0 * nx * dot_p0_n
+    r10 = -2.0 * nx * ny
+    r11 = 1.0 - 2.0 * ny * ny
+    r12 = 2.0 * ny * dot_p0_n
 
     return (
-        (1.0 - 2.0 * nx * nx, -2.0 * nx * ny, 2.0 * nx * dot_p0_n),
-        (-2.0 * nx * ny, 1.0 - 2.0 * ny * ny, 2.0 * ny * dot_p0_n),
+        (r00, r01 * (h / w), r02 / w),
+        (r10 * (w / h), r11, r12 / h),
         (0.0, 0.0, 1.0),
     )
 
@@ -343,10 +370,10 @@ def compile_macro_origami(
                 step_index=len(macro_steps) + 1,
                 name="nose_reinforce_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=(0.47, p.tip_v2),
-                line_p1=(0.50, p.tip_v2),
+                line_p0=(p.keel_offset_u - 0.04, p.tip_v2),
+                line_p1=(p.keel_offset_u, p.tip_v2),
                 angle_deg=180.0,
-                mountain=False,
+                mountain=True,
                 desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
             )
         )
@@ -357,10 +384,10 @@ def compile_macro_origami(
                 step_index=len(macro_steps) + 1,
                 name="nose_tuck_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=(0.48, p.tip_v3),
-                line_p1=(0.50, p.tip_v3),
+                line_p0=(0.15, p.tip_v3),
+                line_p1=(0.15, 1.0),
                 angle_deg=180.0,
-                mountain=False,
+                mountain=True,
                 desc="機首内側タック折り（6段目・最大前方質量集中）",
             )
         )
@@ -400,7 +427,7 @@ def compile_macro_origami(
                 line_p0=(p.winglet_u, 0.0),
                 line_p1=(p.winglet_u, p.winglet_v_top),
                 angle_deg=p.winglet_angle,
-                mountain=False,
+                mountain=True,
                 desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に谷折り立ち上げ）",
             )
         )

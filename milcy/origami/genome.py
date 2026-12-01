@@ -173,8 +173,8 @@ class FoldStep:
             "step_index": int(self.step_index),
             "crease_line": [list(self.crease_line[0]), list(self.crease_line[1])],
             "crease_line_mm": [
-                [self.crease_line[0][0] * SHEET_WIDTH_M, self.crease_line[0][1] * SHEET_LENGTH_M],
-                [self.crease_line[1][0] * SHEET_WIDTH_M, self.crease_line[1][1] * SHEET_LENGTH_M],
+                [self.crease_line[0][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[0][1] * SHEET_LENGTH_M * 1000.0],
+                [self.crease_line[1][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[1][1] * SHEET_LENGTH_M * 1000.0],
             ],
             "fold_angle_deg": float(self.fold_angle_deg),
             "fold_angle_magnitude_deg": self.angle_magnitude_deg,
@@ -556,7 +556,7 @@ def mutate_genome(
                 set_group_pair=step.set_group_pair,
                 level=step.level,
                 residual_deg=step.residual_deg,
-                mountain=step.mountain,
+                mountain=(fa >= 0.0),
                 label=step.label,
             )
         )
@@ -915,6 +915,31 @@ def fold_genome(
     """
     creases = genome_to_creases(genome)
     pattern = compile_creases(creases, genome.sheet, alpha, genome.key, genome.label)
+    # Rigidly translate along Y so wing root sits at y = 0 (keel hangs below at y <= 0)
+    # when wings are present and keel lies below wing root.
+    wing_ys = [
+        pt[1]
+        for pf in pattern.faces
+        if pf.group in ("wing_l", "wing_r")
+        for pt in pf.poly3d
+    ]
+    keel_ys = [
+        pt[1]
+        for pf in pattern.faces
+        if pf.group in ("body_l", "body_r")
+        for pt in pf.poly3d
+    ]
+    if wing_ys and keel_ys:
+        y_wing_root = min(wing_ys)
+        y_keel_min = min(keel_ys)
+        if y_wing_root > 1.0e-6 and y_keel_min < y_wing_root - 1.0e-6:
+            shift_y = -y_wing_root
+            for pf in pattern.faces:
+                pf.poly3d = [(p[0], p[1] + shift_y, p[2]) for p in pf.poly3d]
+                pf.trans = (pf.trans[0], pf.trans[1] + shift_y, pf.trans[2])
+                for lk in pf.links:
+                    lk.a = (lk.a[0], lk.a[1] + shift_y, lk.a[2])
+                    lk.b = (lk.b[0], lk.b[1] + shift_y, lk.b[2])
     faces = _fold_faces(pattern)
     layers = assign_layers(faces, _group_order(genome))
 

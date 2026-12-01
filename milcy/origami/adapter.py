@@ -29,6 +29,10 @@ from milcy.origami.compiler import (
     ParametricOrigamiCompiler,
     validate_crease_pattern_physics,
 )
+from milcy.origami.validation_fixes import (
+    _coplanar_polys_strict_overlap,
+    panels_intersect_3d,
+)
 
 
 def _segment_pierces_polygon_3d(
@@ -52,15 +56,13 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond paper-stack thickness
-    stack_clear = max(eps, 2.0e-3)
-    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
+    if (d0 >= -eps and d1 >= -eps) or (d0 <= eps and d1 <= eps):
         return False
     denom = d0 - d1
     if abs(denom) <= 1.0e-12:
         return False
     t = d0 / denom
-    if t <= 1.0e-4 or t >= 1.0 - 1.0e-4:
+    if t <= 1.0e-5 or t >= 1.0 - 1.0e-5:
         return False
     hit_pt: Vec3 = (
         p0[0] + t * (p1[0] - p0[0]),
@@ -76,7 +78,13 @@ def detect_strict_self_intersections(
     tolerance: float = 1.0e-6,
     polygons: Optional[Dict[int, List[Vec3]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Detect both vertex-containment and 3D edge-piercing-face (X-crossing) penetrations."""
+    """Detect vertex containment, coplanar strict area overlap, and 3D edge-piercing-face penetrations.
+
+    Uses separated polygons (when provided) for coplanar stack checks so legitimately stacked
+    180-deg layers are distinguished from same-layer coplanar overlaps, and uses the unshifted
+    folded polygons ``face.poly3d`` for non-coplanar Möller-Trumbore intersection checks so
+    artificial layer-offset shifts near hinge lines do not mask or fabricate 3D crossings.
+    """
     hits = detect_penetrations(
         faces,
         adjacency=adjacency,
@@ -95,40 +103,51 @@ def detect_strict_self_intersections(
     count = len(faces)
     for i in range(count):
         fi = faces[i]
-        pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
-        if len(pi) < 3:
+        raw_i = list(fi.poly3d)
+        sep_i = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else raw_i
+        if len(raw_i) < 3:
             continue
+        na = np.asarray(fi.normal, dtype=np.float64)
         for j in range(i + 1, count):
             fj = faces[j]
             pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
             if pair_key in adjacent or pair_key in seen_pairs:
                 continue
-            pj = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else list(fj.poly3d)
-            if len(pj) < 3:
+            raw_j = list(fj.poly3d)
+            if len(raw_j) < 3:
                 continue
+            nb = np.asarray(fj.normal, dtype=np.float64)
+            is_coplanar_orient = abs(float(np.dot(na, nb))) > 0.9999
 
-            pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
-                        pierced = True
-                        break
-
-            if pierced:
-                seen_pairs.add(pair_key)
-                hits.append(
-                    {
-                        "face_a": int(fi.fid),
-                        "face_b": int(fj.fid),
-                        "group_a": fi.group,
-                        "group_b": fj.group,
-                        "type": "edge_piercing_face",
-                    }
-                )
+            sep_j = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else raw_j
+            if is_coplanar_orient:
+                plane_dist = abs(float(np.dot(np.asarray(sep_j[0]) - np.asarray(sep_i[0]), na)))
+                if plane_dist <= tolerance and _coplanar_polys_strict_overlap(sep_i, sep_j, na, eps=tolerance):
+                    seen_pairs.add(pair_key)
+                    hits.append(
+                        {
+                            "face_a": int(fi.fid),
+                            "face_b": int(fj.fid),
+                            "group_a": fi.group,
+                            "group_b": fj.group,
+                            "type": "coplanar_overlap",
+                        }
+                    )
+            else:
+                if panels_intersect_3d(sep_i, fi.normal, sep_j, fj.normal, eps=tolerance):
+                    # When separated polygons are supplied, verify the crossing is not an
+                    # artifact of layer-pitch separation along a shared 3D hinge line.
+                    if polygons is None or panels_intersect_3d(raw_i, fi.normal, raw_j, fj.normal, eps=tolerance):
+                        seen_pairs.add(pair_key)
+                        hits.append(
+                            {
+                                "face_a": int(fi.fid),
+                                "face_b": int(fj.fid),
+                                "group_a": fi.group,
+                                "group_b": fj.group,
+                                "type": "edge_piercing_face",
+                            }
+                        )
     return hits
 
 
@@ -653,7 +672,8 @@ class OrigamiAdapter:
                 # Place ballast physically inside the folded A4 nose keel (25 mm aft of physical nose tip)
                 phys_nose_x = min(float(geometry.nose_tip_x_m), 0.5 * 0.297)
                 x_b = max(float(geometry.cg_m[0]), phys_nose_x - 0.025)
-                y_b = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
+                min_y = min((float(pt[1]) for f in geometry_obj.faces for pt in f.poly3d), default=0.0)
+                y_b = min_y + 0.35 * max(0.0, min(float(geometry.keel_height_m), 0.04))
                 keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
                 z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot

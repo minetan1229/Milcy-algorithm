@@ -418,7 +418,7 @@ def _crease_frame(face: Face, crease: Crease) -> Tuple[Vec3, Vec3, Vec3]:
     # pattern.
     plane_normal = _unit3(_mat_apply(face.rot, (0.0, 1.0, 0.0)))
     side = _unit3(_cross3(plane_normal, axis))
-    flat_left = _mat_apply(face.rot, (du * SHEET_LENGTH_M, 0.0, -dv * SHEET_WIDTH_M))
+    flat_left = _mat_apply(face.rot, (du * SHEET_WIDTH_M, 0.0, -dv * SHEET_LENGTH_M))
     if _dot3(side, flat_left) < 0.0:
         side = _scale3(side, -1.0)
     return origin, axis, side
@@ -510,6 +510,123 @@ def _split_polygon_3d(
     return plus, minus, shared
 
 
+def _classify_polygon_side_3d(
+    poly: Sequence[Vec3], origin: Vec3, axis: Vec3, side: Vec3
+) -> int:
+    """Return +1 if ``poly`` lies wholly on the +side half-space, -1 on -side, else 0."""
+    if len(poly) < 3:
+        return 0
+    e1 = _unit3(_cross3(axis, side))
+    e2 = _unit3(_cross3(e1, axis))
+    points = [_dot3(_sub3(p, origin), e2) for p in poly]
+    if all(v >= -1e-12 for v in points) and any(v > 1e-12 for v in points):
+        return 1
+    if all(v <= 1e-12 for v in points) and any(v < -1e-12 for v in points):
+        return -1
+    return 0
+
+
+def _rotate_point_3d(origin: Vec3, rot: Mat3, p: Vec3) -> Vec3:
+    d = (p[0] - origin[0], p[1] - origin[1], p[2] - origin[2])
+    r = _mat_apply(rot, d)
+    return (origin[0] + r[0], origin[1] + r[1], origin[2] + r[2])
+
+
+def _split_and_transform_links(
+    links: Sequence[CreaseLink],
+    origin: Vec3,
+    axis: Vec3,
+    side: Vec3,
+    moving_positive: bool,
+    phi_deg: float,
+) -> Tuple[List[CreaseLink], List[CreaseLink]]:
+    """Partition ``links`` into moving (rotated) and static halves across the crease plane."""
+    e1 = _unit3(_cross3(axis, side))
+    e2 = _unit3(_cross3(e1, axis))
+    rot = _rot_axis_angle(axis, math.radians(phi_deg))
+    moving_links: List[CreaseLink] = []
+    static_links: List[CreaseLink] = []
+    for lk in links:
+        da = _dot3(_sub3(lk.a, origin), e2)
+        db = _dot3(_sub3(lk.b, origin), e2)
+        if not moving_positive:
+            da, db = -da, -db
+        if da >= -1e-9 and db >= -1e-9:
+            moving_links.append(
+                CreaseLink(
+                    lk.key,
+                    _rotate_point_3d(origin, rot, lk.a),
+                    _rotate_point_3d(origin, rot, lk.b),
+                    lk.neighbour_fid,
+                )
+            )
+        elif da <= 1e-9 and db <= 1e-9:
+            static_links.append(CreaseLink(lk.key, lk.a, lk.b, lk.neighbour_fid))
+        elif abs(da - db) > 1e-15:
+            t = da / (da - db)
+            mid = (
+                lk.a[0] + (lk.b[0] - lk.a[0]) * t,
+                lk.a[1] + (lk.b[1] - lk.a[1]) * t,
+                lk.a[2] + (lk.b[2] - lk.a[2]) * t,
+            )
+            if da > 0.0:
+                moving_links.append(
+                    CreaseLink(
+                        lk.key,
+                        _rotate_point_3d(origin, rot, lk.a),
+                        _rotate_point_3d(origin, rot, mid),
+                        lk.neighbour_fid,
+                    )
+                )
+                static_links.append(CreaseLink(lk.key, mid, lk.b, lk.neighbour_fid))
+            else:
+                static_links.append(CreaseLink(lk.key, lk.a, mid, lk.neighbour_fid))
+                moving_links.append(
+                    CreaseLink(
+                        lk.key,
+                        _rotate_point_3d(origin, rot, mid),
+                        _rotate_point_3d(origin, rot, lk.b),
+                        lk.neighbour_fid,
+                    )
+                )
+    return moving_links, static_links
+
+
+def _edge_matches_face(face: Face, a: Vec3, b: Vec3, eps: float = 1e-5) -> bool:
+    """Return True if segment (a, b) lies on an edge of ``face.poly3d``."""
+    poly = face.poly3d
+    n = len(poly)
+    if n < 3:
+        return False
+    mid = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2]))
+    for i in range(n):
+        p0 = poly[i]
+        p1 = poly[(i + 1) % n]
+        if _point_segment_distance_3d(mid, p0, p1) <= eps:
+            return True
+    return False
+
+
+def _rebind_links(faces: List[Face], descendants: Dict[int, List[Face]]) -> None:
+    """Update ``CreaseLink.neighbour_fid`` after a fold step so no dangling fids remain."""
+    alive = {f.fid: f for f in faces}
+    for face in faces:
+        updated: List[CreaseLink] = []
+        for lk in face.links:
+            if lk.neighbour_fid in alive:
+                updated.append(lk)
+                continue
+            cands = descendants.get(lk.neighbour_fid, [])
+            matched: Optional[int] = None
+            for cand in cands:
+                if cand.fid != face.fid and _edge_matches_face(cand, lk.a, lk.b):
+                    matched = cand.fid
+                    break
+            if matched is not None:
+                updated.append(CreaseLink(lk.key, lk.a, lk.b, matched))
+        face.links = updated
+
+
 def _compile_pattern(
     key: str,
     label: str,
@@ -521,8 +638,9 @@ def _compile_pattern(
 
     The creases are listed in the order in which they are physically folded.
     Every crease cuts the pieces it crosses along the current position of its
-    crease line and rotates the moving half about that line, so the compiled
-    pattern is a faithful simulation of the folding sequence.
+    crease line and rotates the moving half (including faces wholly inside the
+    moving half-space) about that line, preserving rigid-body connectivity and
+    CreaseLink topology.
     """
     sheet3d = [_sheet_to_3d(u, v) for u, v in sheet]
     faces: List[Face] = [
@@ -556,22 +674,43 @@ def _compile_pattern(
         origin, axis, side = _crease_frame(reference, crease)
 
         produced: List[Face] = []
+        descendants: Dict[int, List[Face]] = {}
         for face in faces:
             if crease.groups is not None and face.group not in crease.groups:
                 produced.append(face)
+                descendants[face.fid] = [face]
                 continue
             plus, minus, shared = _split_polygon_3d(face.poly3d, origin, axis, side)
             if not plus or not minus or shared is None:
-                produced.append(face)
-                continue
-            moved_group = crease.set_group or face.group
-            if crease.side == 0:
-                # Symmetric crease: both halves move, each by half the angle.
-                for part, is_plus in ((plus, True), (minus, False)):
+                # Face is not cut by the crease line: check if it lies wholly in
+                # the moving half-space so it rigidly rotates with its parent flap
+                # instead of tearing away from the sheet.
+                poly_side = _classify_polygon_side_3d(face.poly3d, origin, axis, side)
+                should_move = False
+                phi = 0.0
+                moved_group = crease.set_group or face.group
+                if crease.side == 0 and poly_side != 0:
+                    is_plus = poly_side > 0
                     if crease.set_group_pair is not None:
                         moved_group = crease.set_group_pair[0 if is_plus else 1]
                     phi = _symmetric_phi(crease, is_plus) * alpha
+                    should_move = True
+                elif crease.side != 0 and poly_side == (1 if crease.side > 0 else -1):
+                    phi = _signed_phi(crease) * alpha
+                    should_move = True
+
+                if should_move:
                     rot, trans = _apply_fold(face, origin, axis, phi)
+                    rot_mat = _rot_axis_angle(axis, math.radians(phi))
+                    rot_links = [
+                        CreaseLink(
+                            lk.key,
+                            _rotate_point_3d(origin, rot_mat, lk.a),
+                            _rotate_point_3d(origin, rot_mat, lk.b),
+                            lk.neighbour_fid,
+                        )
+                        for lk in face.links
+                    ]
                     node = HingeNode(
                         nid=next_nid,
                         parent=face.parent,
@@ -583,25 +722,81 @@ def _compile_pattern(
                     )
                     next_nid += 1
                     nodes.append(node)
-                    produced.append(
-                        Face(
-                            fid=next_fid,
-                            poly3d=_rotate_polygon(origin, axis, phi, part),
-                            rot=rot,
-                            trans=trans,
-                            parent=node.nid,
-                            group=moved_group,
-                            level=max(face.level, crease.level),
-                            role=crease.key,
-                            depth=face.depth + 1,
-                        )
+                    moved_face = Face(
+                        fid=next_fid,
+                        poly3d=_rotate_polygon(origin, axis, phi, face.poly3d),
+                        rot=rot,
+                        trans=trans,
+                        parent=node.nid,
+                        group=moved_group,
+                        level=max(face.level, crease.level),
+                        role=crease.key,
+                        depth=face.depth + 1,
+                        links=rot_links,
                     )
                     next_fid += 1
+                    produced.append(moved_face)
+                    descendants[face.fid] = [moved_face]
+                else:
+                    produced.append(face)
+                    descendants[face.fid] = [face]
+                continue
+
+            moved_group = crease.set_group or face.group
+            if crease.side == 0:
+                # Symmetric crease: both halves move, each by half the angle.
+                sym_children: List[Face] = []
+                for part, is_plus in ((plus, True), (minus, False)):
+                    if crease.set_group_pair is not None:
+                        moved_group = crease.set_group_pair[0 if is_plus else 1]
+                    phi = _symmetric_phi(crease, is_plus) * alpha
+                    rot, trans = _apply_fold(face, origin, axis, phi)
+                    part_links, _ = _split_and_transform_links(
+                        face.links, origin, axis, side, is_plus, phi
+                    )
+                    node = HingeNode(
+                        nid=next_nid,
+                        parent=face.parent,
+                        p0=crease.p0,
+                        p1=crease.p1,
+                        phi_deg=phi,
+                        level=crease.level,
+                        name=crease.key,
+                    )
+                    next_nid += 1
+                    nodes.append(node)
+                    child_sym = Face(
+                        fid=next_fid,
+                        poly3d=_rotate_polygon(origin, axis, phi, part),
+                        rot=rot,
+                        trans=trans,
+                        parent=node.nid,
+                        group=moved_group,
+                        level=max(face.level, crease.level),
+                        role=crease.key,
+                        depth=face.depth + 1,
+                        links=part_links,
+                    )
+                    next_fid += 1
+                    produced.append(child_sym)
+                    sym_children.append(child_sym)
+                if len(sym_children) == 2:
+                    sym_children[0].links.append(
+                        CreaseLink(crease.key, shared[0], shared[1], sym_children[1].fid)
+                    )
+                    sym_children[1].links.append(
+                        CreaseLink(crease.key, shared[0], shared[1], sym_children[0].fid)
+                    )
+                descendants[face.fid] = sym_children
             else:
-                moving = plus if crease.side > 0 else minus
-                static = minus if crease.side > 0 else plus
+                moving_pos = crease.side > 0
+                moving = plus if moving_pos else minus
+                static = minus if moving_pos else plus
                 phi = _signed_phi(crease) * alpha
                 rot, trans = _apply_fold(face, origin, axis, phi)
+                child_links, parent_links = _split_and_transform_links(
+                    face.links, origin, axis, side, moving_pos, phi
+                )
                 node = HingeNode(
                     nid=next_nid,
                     parent=face.parent,
@@ -623,6 +818,7 @@ def _compile_pattern(
                     level=max(face.level, crease.level),
                     role=crease.key,
                     depth=face.depth + 1,
+                    links=child_links,
                 )
                 next_fid += 1
                 produced.append(child)
@@ -635,7 +831,8 @@ def _compile_pattern(
                     group=face.group,
                     level=face.level,
                     role=face.role,
-                    links=list(face.links),
+                    depth=face.depth,
+                    links=parent_links,
                 )
                 next_fid += 1
                 produced.append(parent)
@@ -643,6 +840,8 @@ def _compile_pattern(
                 # close the crease with a rolled fold.
                 child.links.append(CreaseLink(crease.key, shared[0], shared[1], parent.fid))
                 parent.links.append(CreaseLink(crease.key, shared[0], shared[1], child.fid))
+                descendants[face.fid] = [child, parent]
+        _rebind_links(produced, descendants)
         faces = produced
 
     return CreasePattern(key=key, label=label, faces=faces, nodes=nodes, creases=creases)

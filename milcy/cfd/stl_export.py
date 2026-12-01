@@ -18,6 +18,7 @@ import numpy as np
 
 from milcy.interfaces import AircraftCandidate
 from milcy.origami.compiler import paper_thickness_m
+from milcy.origami.domain import LAYER_PITCH_M
 from milcy.origami.genome import _separated_polygons, fold_genome
 
 
@@ -167,13 +168,9 @@ def export_faces_to_stl(
             sign = 1.0 if (stack_idx % 2 == 1) else -1.0
             step = (stack_idx + 1) // 2
             pts = pts + (sign * step * layer_sep) * n_canon[None, :]
-        grp = str(getattr(face, "group", ""))
-        face_t = (
-            max(float(thickness_m), float(nose_thickness_m))
-            if (nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES))
-            else float(thickness_m)
-        )
-        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
+        # Extrude each separated layer at single-layer shell thickness so adjacent stacked
+        # layers in the nose/keel never interpenetrate into a self-intersecting prism soup.
+        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=float(thickness_m)))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")
@@ -232,7 +229,9 @@ def export_candidate_to_stl(
     out_root.mkdir(parents=True, exist_ok=True)
     stl_path = out_root / f"{candidate.candidate_id}.stl"
     # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
-    sep_map = _separated_polygons(folded, alpha=0.35)
+    # Scale layer separation alpha with shell thickness_m so adjacent extruded prisms have positive clearance
+    sep_alpha = max(0.35, (float(thickness_m) * 1.15) / max(LAYER_PITCH_M, 1.0e-6))
+    sep_map = _separated_polygons(folded, alpha=sep_alpha)
     nose_t = folded_nose_thickness_m(
         paper_gsm=float(candidate.config.paper_gsm),
         fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),

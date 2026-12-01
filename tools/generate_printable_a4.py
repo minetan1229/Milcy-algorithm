@@ -85,6 +85,8 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
+    elif "nose_tuck" in key:
+        return (True, "⑥", "機首内側タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:
@@ -144,6 +146,8 @@ def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "nose_lock"
         elif "nose_reinforce" in k or "nose_rf" in k:
             g = "nose_reinforce"
+        elif "nose_tuck" in k:
+            g = "nose_tuck"
         elif "wing" in k and "winglet" not in k:
             g = "wing"
         elif "winglet" in k:
@@ -181,7 +185,7 @@ def _resolve_step_crease_style(
             raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
@@ -220,7 +224,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             m_name = str(m.get("name", ""))
             is_mtn_step = bool(m.get("mountain", False))
             desc = str(m.get("desc", ""))
-            if m_name == "keel_center_fold":
+            if m_name in ("keel_center_fold", "body_keel_fold"):
                 # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so Step ⑤ Mountain fold opens outward
                 is_mtn_step = False
                 desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
