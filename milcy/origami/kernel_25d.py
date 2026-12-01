@@ -413,7 +413,7 @@ def compile_macro_origami(
             line_p0=(p.elevon_u_outer, p.elevon_v),
             line_p1=(p.wing_u, p.elevon_v),
             angle_deg=abs(elevon),
-            mountain=(elevon < 0.0),
+            mountain=(elevon >= 0.0),
             desc=f"エレボントリム（主翼後縁を指先で約1〜2mm反らせる {elevon:.1f}°）",
         )
     )

@@ -288,13 +288,14 @@ class LightweightFlight6DoF:
         base_wind = xp.asarray(winds, dtype=xp.float64)
         gust_amp = xp.asarray(gusts, dtype=xp.float64)
         has_gust = bool(np.any(np.asarray(gusts, dtype=np.float64) > 0.0))
-        # Airspeed-dependent Dryden turbulence states: stage1 (B, 3) & stage2 (B, 3) for 2nd-order lateral/vertical
+        # Airspeed-dependent Dryden turbulence states: stage1/stage2 (B, 3) + independent roll-gust channel (B,)
         gust_s1 = xp.zeros((B, 3), dtype=xp.float64)
         gust_state = xp.zeros((B, 3), dtype=xp.float64)
+        roll_gust_state = xp.zeros(B, dtype=xp.float64)
         if has_gust:
             rngs = [np.random.default_rng(int(s)) for s in seed_list]
             noise_all = xp.asarray(
-                np.stack([rng.standard_normal((steps, 3)) for rng in rngs], axis=1),
+                np.stack([rng.standard_normal((steps, 4)) for rng in rngs], axis=1),
                 dtype=xp.float64,
             )
         else:
@@ -352,9 +353,11 @@ class LightweightFlight6DoF:
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
-            cl_vortex = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
+            cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
             cl_lin = xp.clip(cl0 + cl_alpha * alpha, -cl_max, cl_max)
-            cl_att = xp.clip(cl_lin + cl_vortex, -cl_max, cl_max)
+            cl_att = xp.clip(cl_lin + cl_vortex_raw, -cl_max, cl_max)
+            # Use clipped effective vortex lift so suction-analogy drag & Cm stay physically consistent
+            cl_vortex = cl_att - cl_lin
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
@@ -368,7 +371,9 @@ class LightweightFlight6DoF:
             # Polhamus leading-edge vortex pitch-moment coupling (aligned with calibration.py)
             cm_vortex = (x_ac_shift_arr + polhamus_cm_arr) * cl_vortex
             cm_att = cm0 + cm_alpha * alpha + cm_vortex
-            cm_plate = -0.35 * sa
+            # Scale post-stall restoring moment by static stability so aft-CG unstable planes do not self-stabilize
+            sm_post = xp.where(cm_alpha < 0.0, xp.clip(-cm_alpha / xp.maximum(cl_alpha, 0.2) / 0.18, 0.0, 1.0), 0.0)
+            cm_plate = -0.35 * sm_post * sa
             cm_static = (1.0 - w_stall) * cm_att + w_stall * cm_plate
 
             q_dyn = 0.5 * self.rho * speed * speed
@@ -487,8 +492,9 @@ class LightweightFlight6DoF:
                 for ax in (1, 2):
                     gust_s1[:, ax] = dec_vw * gust_s1[:, ax] + sig_vw * gust_amp * noise_all[step_idx, :, ax]
                     gust_state[:, ax] = dec_vw * gust_state[:, ax] + (1.0 - dec_vw) * gust_s1[:, ax] * math.sqrt(2.0)
-                # Spanwise vertical-gust gradient (for b << L_vw): dw/dz ~ w_g / L_vw -> p_g ~ 0.25 * w_g / L_vw
-                roll_gust = 0.25 * gust_state[:, 1] / L_vw
+                # Decorrelated spanwise roll-gust channel (isotropic turbulence: <w_g * dw_g/dz> = 0)
+                roll_gust_state = dec_vw * roll_gust_state + sig_vw * gust_amp * noise_all[step_idx, :, 3]
+                roll_gust = 0.25 * roll_gust_state / L_vw
             else:
                 roll_gust = zero_roll_gust
 
@@ -529,14 +535,14 @@ class LightweightFlight6DoF:
             roll_deg = xp.abs(roll_rad) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)
 
-            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (vx1 > 1.0)
+            pitch_deg = xp.abs(pitch_rad) * deg_per_rad
+            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (pitch_deg < 35.0) & (vx1 > 1.0)
             steady_steps = xp.where(is_steady, steady_steps + 1, steady_steps)
             steady_ld_sum = xp.where(is_steady, steady_ld_sum + xp.clip(ld1, 0.0, 25.0), steady_ld_sum)
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
-            pitch_deg = xp.abs(pitch_rad) * deg_per_rad
-            is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (y[:, 4] < -4.0))
+            is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (roll_deg > 85.0) | (y[:, 4] < -4.0))
             is_land = hit_ground & (~is_crash)
             crashed = crashed | is_crash
             landed = landed | is_land

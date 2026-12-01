@@ -635,6 +635,7 @@ def _compile_pattern(
                     group=face.group,
                     level=face.level,
                     role=face.role,
+                    depth=face.depth,
                     links=list(face.links),
                 )
                 next_fid += 1

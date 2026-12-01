@@ -62,8 +62,14 @@ def generate_openfoam_case(
 
     ux, uy, uz = _freestream_vector(speed_mps, alpha_deg, beta_deg)
     a_rad = math.radians(float(alpha_deg))
-    lift_dir = (math.sin(a_rad), math.cos(a_rad), 0.0)
-    drag_dir = (-math.cos(a_rad), math.sin(a_rad), 0.0)
+    u_mag = max(math.sqrt(ux * ux + uy * uy + uz * uz), 1.0e-9)
+    drag_dir = (ux / u_mag, uy / u_mag, uz / u_mag)
+    # Orthogonalize lift_dir against 3D drag_dir (exact when beta != 0; reduces to (sin a, cos a, 0) at beta=0)
+    l0 = (math.sin(a_rad), math.cos(a_rad), 0.0)
+    dot_ld = l0[0] * drag_dir[0] + l0[1] * drag_dir[1] + l0[2] * drag_dir[2]
+    lx, ly, lz = l0[0] - dot_ld * drag_dir[0], l0[1] - dot_ld * drag_dir[1], l0[2] - dot_ld * drag_dir[2]
+    l_mag = max(math.sqrt(lx * lx + ly * ly + lz * lz), 1.0e-9)
+    lift_dir = (lx / l_mag, ly / l_mag, lz / l_mag)
 
     # Turbulence inflow estimates (I = 1%, length scale = 0.05 * c_ref)
     ti = 0.01
@@ -401,8 +407,13 @@ mergeTolerance 1e-6;
     )
 
     # 5. system/controlDict
-    dt_val = "1" if solver == "simpleFoam" else "0.0005"
+    dt_val = "1" if solver == "simpleFoam" else "0.0002"
     end_val = str(int(end_time)) if solver == "simpleFoam" else "0.5"
+    cfl_block = (
+        "adjustTimeStep  yes;\nmaxCo           1.0;\nmaxDeltaT       0.0005;\n"
+        if solver == "pimpleFoam"
+        else ""
+    )
     (root / "system" / "controlDict").write_text(
         f"""FoamFile
 {{
@@ -417,7 +428,7 @@ startTime       0;
 stopAt          endTime;
 endTime         {end_val};
 deltaT          {dt_val};
-writeControl    timeStep;
+{cfl_block}writeControl    timeStep;
 writeInterval   100;
 purgeWrite      2;
 writeFormat     ascii;
@@ -510,7 +521,6 @@ solvers
     }
     "(U|k|omega)Final"
     {
-        $U;
         solver          smoothSolver;
         smoother        symGaussSeidel;
         tolerance       1e-7;
@@ -593,6 +603,8 @@ def parse_openfoam_force_coeffs(
         try:
             vals = [float(x) for x in parts]
         except ValueError:
+            continue
+        if not all(math.isfinite(x) for x in vals):
             continue
         if col_map and "cd" in col_map and "cl" in col_map:
             cd_i = col_map["cd"]

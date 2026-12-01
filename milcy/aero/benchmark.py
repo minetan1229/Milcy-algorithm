@@ -223,8 +223,10 @@ class DeterministicFlightBenchmark:
         t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
-        # Winglet flange + multi-ply folded leading-edge root stiffening
-        has_winglet = bool(getattr(getattr(candidate.config, "wing", None), "has_winglet", True))
+        # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
+        from milcy.origami.compiler import compute_origami_layout_params
+        layout = compute_origami_layout_params(candidate.config)
+        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= 0.28)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
         k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
@@ -259,23 +261,27 @@ class DeterministicFlightBenchmark:
         for idx, cand in enumerate(candidates):
             geom = cand.geometry
             if geom is None or not cand.metadata.get("tier0_valid", False):
-                results[idx] = FlightBenchmarkResult(
+                res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS),
                     mid_speed=_rejected_metric(self.MID_SPEED_MPS),
                     composite_score=0.0,
                     valid=False,
                     rejection_reason="Tier 0 invalid or missing geometry",
                 )
+                cand.benchmark = res_fail
+                results[idx] = res_fail
                 continue
             polar = self.build_polar(cand, speed_mps=8.0)
             if not polar.valid:
-                results[idx] = FlightBenchmarkResult(
+                res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
                     mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="degenerate_mesh"),
                     composite_score=0.0,
                     valid=False,
                     rejection_reason="Degenerate mesh with insufficient lifting VLM panels",
                 )
+                cand.benchmark = res_fail
+                results[idx] = res_fail
                 continue
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
                 cand, polar, speed_mps=self.MID_SPEED_MPS
@@ -365,6 +371,7 @@ class DeterministicFlightBenchmark:
                         valid=False,
                         rejection_reason="Flight diverged",
                     )
+                    cand.benchmark = res
                 else:
                     nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
                     stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta) * stall_and_zoom_factor(polar, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)

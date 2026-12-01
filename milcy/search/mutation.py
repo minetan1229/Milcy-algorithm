@@ -102,9 +102,13 @@ def mutate_parametric_config(
         keel=mutated_keel,
         wing=mutated_wing,
         paper_gsm=parent.paper_gsm,
+        grain_angle_deg=parent.grain_angle_deg,
     )
     if child == parent:
-        forced_e = _clamp(wing.elevon_left_deg + r.choice([-0.8, 0.8]), -4.0, 8.0)
+        delta_e = r.choice([-0.8, 0.8])
+        forced_e = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
+        if abs(forced_e - wing.elevon_left_deg) < 1.0e-9:
+            forced_e = _clamp(wing.elevon_left_deg - delta_e, -4.0, 8.0)
         child = ParametricOrigamiConfig(
             nose=mutated_nose,
             keel=mutated_keel,
@@ -117,6 +121,7 @@ def mutate_parametric_config(
                 has_winglet=new_has_winglet,
             ),
             paper_gsm=parent.paper_gsm,
+            grain_angle_deg=parent.grain_angle_deg,
         )
     return child
 
@@ -169,4 +174,5 @@ def crossover_parametric_config(
         keel=keel,
         wing=wing,
         paper_gsm=parent_a.paper_gsm,
+        grain_angle_deg=parent_a.grain_angle_deg if r.random() < 0.5 else parent_b.grain_angle_deg,
     )

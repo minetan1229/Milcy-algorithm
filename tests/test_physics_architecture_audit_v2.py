@@ -1,0 +1,188 @@
+"""Regression tests for professor-level physics & architecture audit fixes (v2)."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.aero.flight_6dof import LightweightFlight6DoF
+from milcy.aero.vlm import VLMPolar, VLMSolver, extract_vlm_panels_from_faces
+from milcy.cfd.calibration import CFDCalibrationPoint, CFDCalibrationProfile, _predict_point, _spearman_rank_corr
+from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
+from milcy.cfd.stl_export import export_faces_to_stl
+from milcy.eval.robustness import RobustnessEvaluator
+from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
+from milcy.origami.adapter import OrigamiAdapter
+from milcy.origami.kernel_25d import compile_macro_origami
+from milcy.search.grid import MAPElitesGridArchive
+from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
+from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+
+class _Face:
+    def __init__(self, poly3d: list[tuple[float, float, float]], group: str = "wing") -> None:
+        self.poly3d = poly3d
+        self.group = group
+
+
+def test_vlm_swept_panel_area_no_cos_sweep_inflation() -> None:
+    """A 60-deg swept flat wing of true area 0.02 m^2 must not inflate panel area by 1/cos(60)=2x."""
+    c, b = 0.10, 0.20
+    sweep = math.radians(60.0)
+    dx = (b / 2.0) * math.tan(sweep)
+    # Two swept flat wing halves (true total surface area = c * b = 0.02 m^2)
+    right = _Face([(c, 0.0, 0.0), (c - dx, 0.0, b / 2.0), (-dx, 0.0, b / 2.0), (0.0, 0.0, 0.0)])
+    left = _Face([(c, 0.0, 0.0), (0.0, 0.0, 0.0), (-dx, 0.0, -b / 2.0), (c - dx, 0.0, -b / 2.0)])
+    panels = extract_vlm_panels_from_faces([left, right], n_span=8, n_chord=4)
+    total_area = sum(p.area for p in panels)
+    assert abs(total_area - (c * b)) / (c * b) < 0.05
+
+
+def test_vlm_centered_keel_not_artificially_yaw_stable_and_dedup_vertical_drag() -> None:
+    """A CG-centered vertical keel must not be artificially yaw-stable; stacked keels must not multiply drag."""
+    c, b = 0.20, 0.16
+    wing = [_Face([(c / 2, 0.0, -b / 2), (c / 2, 0.0, b / 2), (-c / 2, 0.0, b / 2), (-c / 2, 0.0, -b / 2)])]
+    keel_single = [_Face([(0.05, 0.0, 0.0), (-0.05, 0.0, 0.0), (-0.05, -0.04, 0.0), (0.05, -0.04, 0.0)])]
+    keel_4ply = [
+        _Face([(0.05, 0.0, z), (-0.05, 0.0, z), (-0.05, -0.04, z), (0.05, -0.04, z)])
+        for z in (-0.0003, -0.0001, 0.0001, 0.0003)
+    ]
+    vlm = VLMSolver(device="cpu")
+    p1 = vlm.evaluate_mesh(wing + keel_single, (0.0, 0.0, 0.0), b * c, c, b)
+    p4 = vlm.evaluate_mesh(wing + keel_4ply, (0.0, 0.0, 0.0), b * c, c, b)
+    # Centered keel has forward clean-flow weighting >= aft wake weighting -> cn_beta >= 0 (not artificially stable)
+    assert p1.cn_beta >= -1.0e-9
+    # 4-ply coincident keel must have nearly identical wetted friction drag to 1-ply keel
+    assert abs(p4.cd0 - p1.cd0) < 0.002
+
+
+def test_6dof_inverted_landing_is_crash_and_post_stall_aft_cg_not_stabilized() -> None:
+    """Inverted ground impact (roll > 60 deg) must register as crashed; aft-CG must not get fake cm_plate."""
+    polar_stable = VLMPolar(
+        cl0=0.05, cl_alpha=2.2, cm0=0.02, cm_alpha=-0.20, cd0=0.03, induced_k=0.35,
+        cl_max=1.0, stall_alpha_deg=18.0, panel_count=16, ref_area_m2=0.025,
+        ref_chord_m=0.20, ref_span_m=0.16, static_margin_norm=0.5, dihedral_deg=4.0,
+    )
+    sim = LightweightFlight6DoF(device="cpu")
+    res_inv = sim.simulate(
+        polar=polar_stable,
+        mass_kg=0.006,
+        launch_speed_mps=6.0,
+        launch_pitch_deg=-5.0,
+        launch_roll_deg=175.0,
+        launch_altitude_m=0.25,
+        duration_s=1.5,
+    )
+    assert res_inv.crashed and not res_inv.landed
+
+
+def test_grain_angle_preserved_in_mutation_crossover_and_trim() -> None:
+    """grain_angle_deg must never be silently reset to 0.0 by mutation, crossover, or Nelder-Mead trim."""
+    import random
+
+    cfg_a = ParametricOrigamiConfig(grain_angle_deg=90.0)
+    cfg_b = ParametricOrigamiConfig(grain_angle_deg=90.0)
+    mut = mutate_parametric_config(cfg_a, rng=random.Random(7), mutation_rate=0.5)
+    cross = crossover_parametric_config(cfg_a, cfg_b, rng=random.Random(7))
+    assert mut.grain_angle_deg == 90.0
+    assert cross.grain_angle_deg == 90.0
+
+    # Forced mutation at upper elevon bound must not return an identical clone
+    cfg_edge = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(elevon_left_deg=8.0, elevon_right_deg=8.0),
+        grain_angle_deg=45.0,
+    )
+    mut_edge = mutate_parametric_config(cfg_edge, rng=random.Random(0), mutation_rate=0.0)
+    assert mut_edge != cfg_edge
+    assert mut_edge.grain_angle_deg == 45.0
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(cfg_a, candidate_id="grain-trim")
+    trimmer = NelderMeadTrimOptimizer(adapter=adapter, benchmark=DeterministicFlightBenchmark(device="cpu"), max_iter=2, max_restarts=0)
+    trimmer.optimize_trim(cand)
+    assert cand.config.grain_angle_deg == 90.0
+
+
+def test_kernel_25d_elevon_sign_matches_compiler_and_ballast_inside_bounds() -> None:
+    """Positive elevon reflex must be mountain=True in kernel_25d; nose ballast must remain inside mesh Y bounds."""
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_ballast_g=1.2),
+        wing=ParametricWingSpec(elevon_left_deg=4.0, elevon_right_deg=4.0),
+    )
+    macro_steps, _ = compile_macro_origami(cfg)
+    elev_step = next(m for m in macro_steps if m.name == "elevon_reflex_trim")
+    assert elev_step.mountain is True
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(cfg, candidate_id="ballast-bounds")
+    assert cand.geometry is not None
+    folded = getattr(cand, "_folded_cache")[1]
+    all_ys = [pt[1] for f in folded.faces for pt in f.poly3d]
+    assert min(all_ys) - 1.0e-6 <= cand.geometry.cg_m[1] <= max(all_ys) + 1.0e-6
+
+
+def test_openfoam_pimple_no_dangling_macro_and_3d_sideslip_orthogonality(tmp_path: Path) -> None:
+    """pimpleFoam fvSolution must not contain '$U;'; forceCoeffs liftDir/dragDir must be orthogonal at beta != 0."""
+    stl_path = tmp_path / "tri.stl"
+    export_faces_to_stl(
+        [_Face([(0.1, 0.0, 0.0), (0.0, 0.0, 0.1), (0.0, 0.0, -0.1)])],
+        stl_path,
+        thickness_m=0.0008,
+    )
+    case_dir = generate_openfoam_case(
+        stl_path=stl_path,
+        case_dir=tmp_path / "pimple_case",
+        solver="pimpleFoam",
+        alpha_deg=6.0,
+        beta_deg=10.0,
+    )
+    fv_sol = (case_dir / "system" / "fvSolution").read_text(encoding="utf-8")
+    ctrl = (case_dir / "system" / "controlDict").read_text(encoding="utf-8")
+    assert "$U;" not in fv_sol
+    assert "adjustTimeStep  yes;" in ctrl
+    assert "maxCo           1.0;" in ctrl
+
+    # Verify liftDir . dragDir == 0 in controlDict
+    def _extract_vec(key: str) -> np.ndarray:
+        for line in ctrl.splitlines():
+            if key in line:
+                inner = line.split("(")[1].split(")")[0]
+                return np.array([float(x) for x in inner.split()], dtype=float)
+        raise AssertionError(f"Missing {key}")
+
+    l_vec = _extract_vec("liftDir")
+    d_vec = _extract_vec("dragDir")
+    assert abs(float(np.dot(l_vec, d_vec))) < 1.0e-5
+    assert abs(d_vec[2]) > 0.1  # beta=10 deg must appear in dragDir
+
+    # Verify parser skips NaN rows
+    dat = tmp_path / "coefficient.dat"
+    dat.write_text("# Time Cd Cs Cl CmRoll CmPitch CmYaw\n1 0.05 0.0 0.3 0.0 -0.02 0.0\n2 nan 0.0 0.3 0.0 -0.02 0.0\n", encoding="utf-8")
+    parsed = parse_openfoam_force_coeffs(dat)
+    assert math.isfinite(parsed["cd"]) and abs(parsed["cd"] - 0.05) < 1e-6
+
+
+def test_calibration_skin_friction_preserved_and_spearman_ties() -> None:
+    """_predict_point must not drop baseline skin friction when k_floor dominates; Spearman must handle ties."""
+    pt = CFDCalibrationPoint(
+        candidate_id="c1", ar=0.8, speed_mps=8.0, alpha_deg=6.0,
+        vlm_cl=0.25, vlm_cd=0.060, vlm_cm=-0.02, cfd_cl=0.25, cfd_cd=0.07, cfd_cm=-0.02,
+    )
+    prof = CFDCalibrationProfile(oswald_efficiency_cap=0.50, cd0_form_offset=0.01, polhamus_kv=0.0)
+    _, pred_cd, _ = _predict_point(pt, prof)
+    assert pred_cd >= pt.vlm_cd + 0.01 - 1.0e-6
+    assert abs(_spearman_rank_corr([1.0, 2.0, 2.0, 3.0], [1.0, 2.0, 2.0, 3.0]) - 1.0) < 1.0e-9
+
+
+def test_grid_default_bounds_match_yaml_and_robustness_applies_stiffness() -> None:
+    """MAPElitesGridArchive default ranges must match config/milcy_map_elites.yaml."""
+    grid = MAPElitesGridArchive()
+    assert grid.ranges == ((0.18, 0.34), (0.00, 0.50), (0.75, 1.85))
+    ev = RobustnessEvaluator(benchmark=DeterministicFlightBenchmark(device="cpu"))
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="rob-check")
+    rep = ev.evaluate(cand, seed=42)
+    assert math.isfinite(rep.overall_robustness_score)
+    assert "stiffness_factor" in rep.details

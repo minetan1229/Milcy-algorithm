@@ -137,7 +137,7 @@ def export_faces_to_stl(
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     plane_buckets: Dict[Tuple[int, int, int, int], int] = {}
-    layer_sep = min(0.00018, 0.25 * max(float(thickness_m), 1.0e-4))
+    layer_sep = max(1.05 * max(float(thickness_m), 1.0e-4), 0.00018)
     for face in faces:
         poly = getattr(face, "poly3d", None)
         if not poly or len(poly) < 3:

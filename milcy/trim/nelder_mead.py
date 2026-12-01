@@ -121,6 +121,7 @@ class NelderMeadTrimOptimizer:
             keel=base_candidate.config.keel,
             wing=new_wing,
             paper_gsm=base_candidate.config.paper_gsm,
+            grain_angle_deg=base_candidate.config.grain_angle_deg,
         )
         cand = self.adapter.compile_candidate(
             new_cfg,
@@ -187,6 +188,7 @@ class NelderMeadTrimOptimizer:
                     keel=base_candidate.config.keel,
                     wing=new_wing,
                     paper_gsm=base_candidate.config.paper_gsm,
+                    grain_angle_deg=base_candidate.config.grain_angle_deg,
                 )
                 cand = self.adapter.compile_candidate(new_cfg, candidate_id=f"{base_candidate.candidate_id}-trim")
                 ok, reasons = validate_tier0(cand)

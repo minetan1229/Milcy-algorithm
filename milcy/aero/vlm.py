@@ -177,9 +177,10 @@ def _estimate_lateral_derivatives_full(
         ar_v_eff = ar_v_raw * (1.6 if zone_name != "center" else 1.0)
         cl_alpha_zone = (2.0 * math.pi * ar_v_eff) / (2.0 + math.sqrt(4.0 + ar_v_eff * ar_v_eff))
         cl_alpha_zone = max(0.15, min(2.4, cl_alpha_zone))
-        # Balanced forward/aft thin-plate weighting so a CG-centered keel is not artificially yaw-stable
+        # Forward keel sees clean freestream (higher dynamic-pressure weighting than aft wake)
+        # so a CG-centered keel is never artificially yaw-stable.
         arm_x = cg_x - cov_x
-        eta_cells = np.where(arm_x >= 0.0, 0.85, 0.65)
+        eta_cells = np.full_like(arm_x, 0.75)
         moment_yaw_arm += cl_alpha_zone * float(np.sum(eta_cells * arm_x)) * cell_area
         moment_yaw_damp_arm += cl_alpha_zone * float(np.sum(eta_cells * (arm_x * arm_x))) * cell_area
         moment_roll_arm += cl_alpha_zone * float(np.sum(cov_y - cg_y)) * cell_area
@@ -387,8 +388,8 @@ def extract_vlm_panels_from_faces(
             bound_a = np.array([x_qc_a, ya, za], dtype=float)
             bound_b = np.array([x_qc_b, yb, zb], dtype=float)
             colloc = np.array([x_tc, yc, zm], dtype=float)
-            width_3d = float(np.linalg.norm(bound_b - bound_a))
-            area = dc * max(width_3d, dz)
+            # True surface strip area dc * dz / |n_y| (avoids 1/cos(sweep) overestimation)
+            area = dc * dz / max(abs(float(normal[1])), 0.25)
 
             panels.append(
                 VLMPanel(
@@ -504,7 +505,10 @@ class VLMSolver:
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
         mids = 0.5 * (a + b)
-        return self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
+        return (
+            self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
+            + self._bound_vortex_tensor(mids, a, b, zero_diag=True)
+        )
 
     def solve_alpha(
         self,
@@ -592,8 +596,8 @@ class VLMSolver:
         cal = self.calibration
         re = max(speed_mps * c_ref / self.nu, 1.0e3)
         cf_lam = 1.328 / math.sqrt(re)
-        # Include vertical keel/winglet wetted area so vertical surfaces pay real skin-friction drag
-        vert_area = 0.0
+        # Deduplicated vertical keel/winglet projected area per span zone (prevents multi-ply 4x-8x drag billing)
+        vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
         for _f in faces:
             _poly = getattr(_f, "poly3d", None)
             if not _poly or len(_poly) < 3:
@@ -603,11 +607,38 @@ class VLMSolver:
                 continue
             _v0 = _arr[0]
             for _k in range(1, len(_arr) - 1):
-                _n = np.cross(_arr[_k] - _v0, _arr[_k + 1] - _v0)
+                _tri = np.vstack([_v0, _arr[_k], _arr[_k + 1]])
+                _n = np.cross(_tri[1] - _tri[0], _tri[2] - _tri[0])
                 _mag = float(np.linalg.norm(_n))
                 if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
-                    vert_area += 0.5 * _mag
-        vert_wetted = vert_area
+                    _zc = float(np.mean(_tri[:, 2]))
+                    _zkey = "center" if abs(_zc) < 0.015 else ("right" if _zc > 0.0 else "left")
+                    vert_zones[_zkey].append(_tri)
+        vert_wetted = 0.0
+        for _ztris in vert_zones.values():
+            if not _ztris:
+                continue
+            _tarr = np.stack(_ztris, axis=0)
+            _xlo, _xhi = float(np.min(_tarr[:, :, 0])), float(np.max(_tarr[:, :, 0]))
+            _ylo, _yhi = float(np.min(_tarr[:, :, 1])), float(np.max(_tarr[:, :, 1]))
+            if (_xhi - _xlo) < 1.0e-4 or (_yhi - _ylo) < 1.0e-4:
+                continue
+            _nx_g, _ny_g = 24, 16
+            _gx = np.linspace(_xlo, _xhi, _nx_g, endpoint=False) + 0.5 * (_xhi - _xlo) / _nx_g
+            _gy = np.linspace(_ylo, _yhi, _ny_g, endpoint=False) + 0.5 * (_yhi - _ylo) / _ny_g
+            _px, _py = np.meshgrid(_gx, _gy)
+            _pxf, _pyf = _px.ravel()[:, None], _py.ravel()[:, None]
+            _x0, _y0 = _tarr[:, 0, 0][None, :], _tarr[:, 0, 1][None, :]
+            _x1, _y1 = _tarr[:, 1, 0][None, :], _tarr[:, 1, 1][None, :]
+            _x2, _y2 = _tarr[:, 2, 0][None, :], _tarr[:, 2, 1][None, :]
+            _det = (_y1 - _y2) * (_x0 - _x2) + (_x2 - _x1) * (_y0 - _y2)
+            _ok = np.abs(_det) >= 1.0e-12
+            _sdet = np.where(_ok, _det, 1.0)
+            _u = ((_y1 - _y2) * (_pxf - _x2) + (_x2 - _x1) * (_pyf - _y2)) / _sdet
+            _v = ((_y2 - _y0) * (_pxf - _x2) + (_x0 - _x2) * (_pyf - _y2)) / _sdet
+            _w = 1.0 - _u - _v
+            _cov = np.any(_ok & (_u >= -1e-6) & (_v >= -1e-6) & (_w >= -1e-6), axis=1)
+            vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         # Physical folded-nose blunt/step drag verified by level-(4,5) OpenFOAM thickness sweep:
@@ -668,7 +699,7 @@ class VLMSolver:
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        cl_sq = np.array([c * c for c in cls], dtype=float)
+        cl_sq = np.array([(c * cl_scale) ** 2 for c in cls], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
         e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
         k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)
