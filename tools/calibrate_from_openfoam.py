@@ -31,7 +31,7 @@ from milcy.cfd.calibration import (
     save_calibration_profile,
 )
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
-from milcy.cfd.stl_export import export_candidate_to_stl
+from milcy.cfd.stl_export import export_candidate_to_stl, folded_nose_thickness_m
 from milcy.interfaces import (
     ParametricKeelSpec,
     ParametricNoseSpec,
@@ -87,6 +87,7 @@ def run_openfoam_calibration(
     end_time: int = 120,
     thickness_m: float = 0.002,
     write_config: bool = True,
+    turbulence_model: str = "kOmegaSSTLM",
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -141,8 +142,10 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 solver="simpleFoam",
                 end_time=end_time,
+                turbulence_model=turbulence_model,
             )
             subprocess.run(["blockMesh"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["surfaceFeatureExtract"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["snappyHexMesh", "-overwrite"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["simpleFoam"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -170,6 +173,12 @@ def run_openfoam_calibration(
                 cfd_cm=cfd["cm_pitch"],
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+                nose_thickness_m=folded_nose_thickness_m(
+                    paper_gsm=float(cfg.paper_gsm),
+                    fold_count=int(cfg.nose.fold_count),
+                    min_thickness_m=thickness_m,
+                ),
+                ref_chord_m=c_ref,
             )
             points.append(pt)
             case_logs.append(
