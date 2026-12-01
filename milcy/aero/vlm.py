@@ -387,8 +387,9 @@ def extract_vlm_panels_from_faces(
             bound_a = np.array([x_qc_a, ya, za], dtype=float)
             bound_b = np.array([x_qc_b, yb, zb], dtype=float)
             colloc = np.array([x_tc, yc, zm], dtype=float)
-            width_3d = float(np.linalg.norm(bound_b - bound_a))
-            area = dc * max(width_3d, dz)
+            # Cross-stream projected panel width (excludes streamwise sweep x_qc_b - x_qc_a)
+            width_cross = math.hypot(yb - ya, dz)
+            area = dc * max(width_cross, dz)
 
             panels.append(
                 VLMPanel(
@@ -504,7 +505,9 @@ class VLMSolver:
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
         mids = 0.5 * (a + b)
-        return self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
+        v_wake = self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
+        v_bound_mutual = self._bound_vortex_tensor(mids, a, b, zero_diag=True)
+        return v_wake + v_bound_mutual
 
     def solve_alpha(
         self,
@@ -518,9 +521,9 @@ class VLMSolver:
         ref_span_m: Optional[float] = None,
         wake_mat: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, float, float, float]:
-        """Solve panel circulations at a single alpha with freestream-aligned wake and mutual bound induction."""
+        """Solve panel circulations at a single alpha with wake and mutual bound-vortex induction."""
         alpha = math.radians(float(alpha_deg))
-        wake_dir = (-1.0, 0.0, 0.0)
+        wake_dir = (-math.cos(alpha), math.sin(alpha), 0.0)
         v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
 
         aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
@@ -668,7 +671,8 @@ class VLMSolver:
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        cl_sq = np.array([c * c for c in cls], dtype=float)
+        cls_cal = [float(c) * cl_scale + float(cal.cl0_bias) for c in cls]
+        cl_sq = np.array([c * c for c in cls_cal], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
         e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
         k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)
@@ -679,13 +683,18 @@ class VLMSolver:
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
-        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
+        stall_rad = math.radians(stall_alpha_deg)
+        cl_vortex_stall = polhamus_kv * (math.sin(stall_rad) ** 2) * abs(math.cos(stall_rad))
+        cl_max = float(np.clip(cl0_cal + cl_alpha * stall_rad * 0.85 + 0.5 * cl_vortex_stall, 0.55, 1.85))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
         # Geometry-scaled dynamic damping derivatives (quadratic moment-arm strip theory)
         cg_x_val = float(cg_m[0])
         cg_z_val = float(cg_m[2])
+        total_panel_area = max(sum(p.area for p in panels), 1.0e-7)
+        x_vortex_cp = sum(p.area * 0.5 * (float(p.bound_a[0]) + float(p.bound_b[0])) for p in panels) / total_panel_area
+        polhamus_cm_coeff_phys = float(np.clip((x_vortex_cp - cg_x_val) / c_ref, -0.25, 0.25))
         x_arm_sq = sum(p.area * ((float(p.collocation[0]) - cg_x_val) ** 2) for p in panels)
         z_arm_sq = sum(p.area * ((float(p.collocation[2]) - cg_z_val) ** 2) for p in panels)
         cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
@@ -730,7 +739,7 @@ class VLMSolver:
             ref_speed_mps=float(speed_mps),
             cd0_re_exp=float(cal.cd0_re_exp),
             x_ac_shift_c=float(cal.x_ac_shift_c),
-            polhamus_cm_coeff=0.08,
+            polhamus_cm_coeff=polhamus_cm_coeff_phys,
             cm_alpha_dot=float(cm_alpha_dot_geom),
             valid=True,
         )

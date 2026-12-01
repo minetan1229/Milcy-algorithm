@@ -133,10 +133,14 @@ def run_pipeline(
         if elite.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             benchmark.evaluate_high_fidelity(elite)
         rob = evaluator.evaluate(elite, seed=seed)
+        comp_sc = float(elite.benchmark.composite_score) if elite.benchmark else 0.0
+        rob_sc = float(rob.overall_robustness_score)
+        final_sc = comp_sc * max(0.0, rob_sc)
         entry: Dict[str, Any] = {
             "candidate_id": elite.candidate_id,
-            "composite_score": elite.benchmark.composite_score if elite.benchmark else 0.0,
-            "robustness_score": rob.overall_robustness_score,
+            "composite_score": comp_sc,
+            "robustness_score": rob_sc,
+            "final_score": final_sc,
             "descriptor": asdict(elite.descriptor) if elite.descriptor else {},
             "vlm_polar": dict(elite.metadata.get("vlm_polar", {})),
             "config": asdict(elite.config),
@@ -150,8 +154,11 @@ def run_pipeline(
         }
         exported.append(entry)
 
-    # Re-sort descending after trim optimization so rank order matches final composite_score
-    exported.sort(key=lambda e: (float(e.get("composite_score", 0.0)), float(e.get("robustness_score", 0.0))), reverse=True)
+    # Re-sort descending by robustness-gated final_score so fragile zero-robustness designs cannot rank #1
+    exported.sort(
+        key=lambda e: (float(e.get("final_score", 0.0)), float(e.get("composite_score", 0.0))),
+        reverse=True,
+    )
 
     # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):

@@ -288,13 +288,18 @@ class LightweightFlight6DoF:
         base_wind = xp.asarray(winds, dtype=xp.float64)
         gust_amp = xp.asarray(gusts, dtype=xp.float64)
         has_gust = bool(np.any(np.asarray(gusts, dtype=np.float64) > 0.0))
-        # Airspeed-dependent Dryden turbulence states: stage1 (B, 3) & stage2 (B, 3) for 2nd-order lateral/vertical
+        # Airspeed-dependent Dryden turbulence states:
+        #   - u (axis 0): 1st-order Dryden filter
+        #   - v, w (axes 1, 2): 2nd-order Dryden filter with numerator zero (1 + sqrt(3)*tau*s)
+        #   - p_g (4th independent channel): decoupled roll-rate gust
         gust_s1 = xp.zeros((B, 3), dtype=xp.float64)
+        gust_s2 = xp.zeros((B, 3), dtype=xp.float64)
         gust_state = xp.zeros((B, 3), dtype=xp.float64)
+        gust_roll = xp.zeros(B, dtype=xp.float64)
         if has_gust:
             rngs = [np.random.default_rng(int(s)) for s in seed_list]
             noise_all = xp.asarray(
-                np.stack([rng.standard_normal((steps, 3)) for rng in rngs], axis=1),
+                np.stack([rng.standard_normal((steps, 4)) for rng in rngs], axis=1),
                 dtype=xp.float64,
             )
         else:
@@ -352,21 +357,23 @@ class LightweightFlight6DoF:
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
-            cl_vortex = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
+            cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
             cl_lin = xp.clip(cl0 + cl_alpha * alpha, -cl_max, cl_max)
-            cl_att = xp.clip(cl_lin + cl_vortex, -cl_max, cl_max)
+            cl_att = xp.clip(cl_lin + cl_vortex_raw, -cl_max, cl_max)
+            # Consistent clipped vortex lift used identically for CL, CD_vortex, and Cm_vortex
+            cl_vortex_eff = cl_att - cl_lin
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
             # Dynamic low-Re cd0 scaling from each polar's reference speed
             cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
-            cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
+            cd_vortex = xp.abs(cl_vortex_eff * xp.tan(xp.clip(alpha, -1.2, 1.2)))
             cd_att = cd0_dyn + induced_k * (cl_lin * cl_lin) + cd_vortex
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
             cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0_dyn), 0.01)
 
             # Polhamus leading-edge vortex pitch-moment coupling (aligned with calibration.py)
-            cm_vortex = (x_ac_shift_arr + polhamus_cm_arr) * cl_vortex
+            cm_vortex = (x_ac_shift_arr + polhamus_cm_arr) * cl_vortex_eff
             cm_att = cm0 + cm_alpha * alpha + cm_vortex
             cm_plate = -0.35 * sa
             cm_static = (1.0 - w_stall) * cm_att + w_stall * cm_plate
@@ -376,13 +383,6 @@ class LightweightFlight6DoF:
             p_hat = p_eff * b_ref / (2.0 * safe_speed)
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
-
-            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
-            cl_r_term = -0.25 * cl * yaw_hat
-            cn_p_term = 0.125 * cl * p_hat
-            cm = cm_static + (cm_q_arr + 0.5 * cm_adot_arr) * pitch_hat
-            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
-            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
             cy = cy_beta * beta
 
             # Strictly orthogonal 3D wind-axis force triad:
@@ -418,6 +418,21 @@ class LightweightFlight6DoF:
             fwx = r00 * fbx + r01 * fby + r02 * fbz
             fwy = r10 * fbx + r11 * fby + r12 * fbz
             fwz = r20 * fbx + r21 * fby + r22 * fbz
+
+            # Explicit body-frame alpha_dot = (vy * vx_dot - vx * vy_dot) / (vx^2 + vy^2)
+            # where dv_body/dt = f_body/m + R^T @ (0, -g, 0) - omega x v_body
+            vx_dot = fbx / m - self.g * r10 - (q * vz - r * vy)
+            vy_dot = fby / m - self.g * r11 - (r * vx - p * vz)
+            v_xy_sq = xp.maximum(vx * vx + vy * vy, 0.04)
+            alpha_dot = xp.where(moving & has_xy, (vy * vx_dot - vx * vy_dot) / v_xy_sq, 0.0)
+            alpha_dot_hat = xp.clip(alpha_dot, -20.0, 20.0) * c_ref / (2.0 * safe_speed)
+
+            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
+            cl_r_term = -0.25 * cl * yaw_hat
+            cn_p_term = 0.125 * cl * p_hat
+            cm = cm_static + cm_q_arr * pitch_hat + cm_adot_arr * alpha_dot_hat
+            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
+            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
 
             tx = xp.where(moving, q_dyn * s_ref * b_ref * c_roll, 0.0)
             ty = xp.where(moving, q_dyn * s_ref * b_ref * c_yaw, 0.0)
@@ -481,14 +496,22 @@ class LightweightFlight6DoF:
                 dec_u = xp.exp(-dt / tau_u)
                 sig_u = xp.sqrt(xp.maximum(1.0 - dec_u * dec_u, 0.0))
                 gust_state[:, 0] = dec_u * gust_state[:, 0] + sig_u * gust_amp * noise_all[step_idx, :, 0]
-                # Vertical & lateral (v, w): 2nd-order cascaded Dryden shaping filter
+                # Vertical & lateral (v, w): exact 2nd-order Dryden filter with numerator zero (1 + sqrt(3)*tau*s)
+                # Stationary variance of (sqrt(3)*s1 + (1 - sqrt(3))*s2) / sqrt(2) equals gust_amp^2 identically.
                 dec_vw = xp.exp(-dt / tau_vw)
                 sig_vw = xp.sqrt(xp.maximum(1.0 - dec_vw * dec_vw, 0.0))
+                sqrt3 = math.sqrt(3.0)
+                inv_sqrt2 = 1.0 / math.sqrt(2.0)
                 for ax in (1, 2):
                     gust_s1[:, ax] = dec_vw * gust_s1[:, ax] + sig_vw * gust_amp * noise_all[step_idx, :, ax]
-                    gust_state[:, ax] = dec_vw * gust_state[:, ax] + (1.0 - dec_vw) * gust_s1[:, ax] * math.sqrt(2.0)
-                # Spanwise vertical-gust gradient (for b << L_vw): dw/dz ~ w_g / L_vw -> p_g ~ 0.25 * w_g / L_vw
-                roll_gust = 0.25 * gust_state[:, 1] / L_vw
+                    gust_s2[:, ax] = dec_vw * gust_s2[:, ax] + (1.0 - dec_vw) * gust_s1[:, ax]
+                    gust_state[:, ax] = (sqrt3 * gust_s1[:, ax] + (1.0 - sqrt3) * gust_s2[:, ax]) * inv_sqrt2
+                # Independent 4th-channel Dryden roll-rate gust (decorrelated from uniform vertical updrafts)
+                tau_p = xp.maximum(0.5 * L_vw / v_air, 4.0 * dt)
+                dec_p = xp.exp(-dt / tau_p)
+                sig_p = xp.sqrt(xp.maximum(1.0 - dec_p * dec_p, 0.0))
+                gust_roll = dec_p * gust_roll + sig_p * (0.25 * gust_amp / L_vw) * noise_all[step_idx, :, 3]
+                roll_gust = gust_roll
             else:
                 roll_gust = zero_roll_gust
 

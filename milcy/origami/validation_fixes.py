@@ -291,6 +291,8 @@ def elastica_cantilever_tip(
     uniform_line_load_npm: float,
     ei_nm2: float,
     n_steps: int = 80,
+    follower_load: bool = False,
+    taper_exponent: float = 0.0,
 ) -> Tuple[float, float, float]:
     """Compute tip deflection of an inextensible elastica cantilever.
 
@@ -328,13 +330,35 @@ def elastica_cantilever_tip(
     y = np.zeros(n + 1, dtype=np.float64)
     max_theta = math.pi * 0.499
 
-    for _ in range(60):
-        # Compute exact nonlinear moment M(s_i) = sum_{j>=i} w * (z_mid_j - z_i) * ds
+    # Spanwise load shape: uniform (taper_exponent=0) or tapered delta wing (1 - s/L)^p,
+    # normalized so integral_0^L w(s) ds == w * L.
+    s_mid = (np.arange(n, dtype=np.float64) + 0.5) / n
+    p_exp = max(0.0, float(taper_exponent))
+    if p_exp > 0.0:
+        shape = np.power(np.maximum(1.0 - s_mid, 0.0), p_exp)
+        w_seg = w * (shape / max(float(np.mean(shape)), 1.0e-12)) * ds
+    else:
+        w_seg = np.full(n, w * ds, dtype=np.float64)
+
+    for _ in range(80):
         z_mid = 0.5 * (z[:-1] + z[1:])
-        # Reverse cumulative sums of (w * ds) and (w * ds * z_mid)
-        load_tail = w * ds * np.arange(n, 0, -1, dtype=np.float64)
-        z_load_tail = np.cumsum((w * ds * z_mid)[::-1])[::-1]
-        moment = z_load_tail - z[:-1] * load_tail  # length n, at node i = 0..n-1
+        y_mid = 0.5 * (y[:-1] + y[1:])
+        if follower_load:
+            # Follower aerodynamic load acts normal to the deformed wing surface:
+            # f_z = -w(s) * sin(theta), f_y = w(s) * cos(theta)
+            th_m = 0.5 * (theta[:-1] + theta[1:])
+            fz = -w_seg * np.sin(th_m)
+            fy = w_seg * np.cos(th_m)
+            fy_tail = np.cumsum(fy[::-1])[::-1]
+            fz_tail = np.cumsum(fz[::-1])[::-1]
+            zfy_tail = np.cumsum((z_mid * fy)[::-1])[::-1]
+            yfz_tail = np.cumsum((y_mid * fz)[::-1])[::-1]
+            moment = (zfy_tail - z[:-1] * fy_tail) - (yfz_tail - y[:-1] * fz_tail)
+        else:
+            # Dead-load elastica BVP: M(s_i) = sum_{j>=i} w_j * (z_mid_j - z_i)
+            load_tail = np.cumsum(w_seg[::-1])[::-1]
+            z_load_tail = np.cumsum((w_seg * z_mid)[::-1])[::-1]
+            moment = z_load_tail - z[:-1] * load_tail
         moment_end = np.append(moment, 0.0)
         kappa_mid = 0.5 * (moment_end[:-1] + moment_end[1:]) / ei
 
@@ -343,7 +367,7 @@ def elastica_cantilever_tip(
 
         diff = float(np.max(np.abs(theta_new - theta)))
         # Adaptive under-relaxation for large-deflection stability
-        omega = 0.45 if diff > 0.1 else 0.65
+        omega = 0.35 if diff > 0.1 else 0.60
         theta = (1.0 - omega) * theta + omega * theta_new
 
         theta_mid = 0.5 * (theta[:-1] + theta[1:])

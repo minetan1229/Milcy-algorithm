@@ -165,7 +165,15 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+        if len(rays) <= 2:
+            continue
+        if len(rays) < 4 or len(rays) % 2 != 0:
+            maekawa_violations += 1
+            max_kawasaki_err = max(max_kawasaki_err, 180.0)
+            reasons.append(
+                f"Impossible flat-fold interior vertex degree {len(rays)} at vertex {vkey} "
+                "(requires even degree >= 4)"
+            )
             continue
         rays.sort(key=lambda item: item[0])
         angles: List[float] = []
@@ -264,7 +272,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+    # taper_ratio modulates nose corner sweep within the uncut A4 envelope
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len + (taper - 0.65) * 0.04, 0.6465, 0.72)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)

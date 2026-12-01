@@ -102,6 +102,7 @@ def mutate_parametric_config(
         keel=mutated_keel,
         wing=mutated_wing,
         paper_gsm=parent.paper_gsm,
+        grain_angle_deg=parent.grain_angle_deg,
     )
     if child == parent:
         forced_e = _clamp(wing.elevon_left_deg + r.choice([-0.8, 0.8]), -4.0, 8.0)
@@ -117,6 +118,7 @@ def mutate_parametric_config(
                 has_winglet=new_has_winglet,
             ),
             paper_gsm=parent.paper_gsm,
+            grain_angle_deg=parent.grain_angle_deg,
         )
     return child
 
@@ -169,4 +171,5 @@ def crossover_parametric_config(
         keel=keel,
         wing=wing,
         paper_gsm=parent_a.paper_gsm,
+        grain_angle_deg=parent_a.grain_angle_deg if r.random() < 0.5 else parent_b.grain_angle_deg,
     )

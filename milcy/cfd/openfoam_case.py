@@ -214,6 +214,62 @@ boundaryField
         encoding="utf-8",
     )
 
+    if turbulence_model == "kOmegaSSTLM":
+        # Langtry-Menter 4-equation gamma-ReTheta transition fields for low-Re (1e5) paper airplane flow
+        re_thetat_in = max(180.0, 1173.51 - 589.428 * (ti * 100.0) + 0.2196 / max((ti * 100.0) ** 2, 1.0e-4))
+        (root / "0" / "gammaInt").write_text(
+            """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      gammaInt;
+}
+dimensions      [0 0 0 0 0 0 0];
+internalField   uniform 1;
+boundaryField
+{
+    farfield
+    {
+        type            inletOutlet;
+        inletValue      uniform 1;
+        value           uniform 1;
+    }
+    airframe
+    {
+        type            zeroGradient;
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        (root / "0" / "ReThetat").write_text(
+            f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      ReThetat;
+}}
+dimensions      [0 0 0 0 0 0 0];
+internalField   uniform {re_thetat_in:.2f};
+boundaryField
+{{
+    farfield
+    {{
+        type            inletOutlet;
+        inletValue      uniform {re_thetat_in:.2f};
+        value           uniform {re_thetat_in:.2f};
+    }}
+    airframe
+    {{
+        type            zeroGradient;
+    }}
+}}
+""",
+            encoding="utf-8",
+        )
+
     # 2. constant/transportProperties & constant/turbulenceProperties
     (root / "constant" / "transportProperties").write_text(
         f"""FoamFile
@@ -469,6 +525,8 @@ divSchemes
     div(phi,U)      {div_prefix}Gauss linearUpwind grad(U);
     div(phi,k)      {div_prefix}Gauss limitedLinear 1;
     div(phi,omega)  {div_prefix}Gauss limitedLinear 1;
+    div(phi,gammaInt) {div_prefix}Gauss upwind;
+    div(phi,ReThetat) {div_prefix}Gauss upwind;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }}
 laplacianSchemes {{ default Gauss linear corrected; }}
@@ -510,7 +568,20 @@ solvers
     }
     "(U|k|omega)Final"
     {
-        $U;
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0;
+    }
+    "(gammaInt|ReThetat)"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0.01;
+    }
+    "(gammaInt|ReThetat)Final"
+    {
         solver          smoothSolver;
         smoother        symGaussSeidel;
         tolerance       1e-7;
@@ -525,7 +596,7 @@ SIMPLE
     {
         p               1e-5;
         U               1e-5;
-        "(k|omega)"     1e-5;
+        "(k|omega|gammaInt|ReThetat)" 1e-5;
     }
 }
 PIMPLE
@@ -541,6 +612,8 @@ relaxationFactors
         U               0.7;
         k               0.7;
         omega           0.7;
+        gammaInt        0.5;
+        ReThetat        0.5;
     }
 }
 """,

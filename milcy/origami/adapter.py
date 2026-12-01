@@ -668,9 +668,14 @@ class OrigamiAdapter:
                     dx_b = x_b - cgx
                     dy_b = y_b - cgy
                     dz_b = z_b - cgz
-                    ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + m_b * (dy_b * dy_b + dz_b * dz_b)
-                    iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + m_b * (dx_b * dx_b + dz_b * dz_b)
-                    izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + m_b * (dx_b * dx_b + dy_b * dy_b)
+                    # Finite-body paperclip ballast self-inertia (30mm x 8mm x 2mm) + parallel-axis theorem
+                    l_clip, h_clip, w_clip = 0.030, 0.008, 0.002
+                    i_b_xx = m_b * (h_clip * h_clip + w_clip * w_clip) / 12.0
+                    i_b_yy = m_b * (l_clip * l_clip + w_clip * w_clip) / 12.0
+                    i_b_zz = m_b * (l_clip * l_clip + h_clip * h_clip) / 12.0
+                    ixx_n = new_inertia[0] + m_paper * (dy_p * dy_p + dz_p * dz_p) + i_b_xx + m_b * (dy_b * dy_b + dz_b * dz_b)
+                    iyy_n = new_inertia[1] + m_paper * (dx_p * dx_p + dz_p * dz_p) + i_b_yy + m_b * (dx_b * dx_b + dz_b * dz_b)
+                    izz_n = new_inertia[2] + m_paper * (dx_p * dx_p + dy_p * dy_p) + i_b_zz + m_b * (dx_b * dx_b + dy_b * dy_b)
                     new_inertia = (max(ixx_n, 1.0e-7), max(iyy_n, 1.0e-7), max(izz_n, 1.0e-7))
                     p_ixy, p_ixz, p_iyz = new_products if new_products is not None else (0.0, 0.0, 0.0)
                     ixy_n = p_ixy - m_paper * dx_p * dy_p - m_b * dx_b * dy_b

@@ -173,3 +173,94 @@ def test_calibration_forward_model_parity_and_openfoam_upgrades(tmp_path: Path) 
     assert "kOmegaSSTLM" in (case_dir / "constant" / "turbulenceProperties").read_text(encoding="utf-8")
     assert "limitedLinear 1" in (case_dir / "system" / "fvSchemes").read_text(encoding="utf-8")
     assert "nSurfaceLayers 6" in (case_dir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+
+
+def test_vlm_swept_area_mutual_bound_induction_and_cg_polhamus() -> None:
+    """Swept delta panels must not inflate by 1/cos(Lambda), wake_mat must include mutual bound induction,
+    and polhamus_cm_coeff must respond monotonically to CG shifts."""
+    # Swept 60-deg delta wing (area = 0.5 * b * c_root = 0.016 m^2)
+    b, c_root = 0.16, 0.20
+    delta = [_Face([(c_root / 2, 0.0, 0.0), (-c_root / 2, 0.0, b / 2), (-c_root / 2, 0.0, -b / 2)])]
+    panels = extract_vlm_panels_from_faces(delta, n_span=8, n_chord=4)
+    assert len(panels) >= 8
+    total_panel_area = sum(p.area for p in panels)
+    true_area = 0.5 * b * c_root
+    # Cross-stream area must be within ~20% of true delta area (old width_3d inflated by >2x)
+    assert total_panel_area < true_area * 1.25
+
+    vlm = VLMSolver(device="cpu")
+    a = np.stack([p.bound_a for p in panels], axis=0)
+    b_arr = np.stack([p.bound_b for p in panels], axis=0)
+    mids = 0.5 * (a + b_arr)
+    w_only = vlm._trailing_wake_tensor(mids, a, b_arr)
+    w_full = vlm._build_wake_matrix(panels)
+    # Mutual bound-vortex tensor must contribute non-trivially to _build_wake_matrix
+    assert float(np.max(np.abs(w_full - w_only))) > 1.0e-2
+
+    pol_aft = vlm.evaluate_mesh(delta, (-0.04, 0.0, 0.0), true_area, c_root * 0.5, b)
+    pol_fwd = vlm.evaluate_mesh(delta, (0.04, 0.0, 0.0), true_area, c_root * 0.5, b)
+    # Moving CG forward reduces nose-up vortex pitch moment arm (x_vortex_cp - x_cg)
+    assert pol_fwd.polhamus_cm_coeff < pol_aft.polhamus_cm_coeff
+
+
+def test_follower_load_tapered_elastica_and_odd_degree_kawasaki_rejection() -> None:
+    """Follower-load tapered elastica must converge cleanly; odd-degree interior vertex must fail Kawasaki/Maekawa."""
+    from milcy.origami.compiler import validate_crease_pattern_physics
+    from milcy.origami.genome import FoldStep
+
+    L, ei, w = 0.10, 1.0e-3, 4.0
+    z_u, y_u, _ = elastica_cantilever_tip(L, w, ei, n_steps=60, follower_load=True, taper_exponent=0.0)
+    z_t, y_t, _ = elastica_cantilever_tip(L, w, ei, n_steps=60, follower_load=True, taper_exponent=0.8)
+    assert math.hypot(z_u, y_u) <= L + 1.0e-9
+    assert math.hypot(z_t, y_t) <= L + 1.0e-9
+    # Tapered delta load shifts load inboard -> strictly smaller tip deflection than uniform load
+    assert y_t < y_u
+
+    # Construct a T-junction (degree-3 interior flat-fold vertex) at (0.5, 0.5): impossible to flat-fold
+    t_steps = [
+        FoldStep(step_index=0, crease_line=((0.2, 0.5), (0.8, 0.5)), fold_angle_deg=180.0, mountain=True, label="horiz"),
+        FoldStep(step_index=1, crease_line=((0.5, 0.5), (0.5, 0.9)), fold_angle_deg=180.0, mountain=False, label="stem"),
+    ]
+    audit = validate_crease_pattern_physics(t_steps, paper_gsm=100.0, nose_fold_count=3, nose_length_ratio=0.30)
+    assert not audit.flat_foldable_ok
+    assert audit.maekawa_violations >= 1
+
+
+def test_taper_ratio_active_grain_angle_preserved_and_openfoam_lm_clean(tmp_path: Path) -> None:
+    """taper_ratio must affect geometry, grain_angle_deg must survive mutation/crossover/trim,
+    and OpenFOAM kOmegaSSTLM case must have 0/gammaInt, 0/ReThetat, and zero dangling $U; macros."""
+    import random
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    adapter = OrigamiAdapter()
+    c_sharp = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.45), grain_angle_deg=45.0),
+        candidate_id="taper-sharp",
+    )
+    c_wide = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.85), grain_angle_deg=90.0),
+        candidate_id="taper-wide",
+    )
+    assert c_sharp.geometry is not None and c_wide.geometry is not None
+    assert c_sharp.geometry.cg_m != c_wide.geometry.cg_m
+
+    rng = random.Random(7)
+    mutated = mutate_parametric_config(c_sharp.config, mutation_rate=0.8, rng=rng)
+    assert mutated.grain_angle_deg == 45.0
+    crossed = crossover_parametric_config(c_sharp.config, c_wide.config, rng=rng)
+    assert crossed.grain_angle_deg in (45.0, 90.0)
+
+    bench = DeterministicFlightBenchmark(device="cpu", duration_s=2.0)
+    trimmer = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=2)
+    trimmer.optimize_trim(c_sharp)
+    assert c_sharp.config.grain_angle_deg == 45.0
+
+    stl_path, _ = export_candidate_to_stl(c_sharp, tmp_path / "stl_lm")
+    case_dir = generate_openfoam_case(stl_path=stl_path, case_dir=tmp_path / "of_lm_check", turbulence_model="kOmegaSSTLM")
+    assert (case_dir / "0" / "gammaInt").exists()
+    assert (case_dir / "0" / "ReThetat").exists()
+    fv_sol = (case_dir / "system" / "fvSolution").read_text(encoding="utf-8")
+    assert "$U;" not in fv_sol
+    assert "gammaInt" in fv_sol and "ReThetat" in fv_sol

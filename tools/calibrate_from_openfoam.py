@@ -31,7 +31,7 @@ from milcy.cfd.calibration import (
     save_calibration_profile,
 )
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
-from milcy.cfd.stl_export import export_candidate_to_stl
+from milcy.cfd.stl_export import export_candidate_to_stl, folded_nose_thickness_m
 from milcy.interfaces import (
     ParametricKeelSpec,
     ParametricNoseSpec,
@@ -84,9 +84,10 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
 
 def run_openfoam_calibration(
     work_dir: Path,
-    end_time: int = 120,
+    end_time: int = 400,
     thickness_m: float = 0.002,
     write_config: bool = True,
+    turbulence_model: str = "kOmegaSSTLM",
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -141,6 +142,7 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 solver="simpleFoam",
                 end_time=end_time,
+                turbulence_model=turbulence_model,
             )
             subprocess.run(["blockMesh"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["snappyHexMesh", "-overwrite"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -152,10 +154,30 @@ def run_openfoam_calibration(
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
             )
+            import numpy as np
+
             re_val = speed_mps * c_ref / raw_vlm.nu
             cf_lam = 1.328 / (re_val ** 0.5)
-            wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0)
+            vert_area = 0.0
+            for _f in folded.faces:
+                _poly = getattr(_f, "poly3d", None)
+                if not _poly or len(_poly) < 3:
+                    continue
+                _arr = np.asarray(_poly, dtype=float)
+                if _arr.ndim != 2 or _arr.shape[1] != 3:
+                    continue
+                _v0 = _arr[0]
+                for _k in range(1, len(_arr) - 1):
+                    _n = np.cross(_arr[_k] - _v0, _arr[_k + 1] - _v0)
+                    _mag = float(np.linalg.norm(_n))
+                    if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
+                        vert_area += 0.5 * _mag
+            wet_ratio = min(max((sum(p.area for p in panels) + vert_area) / s_ref, 1.0), 4.5)
             v_cd_raw = 2.0 * cf_lam * wet_ratio + v_cdi
+            nose_t = folded_nose_thickness_m(
+                paper_gsm=float(cfg.paper_gsm),
+                fold_count=int(cfg.nose.fold_count),
+            )
 
             pt = CFDCalibrationPoint(
                 candidate_id=cid,
@@ -170,6 +192,8 @@ def run_openfoam_calibration(
                 cfd_cm=cfd["cm_pitch"],
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+                nose_thickness_m=nose_t,
+                ref_chord_m=c_ref,
             )
             points.append(pt)
             case_logs.append(

@@ -112,7 +112,7 @@ def test_p1_cli_exports_sorted_elites_and_individual_json(tmp_path: Path) -> Non
         bootstrap_count=3,
         mcts_iterations=8,
     )
-    scores = [e["composite_score"] for e in res["top_results"]]
+    scores = [e["final_score"] for e in res["top_results"]]
     assert scores == sorted(scores, reverse=True)
     elite_files = list(tmp_path.glob("elite_rank*.json"))
     assert len(elite_files) == len(res["top_results"])

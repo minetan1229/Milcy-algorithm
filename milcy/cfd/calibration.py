@@ -203,7 +203,7 @@ def fit_calibration_from_cfd_dataset(
         dtype=float,
     )
     lb = np.array([0.0, 0.0, 0.0, 0.45, -0.20, -0.15, -0.25], dtype=float)
-    ub = np.array([1.0, 2.5, 0.12, 0.95, 0.25, 0.15, 0.25], dtype=float)
+    ub = np.array([1.0, math.pi, 0.12, 0.95, 0.25, 0.15, 0.25], dtype=float)
 
     def _profile_from_vec(vec: np.ndarray) -> CFDCalibrationProfile:
         return CFDCalibrationProfile(
@@ -250,7 +250,7 @@ PARSIMONIOUS_CFD_PARAMS: Tuple[str, ...] = (
 
 _PARAM_BOUNDS_AND_PRIORS: Dict[str, Tuple[float, float, float, float]] = {
     "low_ar_cl_alpha_blend": (0.0, 1.0, 0.85, 0.35),
-    "polhamus_kv": (0.0, 2.2, 1.10, 0.70),
+    "polhamus_kv": (0.0, math.pi, 1.10, 0.70),
     "cd0_form_offset": (0.005, 0.06, 0.014, 0.015),
     "oswald_efficiency_cap": (0.45, 0.90, 0.65, 0.20),
     "cl0_bias": (-0.20, 0.25, 0.0, 0.05),
