@@ -165,9 +165,31 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
-            continue
         rays.sort(key=lambda item: item[0])
+        deg = len(rays)
+        if deg == 0:
+            continue
+        if deg == 2:
+            # A straight crease passing through an interior point must be collinear (180 deg)
+            # with consistent fold sense; a bent 2-ray vertex cannot flat-fold.
+            span_ang = (rays[1][0] - rays[0][0]) % 360.0
+            bend_err = abs(span_ang - 180.0)
+            if bend_err > 1.5 or rays[0][1] != rays[1][1]:
+                max_kawasaki_err = max(max_kawasaki_err, bend_err if bend_err > 1.5 else 180.0)
+                maekawa_violations += 1
+                reasons.append(
+                    f"Non-collinear or sign-flipped degree-2 interior vertex at {vkey} "
+                    f"(angle={span_ang:.2f} deg)"
+                )
+            continue
+        if deg < 4 or deg % 2 != 0:
+            # Flat-foldable interior vertices strictly require even degree >= 4 (no T-junctions / odd vertices)
+            max_kawasaki_err = max(max_kawasaki_err, 180.0)
+            maekawa_violations += 1
+            reasons.append(
+                f"Odd-degree ({deg}) interior flat-fold vertex at {vkey} violates Kawasaki/Maekawa"
+            )
+            continue
         angles: List[float] = []
         senses: List[int] = []
         for idx in range(len(rays)):
@@ -264,7 +286,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+    # Incorporate taper_ratio (smaller taper = sharper/longer nose sweep, larger = blunter nose)
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len - 0.03 * (taper - 0.65), 0.6465, 0.70)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)
@@ -288,6 +311,9 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         elevon_u_outer = _clamp(collar_l[0][0] + t_el * col_du, 0.0, wing_u - 0.05)
     else:
         elevon_u_outer = 0.0
+    # When winglet is active, terminate elevon strictly inboard of winglet crease to preserve developability
+    if has_winglet and winglet_v_top >= 0.20:
+        elevon_u_outer = _clamp(max(elevon_u_outer, winglet_u), 0.0, wing_u - 0.05)
 
     tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
     tip_v2 = _clamp(eff_nose_v - 0.08, 0.55, 0.65)
@@ -500,7 +526,7 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.20
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(
@@ -535,7 +561,7 @@ class ParametricOrigamiCompiler:
                 side=-1,
                 up=p.elevon_left >= 0,
                 level=0,
-                groups=("wing_l", "winglet_l") if has_winglet_eff else ("wing_l",),
+                groups=("wing_l",),
                 set_group="elevon_l",
             ),
             Crease(
@@ -546,7 +572,7 @@ class ParametricOrigamiCompiler:
                 side=-1,
                 up=p.elevon_right >= 0,
                 level=0,
-                groups=("wing_r", "winglet_r") if has_winglet_eff else ("wing_r",),
+                groups=("wing_r",),
                 set_group="elevon_r",
             ),
         ])

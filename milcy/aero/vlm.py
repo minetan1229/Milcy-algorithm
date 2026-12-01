@@ -387,8 +387,9 @@ def extract_vlm_panels_from_faces(
             bound_a = np.array([x_qc_a, ya, za], dtype=float)
             bound_b = np.array([x_qc_b, yb, zb], dtype=float)
             colloc = np.array([x_tc, yc, zm], dtype=float)
-            width_3d = float(np.linalg.norm(bound_b - bound_a))
-            area = dc * max(width_3d, dz)
+            # Exact swept-parallelogram panel area: streamwise chord * cross-stream width hypot(dz, dy)
+            width_yz = math.hypot(dz, yb - ya)
+            area = dc * max(width_yz, dz)
 
             panels.append(
                 VLMPanel(

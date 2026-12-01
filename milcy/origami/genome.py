@@ -1258,7 +1258,18 @@ def detect_penetrations(
             )
             if distance > radius[i] + radius[j] + tolerance:
                 continue
+            dot_n = abs(
+                face_i.normal[0] * face_j.normal[0]
+                + face_i.normal[1] * face_j.normal[1]
+                + face_i.normal[2] * face_j.normal[2]
+            )
             if _panels_intersect(face_i, face_j, poly_i, poly_j, tolerance):
+                # For non-coplanar faces when separated polygons were supplied, verify the
+                # penetration also exists on the true unseparated folded geometry so naive
+                # parallel layer offsets at a shared 90-deg hinge do not cause false positives.
+                if polygons is not None and dot_n <= 0.999:
+                    if not _panels_intersect(face_i, face_j, face_i.poly3d, face_j.poly3d, tolerance):
+                        continue
                 hits.append(
                     {
                         "face_a": int(face_i.fid),
@@ -1315,6 +1326,13 @@ def _panels_intersect(
             return True
     for point in poly_b:
         if _point_in_polygon3d(point, poly_a, face_a.normal, tolerance):
+            return True
+    # Also test 3D edge-piercing-face (X-crossing) where no vertex lies inside the other panel
+    for i in range(len(poly_a)):
+        if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % len(poly_a)], poly_b, face_b.normal, tolerance):
+            return True
+    for i in range(len(poly_b)):
+        if _segment_pierces_polygon(poly_b[i], poly_b[(i + 1) % len(poly_b)], poly_a, face_a.normal, tolerance):
             return True
     return False
 

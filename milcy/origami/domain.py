@@ -880,7 +880,10 @@ def assign_layers(
         for j in range(i + 1, count):
             fi = faces[i]
             fj = faces[j]
-            if abs(_dot3(fi.normal, fj.normal)) < PARALLEL_EPS:
+            # Strictly coplanar stack faces must be parallel within ~1.0 deg (cos > 0.9998)
+            # so left/right V-keel walls (keel_beta >= 1.0 deg) do not merge into a single
+            # cluster and shift asymmetrically through the wing root.
+            if abs(_dot3(fi.normal, fj.normal)) < 0.9998:
                 continue
             # Parallel faces separated by large distance (e.g. left and right winglets)
             # cannot fight for the depth buffer and belong to independent features.
@@ -1213,7 +1216,10 @@ def _roll_samples(
     samples: List[_RollSample] = []
     count = len(parent_pts)
     for i in range(count):
-        t = i / (count - 1) if count > 1 else 0.0
+        # Cross-section Bezier midpoint (t=0.5) at each lengthwise crease station i.
+        # Previously t = i/(count-1) mixed lengthwise and cross-section parameters,
+        # collapsing the crease strip into a diagonal line from parent[0] to child[-1].
+        t = 0.5
         p = parent_pts[i]
         c = child_pts[i]
         chord = _sub3(c, p)
@@ -1636,8 +1642,7 @@ def _build_face_skin(
         bb = _sub3(pb, _scale3(ref, half - camber * wb))
         crease_a = _crease_weight(links, a)
         crease_b = _crease_weight(links, b)
-        if skin.top and _same_point3(builder.positions[skin.top[-1]], ta, 1e-9):
-            continue
+        reuse_a = bool(skin.top and _same_point3(builder.positions[skin.top[-1]], ta, 1e-9))
         top_a = builder.vertex(
             ta, ref, _uv_of(ta), layer + 1.0, crease_a, 0.0, 0.0, side, face.fid
         )
@@ -1650,9 +1655,10 @@ def _build_face_skin(
         bottom_b = builder.vertex(
             bb, _scale3(ref, -1.0), _uv_of(bb), layer + 1.0, crease_b, 0.0, 0.0, -side, face.fid
         )
-        skin.top.append(top_a)
+        if not reuse_a:
+            skin.top.append(top_a)
+            skin.bottom.append(bottom_a)
         skin.top.append(top_b)
-        skin.bottom.append(bottom_a)
         skin.bottom.append(bottom_b)
         skin.cut_edges.append((top_a, top_b, bottom_b, bottom_a))
     return skin

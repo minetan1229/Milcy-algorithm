@@ -158,19 +158,58 @@ def panels_intersect_3d(
             return _coplanar_polys_strict_overlap(poly_a, poly_b, na, eps=eps)
         return False
 
-    # 2. Non-coplanar 3D penetration: segment vs triangle (both directions)
-    tris_a = _triangulate_convex(poly_a)
-    tris_b = _triangulate_convex(poly_b)
+    # 2. Non-coplanar 3D penetration: test segment-plane piercing directly against
+    # the full polygon interior (avoids internal-diagonal blind spots in fan triangulation).
+    def _point_strictly_inside_poly(pt: np.ndarray, poly_pts: List[np.ndarray], n_vec: np.ndarray) -> bool:
+        n_u = n_vec / max(float(np.linalg.norm(n_vec)), 1.0e-12)
+        helper = np.array([0.0, 0.0, 1.0]) if abs(n_u[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        e1 = np.cross(n_u, helper)
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n_u, e1)
+        px, py = float(np.dot(pt, e1)), float(np.dot(pt, e2))
+        coords = [(float(np.dot(p, e1)), float(np.dot(p, e2))) for p in poly_pts]
+        m = len(coords)
+        # Reject points on polygon boundary (shared crease contact)
+        for idx in range(m):
+            ax, ay = coords[idx]
+            bx, by = coords[(idx + 1) % m]
+            dx, dy = bx - ax, by - ay
+            l2 = dx * dx + dy * dy
+            t_seg = 0.0 if l2 < 1.0e-24 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+            if math.hypot(px - (ax + t_seg * dx), py - (ay + t_seg * dy)) <= eps:
+                return False
+        inside = False
+        for idx in range(m):
+            ax, ay = coords[idx]
+            bx, by = coords[(idx + 1) % m]
+            if (ay > py) != (by > py):
+                t_c = (py - ay) / (by - ay) if abs(by - ay) > 1.0e-18 else 0.0
+                if px < ax + t_c * (bx - ax):
+                    inside = not inside
+        return inside
+
+    def _edge_pierces_poly(p0: np.ndarray, p1: np.ndarray, poly_pts: List[np.ndarray], n_vec: np.ndarray) -> bool:
+        d0 = float(np.dot(p0 - poly_pts[0], n_vec))
+        d1 = float(np.dot(p1 - poly_pts[0], n_vec))
+        if (d0 > eps and d1 < -eps) or (d0 < -eps and d1 > eps):
+            denom = d0 - d1
+            if abs(denom) > 1.0e-12:
+                t = d0 / denom
+                if 1.0e-6 < t < 1.0 - 1.0e-6:
+                    hit = p0 + t * (p1 - p0)
+                    return _point_strictly_inside_poly(hit, poly_pts, n_vec)
+        return False
+
     pts_a = [np.asarray(p, dtype=np.float64) for p in poly_a]
     pts_b = [np.asarray(p, dtype=np.float64) for p in poly_b]
 
     for i in range(len(pts_a)):
         p0, p1 = pts_a[i], pts_a[(i + 1) % len(pts_a)]
-        if any(_segment_triangle_intersect(p0, p1, v0, v1, v2) for v0, v1, v2 in tris_b):
+        if _edge_pierces_poly(p0, p1, pts_b, nb):
             return True
     for i in range(len(pts_b)):
         p0, p1 = pts_b[i], pts_b[(i + 1) % len(pts_b)]
-        if any(_segment_triangle_intersect(p0, p1, v0, v1, v2) for v0, v1, v2 in tris_a):
+        if _edge_pierces_poly(p0, p1, pts_a, na):
             return True
     return False
 

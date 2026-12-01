@@ -52,15 +52,13 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond paper-stack thickness
-    stack_clear = max(eps, 2.0e-3)
-    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
+    if (d0 >= -eps and d1 >= -eps) or (d0 <= eps and d1 <= eps):
         return False
     denom = d0 - d1
     if abs(denom) <= 1.0e-12:
         return False
     t = d0 / denom
-    if t <= 1.0e-4 or t >= 1.0 - 1.0e-4:
+    if t <= 1.0e-5 or t >= 1.0 - 1.0e-5:
         return False
     hit_pt: Vec3 = (
         p0[0] + t * (p1[0] - p0[0]),
@@ -76,7 +74,15 @@ def detect_strict_self_intersections(
     tolerance: float = 1.0e-6,
     polygons: Optional[Dict[int, List[Vec3]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Detect both vertex-containment and 3D edge-piercing-face (X-crossing) penetrations."""
+    """Detect vertex-containment, coplanar strict overlap, and 3D X-crossing penetrations.
+
+    Uses ``validation_fixes.panels_intersect_3d`` with zero arbitrary blind-spot thickness.
+    For non-coplanar face pairs when layer-separated polygons are provided, verifies that
+    penetration also exists in the unseparated folded geometry so artificial parallel layer
+    offsets at multi-layer 90-deg hinges do not trigger false positives.
+    """
+    from milcy.origami.validation_fixes import panels_intersect_3d
+
     hits = detect_penetrations(
         faces,
         adjacency=adjacency,
@@ -107,28 +113,28 @@ def detect_strict_self_intersections(
             if len(pj) < 3:
                 continue
 
-            pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
-                        pierced = True
-                        break
+            if not panels_intersect_3d(pi, fi.normal, pj, fj.normal, eps=tolerance):
+                continue
 
-            if pierced:
-                seen_pairs.add(pair_key)
-                hits.append(
-                    {
-                        "face_a": int(fi.fid),
-                        "face_b": int(fj.fid),
-                        "group_a": fi.group,
-                        "group_b": fj.group,
-                        "type": "edge_piercing_face",
-                    }
-                )
+            dot_n = abs(
+                fi.normal[0] * fj.normal[0]
+                + fi.normal[1] * fj.normal[1]
+                + fi.normal[2] * fj.normal[2]
+            )
+            if polygons is not None and dot_n <= 0.999:
+                if not panels_intersect_3d(fi.poly3d, fi.normal, fj.poly3d, fj.normal, eps=tolerance):
+                    continue
+
+            seen_pairs.add(pair_key)
+            hits.append(
+                {
+                    "face_a": int(fi.fid),
+                    "face_b": int(fj.fid),
+                    "group_a": fi.group,
+                    "group_b": fj.group,
+                    "type": "edge_piercing_face",
+                }
+            )
     return hits
 
 
@@ -526,8 +532,8 @@ def validate_tier0(
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
                     adj = adjacent_panel_pairs(genome.pattern)
-                    sep = _separated_polygons(genome)
-                    hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
+                    sep = _separated_polygons(genome, alpha=0.30)
+                    hits = detect_strict_self_intersections(genome.faces, adjacency=adj, polygons=sep)
                 else:
                     hits = detect_penetrations(genome.faces)
                 if len(hits) > 0:
