@@ -52,7 +52,7 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
+    # Require the segment to cross the plane cleanly on both sides beyond multi-ply stack separation clearance (1.6 mm)
     stack_clear = max(eps, 1.6e-3)
     if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
@@ -621,9 +621,9 @@ class OrigamiAdapter:
         except (TypeError, ValueError):
             _nlr_f = float("nan")
         if math.isfinite(_nlr_f):
-            clamped_nose_length_ratio = max(0.20, min(0.55, _nlr_f))
+            clamped_nose_length_ratio = max(0.22, min(0.55, _nlr_f))
         else:
-            clamped_nose_length_ratio = 0.20
+            clamped_nose_length_ratio = 0.22
 
         foldability = validate_crease_pattern_physics(
             steps=steps,

@@ -405,6 +405,63 @@ def extract_vlm_panels_from_faces(
     return panels
 
 
+def compute_wetted_area_ratio(
+    faces: Sequence[object],
+    panels: Sequence[VLMPanel],
+    ref_area_m2: float,
+) -> float:
+    """Compute deduplicated lifting + vertical (keel/winglet) wetted area ratio S_wet / S_ref.
+
+    Single source of truth shared between runtime VLM evaluation and OpenFOAM CFD calibration.
+    """
+    s_ref = max(float(ref_area_m2), 1.0e-4)
+    if not panels:
+        return 2.0
+    vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
+    for _f in faces:
+        _poly = getattr(_f, "poly3d", None)
+        if not _poly or len(_poly) < 3:
+            continue
+        _arr = np.asarray(_poly, dtype=float)
+        if _arr.ndim != 2 or _arr.shape[1] != 3:
+            continue
+        _v0 = _arr[0]
+        for _k in range(1, len(_arr) - 1):
+            _tri = np.vstack([_v0, _arr[_k], _arr[_k + 1]])
+            _n = np.cross(_tri[1] - _tri[0], _tri[2] - _tri[0])
+            _mag = float(np.linalg.norm(_n))
+            if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
+                _zc = float(np.mean(_tri[:, 2]))
+                _zkey = "center" if abs(_zc) < 0.015 else ("right" if _zc > 0.0 else "left")
+                vert_zones[_zkey].append(_tri)
+    vert_wetted = 0.0
+    for _ztris in vert_zones.values():
+        if not _ztris:
+            continue
+        _tarr = np.stack(_ztris, axis=0)
+        _xlo, _xhi = float(np.min(_tarr[:, :, 0])), float(np.max(_tarr[:, :, 0]))
+        _ylo, _yhi = float(np.min(_tarr[:, :, 1])), float(np.max(_tarr[:, :, 1]))
+        if (_xhi - _xlo) < 1.0e-4 or (_yhi - _ylo) < 1.0e-4:
+            continue
+        _nx_g, _ny_g = 24, 16
+        _gx = np.linspace(_xlo, _xhi, _nx_g, endpoint=False) + 0.5 * (_xhi - _xlo) / _nx_g
+        _gy = np.linspace(_ylo, _yhi, _ny_g, endpoint=False) + 0.5 * (_yhi - _ylo) / _ny_g
+        _px, _py = np.meshgrid(_gx, _gy)
+        _pxf, _pyf = _px.ravel()[:, None], _py.ravel()[:, None]
+        _x0, _y0 = _tarr[:, 0, 0][None, :], _tarr[:, 0, 1][None, :]
+        _x1, _y1 = _tarr[:, 1, 0][None, :], _tarr[:, 1, 1][None, :]
+        _x2, _y2 = _tarr[:, 2, 0][None, :], _tarr[:, 2, 1][None, :]
+        _det = (_y1 - _y2) * (_x0 - _x2) + (_x2 - _x1) * (_y0 - _y2)
+        _ok = np.abs(_det) >= 1.0e-12
+        _sdet = np.where(_ok, _det, 1.0)
+        _u = ((_y1 - _y2) * (_pxf - _x2) + (_x2 - _x1) * (_pyf - _y2)) / _sdet
+        _v = ((_y2 - _y0) * (_pxf - _x2) + (_x0 - _x2) * (_pyf - _y2)) / _sdet
+        _w = 1.0 - _u - _v
+        _cov = np.any(_ok & (_u >= -1e-6) & (_v >= -1e-6) & (_w >= -1e-6), axis=1)
+        vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
+    return float(min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5))
+
+
 class VLMSolver:
     """Vectorized 3D Horseshoe VLM solver supporting NumPy (CPU) and CuPy (CUDA GPU)."""
 
@@ -609,50 +666,7 @@ class VLMSolver:
         cal = self.calibration
         re = max(speed_mps * c_ref / self.nu, 1.0e3)
         cf_lam = 1.328 / math.sqrt(re)
-        # Deduplicated vertical keel/winglet projected area per span zone (prevents multi-ply 4x-8x drag billing)
-        vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
-        for _f in faces:
-            _poly = getattr(_f, "poly3d", None)
-            if not _poly or len(_poly) < 3:
-                continue
-            _arr = np.asarray(_poly, dtype=float)
-            if _arr.ndim != 2 or _arr.shape[1] != 3:
-                continue
-            _v0 = _arr[0]
-            for _k in range(1, len(_arr) - 1):
-                _tri = np.vstack([_v0, _arr[_k], _arr[_k + 1]])
-                _n = np.cross(_tri[1] - _tri[0], _tri[2] - _tri[0])
-                _mag = float(np.linalg.norm(_n))
-                if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
-                    _zc = float(np.mean(_tri[:, 2]))
-                    _zkey = "center" if abs(_zc) < 0.015 else ("right" if _zc > 0.0 else "left")
-                    vert_zones[_zkey].append(_tri)
-        vert_wetted = 0.0
-        for _ztris in vert_zones.values():
-            if not _ztris:
-                continue
-            _tarr = np.stack(_ztris, axis=0)
-            _xlo, _xhi = float(np.min(_tarr[:, :, 0])), float(np.max(_tarr[:, :, 0]))
-            _ylo, _yhi = float(np.min(_tarr[:, :, 1])), float(np.max(_tarr[:, :, 1]))
-            if (_xhi - _xlo) < 1.0e-4 or (_yhi - _ylo) < 1.0e-4:
-                continue
-            _nx_g, _ny_g = 24, 16
-            _gx = np.linspace(_xlo, _xhi, _nx_g, endpoint=False) + 0.5 * (_xhi - _xlo) / _nx_g
-            _gy = np.linspace(_ylo, _yhi, _ny_g, endpoint=False) + 0.5 * (_yhi - _ylo) / _ny_g
-            _px, _py = np.meshgrid(_gx, _gy)
-            _pxf, _pyf = _px.ravel()[:, None], _py.ravel()[:, None]
-            _x0, _y0 = _tarr[:, 0, 0][None, :], _tarr[:, 0, 1][None, :]
-            _x1, _y1 = _tarr[:, 1, 0][None, :], _tarr[:, 1, 1][None, :]
-            _x2, _y2 = _tarr[:, 2, 0][None, :], _tarr[:, 2, 1][None, :]
-            _det = (_y1 - _y2) * (_x0 - _x2) + (_x2 - _x1) * (_y0 - _y2)
-            _ok = np.abs(_det) >= 1.0e-12
-            _sdet = np.where(_ok, _det, 1.0)
-            _u = ((_y1 - _y2) * (_pxf - _x2) + (_x2 - _x1) * (_pyf - _y2)) / _sdet
-            _v = ((_y2 - _y0) * (_pxf - _x2) + (_x0 - _x2) * (_pyf - _y2)) / _sdet
-            _w = 1.0 - _u - _v
-            _cov = np.any(_ok & (_u >= -1e-6) & (_v >= -1e-6) & (_w >= -1e-6), axis=1)
-            vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
-        wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
+        wet_ratio = compute_wetted_area_ratio(faces, panels, s_ref)
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         # Physical folded-nose blunt/step drag verified by level-(4,5) OpenFOAM thickness sweep:
         # <= 2.0mm (~3 folds) is neutral; thicker 4-5 fold stacks add ~0.20 * (t_nose - 2mm) / c_ref.

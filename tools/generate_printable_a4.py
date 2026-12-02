@@ -85,6 +85,9 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
+    elif "nose_tuck" in key:
+        # 6th inner nose tuck fold
+        return (True, "⑥", "機首内側タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:
@@ -130,7 +133,7 @@ def _clip_segment_below_collar(
 
 def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
     """Build contiguous 1-to-1 step badges matching Page 2 manual numbering."""
-    badges = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
+    badges = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫"]
     present_groups: List[str] = []
     for st in steps:
         k = str(getattr(st, "label", "")).lower()
@@ -144,6 +147,8 @@ def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "nose_lock"
         elif "nose_reinforce" in k or "nose_rf" in k:
             g = "nose_reinforce"
+        elif "nose_tuck" in k:
+            g = "nose_tuck"
         elif "wing" in k and "winglet" not in k:
             g = "wing"
         elif "winglet" in k:
@@ -181,7 +186,7 @@ def _resolve_step_crease_style(
             raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
@@ -220,11 +225,12 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             m_name = str(m.get("name", ""))
             is_mtn_step = bool(m.get("mountain", False))
             desc = str(m.get("desc", ""))
-            if m_name == "keel_center_fold":
-                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so Step ⑤ Mountain fold opens outward
+            if m_name in ("keel_center_fold", "body_keel_fold"):
+                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so wing Mountain fold opens outward
                 is_mtn_step = False
-                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
+                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に主翼線を軽く予折りすると折りやすい）")
             elif m_name == "winglet_folds":
+                is_mtn_step = True
                 desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
             fold_type_str = "山折り (Mountain)" if is_mtn_step else "谷折り (Valley)"
             title = desc.split("（")[0] if "（" in desc else m.get("name", "")
@@ -351,15 +357,7 @@ def render_a4_printable_sheet(
     mid = bench.get("mid_speed", {})
     score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
 
-    nose_d = dict(cfg_d.get("nose", {}))
-    if isinstance(nose_d.get("fold_angles_deg"), list):
-        nose_d["fold_angles_deg"] = tuple(float(x) for x in nose_d["fold_angles_deg"])
-    cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose_d),
-        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome
@@ -515,7 +513,7 @@ def render_a4_printable_sheet(
     # Footer notice
     fig.text(
         0.5, 0.025,
-        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」でプリントアウトしてご使用ください。",
+        "※本ページは確認用の余白付き図です。実際に折る際は原寸A4全面版 (*_max_fullsize.png) を等倍100%で印刷してください。",
         fontsize=8,
         ha="center",
         color="#64748b"
@@ -553,12 +551,7 @@ def render_a4_max_fullsize_sheet(
     cid = cand_data.get("candidate_id", "map-elite-plane")
     cfg_d = cand_data.get("config", {})
 
-    cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**{**cfg_d.get("nose", {}), "fold_angles_deg": tuple(float(x) for x in cfg_d.get("nose", {}).get("fold_angles_deg", (180.0, -180.0, 180.0, -180.0)))}),
-        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome
@@ -691,16 +684,18 @@ def render_a4_step_manual(
         color="#475569"
     )
 
-    # Draw step cards (2 columns x 5 rows)
+    # Draw step cards (2 columns x up to 6 rows so 11-step fold_count=6 + ballast manuals never truncate)
     cols = 2
+    n_cards = min(len(instructions), 12)
+    rows = max(5, (n_cards + cols - 1) // cols)
     card_w = 0.42
-    card_h = 0.14
+    card_h = 0.14 if rows <= 5 else 0.115
     start_x = 0.06
-    start_y = 0.76
+    start_y = 0.76 if rows <= 5 else 0.79
     gap_x = 0.04
-    gap_y = 0.025
+    gap_y = 0.025 if rows <= 5 else 0.018
 
-    for idx, inst in enumerate(instructions[:10]):
+    for idx, inst in enumerate(instructions[:12]):
         col = idx % cols
         row = idx // cols
 

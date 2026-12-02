@@ -167,13 +167,10 @@ def export_faces_to_stl(
             sign = 1.0 if (stack_idx % 2 == 1) else -1.0
             step = (stack_idx + 1) // 2
             pts = pts + (sign * step * layer_sep) * n_canon[None, :]
-        grp = str(getattr(face, "group", ""))
-        face_t = (
-            max(float(thickness_m), float(nose_thickness_m))
-            if (nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES))
-            else float(thickness_m)
-        )
-        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
+        # Extrude each individual ply at single-ply thickness_m so stacked nose/keel layers
+        # separated by layer_sep never self-intersect; total stack thickness is carried by the
+        # separated multi-ply geometry and reported in nose_thickness_m metadata.
+        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=float(thickness_m)))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")

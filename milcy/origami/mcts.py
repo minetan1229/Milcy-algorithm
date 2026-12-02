@@ -111,12 +111,12 @@ class MCTSOrigamiGenerator:
         cg_sym = max(0.0, 1.0 - lateral_cg_err * 5.0)
         symmetry_score = 0.5 * elevon_sym + 0.5 * cg_sym
 
-        # 3. Wing loading score: calibrated to folded 100gsm A4 ([0.14, 0.25] kg/m^2)
+        # 3. Wing loading score: calibrated to folded 100gsm A4 with nose ballast ([0.18, 0.34] kg/m^2)
         loading = geom.mass_kg / max(1.0e-5, geom.planform_area_m2 or geom.wing_area_m2)
-        if 0.12 <= loading <= 0.24:
-            loading_score = max(0.2, 1.0 - abs(loading - 0.18) / 0.10)
+        if 0.18 <= loading <= 0.34:
+            loading_score = max(0.2, 1.0 - abs(loading - 0.25) / 0.12)
         else:
-            loading_score = max(0.0, 1.0 - abs(loading - 0.18) / 0.18)
+            loading_score = max(0.0, 1.0 - abs(loading - 0.25) / 0.20)
 
         return GeometricStaticScore(
             cg_margin_score=cg_score,
@@ -137,7 +137,7 @@ class MCTSOrigamiGenerator:
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
-            ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.20, base.nose.nose_length_ratio - 0.03)))),
+            ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
             ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
             ("nose_ballast_12g", replace(base, nose=replace(base.nose, nose_ballast_g=1.2))),
             ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),

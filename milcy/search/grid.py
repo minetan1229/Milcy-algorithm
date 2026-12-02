@@ -28,8 +28,8 @@ class MAPElitesGridArchive:
         bins: Tuple[int, int, int] = (6, 6, 6),
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (0.18, 0.34),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
-            (0.00, 0.50),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
-            (0.75, 1.85),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
+            (0.00, 0.90),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
+            (0.95, 1.45),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
         ),
         min_improvement_eps: float = 1.0e-4,
         reject_out_of_bounds: bool = False,

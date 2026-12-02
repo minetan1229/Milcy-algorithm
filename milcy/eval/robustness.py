@@ -1,4 +1,4 @@
-"""Stage 4 multi-dimensional robustness stress-test evaluator (10-flight single batch on CPU/GPU)."""
+"""Stage 4 multi-dimensional robustness stress-test evaluator (16-flight single batch on CPU/GPU)."""
 
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ from milcy.interfaces import AircraftCandidate, RobustnessReport
 class RobustnessEvaluator:
     """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb.
 
-    All 10 stress-test flights (5 Dryden seeds + 4 launch jitters + 1 high-pitch climb)
-    are executed in a single vectorized / GPU batch call via ``simulate_batch``.
+    All 16 stress-test flights (5 Dryden + 4 launch jitters + 1 high-pitch climb +
+    2 fold asymmetry + 2 CG shift + 2 symmetric combined disturbance) are executed
+    in a single vectorized / GPU batch call via ``simulate_batch``.
     """
 
     def __init__(
@@ -38,7 +39,7 @@ class RobustnessEvaluator:
         self.n_chord = int(n_chord)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
-        """Run all 10 stress tests in a single vectorized/GPU batch."""
+        """Run all 16 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
         if geom is None:
             return RobustnessReport(
@@ -109,7 +110,10 @@ class RobustnessEvaluator:
             + [polar_flex]
             + [polar_asym_pos, polar_asym_neg]
             + [polar_cg_aft, polar_cg_fwd]
-            + [polar_asym_pos, polar_flex]
+            + [
+                replace(polar_flex, cl_roll0=polar_flex.cl_roll0 + 0.0025, cn_yaw0=polar_flex.cn_yaw0 - 0.0010),
+                replace(polar_flex, cl_roll0=polar_flex.cl_roll0 - 0.0025, cn_yaw0=polar_flex.cn_yaw0 + 0.0010),
+            ]
         )
         masses = [geom.mass_kg] * 16
         speeds = [8.0] * 5 + [6.0, 8.0, 10.5, 8.0] + [9.0] + [8.0, 8.0] + [8.0, 8.0] + [6.5, 10.0]
@@ -193,7 +197,7 @@ class RobustnessEvaluator:
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
-        ) * stab_gate
+        ) * stab_gate * stiff_factor
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),

@@ -17,7 +17,7 @@ from milcy.interfaces import ParametricOrigamiConfig
 
 
 def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
-    """Map a ``ParametricOrigamiConfig`` to a normalized 10D feature vector in ~[0, 1]."""
+    """Map a ``ParametricOrigamiConfig`` to a normalized 12D feature vector in ~[0, 1]."""
     nose = cfg.nose
     keel = cfg.keel
     wing = cfg.wing
@@ -26,7 +26,7 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
     raw = np.array(
         [
             (float(nose.fold_count) - 3.0) / 2.0,
-            (float(nose.taper_ratio) - 0.45) / 0.40,
+            float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
             (float(nose.nose_length_ratio) - 0.22) / 0.33,
             float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
             (float(keel.keel_depth_ratio) - 0.06) / 0.08,

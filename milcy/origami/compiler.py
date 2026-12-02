@@ -249,8 +249,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)
     wing_u = _clamp(0.30 + 0.18 * span_ratio, 0.30, 0.48)
-    crease_offset = _clamp(float(keel_cfg.crease_offset_u), 0.4, 0.6)
-    wing_u = _clamp(wing_u + (crease_offset - 0.5) * 0.05, 0.30, 0.48)
+    wing_u = _clamp(wing_u + (keel_offset_u - 0.5) * 0.05, 0.30, 0.48)
     dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
     elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
     elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
@@ -400,8 +399,8 @@ class ParametricOrigamiCompiler:
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(0.46, p.tip_v),
-                    p1=(0.5, p.tip_v),
+                    p0=(p.keel_offset_u - 0.04, p.tip_v),
+                    p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=1,
                     up=True,
@@ -411,8 +410,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(0.54, p.tip_v),
-                    p1=(0.5, p.tip_v),
+                    p0=(p.keel_offset_u + 0.04, p.tip_v),
+                    p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
@@ -529,27 +528,29 @@ class ParametricOrigamiCompiler:
                     set_group="winglet_r",
                 ),
             ])
+        elevon_u_l = max(p.elevon_u_outer, p.winglet_u + 0.025) if has_winglet_eff else p.elevon_u_outer
+        elevon_u_l = min(elevon_u_l, p.wing_u - 0.02)
         wing_creases.extend([
             Crease(
                 key="elevon_l",
-                p0=(p.elevon_u_outer, p.elevon_v),
+                p0=(elevon_u_l, p.elevon_v),
                 p1=(p.wing_u, p.elevon_v),
                 angle_deg=abs(p.elevon_left),
                 side=-1,
                 up=p.elevon_left >= 0,
                 level=0,
-                groups=("wing_l", "winglet_l") if has_winglet_eff else ("wing_l",),
+                groups=("wing_l",),
                 set_group="elevon_l",
             ),
             Crease(
                 key="elevon_r",
                 p0=(1.0 - p.wing_u, p.elevon_v),
-                p1=(1.0 - p.elevon_u_outer, p.elevon_v),
+                p1=(1.0 - elevon_u_l, p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,
                 up=p.elevon_right >= 0,
                 level=0,
-                groups=("wing_r", "winglet_r") if has_winglet_eff else ("wing_r",),
+                groups=("wing_r",),
                 set_group="elevon_r",
             ),
         ])

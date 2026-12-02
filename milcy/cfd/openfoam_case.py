@@ -137,6 +137,12 @@ boundaryField
         encoding="utf-8",
     )
 
+    is_lm = turbulence_model == "kOmegaSSTLM"
+    k_wall_bc = (
+        "        type            fixedValue;\n        value           uniform 1e-10;"
+        if is_lm
+        else f"        type            kqRWallFunction;\n        value           uniform {k_in:.6e};"
+    )
     (root / "0" / "k").write_text(
         f"""FoamFile
 {{
@@ -157,8 +163,7 @@ boundaryField
     }}
     airframe
     {{
-        type            kqRWallFunction;
-        value           uniform {k_in:.6e};
+{k_wall_bc}
     }}
 }}
 """,
@@ -193,29 +198,30 @@ boundaryField
         encoding="utf-8",
     )
 
+    nut_wall_type = "nutLowReWallFunction" if is_lm else "nutUSpaldingWallFunction"
     (root / "0" / "nut").write_text(
-        """FoamFile
-{
+        f"""FoamFile
+{{
     version     2.0;
     format      ascii;
     class       volScalarField;
     object      nut;
-}
+}}
 dimensions      [0 2 -1 0 0 0 0];
 internalField   uniform 0;
 boundaryField
-{
+{{
     farfield
-    {
+    {{
         type            calculated;
         value           uniform 0;
-    }
+    }}
     airframe
-    {
-        type            nutUSpaldingWallFunction;
+    {{
+        type            {nut_wall_type};
         value           uniform 0;
-    }
-}
+    }}
+}}
 """,
         encoding="utf-8",
     )

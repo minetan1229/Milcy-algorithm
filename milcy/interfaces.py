@@ -324,6 +324,23 @@ class ParametricOrigamiConfig:
             "grain_angle_deg": self.grain_angle_deg,
         }
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ParametricOrigamiConfig":
+        """Reconstruct ParametricOrigamiConfig from serialized JSON dict without dropping fields."""
+        cfg_d = data.get("config", data) if isinstance(data, dict) else {}
+        nose_d = dict(cfg_d.get("nose", {}) or {})
+        if "fold_angles_deg" in nose_d and isinstance(nose_d["fold_angles_deg"], list):
+            nose_d["fold_angles_deg"] = tuple(float(x) for x in nose_d["fold_angles_deg"])
+        keel_d = dict(cfg_d.get("keel", {}) or {})
+        wing_d = dict(cfg_d.get("wing", {}) or {})
+        return cls(
+            nose=ParametricNoseSpec(**nose_d),
+            keel=ParametricKeelSpec(**keel_d),
+            wing=ParametricWingSpec(**wing_d),
+            paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+            grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
+        )
+
 
 # ============================================================================
 # 5. MCTS & SEARCH CANDIDATE

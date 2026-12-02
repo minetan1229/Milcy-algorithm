@@ -48,7 +48,7 @@ def test_openfoam_pimple_solvers_and_13col_parser(tmp_path: Path) -> None:
     fv_sol = (case_dir / "system" / "fvSolution").read_text(encoding="utf-8")
     fv_sch = (case_dir / "system" / "fvSchemes").read_text(encoding="utf-8")
     assert "pFinal" in fv_sol
-    assert '"(U|k|omega)Final"' in fv_sol
+    assert '"(U|k|omega|ReThetat|gammaInt)Final"' in fv_sol
     assert "bounded Gauss" not in fv_sch
 
     # OpenFOAM v2212+ 13-column layout: Time Cd Cd(f) Cd(r) Cl Cl(f) Cl(r) CmPitch CmRoll CmYaw Cs Cs(f) Cs(r)
@@ -74,6 +74,7 @@ def test_kernel_25d_respects_has_winglet_and_omits_trailing_flap() -> None:
     macro_steps, fold_steps = compile_macro_origami(cfg)
     macro_names = [s.name for s in macro_steps]
     assert "winglet_folds" not in macro_names
-    step_names = [getattr(s, "name", "") for s in fold_steps]
-    assert "trailing_l" not in step_names
-    assert "trailing_r" not in step_names
+    step_labels = [getattr(s, "label", "") for s in fold_steps]
+    assert len(set(step_labels)) > 1
+    assert "trailing_l" not in step_labels
+    assert "trailing_r" not in step_labels

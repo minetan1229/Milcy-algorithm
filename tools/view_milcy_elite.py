@@ -60,12 +60,7 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
             cfg_d = data.get("config")
             if cfg_d:
                 try:
-                    cfg = ParametricOrigamiConfig(
-                        nose=ParametricNoseSpec(**cfg_d.get("nose", {})),
-                        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-                        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-                        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-                    )
+                    cfg = ParametricOrigamiConfig.from_dict(cfg_d)
                     cand = adapter.compile_candidate(cfg, candidate_id=data.get("candidate_id", base_name))
                     meshes = step_meshes(cand.raw_genome)
                     for m in meshes:

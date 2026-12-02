@@ -84,8 +84,8 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
 
 def run_openfoam_calibration(
     work_dir: Path,
-    end_time: int = 120,
-    thickness_m: float = 0.002,
+    end_time: int = 600,
+    thickness_m: float = 0.0008,
     write_config: bool = True,
     turbulence_model: str = "kOmegaSSTLM",
 ) -> Dict[str, Any]:
@@ -124,7 +124,7 @@ def run_openfoam_calibration(
 
         raw_cache: Any = getattr(cand, "_folded_cache", None)
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
-        from milcy.aero.vlm import extract_vlm_panels_from_faces
+        from milcy.aero.vlm import compute_wetted_area_ratio, extract_vlm_panels_from_faces
 
         panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=12, n_chord=6)
         aic = raw_vlm._build_aic(panels)
@@ -157,7 +157,7 @@ def run_openfoam_calibration(
             )
             re_val = speed_mps * c_ref / raw_vlm.nu
             cf_lam = 1.328 / (re_val ** 0.5)
-            wet_ratio = min(max(sum(p.area for p in panels) / s_ref, 1.0), 3.0)
+            wet_ratio = compute_wetted_area_ratio(folded.faces, panels, s_ref)
             v_cd_raw = 2.0 * cf_lam * wet_ratio + v_cdi
 
             pt = CFDCalibrationPoint(
@@ -226,7 +226,7 @@ def run_openfoam_calibration(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run live OpenFOAM 3D viscous CFD calibration suite")
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_cal")
-    parser.add_argument("--end-time", type=int, default=120)
+    parser.add_argument("--end-time", type=int, default=600)
     parser.add_argument("--no-write-config", action="store_true")
     args = parser.parse_args()
     rep = run_openfoam_calibration(

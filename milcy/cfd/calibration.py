@@ -266,15 +266,22 @@ def evaluate_calibration_kfold(
     n = len(points)
     if n < 2:
         return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
-    folds = max(2, min(int(k_folds), n))
+    unique_cids = list(dict.fromkeys(pt.candidate_id for pt in points))
+    use_group_cv = len(unique_cids) >= 2
+    folds = max(2, min(int(k_folds), len(unique_cids) if use_group_cv else n))
+    cid_to_fold = {cid: idx % folds for idx, cid in enumerate(unique_cids)}
     cl_errs: List[float] = []
     cd_errs: List[float] = []
     cm_errs: List[float] = []
     pred_lds: List[float] = []
     cfd_lds: List[float] = []
     for f_idx in range(folds):
-        val_pts = [pt for idx, pt in enumerate(points) if idx % folds == f_idx]
-        trn_pts = [pt for idx, pt in enumerate(points) if idx % folds != f_idx]
+        if use_group_cv:
+            val_pts = [pt for pt in points if cid_to_fold[pt.candidate_id] == f_idx]
+            trn_pts = [pt for pt in points if cid_to_fold[pt.candidate_id] != f_idx]
+        else:
+            val_pts = [pt for idx, pt in enumerate(points) if idx % folds == f_idx]
+            trn_pts = [pt for idx, pt in enumerate(points) if idx % folds != f_idx]
         if not val_pts or not trn_pts:
             continue
         if parsimonious:

@@ -227,8 +227,16 @@ class DeterministicFlightBenchmark:
         from milcy.origami.compiler import compute_origami_layout_params
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= 0.28)
+        # Multi-ply folded leading-edge box/rib stiffening: a folded paper airplane wing has
+        # a multi-layer folded leading edge (~20% chord) and spanwise crease-rib stiffness that
+        # raises effective section bending inertia well above a single flat sheet (I = c*t^3/12).
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
-        k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
+        n_le_plies = min(8, 2 + max(0, fold_count - 2))
+        le_fraction = 0.22
+        multi_ply_factor = (1.0 - le_fraction) + le_fraction * (float(n_le_plies) ** 2)
+        winglet_flange = 1.25 if has_winglet else 1.0
+        crease_camber_rib = 3.2
+        k_struct = winglet_flange * crease_camber_rib * multi_ply_factor
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Realistic launch-transient aerodynamic load (capped at 3.5g)
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
@@ -507,10 +515,18 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 ),
+                replace(
+                    polar_mid_flex,
+                    cd0=polar_mid_flex.cd0 * 1.15,
+                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                ),
             ])
-            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
-            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
-            rolls.extend([0.0, 4.0])
+            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
+            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
+            rolls.extend([0.0, 4.0, -4.0])
 
         summaries = self.sim.simulate_batch(
             polars=polars,
@@ -538,8 +554,13 @@ class DeterministicFlightBenchmark:
         stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
-            pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
-            worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
+            pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
+            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
+            worst_pert = min(
+                pert_a.deterministic_score,
+                pert_b_pos.deterministic_score,
+                pert_b_neg.deterministic_score,
+            )
             w = self.perturbation_weight
             composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
         else:

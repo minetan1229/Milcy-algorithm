@@ -231,6 +231,11 @@ class NelderMeadTrimOptimizer:
             self.dihedral_bounds[0],
             self.dihedral_bounds[1],
         )
+        orig_score = (
+            float(candidate.benchmark.composite_score)
+            if (candidate.benchmark is not None and candidate.benchmark.valid and math.isfinite(candidate.benchmark.composite_score))
+            else 0.0
+        )
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
         initial_score = max(0.0, -(simplex[0][0]))
 
@@ -376,7 +381,7 @@ class NelderMeadTrimOptimizer:
         clamped_best_elevon = _clamp(final_v[0], self.elevon_bounds[0], self.elevon_bounds[1])
         clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
 
-        if final_tier0_valid and final_score > initial_score:
+        if final_tier0_valid and final_score > max(initial_score, orig_score):
             candidate.config = final_cand.config
             candidate.geometry = final_cand.geometry
             candidate.benchmark = final_cand.benchmark

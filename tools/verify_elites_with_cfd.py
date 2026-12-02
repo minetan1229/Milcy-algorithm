@@ -25,15 +25,7 @@ from milcy.origami.adapter import OrigamiAdapter
 
 
 def _build_cfg(cfg_d: Dict[str, Any]) -> ParametricOrigamiConfig:
-    nose_d = dict(cfg_d.get("nose", {}))
-    if "fold_angles_deg" in nose_d and isinstance(nose_d["fold_angles_deg"], list):
-        nose_d["fold_angles_deg"] = tuple(nose_d["fold_angles_deg"])
-    return ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose_d),
-        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    return ParametricOrigamiConfig.from_dict(cfg_d)
 
 
 def prepare_and_audit_elites(
@@ -74,6 +66,7 @@ def prepare_and_audit_elites(
                     ref_area_m2=cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2,
                     ref_chord_m=cand.geometry.chord_m,
                     solver=solver,
+                    turbulence_model="kOmegaSSTLM",
                 )
                 coeff_file = cdir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
                 parsed = parse_openfoam_force_coeffs(coeff_file) if coeff_file.exists() else None
