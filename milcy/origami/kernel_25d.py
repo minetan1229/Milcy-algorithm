@@ -45,19 +45,41 @@ def identity3() -> Mat3:
     )
 
 
-def make_reflection_matrix(p0: Vec2, d: Vec2) -> Mat3:
-    """Create 3x3 homogeneous matrix for 2D reflection across line through p0 along direction d."""
-    norm = math.hypot(d[0], d[1])
+from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+
+
+def make_reflection_matrix(
+    p0: Vec2,
+    d: Vec2,
+    aspect_x: float = SHEET_WIDTH_M,
+    aspect_y: float = SHEET_LENGTH_M,
+) -> Mat3:
+    """Create 3x3 homogeneous matrix for isometric 2D reflection in physical A4 metric.
+
+    Conjugates the physical Euclidean reflection across (S*p0, S*d) by S = diag(aspect_x, aspect_y, 1)
+    so R_uv = S^{-1} R_phys S preserves physical lengths, angles, and areas on non-square sheets.
+    """
+    sx = max(float(aspect_x), 1.0e-9)
+    sy = max(float(aspect_y), 1.0e-9)
+    pdx, pdy = d[0] * sx, d[1] * sy
+    norm = math.hypot(pdx, pdy)
     if norm < 1e-12:
         return identity3()
-    dx, dy = d[0] / norm, d[1] / norm
-    # Unit normal vector
+    dx, dy = pdx / norm, pdy / norm
     nx, ny = -dy, dx
-    dot_p0_n = p0[0] * nx + p0[1] * ny
+    p0x, p0y = p0[0] * sx, p0[1] * sy
+    dot_p0_n = p0x * nx + p0y * ny
+
+    r00 = 1.0 - 2.0 * nx * nx
+    r01 = -2.0 * nx * ny
+    r02 = 2.0 * nx * dot_p0_n
+    r10 = -2.0 * nx * ny
+    r11 = 1.0 - 2.0 * ny * ny
+    r12 = 2.0 * ny * dot_p0_n
 
     return (
-        (1.0 - 2.0 * nx * nx, -2.0 * nx * ny, 2.0 * nx * dot_p0_n),
-        (-2.0 * nx * ny, 1.0 - 2.0 * ny * ny, 2.0 * ny * dot_p0_n),
+        (r00, r01 * (sy / sx), r02 / sx),
+        (r10 * (sx / sy), r11, r12 / sy),
         (0.0, 0.0, 1.0),
     )
 
@@ -111,7 +133,9 @@ class MacroFoldStep:
 class Sequential2DOrigamiKernel:
     """2.5D layer-stack state machine simulating sequential flat and structural folds."""
 
-    def __init__(self) -> None:
+    def __init__(self, aspect_x: float = SHEET_WIDTH_M, aspect_y: float = SHEET_LENGTH_M) -> None:
+        self.aspect_x = max(float(aspect_x), 1.0e-9)
+        self.aspect_y = max(float(aspect_y), 1.0e-9)
         # Initial sheet in normalized UV [0, 1] x [0, 1]
         # Nose at v=1.0, trailing edge at v=0.0
         init_poly = FoldedPolygon2D(
@@ -203,7 +227,7 @@ class Sequential2DOrigamiKernel:
 
         Returns list of UV crease lines produced by this fold.
         """
-        refl = make_reflection_matrix(p0, direction)
+        refl = make_reflection_matrix(p0, direction, aspect_x=self.aspect_x, aspect_y=self.aspect_y)
         new_polygons: List[FoldedPolygon2D] = []
         uv_creases: List[Tuple[Vec2, Vec2]] = []
 

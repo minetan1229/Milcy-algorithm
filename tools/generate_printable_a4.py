@@ -85,6 +85,9 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
+    elif "nose_tuck" in key:
+        # 6th inner flap tuck fold
+        return (False, "⑥", "機首内側タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:
@@ -144,6 +147,8 @@ def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "nose_lock"
         elif "nose_reinforce" in k or "nose_rf" in k:
             g = "nose_reinforce"
+        elif "nose_tuck" in k:
+            g = "nose_tuck"
         elif "wing" in k and "winglet" not in k:
             g = "wing"
         elif "winglet" in k:
@@ -181,7 +186,7 @@ def _resolve_step_crease_style(
             raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
@@ -347,7 +352,7 @@ def render_a4_printable_sheet(
     if not isinstance(cfg_d, dict) or not cfg_d:
         raise ValueError("Candidate JSON is missing required 'config' dictionary")
     cid = cand_data.get("candidate_id", "map-elite-plane")
-    bench = cand_data.get("benchmark", {})
+    bench = cand_data.get("benchmark") or {}
     mid = bench.get("mid_speed", {})
     score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
 
@@ -369,12 +374,12 @@ def render_a4_printable_sheet(
     # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
     fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
 
-    # Margins in normalized coords
-    margin_x = 0.08  # left/right margin
+    # Equal fractional scale (pw == ph) on A4 figsize=(8.27, 11.69) preserves exact 210:297 (1:sqrt(2)) aspect ratio
+    margin_x = 0.08
     margin_top = 0.10
-    margin_bottom = 0.08
+    margin_bottom = 0.06
 
-    # Paper area on canvas
+    # Paper area on canvas (exact 1:sqrt(2) similarity)
     pw = 1.0 - 2 * margin_x
     ph = 1.0 - margin_top - margin_bottom
     ax = fig.add_axes([margin_x, margin_bottom, pw, ph])

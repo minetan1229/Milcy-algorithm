@@ -1214,7 +1214,9 @@ def _roll_samples(
     samples: List[_RollSample] = []
     count = len(parent_pts)
     for i in range(count):
-        t = i / (count - 1) if count > 1 else 0.0
+        # Evaluate the cross-section Bezier at its crest (u_arc=0.5) along the crease edge
+        # rather than coupling lengthwise sample index i to cross-section parameter t.
+        u_arc = 0.5
         p = parent_pts[i]
         c = child_pts[i]
         chord = _sub3(c, p)
@@ -1246,13 +1248,13 @@ def _roll_samples(
             # and physically bounded limit of a degenerate rolled crease.
             q1 = _add3(p, _scale3(chord, 1.0 / 3.0))
             q2 = _add3(p, _scale3(chord, 2.0 / 3.0))
-        mid = _cubic_bezier(p, q1, q2, c, t)
-        tangent = _cubic_bezier_tangent(p, q1, q2, c, t)
+        mid = _cubic_bezier(p, q1, q2, c, u_arc)
+        tangent = _cubic_bezier_tangent(p, q1, q2, c, u_arc)
         normal = _cross3(crease_dir, tangent)
         if not (_finite3(mid) and _finite3(tangent) and _finite3(normal)):
             # A rolled crease must never inject a non-finite vertex into the
             # mesh: fall back on the straight crease between the two panels.
-            mid = _add3(p, _scale3(chord, t))
+            mid = _add3(p, _scale3(chord, u_arc))
             normal = parent_normal
         if _len3(normal) <= 1e-12:
             normal = parent_normal
@@ -2291,6 +2293,29 @@ def apply_aeroelastic(
             )
         )
     mesh.positions = positions
+    # Recompute per-vertex normals from deformed triangles so normals stay orthogonal to the tangent plane
+    if mesh.indices:
+        accum = [[0.0, 0.0, 0.0] for _ in range(len(positions))]
+        for a, b, c in mesh.indices:
+            e1 = _sub3(positions[b], positions[a])
+            e2 = _sub3(positions[c], positions[a])
+            fn = _cross3(e1, e2)
+            if _len3(fn) > 1.0e-12:
+                for vi in (a, b, c):
+                    accum[vi][0] += fn[0]
+                    accum[vi][1] += fn[1]
+                    accum[vi][2] += fn[2]
+        new_normals: List[Vec3] = []
+        for idx, acc in enumerate(accum):
+            n_len = math.sqrt(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2])
+            if n_len > 1.0e-12:
+                cand_n = (acc[0] / n_len, acc[1] / n_len, acc[2] / n_len)
+                if _dot3(cand_n, mesh.normals[idx]) < 0.0:
+                    cand_n = (-cand_n[0], -cand_n[1], -cand_n[2])
+                new_normals.append(cand_n)
+            else:
+                new_normals.append(mesh.normals[idx])
+        mesh.normals = new_normals
     return mesh
 
 

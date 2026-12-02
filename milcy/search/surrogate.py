@@ -17,12 +17,16 @@ from milcy.interfaces import ParametricOrigamiConfig
 
 
 def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
-    """Map a ``ParametricOrigamiConfig`` to a normalized 10D feature vector in ~[0, 1]."""
+    """Map a ``ParametricOrigamiConfig`` to a normalized 12D feature vector in ~[0, 1]."""
     nose = cfg.nose
     keel = cfg.keel
     wing = cfg.wing
+    has_winglet = bool(getattr(wing, "has_winglet", True))
     elevon_mean = 0.5 * (float(wing.elevon_left_deg) + float(wing.elevon_right_deg))
     elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
+    # Collapse the conditional winglet_angle_deg fiber when has_winglet is False
+    # so geometrically identical aircraft map to the exact same quotient point.
+    winglet_angle_feat = ((float(wing.winglet_angle_deg) - 15.0) / 65.0) if has_winglet else 0.0
     raw = np.array(
         [
             (float(nose.fold_count) - 3.0) / 2.0,
@@ -34,8 +38,8 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
             float(wing.dihedral_deg) / 8.0,
             (elevon_mean + 4.0) / 12.0,
             elevon_asym / 12.0,
-            1.0 if bool(getattr(wing, "has_winglet", True)) else 0.0,
-            (float(wing.winglet_angle_deg) - 15.0) / 65.0,
+            1.0 if has_winglet else 0.0,
+            winglet_angle_feat,
             (float(cfg.paper_gsm) - 60.0) / 100.0,
         ],
         dtype=np.float64,

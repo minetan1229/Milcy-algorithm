@@ -524,13 +524,16 @@ class LightweightFlight6DoF:
             alt = y[:, 1]
             max_alt = xp.where(still_ok, xp.maximum(max_alt, alt), max_alt)
 
-            # Extract Euler roll & pitch cleanly from unit quaternion (no gimbal singularity)
+            # Extract pitch and singularity-guarded roll from unit quaternion
             qw_s, qx_s, qy_s, qz_s = y[:, 6], y[:, 7], y[:, 8], y[:, 9]
             r10_s = 2.0 * (qx_s * qy_s + qw_s * qz_s)
             r11_s = 1.0 - 2.0 * (qx_s * qx_s + qz_s * qz_s)
             r12_s = 2.0 * (qy_s * qz_s - qw_s * qx_s)
-            roll_rad = xp.arctan2(-r12_s, r11_s)
             pitch_rad = xp.arcsin(xp.clip(r10_s, -1.0, 1.0))
+            # Near |pitch| = 90 deg, both r11 and r12 vanish; guard against discontinuous arctan2(0,0) spikes
+            cos_pitch_sq = r11_s * r11_s + r12_s * r12_s
+            roll_raw = xp.arctan2(-r12_s, r11_s)
+            roll_rad = xp.where(cos_pitch_sq > 1.0e-6, roll_raw, 0.0)
 
             roll_deg = xp.abs(roll_rad) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)

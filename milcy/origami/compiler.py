@@ -168,7 +168,13 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+        if len(rays) < 4 or len(rays) % 2 != 0:
+            max_kawasaki_err = max(max_kawasaki_err, 180.0)
+            maekawa_violations += 1
+            reasons.append(
+                f"Topological degree violation at interior vertex {vkey}: "
+                f"degree {len(rays)} (flat-foldable interior vertex requires even degree >= 4)"
+            )
             continue
         rays.sort(key=lambda item: item[0])
         angles: List[float] = []
@@ -249,8 +255,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)
     wing_u = _clamp(0.30 + 0.18 * span_ratio, 0.30, 0.48)
-    crease_offset = _clamp(float(keel_cfg.crease_offset_u), 0.4, 0.6)
-    wing_u = _clamp(wing_u + (crease_offset - 0.5) * 0.05, 0.30, 0.48)
+    wing_u = _clamp(wing_u + (keel_offset_u - 0.5) * 0.05, 0.30, 0.48)
     dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
     elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
     elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
@@ -267,7 +272,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+    # taper_ratio (centered at 0.65) modulates nose corner sweep continuously without breaking default geometry
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len + 0.04 * (taper - 0.65), 0.6465, 0.70)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)
