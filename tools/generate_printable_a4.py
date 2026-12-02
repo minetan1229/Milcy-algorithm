@@ -85,6 +85,8 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
+    elif "nose_tuck" in key:
+        return (True, "⑥", "機首タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:
@@ -176,12 +178,12 @@ def _resolve_step_crease_style(
     key = str(step_label).lower()
     if "elevon" in key:
         if key.endswith("_r"):
-            raw_mtn = float(wing_cfg.elevon_right_deg) < 0.0
+            raw_mtn = float(wing_cfg.elevon_right_deg) >= 0.0
         else:
-            raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
+            raw_mtn = float(wing_cfg.elevon_left_deg) >= 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
@@ -225,6 +227,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
                 is_mtn_step = False
                 desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
             elif m_name == "winglet_folds":
+                is_mtn_step = True
                 desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
             fold_type_str = "山折り (Mountain)" if is_mtn_step else "谷折り (Valley)"
             title = desc.split("（")[0] if "（" in desc else m.get("name", "")
@@ -550,6 +553,8 @@ def render_a4_max_fullsize_sheet(
     """
     if not HAS_MATPLOTLIB:
         raise RuntimeError("matplotlib is required to render printable A4 sheets")
+    if "top_results" in cand_data and isinstance(cand_data["top_results"], list) and cand_data["top_results"]:
+        cand_data = cand_data["top_results"][0]
     cid = cand_data.get("candidate_id", "map-elite-plane")
     cfg_d = cand_data.get("config", {})
 
@@ -700,7 +705,10 @@ def render_a4_step_manual(
     gap_x = 0.04
     gap_y = 0.025
 
-    for idx, inst in enumerate(instructions[:10]):
+    rows = max(5, (len(instructions) + cols - 1) // cols)
+    if rows > 5:
+        card_h = max(0.09, (0.82 - gap_y * (rows - 1)) / rows)
+    for idx, inst in enumerate(instructions):
         col = idx % cols
         row = idx // cols
 

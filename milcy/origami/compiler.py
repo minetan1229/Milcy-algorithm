@@ -168,7 +168,13 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+        if len(rays) < 3:
+            continue
+        if (len(rays) % 2) != 0:
+            maekawa_violations += 1
+            reasons.append(
+                f"Odd-degree interior vertex {vkey} (degree={len(rays)}): violates Kawasaki/Maekawa flat-foldability"
+            )
             continue
         rays.sort(key=lambda item: item[0])
         angles: List[float] = []
@@ -503,7 +509,7 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.20
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(

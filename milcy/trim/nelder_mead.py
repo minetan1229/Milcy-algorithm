@@ -142,7 +142,8 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        cost = -score + barrier_penalty
+        # Do not poison the clamped feasible boundary vertex with an out-of-bounds barrier penalty.
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -336,7 +337,8 @@ class NelderMeadTrimOptimizer:
                     simplex[-1] = (cost_r, v_r, cand_r)
                 continue
 
-            if cost_r < worst_cost:
+            is_outside = cost_r < worst_cost
+            if is_outside:
                 con_e_raw = c_e + rho * (v_r[0] - c_e)
                 con_d_raw = c_d + rho * (v_r[1] - c_d)
             else:
@@ -344,7 +346,7 @@ class NelderMeadTrimOptimizer:
                 con_d_raw = c_d + rho * (worst_v[1] - c_d)
 
             cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate)
-            if cost_con < worst_cost:
+            if (is_outside and cost_con <= cost_r) or ((not is_outside) and cost_con < worst_cost):
                 simplex[-1] = (cost_con, v_con, cand_con)
                 continue
 
@@ -373,8 +375,12 @@ class NelderMeadTrimOptimizer:
             if (final_tier0_valid and final_cand.benchmark and final_cand.benchmark.valid)
             else 0.0
         )
-        clamped_best_elevon = _clamp(final_v[0], self.elevon_bounds[0], self.elevon_bounds[1])
-        clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
+        if final_tier0_valid:
+            clamped_best_elevon = _clamp(final_v[0], self.elevon_bounds[0], self.elevon_bounds[1])
+            clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
+        else:
+            clamped_best_elevon = _clamp(e0, self.elevon_bounds[0], self.elevon_bounds[1])
+            clamped_best_dihedral = _clamp(d0, self.dihedral_bounds[0], self.dihedral_bounds[1])
 
         if final_tier0_valid and final_score > initial_score:
             candidate.config = final_cand.config

@@ -491,7 +491,9 @@ def _split_polygon_3d(
             plus.append(a)
         if da <= 0.0:
             minus.append(a)
-        if (da > 0.0) != (db > 0.0) and abs(da - db) > 1e-15:
+        if abs(da) <= 1e-15:
+            crossings.append((_dot3(_sub3(a, origin), axis), a))
+        elif ((da > 0.0 and db < 0.0) or (da < 0.0 and db > 0.0)) and abs(da - db) > 1e-15:
             t = da / (da - db)
             point = (
                 a[0] + (b[0] - a[0]) * t,
@@ -500,7 +502,7 @@ def _split_polygon_3d(
             )
             plus.append(point)
             minus.append(point)
-            crossings.append((_dot3(_sub3(point, origin), e1), point))
+            crossings.append((_dot3(_sub3(point, origin), axis), point))
     if len(plus) < 3 or len(minus) < 3:
         return [], [], None
     if len(crossings) < 2:
@@ -1592,6 +1594,10 @@ def _build_face_skin(
                         builder.positions[skin.top[-1]], top_pts[j], 1e-9
                     ):
                         continue
+                    if skin.bottom and _same_point3(
+                        builder.positions[skin.bottom[-1]], bottom_pts[j], 1e-9
+                    ):
+                        continue
                     skin.top.append(
                         builder.vertex(
                             top_pts[j],
@@ -1605,10 +1611,6 @@ def _build_face_skin(
                             face.fid,
                         )
                     )
-                    if skin.bottom and _same_point3(
-                        builder.positions[skin.bottom[-1]], bottom_pts[j], 1e-9
-                    ):
-                        continue
                     skin.bottom.append(
                         builder.vertex(
                             bottom_pts[j],
@@ -1978,7 +1980,7 @@ def _archetype_creases(
                     up=up,
                     level=2,
                     groups=(group,),
-                    set_group="collar_" + ("l" if side > 0 else "r"),
+                    set_group=key,
                 )
             )
     else:
@@ -2143,7 +2145,7 @@ def _archetype_creases(
             p1=(1.0, elevon_v),
             angle_deg=abs(elevon_deg),
             side=-1,
-            up=False,
+            up=(elevon_deg >= 0.0),
             level=0,
             groups=("wing_l", "winglet_l"),
             set_group="elevon_l",
@@ -2156,7 +2158,7 @@ def _archetype_creases(
             p1=(1.0, elevon_v),
             angle_deg=abs(elevon_deg),
             side=-1,
-            up=False,
+            up=(elevon_deg >= 0.0),
             level=0,
             groups=("wing_r", "winglet_r"),
             set_group="elevon_r",
@@ -2280,14 +2282,13 @@ def apply_aeroelastic(
     for index, point in enumerate(mesh.positions):
         elastic = mesh.elastic_weights[index]
         chord = mesh.twist_weights[index]
-        normal = mesh.normals[index]
         offset = elastic * elastic * bend * 0.25
         lateral = elastic * chord * twist
         positions.append(
             (
-                point[0] + normal[0] * lateral,
-                point[1] + normal[1] * lateral + offset,
-                point[2] + normal[2] * lateral,
+                point[0],
+                point[1] + offset + lateral,
+                point[2],
             )
         )
     mesh.positions = positions

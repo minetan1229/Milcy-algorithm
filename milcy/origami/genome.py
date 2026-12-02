@@ -173,8 +173,8 @@ class FoldStep:
             "step_index": int(self.step_index),
             "crease_line": [list(self.crease_line[0]), list(self.crease_line[1])],
             "crease_line_mm": [
-                [self.crease_line[0][0] * SHEET_WIDTH_M, self.crease_line[0][1] * SHEET_LENGTH_M],
-                [self.crease_line[1][0] * SHEET_WIDTH_M, self.crease_line[1][1] * SHEET_LENGTH_M],
+                [self.crease_line[0][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[0][1] * SHEET_LENGTH_M * 1000.0],
+                [self.crease_line[1][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[1][1] * SHEET_LENGTH_M * 1000.0],
             ],
             "fold_angle_deg": float(self.fold_angle_deg),
             "fold_angle_magnitude_deg": self.angle_magnitude_deg,
@@ -556,7 +556,7 @@ def mutate_genome(
                 set_group_pair=step.set_group_pair,
                 level=step.level,
                 residual_deg=step.residual_deg,
-                mountain=step.mountain,
+                mountain=(fa >= 0.0) if abs(fa) > 1.0e-9 else step.mountain,
                 label=step.label,
             )
         )
@@ -922,7 +922,7 @@ def fold_genome(
     total_area = sum(face.area_m2 for face in faces)
     mass = max(areal_density * total_area, 1.0e-9)
 
-    if faces:
+    if faces and total_area > 0.0:
         cx = sum(face.area_m2 * face.centroid3d[0] for face in faces) / total_area
         cy = sum(face.area_m2 * face.centroid3d[1] for face in faces) / total_area
         cz = sum(face.area_m2 * face.centroid3d[2] for face in faces) / total_area

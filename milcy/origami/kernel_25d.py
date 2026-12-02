@@ -175,6 +175,9 @@ class Sequential2DOrigamiKernel:
                 stay_pts.append(curr_p)
             if d_curr >= -eps:
                 move_pts.append(curr_p)
+            if abs(d_curr) <= eps:
+                if not any(math.hypot(curr_p[0] - cp[0], curr_p[1] - cp[1]) <= eps for cp in cut_pts):
+                    cut_pts.append(curr_p)
 
             # Check edge intersection
             if (d_curr < -eps and d_next > eps) or (d_curr > eps and d_next < -eps):

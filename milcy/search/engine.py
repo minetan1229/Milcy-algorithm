@@ -45,11 +45,28 @@ class MAPElitesEngine:
         self._islands: List[Dict[Tuple[int, int, int], AircraftCandidate]] = [
             {} for _ in range(self.num_islands)
         ]
+        self._island_curiosity: List[Dict[Tuple[int, int, int], float]] = [
+            {} for _ in range(self.num_islands)
+        ]
+        self._eval_counter: int = 0
+
+    def _next_candidate_id(self) -> str:
+        self._eval_counter += 1
+        return f"map-elite-{self._eval_counter:04d}"
+
+    def _record_island_curiosity(
+        self, island_idx: int, bin_idx: Optional[Tuple[int, int, int]], succeeded: bool
+    ) -> None:
+        if bin_idx is None:
+            return
+        cur_map = self._island_curiosity[island_idx]
+        prev = cur_map.get(bin_idx, 0.0)
+        cur_map[bin_idx] = min(5.0, prev + 1.0) if succeeded else max(-5.0, prev - 0.5)
 
     def _select_parent_curiosity(
         self, island_idx: int
     ) -> Tuple[Optional[Tuple[int, int, int]], Optional[AircraftCandidate]]:
-        """Select parent via softmax over curiosity scores within the active island."""
+        """Select parent via softmax over per-island curiosity scores."""
         pool = self._islands[island_idx]
         if not pool:
             if not self.archive.cells:
@@ -61,9 +78,10 @@ class MAPElitesEngine:
             chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
             return chosen_key, self.archive.cells[chosen_key][1]
 
+        cur_map = self._island_curiosity[island_idx]
         keys = list(pool.keys())
         weights = [
-            math.exp(max(-5.0, min(5.0, self.archive.curiosity.get(k, 0.0)))) for k in keys
+            math.exp(max(-5.0, min(5.0, cur_map.get(k, 0.0)))) for k in keys
         ]
         chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
         return chosen_key, pool[chosen_key]
@@ -137,6 +155,8 @@ class MAPElitesEngine:
             valid, _ = validate_tier0(default_cand)
             if valid and default_cand.geometry is not None and (default_cand.metadata.get("tier0_valid") is not False):
                 self.benchmark.evaluate_candidate(default_cand)
+                obs_score = default_cand.benchmark.composite_score if (default_cand.benchmark and default_cand.benchmark.valid) else 0.0
+                self.surrogate.observe(default_cand.config, obs_score)
                 if self.archive.add_candidate(default_cand) and default_cand.descriptor is not None:
                     b_idx = self.archive.get_bin_index(default_cand.descriptor)
                     self._islands[0][b_idx] = default_cand
@@ -175,11 +195,12 @@ class MAPElitesEngine:
             )
             candidate = self.adapter.compile_candidate(
                 mutated_cfg,
-                candidate_id=f"map-elite-{it:04d}",
+                candidate_id=self._next_candidate_id(),
             )
             valid, _ = validate_tier0(candidate)
             if not valid:
                 self.surrogate.observe(mutated_cfg, 0.0, feasible=False)
+                self._record_island_curiosity(island_idx, parent_bin, succeeded=False)
                 if parent_bin is not None:
                     self.archive.record_parent_outcome(parent_bin, succeeded=False)
                 stagnation_steps += 1
@@ -193,12 +214,15 @@ class MAPElitesEngine:
                 self.archive.record_parent_outcome(parent_bin, succeeded=improved)
 
             # Update local island independently of global archive dominance to preserve island diversity
+            local_improved = False
             if candidate.descriptor is not None and candidate.benchmark and candidate.benchmark.valid and candidate.benchmark.composite_score > 1.0e-6:
                 b_idx = self.archive.get_bin_index(candidate.descriptor)
                 prev_local = self._islands[island_idx].get(b_idx)
                 prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
                 if candidate.benchmark.composite_score > prev_score + self.archive.min_improvement_eps:
                     self._islands[island_idx][b_idx] = candidate
+                    local_improved = True
+            self._record_island_curiosity(island_idx, parent_bin, succeeded=(improved or local_improved))
             if improved:
                 stagnation_steps = 0
             else:
@@ -287,16 +311,14 @@ class MAPElitesEngine:
             batch_cands: List[AircraftCandidate] = []
             batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
             for child_cfg, island_idx, parent_bin in selected_proposals:
-                idx_num = getattr(self, "_batch_eval_counter", 0) + 1
-                self._batch_eval_counter = idx_num
-                cid = f"map-elite-{idx_num:04d}"
+                cid = self._next_candidate_id()
                 cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
                 valid, _ = validate_tier0(cand)
                 if not valid:
                     self.surrogate.observe(child_cfg, 0.0, feasible=False)
+                    self._record_island_curiosity(island_idx, parent_bin, succeeded=False)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=False)
-                    stagnation_steps += 1
                     continue
                 batch_items.append((island_idx, parent_bin, cand))
 
@@ -314,15 +336,20 @@ class MAPElitesEngine:
                     improved = self.archive.add_candidate(c)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=improved)
+                    local_improved = False
                     if c.descriptor is not None and c.benchmark and c.benchmark.valid and c.benchmark.composite_score > 1.0e-6:
                         b_idx = self.archive.get_bin_index(c.descriptor)
                         prev_local = self._islands[island_idx].get(b_idx)
                         prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
                         if c.benchmark.composite_score > prev_score + self.archive.min_improvement_eps:
                             self._islands[island_idx][b_idx] = c
+                            local_improved = True
+                    self._record_island_curiosity(island_idx, parent_bin, succeeded=(improved or local_improved))
                     if improved:
                         batch_improved = True
                 stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
+            else:
+                stagnation_steps += 1
 
             prev_bucket = done // self.migration_interval
             done += step_n

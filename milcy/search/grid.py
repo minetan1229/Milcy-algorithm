@@ -175,10 +175,10 @@ class MAPElitesGridArchive:
             self.improved_evaluations += 1
             return True
 
-        if abs(score - current_score) <= self.min_improvement_eps:
+        if 0.0 <= (score - current_score) <= self.min_improvement_eps:
+            replaced = False
             if candidate.step_count < current_cand.step_count:
-                self.cells[bin_idx] = (score, candidate)
-                return True
+                replaced = True
             elif candidate.step_count == current_cand.step_count:
                 cand_stab = min(bench.low_speed.stability, bench.mid_speed.stability)
                 curr_stab = (
@@ -190,14 +190,17 @@ class MAPElitesGridArchive:
                     else 0.0
                 )
                 if cand_stab > curr_stab + 1.0e-3:
-                    self.cells[bin_idx] = (score, candidate)
-                    return True
-                if abs(cand_stab - curr_stab) <= 1.0e-3:
+                    replaced = True
+                elif abs(cand_stab - curr_stab) <= 1.0e-3:
                     cand_m = candidate.geometry.mass_kg if candidate.geometry else 1.0
                     curr_m = current_cand.geometry.mass_kg if current_cand.geometry else 1.0
                     if cand_m < curr_m - 1.0e-6:
-                        self.cells[bin_idx] = (score, candidate)
-                        return True
+                        replaced = True
+            if replaced:
+                self.cells[bin_idx] = (score, candidate)
+                self.curiosity[bin_idx] = min(5.0, self.curiosity.get(bin_idx, 0.0) + 1.0)
+                self.improved_evaluations += 1
+                return True
 
         return False
 

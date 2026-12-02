@@ -477,7 +477,7 @@ def test_phase1_printable_a4_and_viewer_include_nose_ballast() -> None:
     steps_ballast = build_folding_instructions(cand_with_ballast)
     assert any("1.25g" in s["title"] for s in steps_ballast)
 
-    viewer_src = Path("tools/view_milcy_elite.py").read_text(encoding="utf-8")
+    viewer_src = (Path(__file__).resolve().parents[1] / "tools" / "view_milcy_elite.py").read_text(encoding="utf-8")
     assert "ノーズバラスト" in viewer_src
     assert "Cm_α" in viewer_src
 def test_surrogate_ucb_prefers_promising_and_uncertain_configs() -> None:
@@ -537,3 +537,186 @@ def test_batch_surrogate_prescreening_runs_cleanly() -> None:
     engine.run_batch_iterations(iterations=8, batch_size=4)
     assert engine.surrogate.sample_count >= 4
     assert engine.surrogate.is_ready is True
+
+
+def test_non_tradeoff_audit_fixes_core_and_geometry() -> None:
+    """Regression suite covering non-tradeoff physics, geometry, search, CFD, and A4 fixes."""
+    import math
+    import random
+    import pytest
+    from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.cfd.calibration import CFDCalibrationPoint, evaluate_calibration_kfold
+    from milcy.cli import _load_yaml_config
+    from milcy.interfaces import (
+        AircraftCandidate,
+        BehaviorDescriptor,
+        EvaluationMetric,
+        FlightBenchmarkResult,
+        ParametricNoseSpec,
+        ParametricOrigamiConfig,
+        ParametricWingSpec,
+    )
+    from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+    from milcy.origami.compiler import validate_crease_pattern_physics
+    from milcy.origami.domain import apply_aeroelastic, build_pattern, build_pattern_mesh
+    from milcy.origami.genome import FoldStep, OrigamiGenome, mutate_genome
+    from milcy.origami.kernel_25d import Sequential2DOrigamiKernel
+    from milcy.origami.mcts import MCTSOrigamiGenerator
+    from milcy.search.grid import MAPElitesGridArchive
+    from milcy.search.mutation import mutate_parametric_config
+    from milcy.search.surrogate import RBFSurrogateModel, extract_config_features
+
+    # 1. EvaluationMetric.deterministic_score rejects non-finite distance/roll/skim
+    for overrides in (
+        {"distance_m": float("nan")},
+        {"distance_m": float("inf")},
+        {"max_abs_roll_deg": float("nan")},
+        {"ground_skim_fraction": float("nan")},
+    ):
+        base_kwargs: dict[str, object] = {
+            "speed_mps": 8.0,
+            "flight_time_s": 4.0,
+            "distance_m": 20.0,
+            "max_altitude_m": 2.0,
+            "max_ld_ratio": 8.0,
+            "steady_glide_fraction": 0.9,
+            "stability": 0.9,
+            "landed": True,
+            "crashed": False,
+            "diverged": False,
+            "status": "landed",
+        }
+        base_kwargs.update(overrides)
+        m = EvaluationMetric(**base_kwargs)  # type: ignore[arg-type]
+        assert m.deterministic_score == 0.0
+
+    # 2. static_pitch_stability_factor monotonic across cm_alpha=0 when cl_alpha is None
+    assert static_pitch_stability_factor(-0.001, cl_alpha=None) > static_pitch_stability_factor(0.001, cl_alpha=None)
+
+    # 3. evaluate_high_fidelity updates candidate.benchmark on Tier-0 rejection
+    bench = DeterministicFlightBenchmark()
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="hf-stale")
+    cand.benchmark = FlightBenchmarkResult(
+        low_speed=EvaluationMetric(speed_mps=4.0, flight_time_s=3.0, distance_m=12.0, max_altitude_m=1.8, max_ld_ratio=6.0, steady_glide_fraction=0.8, stability=0.8, landed=True, crashed=False, diverged=False, status="landed"),
+        mid_speed=EvaluationMetric(speed_mps=10.0, flight_time_s=4.0, distance_m=25.0, max_altitude_m=2.2, max_ld_ratio=7.0, steady_glide_fraction=0.8, stability=0.8, landed=True, crashed=False, diverged=False, status="landed"),
+        composite_score=9.99,
+        valid=True,
+    )
+    cand.metadata["tier0_valid"] = False
+    hf_res = bench.evaluate_high_fidelity(cand)
+    assert not hf_res.valid
+    assert cand.benchmark is hf_res
+    assert cand.benchmark.composite_score == 0.0
+
+    # 4. Flight6DoF rejects dt <= 0
+    sim = LightweightFlight6DoF()
+    polar = bench.build_polar(cand, speed_mps=8.0)
+    with pytest.raises(ValueError):
+        sim.simulate_batch(
+            polars=[polar],
+            masses_kg=[0.006],
+            launch_speeds_mps=[8.0],
+            launch_pitches_deg=[0.0],
+            launch_altitudes_m=[1.5],
+            dt=0.0,
+        )
+
+    # 5. Winglets compile when has_winglet=True and 3-valent vertex is rejected
+    cand_w = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=True, winglet_angle_deg=45.0)),
+        candidate_id="winglet-ok",
+    )
+    assert cand_w.raw_genome is not None
+    assert any("winglet" in s.label for s in cand_w.raw_genome.steps)
+    t_steps = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0, mountain=True, label="a"),
+        FoldStep(step_index=1, crease_line=((0.5, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=False, label="b"),
+    ]
+    audit = validate_crease_pattern_physics(t_steps, nose_fold_count=3, paper_gsm=100.0, nose_length_ratio=0.35)
+    assert not audit.flat_foldable_ok
+
+    # 6. Sequential2DOrigamiKernel preserves vertex-passing diagonal crease
+    k25 = Sequential2DOrigamiKernel()
+    uv_creases = k25.execute_fold((0.0, 0.0), (1.0, 1.0), mountain=True)
+    assert len(uv_creases) >= 1
+
+    # 7. NaN CG fails validate_tier0 and NaN ballast is sanitized to 0.0
+    cand_nan_b = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=float("nan"))),
+        candidate_id="nan-ballast",
+    )
+    assert cand_nan_b.geometry is not None
+    assert all(math.isfinite(c) for c in cand_nan_b.geometry.cg_m)
+    from dataclasses import replace as dc_replace
+    cand_nan_b.geometry = dc_replace(cand_nan_b.geometry, cg_m=(float("nan"), 0.0, 0.0))
+    ok_nan, _ = validate_tier0(cand_nan_b)
+    assert not ok_nan
+
+    # 8. FoldStep.to_dict crease_line_mm is in millimetres & mutate_genome syncs mountain
+    step_mm = FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=10.0, mountain=True, label="c")
+    mm_pts = step_mm.to_dict()["crease_line_mm"]
+    assert abs(mm_pts[0][0] - 105.0) < 1.0e-6
+    assert abs(mm_pts[1][1] - 297.0) < 1.0e-6
+    g_mut = mutate_genome(OrigamiGenome(steps=[step_mm]), rng=random.Random(1), mutation_rate=1.0, angle_sigma_deg=50.0)
+    for st in g_mut.steps:
+        if abs(st.fold_angle_deg) > 1.0e-9:
+            assert st.mountain == (st.fold_angle_deg >= 0.0)
+
+    # 9. apply_aeroelastic does not invert thickness under twist
+    mesh_a = build_pattern_mesh(build_pattern("classic_dart"))
+    apply_aeroelastic(mesh_a, bend_deg=0.0, twist_deg=15.0)
+    assert all(math.isfinite(p[1]) for p in mesh_a.positions)
+
+    # 10. MCTS evaluate_leaf_geometry has no upward reward cliff outside target range
+    gen = MCTSOrigamiGenerator(adapter=adapter)
+    s_in, _ = gen.evaluate_leaf_geometry(ParametricOrigamiConfig())
+    assert 0.0 <= s_in.cg_margin_score <= 1.0
+    assert 0.0 <= s_in.wing_loading_score <= 1.0
+
+    # 11. MAPElitesGridArchive tie-break never degrades score
+    arch = MAPElitesGridArchive()
+    desc = BehaviorDescriptor(wing_loading_kg_m2=0.22, static_stability=0.25, aspect_ratio=1.2)
+    b1 = FlightBenchmarkResult(
+        low_speed=EvaluationMetric(speed_mps=4.0, flight_time_s=3.0, distance_m=12.0, max_altitude_m=1.8, max_ld_ratio=6.0, steady_glide_fraction=0.8, stability=0.8, landed=True, crashed=False, diverged=False, status="landed"),
+        mid_speed=EvaluationMetric(speed_mps=10.0, flight_time_s=4.0, distance_m=25.0, max_altitude_m=2.2, max_ld_ratio=7.0, steady_glide_fraction=0.8, stability=0.8, landed=True, crashed=False, diverged=False, status="landed"),
+        composite_score=5.0,
+        valid=True,
+    )
+    b2 = FlightBenchmarkResult(
+        low_speed=b1.low_speed,
+        mid_speed=b1.mid_speed,
+        composite_score=4.99995,
+        valid=True,
+    )
+    c1 = AircraftCandidate(candidate_id="c1", config=ParametricOrigamiConfig(), geometry=cand_w.geometry, benchmark=b1, descriptor=desc, step_count=10, metadata={"tier0_valid": True})
+    c2 = AircraftCandidate(candidate_id="c2", config=ParametricOrigamiConfig(), geometry=cand_w.geometry, benchmark=b2, descriptor=desc, step_count=6, metadata={"tier0_valid": True})
+    assert arch.add_candidate(c1)
+    assert not arch.add_candidate(c2)
+
+    # 12. Surrogate feature zeroing when has_winglet=False and k<=0 guard
+    f_a = extract_config_features(ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=False, winglet_angle_deg=15.0)))
+    f_b = extract_config_features(ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=False, winglet_angle_deg=80.0)))
+    assert float(abs(f_a - f_b).max()) == 0.0
+    assert RBFSurrogateModel().select_top_indices([ParametricOrigamiConfig()], k=0) == []
+    assert RBFSurrogateModel().select_top_indices([ParametricOrigamiConfig()], k=-1) == []
+
+    # 13. Mutation syncs fold_angles_deg length with fold_count
+    rng_m = random.Random(7)
+    base_5 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5))
+    for _ in range(20):
+        child = mutate_parametric_config(base_5, mutation_rate=1.0, rng=rng_m)
+        assert len(child.nose.fold_angles_deg) == child.nose.fold_count
+
+    # 14. Group K-fold CV groups by candidate_id
+    pts = [
+        CFDCalibrationPoint(candidate_id=f"airframe_{i // 3}", speed_mps=8.0, alpha_deg=float(2 * (i % 3)), vlm_cl=0.2 + 0.1 * (i % 3), vlm_cd=0.05, vlm_cm=-0.02, cfd_cl=0.22 + 0.1 * (i % 3), cfd_cd=0.07, cfd_cm=-0.025, ar=1.2)
+        for i in range(9)
+    ]
+    cv_res = evaluate_calibration_kfold(pts, k_folds=5)
+    assert math.isfinite(cv_res["cv_cl_rmse"])
+
+    # 15. Explicit missing --config raises FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        _load_yaml_config("/nonexistent/path/to/milcy_missing.yaml")

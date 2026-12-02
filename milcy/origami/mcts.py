@@ -99,9 +99,10 @@ class MCTSOrigamiGenerator:
         chord = max(1.0e-3, geom.chord_m)
         cg_ratio = dist_from_nose / chord
         if 0.25 <= cg_ratio <= 0.55:
-            cg_score = 1.0 - abs(cg_ratio - 0.38) / 0.25
+            cg_score = 1.0 - abs(cg_ratio - 0.38) / 0.30
         else:
-            cg_score = max(0.0, 1.0 - abs(cg_ratio - 0.38))
+            dist_out = min(abs(cg_ratio - 0.25), abs(cg_ratio - 0.55))
+            cg_score = max(0.0, 0.40 - 2.0 * dist_out)
 
         # 2. Symmetry score: wing elevon & 3D lateral CG symmetry
         elevon_diff = abs(config.wing.elevon_left_deg - config.wing.elevon_right_deg)
@@ -114,9 +115,10 @@ class MCTSOrigamiGenerator:
         # 3. Wing loading score: calibrated to folded 100gsm A4 ([0.14, 0.25] kg/m^2)
         loading = geom.mass_kg / max(1.0e-5, geom.planform_area_m2 or geom.wing_area_m2)
         if 0.12 <= loading <= 0.24:
-            loading_score = max(0.2, 1.0 - abs(loading - 0.18) / 0.10)
+            loading_score = max(0.5, 1.0 - abs(loading - 0.18) / 0.12)
         else:
-            loading_score = max(0.0, 1.0 - abs(loading - 0.18) / 0.18)
+            dist_out = min(abs(loading - 0.12), abs(loading - 0.24))
+            loading_score = max(0.0, 0.45 - 3.0 * dist_out)
 
         return GeometricStaticScore(
             cg_margin_score=cg_score,

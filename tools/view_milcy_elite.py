@@ -113,7 +113,7 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
 
 def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
     """Build standalone HTML document embedding Three.js viewer and all elite models."""
-    elites_json = json.dumps(elites, ensure_ascii=False)
+    elites_json = json.dumps(elites, ensure_ascii=False).replace("</", r"<\/")
 
     html = f"""<!DOCTYPE html>
 <html lang="ja">
@@ -517,7 +517,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
         <button class="btn" id="btn-reset-view">視点リセット</button>
         <button class="btn" id="btn-toggle-wire">ワイヤーフレーム</button>
         <button class="btn active" id="btn-toggle-traj">6DoF飛行軌跡</button>
-        <button class="btn" id="btn-toggle-axis">姿勢軸 (NED)</button>
+        <button class="btn" id="btn-toggle-axis">姿勢軸 (+X前/+Y上/+Z右)</button>
       </div>
 
       <!-- 3D Folding Step Banner -->

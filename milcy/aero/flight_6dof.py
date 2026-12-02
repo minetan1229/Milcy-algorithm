@@ -199,7 +199,10 @@ class LightweightFlight6DoF:
             return []
 
         xp = self.backend.xp
-        dt = min(float(dt), 0.002)
+        dt_val = float(dt)
+        if not math.isfinite(dt_val) or dt_val <= 0.0:
+            raise ValueError(f"dt must be finite and positive, got {dt}")
+        dt = min(dt_val, 0.002)
         steps = int(math.ceil(duration_s / dt))
 
         m = xp.maximum(xp.asarray(masses_kg, dtype=xp.float64), 1.0e-4)

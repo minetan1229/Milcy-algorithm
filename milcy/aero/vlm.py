@@ -172,19 +172,18 @@ def _estimate_lateral_derivatives_full(
         zone_sv = n_cov * cell_area
         sv_total += zone_sv
         # Compute AR-scaled lift-curve slope for this vertical zone (Helmbold low-AR formula)
-        h_v = max(float(np.max(cov_y) - np.min(cov_y)), 1.0e-3)
+        h_v = max(float(np.max(cov_y) - np.min(cov_y)) + dy, 1.0e-3)
         ar_v_raw = (h_v * h_v) / max(zone_sv, 1.0e-6)
         ar_v_eff = ar_v_raw * (1.6 if zone_name != "center" else 1.0)
         cl_alpha_zone = (2.0 * math.pi * ar_v_eff) / (2.0 + math.sqrt(4.0 + ar_v_eff * ar_v_eff))
         cl_alpha_zone = max(0.15, min(2.4, cl_alpha_zone))
-        # Forward keel sees clean freestream (higher dynamic-pressure weighting than aft wake)
-        # so a CG-centered keel is never artificially yaw-stable.
+        # Apply uniform dynamic-pressure ratio eta_cells consistently across sideforce, yaw, and roll moments.
         arm_x = cg_x - cov_x
         eta_cells = np.full_like(arm_x, 0.75)
         moment_yaw_arm += cl_alpha_zone * float(np.sum(eta_cells * arm_x)) * cell_area
         moment_yaw_damp_arm += cl_alpha_zone * float(np.sum(eta_cells * (arm_x * arm_x))) * cell_area
-        moment_roll_arm += cl_alpha_zone * float(np.sum(cov_y - cg_y)) * cell_area
-        cy_beta_accum += cl_alpha_zone * zone_sv
+        moment_roll_arm += cl_alpha_zone * float(np.sum(eta_cells * (cov_y - cg_y))) * cell_area
+        cy_beta_accum += cl_alpha_zone * float(np.sum(eta_cells)) * cell_area
 
     cy_beta = float(np.clip(-(cy_beta_accum / s_ref) - 0.03, -1.2, -0.03))
     # +Y up right-handed frame: weathercock stability requires cn_beta < 0
@@ -723,7 +722,9 @@ class VLMSolver:
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
-        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
+        stall_rad = math.radians(stall_alpha_deg)
+        cl_vortex_stall = polhamus_kv * (math.sin(stall_rad) ** 2) * math.cos(stall_rad)
+        cl_max = float(np.clip(cl0_cal + cl_alpha * stall_rad * 0.85 + cl_vortex_stall, 0.55, 1.45))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )

@@ -240,20 +240,20 @@ nu              [0 2 -1 0 0 0 0] {nu_m2_s:.6e};
         tu_pct = max(ti * 100.0, 0.027)
         re_thetat_in = 1173.51 - 589.428 * tu_pct + 0.2196 / (tu_pct * tu_pct) if tu_pct <= 1.3 else 331.50 * ((tu_pct - 0.5658) ** -0.671)
         (root / "0" / "gammaInt").write_text(
-            f"""FoamFile
-{{
+            """FoamFile
+{
     version     2.0;
     format      ascii;
     class       volScalarField;
     object      gammaInt;
-}}
+}
 dimensions      [0 0 0 0 0 0 0];
 internalField   uniform 1.0;
 boundaryField
-{{
-    farfield {{ type inletOutlet; inletValue uniform 1.0; value uniform 1.0; }}
-    airframe {{ type zeroGradient; }}
-}}
+{
+    farfield { type inletOutlet; inletValue uniform 1.0; value uniform 1.0; }
+    airframe { type zeroGradient; }
+}
 """,
             encoding="utf-8",
         )
@@ -477,7 +477,7 @@ mergeTolerance 1e-6;
 
     # 5. system/controlDict
     dt_val = "1" if solver == "simpleFoam" else "0.0002"
-    end_val = str(int(end_time)) if solver == "simpleFoam" else "0.5"
+    end_val = str(int(end_time)) if solver == "simpleFoam" else ("0.5" if float(end_time) == 600.0 else f"{float(end_time):g}")
     cfl_block = (
         "adjustTimeStep  yes;\nmaxCo           1.0;\nmaxDeltaT       0.0005;\n"
         if solver == "pimpleFoam"
@@ -624,6 +624,7 @@ relaxationFactors
         omega           0.7;
         ReThetat        0.7;
         gammaInt        0.7;
+        "(U|k|omega|ReThetat|gammaInt)Final" 1.0;
     }
 }
 """,

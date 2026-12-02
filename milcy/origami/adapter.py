@@ -573,9 +573,15 @@ def validate_tier0(
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
-    # Post-ballast CG must remain physically inside the A4 nose envelope
-    if abs(float(geom.cg_m[0])) > 0.5 * 0.297:
+    # Post-ballast CG and inertia must be finite and inside the A4 nose envelope
+    if not all(math.isfinite(float(c)) for c in geom.cg_m):
+        reasons.append(f"Non-finite CG detected: {geom.cg_m}")
+    elif abs(float(geom.cg_m[0])) > 0.5 * 0.297:
         reasons.append(f"CG x={geom.cg_m[0]:.4f} m lies outside physical A4 sheet length")
+    if geom.inertia_kg_m2 is not None and not all(math.isfinite(float(v)) for v in geom.inertia_kg_m2):
+        reasons.append(f"Non-finite principal inertia detected: {geom.inertia_kg_m2}")
+    if geom.inertia_products_kg_m2 is not None and not all(math.isfinite(float(v)) for v in geom.inertia_products_kg_m2):
+        reasons.append(f"Non-finite inertia products detected: {geom.inertia_products_kg_m2}")
 
     return (len(reasons) == 0), reasons
 
@@ -645,7 +651,8 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            raw_ballast = float(getattr(config.nose, "nose_ballast_g", 0.0))
+            ballast_g = max(0.0, min(1.5, raw_ballast)) if math.isfinite(raw_ballast) else 0.0
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
@@ -658,7 +665,8 @@ class OrigamiAdapter:
                 y_hi = max(all_ys) if all_ys else 0.0
                 y_b_raw = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
                 y_b = max(y_lo, min(y_hi, y_b_raw))
-                keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
+                raw_keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
+                keel_u = max(0.48, min(0.52, raw_keel_u)) if math.isfinite(raw_keel_u) else 0.5
                 z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
                 cgy = (m_paper * geometry.cg_m[1] + m_b * y_b) / m_tot
