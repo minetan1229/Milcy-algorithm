@@ -87,7 +87,7 @@ def run_openfoam_calibration(
     end_time: int = 120,
     thickness_m: float = 0.002,
     write_config: bool = True,
-    turbulence_model: str = "kOmegaSSTLM",
+    turbulence_model: str = "kOmegaSST",
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -97,7 +97,7 @@ def run_openfoam_calibration(
         source="raw_vlm",
         low_ar_cl_alpha_blend=0.0,
         polhamus_kv=0.0,
-        cd0_form_offset=0.012,
+        cd0_form_offset=0.0,
         cd0_layer_drag=0.0,
         oswald_efficiency_cap=0.95,
         cm0_bias=0.0,

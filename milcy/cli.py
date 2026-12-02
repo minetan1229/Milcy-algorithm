@@ -92,8 +92,8 @@ def run_pipeline(
 
     # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
     engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
-    if hasattr(engine, 'run_batch_iterations') and batch_size > 1:
-        engine.run_batch_iterations(iterations, batch_size=batch_size)
+    if hasattr(engine, 'run_batch_iterations') and (batch_size > 1 or engine.use_surrogate):
+        engine.run_batch_iterations(iterations, batch_size=max(1, batch_size))
     else:
         engine.run_iterations(iterations)
 
@@ -107,7 +107,9 @@ def run_pipeline(
     shortlist = [copy.deepcopy(e) for e in all_elites[:shortlist_n]]
     for cand in shortlist:
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
-            benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+            res_hf = benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+            cand.benchmark = res_hf
+    shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
     shortlist.sort(
         key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
         reverse=True,

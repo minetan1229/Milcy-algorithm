@@ -172,6 +172,56 @@ def panels_intersect_3d(
         p0, p1 = pts_b[i], pts_b[(i + 1) % len(pts_b)]
         if any(_segment_triangle_intersect(p0, p1, v0, v1, v2) for v0, v1, v2 in tris_a):
             return True
+
+    # 3. Plane-plane intersection line clipping catches full-width orthogonal crossings
+    # where boundary edges coincide without any vertex strictly inside the other polygon.
+    line_dir = np.cross(na, nb)
+    dir_len = float(np.linalg.norm(line_dir))
+    if dir_len > 1.0e-7:
+        ld = line_dir / dir_len
+        da = float(np.dot(na, pts_a[0]))
+        db = float(np.dot(nb, pts_b[0]))
+        p_line = np.cross(da * nb - db * na, line_dir) / (dir_len * dir_len)
+
+        def _clip_interval(pts: list, n_other: np.ndarray, d_other: float):
+            ts = []
+            m = len(pts)
+            for idx in range(m):
+                u = pts[idx]
+                v = pts[(idx + 1) % m]
+                su = float(np.dot(n_other, u)) - d_other
+                sv = float(np.dot(n_other, v)) - d_other
+                if abs(su) <= eps:
+                    ts.append(float(np.dot(u - p_line, ld)))
+                if (su > eps and sv < -eps) or (su < -eps and sv > eps):
+                    frac = su / (su - sv)
+                    hit = u + (v - u) * frac
+                    ts.append(float(np.dot(hit - p_line, ld)))
+            if len(ts) < 2:
+                return None
+            return (min(ts), max(ts))
+
+        int_a = _clip_interval(pts_a, nb, db)
+        int_b = _clip_interval(pts_b, na, da)
+        if int_a is not None and int_b is not None:
+            lo = max(int_a[0], int_b[0])
+            hi = min(int_a[1], int_b[1])
+            if hi - lo > max(eps * 10.0, 1.0e-4):
+                mid_pt = p_line + ld * (0.5 * (lo + hi))
+                def _on_boundary(pt: np.ndarray, pts: list) -> bool:
+                    for idx in range(len(pts)):
+                        u = pts[idx]
+                        v = pts[(idx + 1) % len(pts)]
+                        uv = v - u
+                        l2 = float(np.dot(uv, uv))
+                        if l2 <= 1.0e-18:
+                            continue
+                        proj = max(0.0, min(1.0, float(np.dot(pt - u, uv)) / l2))
+                        if float(np.linalg.norm(pt - (u + uv * proj))) <= max(eps * 5.0, 5.0e-4):
+                            return True
+                    return False
+                if not (_on_boundary(mid_pt, pts_a) and _on_boundary(mid_pt, pts_b)):
+                    return True
     return False
 
 

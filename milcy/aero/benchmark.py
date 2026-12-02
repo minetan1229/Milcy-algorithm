@@ -80,10 +80,7 @@ def static_pitch_stability_factor(
     if not math.isfinite(cma):
         return 0.02
     if cma >= 0.0:
-        if cl_alpha is None:
-            pitch_f = max(0.05, 0.45 * math.exp(-8.0 * cma))
-        else:
-            pitch_f = max(0.02, 0.15 * math.exp(-15.0 * cma))
+        pitch_f = max(0.02, 0.20 * math.exp(-15.0 * cma))
     elif cl_alpha is not None and math.isfinite(float(cl_alpha)):
         sm = -cma / max(float(cl_alpha), 0.3)
         if sm >= 0.05:
@@ -372,13 +369,13 @@ class DeterministicFlightBenchmark:
                 low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
                 mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
 
-                if low_m.diverged or mid_m.diverged:
+                if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
                         mid_speed=mid_m,
                         composite_score=0.0,
                         valid=False,
-                        rejection_reason="Flight diverged",
+                        rejection_reason="Flight diverged" if (low_m.diverged or mid_m.diverged) else "Flight crashed",
                     )
                     cand.benchmark = res
                 else:
@@ -453,23 +450,27 @@ class DeterministicFlightBenchmark:
         """Stage 2.5 high-fidelity re-evaluation with finer VLM lattice & speed-specific Re polars."""
         geom = candidate.geometry
         if geom is None or not candidate.metadata.get("tier0_valid", False):
-            return FlightBenchmarkResult(
+            res_fail = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS),
                 mid_speed=_rejected_metric(self.MID_SPEED_MPS),
                 composite_score=0.0,
                 valid=False,
                 rejection_reason="Tier 0 invalid or missing geometry",
             )
+            candidate.benchmark = res_fail
+            return res_fail
         polar_low = self.build_polar(candidate, speed_mps=self.LOW_SPEED_MPS, n_span=n_span, n_chord=n_chord)
         polar_mid = self.build_polar(candidate, speed_mps=self.MID_SPEED_MPS, n_span=n_span, n_chord=n_chord)
         if not polar_low.valid or not polar_mid.valid:
-            return FlightBenchmarkResult(
+            res_fail = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
                 mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="degenerate_mesh"),
                 composite_score=0.0,
                 valid=False,
                 rejection_reason="Degenerate mesh under high-fidelity VLM lattice",
             )
+            candidate.benchmark = res_fail
+            return res_fail
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
@@ -507,10 +508,18 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 ),
+                replace(
+                    polar_mid_flex,
+                    cd0=polar_mid_flex.cd0 * 1.15,
+                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                ),
             ])
-            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
-            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
-            rolls.extend([0.0, 4.0])
+            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
+            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
+            rolls.extend([0.0, 4.0, -4.0])
 
         summaries = self.sim.simulate_batch(
             polars=polars,
@@ -526,20 +535,23 @@ class DeterministicFlightBenchmark:
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
-        if low_m.diverged or mid_m.diverged:
-            return FlightBenchmarkResult(
+        if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
+            res_fail = FlightBenchmarkResult(
                 low_speed=low_m,
                 mid_speed=mid_m,
                 composite_score=0.0,
                 valid=False,
-                rejection_reason="High-fidelity flight diverged",
+                rejection_reason="High-fidelity flight diverged" if (low_m.diverged or mid_m.diverged) else "High-fidelity flight crashed",
             )
+            candidate.benchmark = res_fail
+            return res_fail
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
         stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
-            pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
-            worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
+            pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
+            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
+            worst_pert = min(pert_a.deterministic_score, pert_b_pos.deterministic_score, pert_b_neg.deterministic_score)
             w = self.perturbation_weight
             composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
         else:

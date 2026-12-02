@@ -264,6 +264,24 @@ class LightweightFlight6DoF:
         I_mat = xp.asarray(I_mat_np, dtype=xp.float64)
         I_inv = xp.asarray(I_inv_np, dtype=xp.float64)
 
+        # Guard explicit RK4 against rotational-damping stiffness for ultralight low-Ixx airframes
+        v_max_est = max(float(max(launch_speeds_mps)) * 1.5, 12.0)
+        lam_max = 0.0
+        for i, p_obj in enumerate(polars):
+            s_i = float(p_obj.ref_area_m2)
+            b_i = float(p_obj.ref_span_m)
+            c_i = float(p_obj.ref_chord_m)
+            clp_i = abs(float(p_obj.cl_p)) if p_obj.cl_p is not None else 0.50
+            cnr_i = abs(float(p_obj.cn_r)) if p_obj.cn_r is not None else 0.22
+            cmq_i = abs(float(p_obj.cm_q)) if p_obj.cm_q is not None else 0.95
+            lam_p = 0.25 * self.rho * v_max_est * s_i * (b_i ** 2) * clp_i / max(float(I_mat_np[i, 0, 0]), 1.0e-7)
+            lam_q = 0.25 * self.rho * v_max_est * s_i * (b_i ** 2) * cnr_i / max(float(I_mat_np[i, 1, 1]), 1.0e-7)
+            lam_r = 0.25 * self.rho * v_max_est * s_i * (c_i ** 2) * cmq_i / max(float(I_mat_np[i, 2, 2]), 1.0e-7)
+            lam_max = max(lam_max, lam_p, lam_q, lam_r)
+        if lam_max * dt > 1.5:
+            dt = max(1.0e-4, min(dt, 1.5 / lam_max))
+            steps = int(math.ceil(duration_s / dt))
+
         pitches = launch_pitches_deg if launch_pitches_deg is not None else [0.0] * B
         rolls = launch_rolls_deg if launch_rolls_deg is not None else [0.0] * B
         yaws = launch_yaws_deg if launch_yaws_deg is not None else [0.0] * B
@@ -382,9 +400,12 @@ class LightweightFlight6DoF:
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
 
-            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
-            cl_r_term = -0.25 * cl * yaw_hat
-            cn_p_term = 0.125 * cl * p_hat
+            # Analytical roll-yaw cross-coupling bounded for strict rotational damping passivity
+            # Symmetric off-diagonal magnitude 0.0625*|cl| must remain < sqrt(|cl_p * cn_r|)
+            couple_limit = 0.90 * xp.sqrt(xp.maximum(xp.abs(cl_p_arr * cn_r_arr), 1.0e-8))
+            couple_scale = xp.minimum(1.0, couple_limit / xp.maximum(0.0625 * xp.abs(cl), 1.0e-8))
+            cl_r_term = -0.25 * cl * couple_scale * yaw_hat
+            cn_p_term = 0.125 * cl * couple_scale * p_hat
             cm = cm_static + (cm_q_arr + 0.5 * cm_adot_arr) * pitch_hat
             c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
             c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term

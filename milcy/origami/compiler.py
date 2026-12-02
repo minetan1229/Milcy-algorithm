@@ -158,7 +158,14 @@ def validate_crease_pattern_physics(
             sense_j = 1 if sj.mountain else -1
             seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
             seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
-            for end_pt, sense, seg_len in ((p0, sense_i, seg_len_i), (p1, sense_i, seg_len_i), (q0, sense_j, seg_len_j), (q1, sense_j, seg_len_j)):
+            # When a later flat fold sj crosses an earlier flat fold si, the crease sense
+            # of sj inverts across the folded half-plane of si (Maekawa parity: 3M1V or 1M3V).
+            for end_pt, sense, seg_len in (
+                (p0, sense_i, seg_len_i),
+                (p1, sense_i, seg_len_i),
+                (q0, sense_j, seg_len_j),
+                (q1, -sense_j, seg_len_j),
+            ):
                 if math.hypot(end_pt[0] - pt[0], end_pt[1] - pt[1]) <= 1.0e-5 * max(seg_len, 1.0):
                     continue
                 ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
@@ -260,14 +267,17 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     body_angle = 180.0 - keel_beta
     body_half = body_angle * 0.5
-    wing_angle = body_half + dihedral
+    # V-keel rises upward (+Y) from bottom spine; folding wings outward/down by (body_half - dihedral)
+    # places positive dihedral wingtips above the wing root.
+    wing_angle = body_half - dihedral
 
     nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
     taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
-    fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
+    raw_fc = max(int(nose_cfg.fold_count), 4) if bool(getattr(keel_cfg, 'has_lock_fold', False)) else int(nose_cfg.fold_count)
+    fold_count = int(_clamp(float(raw_fc), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+    eff_nose_v = _clamp(0.71 - 0.11 * nose_len + (taper - 0.62) * 0.04, 0.6465, 0.70)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)
@@ -293,8 +303,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         elevon_u_outer = 0.0
 
     tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
-    tip_v2 = _clamp(eff_nose_v - 0.08, 0.55, 0.65)
-    tip_v3 = _clamp(eff_nose_v - 0.03, 0.60, 0.70)
+    tip_v2 = _clamp(tip_v - 0.03, 0.84, 0.90)
+    tip_v3 = _clamp(tip_v - 0.06, 0.80, 0.88)
 
     return OrigamiLayoutParams(
         keel_depth_ratio=keel_depth_ratio,
@@ -344,7 +354,7 @@ class ParametricOrigamiCompiler:
                 p1=(p.keel_offset_u, 1.0),
                 angle_deg=p.body_angle,
                 side=0,
-                up=False,
+                up=True,
                 level=0,
                 set_group_pair=("body_l", "body_r"),
                 residual_deg=RESIDUAL_CREASE_DEG,
@@ -423,7 +433,7 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 5:
-            # 5th fold: inner collar-layer nose-tip fold back inside nose-keel pocket (zero upward protrusion)
+            # 5th fold: body-referenced horizontal nose reinforcement fold (prevents rotated-plane span overflow)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
@@ -433,7 +443,7 @@ class ParametricOrigamiCompiler:
                     side=1,
                     up=True,
                     level=4,
-                    groups=("collar_l",),
+                    groups=("body_l", "collar_l", "nose_tip_l"),
                     set_group="nose_rf_l",
                 ),
                 Crease(
@@ -444,13 +454,13 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=False,
                     level=4,
-                    groups=("collar_r",),
+                    groups=("body_r", "collar_r", "nose_tip_r"),
                     set_group="nose_rf_r",
                 ),
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: inner corner-flap nose-tip fold back for maximum nose density without keel protrusion
+            # 6th fold: body-referenced inner nose tuck fold for maximum forward mass concentration
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
@@ -460,7 +470,7 @@ class ParametricOrigamiCompiler:
                     side=1,
                     up=True,
                     level=5,
-                    groups=("flap_l",),
+                    groups=("body_l", "flap_l", "nose_rf_l"),
                     set_group="nose_tuck_l",
                 ),
                 Crease(
@@ -471,7 +481,7 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=False,
                     level=5,
-                    groups=("flap_r",),
+                    groups=("body_r", "flap_r", "nose_rf_r"),
                     set_group="nose_tuck_r",
                 ),
             ])
@@ -486,7 +496,7 @@ class ParametricOrigamiCompiler:
                 p1=(p.wing_l_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=1,
-                up=True,
+                up=False,
                 level=0,
                 groups=left_stack,
                 set_group="wing_l",
@@ -497,13 +507,13 @@ class ParametricOrigamiCompiler:
                 p1=(p.wing_r_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=-1,
-                up=True,
+                up=False,
                 level=0,
                 groups=right_stack,
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.20
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(

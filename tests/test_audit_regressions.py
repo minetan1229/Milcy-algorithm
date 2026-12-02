@@ -432,7 +432,8 @@ def test_phase1_static_stability_factor_penalizes_unstable_cm_alpha() -> None:
     assert static_pitch_stability_factor(-0.05) == 1.0
     assert static_pitch_stability_factor(-0.02) == 1.0
     assert 0.45 < static_pitch_stability_factor(-0.01) < 1.0
-    assert static_pitch_stability_factor(0.0) == 0.45
+    assert static_pitch_stability_factor(0.0) == 0.20
+    assert static_pitch_stability_factor(-0.001) > static_pitch_stability_factor(0.0)
     assert static_pitch_stability_factor(0.05) < 0.35
     assert static_pitch_stability_factor(0.10) < static_pitch_stability_factor(0.05)
 

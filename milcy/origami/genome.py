@@ -173,8 +173,8 @@ class FoldStep:
             "step_index": int(self.step_index),
             "crease_line": [list(self.crease_line[0]), list(self.crease_line[1])],
             "crease_line_mm": [
-                [self.crease_line[0][0] * SHEET_WIDTH_M, self.crease_line[0][1] * SHEET_LENGTH_M],
-                [self.crease_line[1][0] * SHEET_WIDTH_M, self.crease_line[1][1] * SHEET_LENGTH_M],
+                [self.crease_line[0][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[0][1] * SHEET_LENGTH_M * 1000.0],
+                [self.crease_line[1][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[1][1] * SHEET_LENGTH_M * 1000.0],
             ],
             "fold_angle_deg": float(self.fold_angle_deg),
             "fold_angle_magnitude_deg": self.angle_magnitude_deg,
@@ -556,7 +556,7 @@ def mutate_genome(
                 set_group_pair=step.set_group_pair,
                 level=step.level,
                 residual_deg=step.residual_deg,
-                mountain=step.mountain,
+                mountain=(fa >= 0.0),
                 label=step.label,
             )
         )
@@ -1036,24 +1036,9 @@ def _solid_bounds(faces: Sequence[FoldedFace]) -> Tuple[Vec3, Vec3]:
 
 
 def _planform_area(faces: Sequence[FoldedFace]) -> float:
-    """Planform (shadow) area of the folded solid.
-
-    The planform is what the flight dynamics sees as the wing area: the
-    projection of every panel onto the horizontal plane, counted once per
-    panel (overlapping layers are different parts of the paper and therefore
-    both contribute).
-    """
-    total = 0.0
-    for face in faces:
-        if len(face.poly3d) < 3:
-            continue
-        area = 0.0
-        for index in range(len(face.poly3d)):
-            a = face.poly3d[index]
-            b = face.poly3d[(index + 1) % len(face.poly3d)]
-            area += a[0] * b[2] - b[0] * a[2]
-        total += abs(0.5 * area)
-    return max(total, 1.0e-9)
+    """Planform (silhouette shadow) area of the folded solid without multi-layer double counting."""
+    from milcy.origami.validation_fixes import planform_area_silhouette
+    return max(planform_area_silhouette(faces), 1.0e-9)
 
 
 # --------------------------------------------------------------------------
@@ -1516,9 +1501,16 @@ def evaluate_grip(
         if not covering:
             continue
         layers = len(covering)
-        ys = [point[1] for face in covering for point in face.poly3d]
-        height = max(ys) - min(ys)
-        if layers >= limits.min_grip_layers:
+        # Measure local vertical height of keel-like panels (|ny| < 0.75) inside |z| <= half_width
+        keel_faces = [face for face in covering if abs(face.normal[1]) < 0.75]
+        ys = [
+            point[1]
+            for face in keel_faces
+            for point in face.poly3d
+            if abs(point[2]) <= half_width + 1.0e-4
+        ]
+        height = (max(ys) - min(ys)) if len(ys) >= 2 else 0.0
+        if layers >= limits.min_grip_layers and height > 1.0e-4:
             grip_intervals.append((start, end))
             grip_height = max(grip_height, height)
             grip_layers = max(grip_layers, layers)

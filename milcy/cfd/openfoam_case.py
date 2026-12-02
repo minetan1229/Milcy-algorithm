@@ -71,6 +71,7 @@ def generate_openfoam_case(
     l_mag = max(math.sqrt(lx * lx + ly * ly + lz * lz), 1.0e-9)
     lift_dir = (lx / l_mag, ly / l_mag, lz / l_mag)
 
+    use_lm = str(turbulence_model).strip() == "kOmegaSSTLM"
     # Turbulence inflow estimates (I = 1%, length scale = 0.05 * c_ref)
     ti = 0.01
     k_in = max(1.5 * (speed_mps * ti) ** 2, 1.0e-5)
@@ -157,8 +158,8 @@ boundaryField
     }}
     airframe
     {{
-        type            kqRWallFunction;
-        value           uniform {k_in:.6e};
+        type            {"kLowReWallFunction" if use_lm else "kqRWallFunction"};
+        value           uniform {1.0e-10 if use_lm else k_in:.6e};
     }}
 }}
 """,
@@ -193,6 +194,7 @@ boundaryField
         encoding="utf-8",
     )
 
+    nut_wall_bc = "nutLowReWallFunction" if use_lm else "nutUSpaldingWallFunction"
     (root / "0" / "nut").write_text(
         """FoamFile
 {
@@ -212,11 +214,11 @@ boundaryField
     }
     airframe
     {
-        type            nutUSpaldingWallFunction;
+        type            __NUT_WALL_BC__;
         value           uniform 0;
     }
 }
-""",
+""".replace("__NUT_WALL_BC__", nut_wall_bc),
         encoding="utf-8",
     )
 
@@ -590,6 +592,13 @@ solvers
         tolerance       1e-7;
         relTol          0.01;
     }
+    "(U|k|omega)Final"
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-7;
+        relTol          0;
+    }
     "(U|k|omega|ReThetat|gammaInt)Final"
     {
         solver          smoothSolver;
@@ -624,6 +633,7 @@ relaxationFactors
         omega           0.7;
         ReThetat        0.7;
         gammaInt        0.7;
+        "(U|k|omega|ReThetat|gammaInt)Final" 1.0;
     }
 }
 """,

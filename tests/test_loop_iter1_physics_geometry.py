@@ -53,7 +53,8 @@ def test_ballast_placed_inside_physical_a4_nose() -> None:
     assert c0.geometry is not None and c1.geometry is not None
     assert c1.geometry.cg_m[0] > c0.geometry.cg_m[0]
     assert c1.geometry.cg_m[0] <= 0.5 * SHEET_LENGTH_M
-    assert c1.geometry.cg_m[1] <= 0.0
+    # V-keel rises upward (+Y) from bottom spine y=0; CG stays inside the physical folded Y envelope
+    assert 0.0 <= c1.geometry.cg_m[1] <= c1.geometry.keel_height_m + 0.02
 
 
 def test_vlm_keel_skin_drag_and_no_flat_wing_roll_bias() -> None:

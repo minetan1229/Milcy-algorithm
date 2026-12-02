@@ -109,7 +109,14 @@ class RobustnessEvaluator:
             + [polar_flex]
             + [polar_asym_pos, polar_asym_neg]
             + [polar_cg_aft, polar_cg_fwd]
-            + [polar_asym_pos, polar_flex]
+            + [
+                polar_asym_pos,
+                replace(
+                    polar_flex,
+                    cl_roll0=polar_flex.cl_roll0 - 0.0020,
+                    cn_yaw0=polar_flex.cn_yaw0 + 0.0008,
+                ),
+            ]
         )
         masses = [geom.mass_kg] * 16
         speeds = [8.0] * 5 + [6.0, 8.0, 10.5, 8.0] + [9.0] + [8.0, 8.0] + [8.0, 8.0] + [6.5, 10.0]

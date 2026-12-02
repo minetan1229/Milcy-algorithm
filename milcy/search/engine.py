@@ -45,6 +45,10 @@ class MAPElitesEngine:
         self._islands: List[Dict[Tuple[int, int, int], AircraftCandidate]] = [
             {} for _ in range(self.num_islands)
         ]
+        self._island_curiosity: List[Dict[Tuple[int, int, int], float]] = [
+            {} for _ in range(self.num_islands)
+        ]
+        self._eval_counter: int = 0
 
     def _select_parent_curiosity(
         self, island_idx: int
@@ -62,11 +66,19 @@ class MAPElitesEngine:
             return chosen_key, self.archive.cells[chosen_key][1]
 
         keys = list(pool.keys())
+        isl_cur = self._island_curiosity[island_idx]
         weights = [
-            math.exp(max(-5.0, min(5.0, self.archive.curiosity.get(k, 0.0)))) for k in keys
+            math.exp(max(-5.0, min(5.0, isl_cur.get(k, 0.0)))) for k in keys
         ]
         chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
         return chosen_key, pool[chosen_key]
+
+    def _record_island_outcome(self, island_idx: int, bin_idx: Optional[Tuple[int, int, int]], succeeded: bool) -> None:
+        if bin_idx is None:
+            return
+        cur = self._island_curiosity[island_idx]
+        prev = cur.get(bin_idx, 0.0)
+        cur[bin_idx] = max(-5.0, min(5.0, prev + (1.0 if succeeded else -0.5)))
 
     def _migrate_islands(self) -> None:
         """Ring-migrate the top elite from each island to the next island."""
@@ -164,8 +176,9 @@ class MAPElitesEngine:
 
             adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
             base_cfg = parent.config
-            if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
-                _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+            # Intra-island crossover preserves island isolation between periodic migrations
+            if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
+                _, mate = self._select_parent_curiosity(island_idx)
                 if mate is not None and mate is not parent:
                     base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
             mutated_cfg = mutate_parametric_config(
@@ -173,13 +186,15 @@ class MAPElitesEngine:
                 mutation_rate=adaptive_rate,
                 rng=self.rng,
             )
+            self._eval_counter += 1
             candidate = self.adapter.compile_candidate(
                 mutated_cfg,
-                candidate_id=f"map-elite-{it:04d}",
+                candidate_id=f"map-elite-{self._eval_counter:04d}",
             )
             valid, _ = validate_tier0(candidate)
             if not valid:
                 self.surrogate.observe(mutated_cfg, 0.0, feasible=False)
+                self._record_island_outcome(island_idx, parent_bin, succeeded=False)
                 if parent_bin is not None:
                     self.archive.record_parent_outcome(parent_bin, succeeded=False)
                 stagnation_steps += 1
@@ -193,12 +208,15 @@ class MAPElitesEngine:
                 self.archive.record_parent_outcome(parent_bin, succeeded=improved)
 
             # Update local island independently of global archive dominance to preserve island diversity
+            local_improved = False
             if candidate.descriptor is not None and candidate.benchmark and candidate.benchmark.valid and candidate.benchmark.composite_score > 1.0e-6:
                 b_idx = self.archive.get_bin_index(candidate.descriptor)
                 prev_local = self._islands[island_idx].get(b_idx)
                 prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
                 if candidate.benchmark.composite_score > prev_score + self.archive.min_improvement_eps:
                     self._islands[island_idx][b_idx] = candidate
+                    local_improved = True
+            self._record_island_outcome(island_idx, parent_bin, succeeded=local_improved)
             if improved:
                 stagnation_steps = 0
             else:
@@ -259,8 +277,8 @@ class MAPElitesEngine:
                 if parent is None:
                     continue
                 base_cfg = parent.config
-                if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
-                    _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+                if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
+                    _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
                         base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
                 child_cfg = mutate_parametric_config(
@@ -271,32 +289,53 @@ class MAPElitesEngine:
                 proposals.append((child_cfg, island_idx, parent_bin))
 
             if use_sail and len(proposals) > step_n:
-                # Keep 1 pure exploratory slot + (step_n - 1) UCB-selected proposals
-                ucb_k = max(1, step_n - 1)
-                top_idxs = self.surrogate.select_top_indices(
-                    [p[0] for p in proposals], k=ucb_k, kappa=self.surrogate_ucb_kappa
-                )
-                chosen_set = set(top_idxs)
+                # Island-stratified SAIL selection + Local Penalization prevents single-island monopoly
+                ucb_k = max(1, step_n - 1) if step_n > 1 else 1
+                chosen_idxs: List[int] = []
+                by_island: Dict[int, List[int]] = {}
+                for p_i, (_, isl_i, _) in enumerate(proposals):
+                    by_island.setdefault(isl_i, []).append(p_i)
+                active_isls = sorted(by_island.keys())
+                per_isl_quota = max(1, ucb_k // max(len(active_isls), 1))
+                for isl_i in active_isls:
+                    idxs_i = by_island[isl_i]
+                    take_i = min(per_isl_quota, len(idxs_i), max(0, ucb_k - len(chosen_idxs)))
+                    if take_i <= 0:
+                        continue
+                    rel_sel = self.surrogate.select_top_indices(
+                        [proposals[idx][0] for idx in idxs_i], k=take_i, kappa=self.surrogate_ucb_kappa
+                    )
+                    chosen_idxs.extend(idxs_i[r] for r in rel_sel)
+                chosen_set = set(chosen_idxs)
                 remaining = [i for i in range(len(proposals)) if i not in chosen_set]
-                if len(top_idxs) < step_n and remaining:
-                    top_idxs.append(self.rng.choice(remaining))
-                selected_proposals = [proposals[i] for i in top_idxs[:step_n]]
+                if len(chosen_idxs) < ucb_k and remaining:
+                    extra_rel = self.surrogate.select_top_indices(
+                        [proposals[idx][0] for idx in remaining],
+                        k=min(ucb_k - len(chosen_idxs), len(remaining)),
+                        kappa=self.surrogate_ucb_kappa,
+                    )
+                    for r in extra_rel:
+                        chosen_idxs.append(remaining[r])
+                    chosen_set = set(chosen_idxs)
+                    remaining = [i for i in range(len(proposals)) if i not in chosen_set]
+                if len(chosen_idxs) < step_n and remaining:
+                    chosen_idxs.append(self.rng.choice(remaining))
+                selected_proposals = [proposals[i] for i in chosen_idxs[:step_n]]
             else:
                 selected_proposals = proposals[:step_n]
 
             batch_cands: List[AircraftCandidate] = []
             batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
             for child_cfg, island_idx, parent_bin in selected_proposals:
-                idx_num = getattr(self, "_batch_eval_counter", 0) + 1
-                self._batch_eval_counter = idx_num
-                cid = f"map-elite-{idx_num:04d}"
+                self._eval_counter += 1
+                cid = f"map-elite-{self._eval_counter:04d}"
                 cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
                 valid, _ = validate_tier0(cand)
                 if not valid:
                     self.surrogate.observe(child_cfg, 0.0, feasible=False)
+                    self._record_island_outcome(island_idx, parent_bin, succeeded=False)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=False)
-                    stagnation_steps += 1
                     continue
                 batch_items.append((island_idx, parent_bin, cand))
 
@@ -314,15 +353,20 @@ class MAPElitesEngine:
                     improved = self.archive.add_candidate(c)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=improved)
+                    local_improved = False
                     if c.descriptor is not None and c.benchmark and c.benchmark.valid and c.benchmark.composite_score > 1.0e-6:
                         b_idx = self.archive.get_bin_index(c.descriptor)
                         prev_local = self._islands[island_idx].get(b_idx)
                         prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
                         if c.benchmark.composite_score > prev_score + self.archive.min_improvement_eps:
                             self._islands[island_idx][b_idx] = c
+                            local_improved = True
+                    self._record_island_outcome(island_idx, parent_bin, succeeded=local_improved)
                     if improved:
                         batch_improved = True
                 stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
+            else:
+                stagnation_steps += 1
 
             prev_bucket = done // self.migration_interval
             done += step_n

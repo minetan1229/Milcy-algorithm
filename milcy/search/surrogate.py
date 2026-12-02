@@ -65,6 +65,8 @@ class RBFSurrogateModel:
         self._alpha: np.ndarray = np.empty((0,), dtype=np.float64)
         self._y_mean: float = 0.0
         self._y_std: float = 1.0
+        self._feas_xs: List[np.ndarray] = []
+        self._feas_labels: List[float] = []
 
     @property
     def sample_count(self) -> int:
@@ -75,10 +77,19 @@ class RBFSurrogateModel:
         return len(self._ys) >= self.min_samples
 
     def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
-        """Record a verified physical evaluation outcome (skips infeasible Tier-0 zeros to prevent GP distortion)."""
+        """Record a verified physical evaluation outcome.
+
+        Feasibility outcomes are tracked in a dedicated classifier buffer so Tier-0 infeasible
+        regions are penalized without distorting the objective GP regression targets.
+        """
+        feat = extract_config_features(cfg)
+        self._feas_xs.append(feat)
+        self._feas_labels.append(1.0 if (feasible and np.isfinite(score)) else 0.0)
+        if len(self._feas_labels) > self.max_samples * 2:
+            self._feas_xs = self._feas_xs[-(self.max_samples * 2) :]
+            self._feas_labels = self._feas_labels[-(self.max_samples * 2) :]
         if not feasible or not np.isfinite(score):
             return
-        feat = extract_config_features(cfg)
         self._xs.append(feat)
         self._ys.append(float(score))
         if len(self._ys) > self.max_samples:
@@ -147,17 +158,51 @@ class RBFSurrogateModel:
         std = self._y_std * np.sqrt(var_norm)
         return mu, std
 
+    def predict_feasibility(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
+        """Estimate P(feasible | x) via RBF Nadaraya-Watson kernel regression with optimistic prior."""
+        n = len(configs)
+        if n == 0:
+            return np.empty((0,), dtype=np.float64)
+        if not self._feas_xs:
+            return np.ones(n, dtype=np.float64)
+        Xq = np.stack([extract_config_features(c) for c in configs], axis=0)
+        Xf = np.stack(self._feas_xs, axis=0)
+        yf = np.asarray(self._feas_labels, dtype=np.float64)
+        # Tighter bandwidth so infeasible regions are localized without suppressing distant niches
+        diff = Xq[:, None, :] - Xf[None, :, :]
+        bw = max(0.35 * self.length_scale, 0.08)
+        W = np.exp(-0.5 * np.sum(diff * diff, axis=-1) / (bw * bw))
+        prior_w = 0.25
+        p_feas = (W @ yf + prior_w * 1.0) / (np.sum(W, axis=1) + prior_w)
+        return np.clip(p_feas, 0.05, 1.0)
+
     def select_top_indices(
         self,
         configs: Sequence[ParametricOrigamiConfig],
         k: int,
         kappa: float = 0.5,
     ) -> List[int]:
-        """Select top-k candidate indices by UCB = mean + kappa * std."""
+        """Select top-k candidate indices via Expected Feasible UCB with Local Penalization."""
         n = len(configs)
         if k >= n:
             return list(range(n))
         mu, std = self.predict(configs)
-        ucb = mu + float(kappa) * std
-        order = np.argsort(-ucb)
-        return [int(i) for i in order[:k]]
+        p_feas = self.predict_feasibility(configs)
+        ucb_raw = mu + float(kappa) * std
+        # Shift to positive before multiplying by feasibility probability
+        shift = float(np.min(ucb_raw)) - 1.0e-6 if np.min(ucb_raw) <= 0.0 else 0.0
+        acq = p_feas * (ucb_raw - shift)
+
+        Xq = np.stack([extract_config_features(c) for c in configs], axis=0)
+        K_qq = self._kernel(Xq, Xq)
+        selected: List[int] = []
+        avail = np.ones(n, dtype=bool)
+        pen = np.ones(n, dtype=np.float64)
+        for _ in range(k):
+            scores = np.where(avail, acq * pen, -np.inf)
+            best = int(np.argmax(scores))
+            selected.append(best)
+            avail[best] = False
+            # Local Penalization suppresses near-duplicate proposals within the same batch
+            pen *= np.clip(1.0 - 0.85 * K_qq[:, best], 0.05, 1.0)
+        return selected

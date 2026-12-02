@@ -119,7 +119,9 @@ def _estimate_lateral_derivatives_full(
             if 0.5 * n_mag < 1.0e-6:
                 continue
             nz_abs = abs(float(n_vec[2])) / n_mag
-            if nz_abs < 0.25:
+            # Require >=30 deg tilt from horizontal (|nz| >= 0.50) so normal wing dihedral (<=15 deg)
+            # never jumps discontinuously into vertical-fin lateral derivatives.
+            if nz_abs < 0.50:
                 continue
             z_mean = float(np.mean(tri[:, 2]))
             key = "left" if z_mean < -0.01 else ("right" if z_mean > 0.01 else "center")
@@ -180,7 +182,7 @@ def _estimate_lateral_derivatives_full(
         # Forward keel sees clean freestream (higher dynamic-pressure weighting than aft wake)
         # so a CG-centered keel is never artificially yaw-stable.
         arm_x = cg_x - cov_x
-        eta_cells = np.full_like(arm_x, 0.75)
+        eta_cells = np.where(arm_x < 0.0, 1.0, 0.75)
         moment_yaw_arm += cl_alpha_zone * float(np.sum(eta_cells * arm_x)) * cell_area
         moment_yaw_damp_arm += cl_alpha_zone * float(np.sum(eta_cells * (arm_x * arm_x))) * cell_area
         moment_roll_arm += cl_alpha_zone * float(np.sum(cov_y - cg_y)) * cell_area
@@ -537,7 +539,7 @@ class VLMSolver:
     ) -> Tuple[float, float, float, float, float]:
         """Solve panel circulations at a single alpha with freestream-aligned wake and mutual bound induction."""
         alpha = math.radians(float(alpha_deg))
-        wake_dir = (-1.0, 0.0, 0.0)
+        wake_dir = (-math.cos(alpha), math.sin(alpha), 0.0)
         v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
 
         aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
@@ -712,18 +714,24 @@ class VLMSolver:
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        cl_sq = np.array([(c * cl_scale) ** 2 for c in cls], dtype=float)
-        denom = float(np.dot(cl_sq, cl_sq))
+        # Fit inviscid span efficiency e_vlm against unscaled VLM CL^2, then apply viscous
+        # Oswald calibration multiplicatively so 3D winglet/taper span-efficiency differences survive.
+        cl_sq_raw = np.array([c * c for c in cls], dtype=float)
+        denom = float(np.dot(cl_sq_raw, cl_sq_raw))
         e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
-        k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)
-        induced_k = max(k_fit, 1.0 / (math.pi * e_cap * ar_safe))
+        k_vlm = float(np.dot(cl_sq_raw, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.90 * ar_safe)
+        e_vlm = min(1.0, max(0.45, 1.0 / (math.pi * ar_safe * max(k_vlm, 1.0e-6))))
+        e_eff = max(0.30, e_vlm * e_cap)
+        induced_k = 1.0 / (math.pi * e_eff * ar_safe)
 
         sm = -cm_alpha / max(cl_alpha, 0.2)
         static_margin_norm = float(np.clip(sm / 0.30, 0.0, 1.0)) if sm > 0.0 else 0.0
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
-        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
+        a_stall_rad = math.radians(stall_alpha_deg)
+        cl_vortex_stall = polhamus_kv * (math.sin(a_stall_rad) ** 2) * math.cos(a_stall_rad)
+        cl_max = float(np.clip(cl0_cal + cl_alpha * a_stall_rad * 0.85 + cl_vortex_stall, 0.55, 1.65))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )

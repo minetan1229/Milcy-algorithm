@@ -85,6 +85,9 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
+    elif "nose_tuck" in key:
+        # 6th inner nose tuck fold (symmetric mountain on flat A4)
+        return (True, "⑥", "機首内側タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:
@@ -144,6 +147,8 @@ def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "nose_lock"
         elif "nose_reinforce" in k or "nose_rf" in k:
             g = "nose_reinforce"
+        elif "nose_tuck" in k:
+            g = "nose_tuck"
         elif "wing" in k and "winglet" not in k:
             g = "wing"
         elif "winglet" in k:
@@ -176,12 +181,12 @@ def _resolve_step_crease_style(
     key = str(step_label).lower()
     if "elevon" in key:
         if key.endswith("_r"):
-            raw_mtn = float(wing_cfg.elevon_right_deg) < 0.0
+            raw_mtn = float(wing_cfg.elevon_right_deg) >= 0.0
         else:
-            raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
+            raw_mtn = float(wing_cfg.elevon_left_deg) >= 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
@@ -220,11 +225,12 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             m_name = str(m.get("name", ""))
             is_mtn_step = bool(m.get("mountain", False))
             desc = str(m.get("desc", ""))
-            if m_name == "keel_center_fold":
-                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so Step ⑤ Mountain fold opens outward
+            if m_name in ("keel_center_fold", "body_keel_fold"):
+                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel
                 is_mtn_step = False
-                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
+                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む）")
             elif m_name == "winglet_folds":
+                is_mtn_step = True
                 desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
             fold_type_str = "山折り (Mountain)" if is_mtn_step else "谷折り (Valley)"
             title = desc.split("（")[0] if "（" in desc else m.get("name", "")
@@ -507,15 +513,16 @@ def render_a4_printable_sheet(
         zorder=6
     )
 
-    # Clean up axis ticks
+    # Preserve true A4 210x297mm aspect ratio on preview page
     ax.set_xlim(-0.02, 1.02)
     ax.set_ylim(-0.02, 1.02)
+    ax.set_aspect(297.0 / 210.0, adjustable="box")
     ax.axis("off")
 
-    # Footer notice
+    # Footer notice (clarify preview vs full-bleed 1:1 print sheet)
     fig.text(
         0.5, 0.025,
-        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」でプリントアウトしてご使用ください。",
+        "※本ページは確認用プレビューです。実寸1:1で折る場合は同梱の *_max_fullsize.png を「等倍（100%）」で印刷してください。",
         fontsize=8,
         ha="center",
         color="#64748b"
@@ -693,14 +700,16 @@ def render_a4_step_manual(
 
     # Draw step cards (2 columns x 5 rows)
     cols = 2
+    n_rows = max(5, (len(instructions) + cols - 1) // cols)
     card_w = 0.42
-    card_h = 0.14
-    start_x = 0.06
-    start_y = 0.76
     gap_x = 0.04
-    gap_y = 0.025
+    gap_y = 0.018 if n_rows > 5 else 0.025
+    avail_h = 0.84
+    card_h = min(0.14, (avail_h - gap_y * (n_rows - 1)) / n_rows)
+    start_x = 0.06
+    start_y = 0.90 - card_h
 
-    for idx, inst in enumerate(instructions[:10]):
+    for idx, inst in enumerate(instructions):
         col = idx % cols
         row = idx // cols
 

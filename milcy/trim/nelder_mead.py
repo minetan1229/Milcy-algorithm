@@ -142,7 +142,9 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        cost = -score + barrier_penalty
+        # Store pure -score on the projected feasible vertex so identical boundary coordinates
+        # never receive contradictory costs depending on the exterior point they were projected from.
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -231,10 +233,16 @@ class NelderMeadTrimOptimizer:
             self.dihedral_bounds[0],
             self.dihedral_bounds[1],
         )
+        # Preserve true initial score of the incoming candidate (prevents degrading asymmetric candidates)
+        orig_score = (
+            float(candidate.benchmark.composite_score)
+            if (candidate.benchmark is not None and candidate.benchmark.valid and math.isfinite(candidate.benchmark.composite_score))
+            else 0.0
+        )
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
-        initial_score = max(0.0, -(simplex[0][0]))
+        initial_score = max(orig_score, max(0.0, -(simplex[0][0])))
 
-        # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed
+        # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed with secant sensitivity
         e_analytical = e0
         if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
             try:
@@ -244,18 +252,33 @@ class NelderMeadTrimOptimizer:
                     else self.benchmark.build_polar(candidate, speed_mps=8.0)
                 )
                 if polar.valid:
+                    # Estimate candidate-specific effective trim sensitivity from simplex[0] and simplex[1]
+                    cm_de_eff = 0.0035
+                    if len(simplex) >= 2 and abs(simplex[1][1][0] - simplex[0][1][0]) > 0.1:
+                        p0_m = simplex[0][2].metadata.get("vlm_polar", {})
+                        p1_m = simplex[1][2].metadata.get("vlm_polar", {})
+                        if "cm0" in p0_m and "cm0" in p1_m and "cl0" in p0_m and "cl0" in p1_m:
+                            de = simplex[1][1][0] - simplex[0][1][0]
+                            dcm0_de = (float(p1_m["cm0"]) - float(p0_m["cm0"])) / de
+                            dcl0_de = (float(p1_m["cl0"]) - float(p0_m["cl0"])) / de
+                            eff_sens = dcm0_de - (polar.cm_alpha / max(polar.cl_alpha, 0.25)) * dcl0_de
+                            if 0.001 <= eff_sens <= 0.03:
+                                cm_de_eff = eff_sens
                     e_analytical = estimate_analytical_trim_elevon_deg(
                         polar=polar,
                         mass_kg=candidate.geometry.mass_kg,
                         current_elevon_deg=e0,
                         speed_mps=8.0,
                         elevon_bounds=self.elevon_bounds,
+                        cm_delta_e_per_deg=cm_de_eff,
                     )
             except Exception:
                 e_analytical = e0
 
+        ana_best_item = None
         if abs(e_analytical - e0) > 0.25:
             c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate)
+            ana_best_item = (c_ana, v_ana, cand_ana)
             # Replace a d==d0 vertex so the 2D simplex never collapses collinearly
             same_d_indices = [idx for idx, item in enumerate(simplex) if abs(item[1][1] - d0) < 1.0e-6]
             target_idx = max(same_d_indices, key=lambda idx: simplex[idx][0]) if same_d_indices else len(simplex) - 1
@@ -362,6 +385,8 @@ class NelderMeadTrimOptimizer:
             simplex[2] = (cost2_new, v2_new, cand2_new)
 
         simplex.sort(key=lambda item: item[0])
+        if ana_best_item is not None and ana_best_item[0] < global_best[0]:
+            global_best = ana_best_item
         if simplex[0][0] < global_best[0]:
             global_best = simplex[0]
 

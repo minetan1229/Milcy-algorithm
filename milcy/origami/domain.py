@@ -500,7 +500,21 @@ def _split_polygon_3d(
             )
             plus.append(point)
             minus.append(point)
-            crossings.append((_dot3(_sub3(point, origin), e1), point))
+            crossings.append((_dot3(_sub3(point, origin), axis), point))
+        elif abs(da) <= 1e-12:
+            crossings.append((_dot3(_sub3(a, origin), axis), a))
+
+    def _dedup_ring(verts: List[Vec3]) -> List[Vec3]:
+        out: List[Vec3] = []
+        for v in verts:
+            if not out or math.sqrt(_dot3(_sub3(v, out[-1]), _sub3(v, out[-1]))) > 1e-9:
+                out.append(v)
+        if len(out) > 1 and math.sqrt(_dot3(_sub3(out[0], out[-1]), _sub3(out[0], out[-1]))) <= 1e-9:
+            out.pop()
+        return out
+
+    plus = _dedup_ring(plus)
+    minus = _dedup_ring(minus)
     if len(plus) < 3 or len(minus) < 3:
         return [], [], None
     if len(crossings) < 2:
@@ -846,8 +860,8 @@ def assign_layers(
     resulting DAG, which guarantees that any two overlapping faces are
     separated by at least one full layer pitch.
 
-    ``group_order`` is an optional hint: the panels of a group with a higher
-    rank are stacked *below* the panels of a group with a lower rank when
+    ``group_order`` is an optional hint: the panels of a group with a lower
+    rank are stacked *below* the panels of a group with a higher rank when
     they are coplanar.  It is how a fold programme that says "fold this
     panel on top" overrides the default tie break without breaking the
     separation guarantee.
@@ -911,6 +925,15 @@ def assign_layers(
             continue
         lead = max(members, key=lambda i: faces[i].area_m2)
         ref = faces[lead].normal
+        # Canonicalize cluster reference normal direction so 180-deg flipped faces do not invert stacking
+        if abs(ref[1]) > 1e-6:
+            if ref[1] < 0.0:
+                ref = (-ref[0], -ref[1], -ref[2])
+        elif abs(ref[2]) > 1e-6:
+            if ref[2] < 0.0:
+                ref = (-ref[0], -ref[1], -ref[2])
+        elif ref[0] < 0.0:
+            ref = (-ref[0], -ref[1], -ref[2])
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
@@ -1911,7 +1934,7 @@ def _archetype_creases(
             p1=(0.5, 1.0),
             angle_deg=body_angle,
             side=0,
-            up=False,
+            up=True,
             level=0,
             set_group_pair=("body_l", "body_r"),
             residual_deg=RESIDUAL_CREASE_DEG,
@@ -2070,14 +2093,15 @@ def _archetype_creases(
     # wingtip), mirroring a real dart's swept leading edge.
     wing_l_nose = wing_u - _LEADING_SWEEP_U
     wing_r_nose = 1.0 - wing_u + _LEADING_SWEEP_U
+    wing_angle_v = body_half - (wing_angle - body_half)
     creases.append(
         Crease(
             key="wing_l",
             p0=(wing_u, 0.0),
             p1=(wing_l_nose, 1.0),
-            angle_deg=wing_angle,
+            angle_deg=wing_angle_v,
             side=1,
-            up=True,
+            up=False,
             level=0,
             groups=("body_l",),
             set_group="wing_l",
@@ -2088,9 +2112,9 @@ def _archetype_creases(
             key="wing_r",
             p0=(1.0 - wing_u, 0.0),
             p1=(wing_r_nose, 1.0),
-            angle_deg=wing_angle,
+            angle_deg=wing_angle_v,
             side=-1,
-            up=True,
+            up=False,
             level=0,
             groups=("body_r",),
             set_group="wing_r",
@@ -2280,14 +2304,15 @@ def apply_aeroelastic(
     for index, point in enumerate(mesh.positions):
         elastic = mesh.elastic_weights[index]
         chord = mesh.twist_weights[index]
-        normal = mesh.normals[index]
-        offset = elastic * elastic * bend * 0.25
-        lateral = elastic * chord * twist
+        offset = elastic * bend * 0.025
+        # Apply twist along aircraft +Y (lift axis) rather than per-skin vertex normal
+        # so upper and lower skins rotate rigidly together without inflating paper thickness.
+        twist_dy = elastic * chord * twist * 0.05
         positions.append(
             (
-                point[0] + normal[0] * lateral,
-                point[1] + normal[1] * lateral + offset,
-                point[2] + normal[2] * lateral,
+                point[0],
+                point[1] + offset + twist_dy,
+                point[2],
             )
         )
     mesh.positions = positions

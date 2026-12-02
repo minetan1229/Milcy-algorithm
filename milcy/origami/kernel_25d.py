@@ -10,6 +10,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+
 Vec2 = Tuple[float, float]
 Mat3 = Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]
 
@@ -87,10 +89,10 @@ class FoldedPolygon2D:
         return 0.5 * abs(acc)
 
     def to_uv(self, p: Vec2) -> Vec2:
-        """Map a working plane point to original flat A4 sheet UV space."""
+        """Map a physical-meter working plane point to original flat A4 sheet UV space."""
         hom = (p[0], p[1], 1.0)
-        u, v, _ = _matvec3(self.uv_affine_inv, hom)
-        return (u, v)
+        x_m, y_m, _ = _matvec3(self.uv_affine_inv, hom)
+        return (x_m / SHEET_WIDTH_M, y_m / SHEET_LENGTH_M)
 
 
 @dataclass(frozen=True)
@@ -112,11 +114,16 @@ class Sequential2DOrigamiKernel:
     """2.5D layer-stack state machine simulating sequential flat and structural folds."""
 
     def __init__(self) -> None:
-        # Initial sheet in normalized UV [0, 1] x [0, 1]
-        # Nose at v=1.0, trailing edge at v=0.0
+        # Initial sheet in isometric physical A4 meters [0, SHEET_WIDTH_M] x [0, SHEET_LENGTH_M]
+        # Nose at y=SHEET_LENGTH_M (v=1.0), trailing edge at y=0.0 (v=0.0)
         init_poly = FoldedPolygon2D(
             fid=0,
-            vertices=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            vertices=[
+                (0.0, 0.0),
+                (SHEET_WIDTH_M, 0.0),
+                (SHEET_WIDTH_M, SHEET_LENGTH_M),
+                (0.0, SHEET_LENGTH_M),
+            ],
             z_index=0,
             face_up=True,
             uv_affine_inv=identity3(),
@@ -203,7 +210,12 @@ class Sequential2DOrigamiKernel:
 
         Returns list of UV crease lines produced by this fold.
         """
-        refl = make_reflection_matrix(p0, direction)
+        # Convert normalized UV crease specification into isometric physical A4 meters
+        p0_m = (p0[0] * SHEET_WIDTH_M, p0[1] * SHEET_LENGTH_M)
+        dir_m = (direction[0] * SHEET_WIDTH_M, direction[1] * SHEET_LENGTH_M)
+        p0 = p0_m
+        direction = dir_m
+        refl = make_reflection_matrix(p0_m, dir_m)
         new_polygons: List[FoldedPolygon2D] = []
         uv_creases: List[Tuple[Vec2, Vec2]] = []
 
@@ -346,7 +358,7 @@ def compile_macro_origami(
                 line_p0=(0.47, p.tip_v2),
                 line_p1=(0.50, p.tip_v2),
                 angle_deg=180.0,
-                mountain=False,
+                mountain=True,
                 desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
             )
         )
@@ -391,7 +403,7 @@ def compile_macro_origami(
         )
     )
 
-    if p.has_winglet and p.winglet_v_top >= 0.28:
+    if p.has_winglet and p.winglet_v_top >= 0.20:
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
@@ -400,8 +412,8 @@ def compile_macro_origami(
                 line_p0=(p.winglet_u, 0.0),
                 line_p1=(p.winglet_u, p.winglet_v_top),
                 angle_deg=p.winglet_angle,
-                mountain=False,
-                desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に谷折り立ち上げ）",
+                mountain=True,
+                desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に立ち上げ）",
             )
         )
 
