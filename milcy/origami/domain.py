@@ -831,6 +831,8 @@ class LayerAssignment:
     index: Dict[int, int]
     reference: Dict[int, Vec3]
     max_layers: int
+    has_cycle: bool = False
+    cycle_face_count: int = 0
 
 
 def assign_layers(
@@ -857,6 +859,8 @@ def assign_layers(
     reference: Dict[int, Vec3] = {face.fid: face.normal for face in faces}
     if count == 0:
         return LayerAssignment(index=index, reference=reference, max_layers=0)
+    has_cycle = False
+    cycle_face_count = 0
 
     def rank(face: FoldedFace) -> int:
         if not group_order:
@@ -971,7 +975,9 @@ def assign_layers(
                 if indegree[nxt] == 0:
                     queue.append(nxt)
         if len(order) != len(members):
-            # Cyclic fallback: order strictly by depth then level then id.
+            # Record topological cycle explicitly while keeping deterministic rendering fallback.
+            has_cycle = True
+            cycle_face_count += len(members) - len(order)
             order = sorted(members, key=lambda i: (depths[i], faces[i].level, faces[i].fid))
 
         longest: Dict[int, int] = {}
@@ -984,7 +990,13 @@ def assign_layers(
             index[faces[node].fid] = value
 
     max_layers = max(index.values()) + 1 if index else 0
-    return LayerAssignment(index=index, reference=reference, max_layers=max_layers)
+    return LayerAssignment(
+        index=index,
+        reference=reference,
+        max_layers=max_layers,
+        has_cycle=has_cycle,
+        cycle_face_count=cycle_face_count,
+    )
 
 
 # --------------------------------------------------------------------------

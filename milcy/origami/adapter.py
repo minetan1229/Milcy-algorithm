@@ -342,6 +342,9 @@ def extract_airframe_geometry(
             sep_polys = _separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
+            layers_info = getattr(geometry_obj, "layers", None)
+            if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
+                fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
                 keel_height = float(report.grip_height_m)
