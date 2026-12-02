@@ -1,5 +1,5 @@
 # Single source of truth for mechanical agent guardrails in Milcy-algorithm.
-# Verified automatically by `.agents/run_checks.py`, Git hooks, and CI.
+# Verified automatically by `.agents/run_checks.py`, `.agents/verify.py`, Git hooks, and CI.
 
 protected_files:
   # Editing these files is blocked unless MILCY_ALLOW_PROTECTED_EDIT=1 is set explicitly.
@@ -7,12 +7,52 @@ protected_files:
     - AGENTS.md
     - .agents/policy.yaml
 
-  # Single-source-of-truth contracts and CI config.
+  # Single-source-of-truth contracts, calibration, and CI config.
   # Blocked unless MILCY_ALLOW_GUARDED_EDIT=1 or accompanied by test changes under tests/.
   guarded:
     - milcy/interfaces.py
     - config/milcy_map_elites.yaml
+    - config/cfd_calibration.json
     - .github/workflows/ci.yml
+
+verify_policy:
+  # Default diff budget for core production code under core_roots (override with MILCY_ALLOW_LARGE_DIFF=1).
+  max_core_files: 3
+  max_core_changed_lines: 150
+  core_roots:
+    - milcy
+  always_run_tests:
+    - tests/test_agent_guards.py
+  fallback_tests:
+    - tests/test_agent_guards.py
+  module_test_map:
+    milcy/aero/vlm.py:
+      - tests/test_vlm_aero.py
+    milcy/aero/flight_6dof.py:
+      - tests/test_flight_6dof.py
+      - tests/test_quaternion_6dof.py
+    milcy/aero/benchmark.py:
+      - tests/test_flight_6dof.py
+      - tests/test_milcy_reliability.py
+    milcy/aero/backend.py:
+      - tests/test_perf_and_batch.py
+    milcy/cfd/:
+      - tests/test_cfd_calibration.py
+    milcy/eval/:
+      - tests/test_iter1_physics_robustness_trim.py
+    milcy/trim/:
+      - tests/test_iter1_physics_robustness_trim.py
+    milcy/origami/:
+      - tests/test_iter2_origami_and_cfd.py
+      - tests/test_loop_iter1_physics_geometry.py
+    milcy/search/:
+      - tests/test_loop_iter2_search_cfd_a4.py
+    milcy/cli.py:
+      - tests/test_milcy_pipeline.py
+    milcy/interfaces.py:
+      - tests/test_milcy_reliability.py
+    .agents/:
+      - tests/test_agent_guards.py
 
 forbidden_commands:
   - pattern: '(^|[;&|]\s*)rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\s+(/|~|\.\s*$|\.$|\*)'

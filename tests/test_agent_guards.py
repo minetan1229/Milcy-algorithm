@@ -139,3 +139,103 @@ def test_physics_traps_guard_catches_regressions(tmp_path: Path) -> None:
     )
     bench_violations = check_benchmark_file(bad_bench)
     assert len(bench_violations) == 2  # elevon_deg != 0.0, missing deterministic_score
+
+
+def test_cfd_calibration_is_guarded() -> None:
+    assert check_protected_paths(
+        ["config/cfd_calibration.json"], REPO_ROOT, allow_protected=False, allow_guarded=False
+    )
+    assert not check_protected_paths(
+        ["config/cfd_calibration.json", "tests/test_cfd_calibration.py"],
+        REPO_ROOT,
+        allow_protected=False,
+        allow_guarded=False,
+    )
+
+
+def test_diff_budget_blocks_excess_core_edits_and_ignores_tests() -> None:
+    from check_diff_and_tests import check_diff_budget
+
+    # Within budget (tests/ do not count toward core budget)
+    ok_stats = {
+        "milcy/aero/vlm.py": (20, 10),
+        "tests/test_vlm_aero.py": (250, 0),
+    }
+    assert not check_diff_budget(ok_stats, REPO_ROOT, allow_large_diff=False)
+
+    # Too many core files
+    too_many_files = {
+        "milcy/aero/vlm.py": (5, 5),
+        "milcy/aero/flight_6dof.py": (5, 5),
+        "milcy/aero/benchmark.py": (5, 5),
+        "milcy/cli.py": (5, 5),
+    }
+    assert check_diff_budget(too_many_files, REPO_ROOT, allow_large_diff=False)
+    assert not check_diff_budget(too_many_files, REPO_ROOT, allow_large_diff=True)
+
+    # Too many core lines
+    too_many_lines = {"milcy/origami/domain.py": (120, 60)}
+    assert check_diff_budget(too_many_lines, REPO_ROOT, allow_large_diff=False)
+
+
+def test_test_tampering_blocks_assert_deletion_skip_and_tolerance_loosening() -> None:
+    from check_diff_and_tests import check_test_tampering
+
+    bad_diff = "\n".join(
+        [
+            "diff --git a/tests/test_vlm_aero.py b/tests/test_vlm_aero.py",
+            "--- a/tests/test_vlm_aero.py",
+            "+++ b/tests/test_vlm_aero.py",
+            "@@ -10,4 +10,3 @@",
+            "+@pytest.mark.skip(reason='flaky')",
+            "-    assert polar.cm_alpha < 0.0",
+            "-    assert np.isclose(a, b, atol=1e-4)",
+            "+    assert np.isclose(a, b, atol=1e-1)",
+        ]
+    )
+    violations = check_test_tampering(bad_diff, allow_test_weakening=False)
+    assert len(violations) == 3  # skip added, tolerance loosened, net assert count decreased
+    assert not check_test_tampering(bad_diff, allow_test_weakening=True)
+
+    good_diff = "\n".join(
+        [
+            "diff --git a/tests/test_vlm_aero.py b/tests/test_vlm_aero.py",
+            "--- a/tests/test_vlm_aero.py",
+            "+++ b/tests/test_vlm_aero.py",
+            "@@ -10,1 +10,2 @@",
+            "+    assert polar.cm_alpha < 0.0",
+        ]
+    )
+    assert not check_test_tampering(good_diff, allow_test_weakening=False)
+
+
+def test_extract_changed_functions_and_smart_test_resolution(tmp_path: Path) -> None:
+    from check_diff_and_tests import extract_changed_functions, resolve_target_tests
+
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "CONST = 1\n\n"
+        "class Foo:\n"
+        "    def bar(self) -> int:\n"
+        "        return 42\n\n"
+        "def baz() -> int:\n"
+        "    return 7\n",
+        encoding="utf-8",
+    )
+    assert extract_changed_functions(sample, {5, 8}) == ["Foo.bar", "baz"]
+
+    resolved = resolve_target_tests(["milcy/aero/vlm.py"], REPO_ROOT)
+    assert "tests/test_vlm_aero.py" in resolved
+    assert "tests/test_agent_guards.py" in resolved
+
+
+def test_verify_script_stage1_runs_cleanly() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / ".agents" / "verify.py"), "--stage1-only"],
+        cwd=REPO_ROOT,
+        env={**__import__("os").environ, "MILCY_ALLOW_PROTECTED_EDIT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
