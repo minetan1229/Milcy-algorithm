@@ -168,7 +168,13 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+        if len(rays) < 3:
+            continue
+        if len(rays) % 2 == 1:
+            maekawa_violations += 1
+            reasons.append(
+                f"Flat-foldability violation at vertex {vkey}: odd degree ({len(rays)} rays)"
+            )
             continue
         rays.sort(key=lambda item: item[0])
         angles: List[float] = []

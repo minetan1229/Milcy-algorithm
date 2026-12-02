@@ -57,10 +57,10 @@ def mutate_parametric_config(
 
     mutated_keel = ParametricKeelSpec(
         keel_depth_ratio=new_keel_depth,
-        has_lock_fold=True,
+        has_lock_fold=keel.has_lock_fold,
         lock_fold_angle_deg=keel.lock_fold_angle_deg,
         keel_layers=keel.keel_layers,
-        crease_offset_u=0.5,
+        crease_offset_u=keel.crease_offset_u,
     )
 
     # Phase 3: Wing mutation
@@ -151,10 +151,10 @@ def crossover_parametric_config(
     ka, kb = parent_a.keel, parent_b.keel
     keel = ParametricKeelSpec(
         keel_depth_ratio=_clamp(w * ka.keel_depth_ratio + (1.0 - w) * kb.keel_depth_ratio, 0.06, 0.14),
-        has_lock_fold=True,
+        has_lock_fold=ka.has_lock_fold if r.random() < 0.5 else kb.has_lock_fold,
         lock_fold_angle_deg=ka.lock_fold_angle_deg if r.random() < 0.5 else kb.lock_fold_angle_deg,
         keel_layers=ka.keel_layers if r.random() < 0.5 else kb.keel_layers,
-        crease_offset_u=0.5,
+        crease_offset_u=_clamp(w * ka.crease_offset_u + (1.0 - w) * kb.crease_offset_u, 0.48, 0.52),
     )
 
     wa, wb = parent_a.wing, parent_b.wing

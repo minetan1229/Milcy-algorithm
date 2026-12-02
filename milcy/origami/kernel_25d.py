@@ -45,19 +45,33 @@ def identity3() -> Mat3:
     )
 
 
-def make_reflection_matrix(p0: Vec2, d: Vec2) -> Mat3:
-    """Create 3x3 homogeneous matrix for 2D reflection across line through p0 along direction d."""
-    norm = math.hypot(d[0], d[1])
+def make_reflection_matrix(
+    p0: Vec2,
+    d: Vec2,
+    sx: float = 0.210,
+    sy: float = 0.297,
+) -> Mat3:
+    """Create 3x3 homogeneous matrix for isometric 2D reflection in physical A4 (sx x sy) metric."""
+    dx_p, dy_p = d[0] * sx, d[1] * sy
+    norm = math.hypot(dx_p, dy_p)
     if norm < 1e-12:
         return identity3()
-    dx, dy = d[0] / norm, d[1] / norm
-    # Unit normal vector
+    dx, dy = dx_p / norm, dy_p / norm
     nx, ny = -dy, dx
-    dot_p0_n = p0[0] * nx + p0[1] * ny
+    p0x, p0y = p0[0] * sx, p0[1] * sy
+    dot_p0_n = p0x * nx + p0y * ny
+
+    # Conjugate physical orthogonal reflection by S = diag(sx, sy, 1): S^-1 * R_phys * S
+    r00 = 1.0 - 2.0 * nx * nx
+    r01 = -2.0 * nx * ny
+    r02 = 2.0 * nx * dot_p0_n
+    r10 = -2.0 * nx * ny
+    r11 = 1.0 - 2.0 * ny * ny
+    r12 = 2.0 * ny * dot_p0_n
 
     return (
-        (1.0 - 2.0 * nx * nx, -2.0 * nx * ny, 2.0 * nx * dot_p0_n),
-        (-2.0 * nx * ny, 1.0 - 2.0 * ny * ny, 2.0 * ny * dot_p0_n),
+        (r00, r01 * (sy / sx), r02 / sx),
+        (r10 * (sx / sy), r11, r12 / sy),
         (0.0, 0.0, 1.0),
     )
 
@@ -175,6 +189,9 @@ class Sequential2DOrigamiKernel:
                 stay_pts.append(curr_p)
             if d_curr >= -eps:
                 move_pts.append(curr_p)
+            if abs(d_curr) <= eps:
+                if not any(math.hypot(curr_p[0] - cp[0], curr_p[1] - cp[1]) <= 1e-9 for cp in cut_pts):
+                    cut_pts.append(curr_p)
 
             # Check edge intersection
             if (d_curr < -eps and d_next > eps) or (d_curr > eps and d_next < -eps):
@@ -346,7 +363,7 @@ def compile_macro_origami(
                 line_p0=(0.47, p.tip_v2),
                 line_p1=(0.50, p.tip_v2),
                 angle_deg=180.0,
-                mountain=False,
+                mountain=True,
                 desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
             )
         )
@@ -360,7 +377,7 @@ def compile_macro_origami(
                 line_p0=(0.48, p.tip_v3),
                 line_p1=(0.50, p.tip_v3),
                 angle_deg=180.0,
-                mountain=False,
+                mountain=True,
                 desc="機首内側タック折り（6段目・最大前方質量集中）",
             )
         )

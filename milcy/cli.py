@@ -22,9 +22,14 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "milcy
 
 
 def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
-    path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
-    if not path.exists():
-        return {}
+    if config_path is not None:
+        path = Path(config_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Config file not found: {config_path}")
+    else:
+        path = DEFAULT_CONFIG_PATH
+        if not path.exists():
+            return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
 
@@ -107,7 +112,7 @@ def run_pipeline(
     shortlist = [copy.deepcopy(e) for e in all_elites[:shortlist_n]]
     for cand in shortlist:
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
-            benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+            cand.benchmark = benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
     shortlist.sort(
         key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
         reverse=True,
@@ -131,7 +136,7 @@ def run_pipeline(
     for elite in elites:
         trimmer.optimize_trim(elite)
         if elite.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
-            benchmark.evaluate_high_fidelity(elite)
+            elite.benchmark = benchmark.evaluate_high_fidelity(elite)
         rob = evaluator.evaluate(elite, seed=seed)
         entry: Dict[str, Any] = {
             "candidate_id": elite.candidate_id,
