@@ -204,3 +204,22 @@ def test_generate_printable_a4_exact_aspect_ratio_and_nose_tuck(tmp_path: Path) 
     out_png = tmp_path / "sheet_fc6.png"
     rendered = render_a4_printable_sheet(cand6.to_dict(), out_png, include_manual_page=False, dpi=72)
     assert rendered.exists() and rendered.stat().st_size > 1000
+
+
+def test_compile_pattern_rotates_unsplit_face_wholly_on_moving_side() -> None:
+    """An unsplit face lying wholly on the moving side of a crease must rotate with the sheet rather than tear off."""
+    from milcy.origami.domain import Crease, compile_creases
+
+    # First crease splits sheet at u=0.25 (creating left strip [0, 0.25] in group 'base'),
+    # second crease folds along u=0.5 with side=-1 (right-moving? Check left-moving side=+1 for u < 0.5).
+    # For p0=(0.5, 0.0)->p1=(0.5, 1.0), cross2((0,1), (u-0.5, v)) = -(u-0.5) > 0 when u < 0.5 (side=+1).
+    creases = [
+        Crease(key="c1", p0=(0.25, 0.0), p1=(0.25, 1.0), angle_deg=0.0, side=1, up=True, groups=("base",), set_group="base"),
+        Crease(key="c2", p0=(0.5, 0.0), p1=(0.5, 1.0), angle_deg=90.0, side=1, up=True, groups=("base",), set_group="folded"),
+    ]
+    pat = compile_creases(creases, alpha=1.0)
+    # Every vertex originally at u < 0.5 (z < 0) must now be rotated up (+y > 0) rather than left flat at y = 0
+    left_strip_faces = [f for f in pat.faces if f.group == "folded"]
+    assert len(left_strip_faces) >= 2
+    max_y = max(pt[1] for f in left_strip_faces for pt in f.poly3d)
+    assert max_y > 0.08

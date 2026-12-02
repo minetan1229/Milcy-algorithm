@@ -555,6 +555,8 @@ def _compile_pattern(
             continue
         origin, axis, side = _crease_frame(reference, crease)
 
+        e1_ref = _unit3(_cross3(axis, side))
+        e2_ref = _unit3(_cross3(e1_ref, axis))
         produced: List[Face] = []
         for face in faces:
             if crease.groups is not None and face.group not in crease.groups:
@@ -562,6 +564,31 @@ def _compile_pattern(
                 continue
             plus, minus, shared = _split_polygon_3d(face.poly3d, origin, axis, side)
             if not plus or not minus or shared is None:
+                if crease.side != 0 and face.poly3d:
+                    signed_d = [_dot3(_sub3(pt, origin), e2_ref) for pt in face.poly3d]
+                    wholly_moving = (
+                        (crease.side > 0 and all(v >= -1e-9 for v in signed_d) and any(v > 1e-6 for v in signed_d))
+                        or (crease.side < 0 and all(v <= 1e-9 for v in signed_d) and any(v < -1e-6 for v in signed_d))
+                    )
+                    if wholly_moving:
+                        phi = _signed_phi(crease) * alpha
+                        rot, trans = _apply_fold(face, origin, axis, phi)
+                        moved_group = crease.set_group or face.group
+                        produced.append(
+                            Face(
+                                fid=next_fid,
+                                poly3d=_rotate_polygon(origin, axis, phi, face.poly3d),
+                                rot=rot,
+                                trans=trans,
+                                parent=face.parent,
+                                group=moved_group,
+                                level=max(face.level, crease.level),
+                                role=crease.key,
+                                depth=face.depth + 1,
+                            )
+                        )
+                        next_fid += 1
+                        continue
                 produced.append(face)
                 continue
             moved_group = crease.set_group or face.group

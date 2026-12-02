@@ -527,9 +527,9 @@ def validate_tier0(
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
                     adj = adjacent_panel_pairs(genome.pattern)
                     sep = _separated_polygons(genome)
-                    hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
+                    hits = detect_strict_self_intersections(genome.faces, adjacency=adj, polygons=sep)
                 else:
-                    hits = detect_penetrations(genome.faces)
+                    hits = detect_strict_self_intersections(genome.faces)
                 if len(hits) > 0:
                     reasons.append(
                         f"Mesh self-penetration detected: {len(hits)} face pairs intersect"
