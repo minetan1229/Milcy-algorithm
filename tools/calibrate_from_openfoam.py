@@ -144,10 +144,10 @@ def run_openfoam_calibration(
                 end_time=end_time,
                 turbulence_model=turbulence_model,
             )
-            subprocess.run(["blockMesh"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["surfaceFeatureExtract"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["snappyHexMesh", "-overwrite"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["simpleFoam"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for cmd in (["blockMesh"], ["surfaceFeatureExtract"], ["snappyHexMesh", "-overwrite"], ["simpleFoam"]):
+                proc = subprocess.run(cmd, cwd=case_dir, env=env, capture_output=True, text=True, timeout=600)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"OpenFOAM command {' '.join(cmd)} failed ({proc.returncode}): {proc.stderr[-500:]}")
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)

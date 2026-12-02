@@ -56,9 +56,10 @@ def stall_and_zoom_factor(
     if polar.cm_alpha < -1.0e-4:
         alpha_trim_deg = math.degrees(-polar.cm0 / polar.cm_alpha)
         excess_trim = max(0.0, alpha_trim_deg - 8.5)
+        neg_trim = max(0.0, -alpha_trim_deg)
         stall_margin = float(polar.stall_alpha_deg) - alpha_trim_deg
         margin_deficit = max(0.0, 8.0 - stall_margin)
-        trim_f = math.exp(-0.18 * excess_trim) * math.exp(-0.22 * margin_deficit)
+        trim_f = math.exp(-0.18 * excess_trim) * math.exp(-0.15 * neg_trim) * math.exp(-0.22 * margin_deficit)
     else:
         trim_f = 0.5
     return float(max(0.05, min(1.0, zoom_f * trim_f)))
@@ -73,7 +74,7 @@ def static_pitch_stability_factor(
     """Continuous pitch & lateral static-stability gate penalizing unstable designs.
 
     When cl_alpha is supplied, gates on normalized static margin SM = -cm_alpha / max(cl_alpha, 0.3)
-    requiring SM >= 0.05 for full credit; otherwise falls back to cm_alpha <= -0.04.
+    requiring SM >= 0.05 for full credit; otherwise falls back to cm_alpha <= -0.02.
     Statically unstable designs (cm_alpha >= 0.0) decay steeply toward 0.02.
     """
     cma = float(cm_alpha)
@@ -96,7 +97,7 @@ def static_pitch_stability_factor(
             pitch_f = 1.0
         else:
             frac = (-cma) / 0.02
-            pitch_f = 0.20 + 0.80 * frac
+            pitch_f = 0.45 + 0.55 * frac
 
     lat_f = 1.0
     if cn_beta is not None and math.isfinite(float(cn_beta)):
@@ -166,7 +167,16 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        cache_key = (candidate.config, float(speed_mps), int(n_span), int(n_chord))
+        cal_key = tuple(sorted(self.vlm.calibration.to_dict().items()))
+        cache_key = (
+            candidate.config,
+            float(speed_mps),
+            int(n_span),
+            int(n_chord),
+            float(self.vlm.rho),
+            float(self.vlm.nu),
+            cal_key,
+        )
         cached = getattr(candidate, "_vlm_polar_cache", None)
         if cached is not None and cached[0] == cache_key:
             return cached[1]
@@ -388,6 +398,19 @@ class DeterministicFlightBenchmark:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
                         pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 4])
+                        if pert_a.diverged or pert_b_pos.diverged or pert_b_neg.diverged:
+                            cand.benchmark = FlightBenchmarkResult(
+                                low_speed=low_m,
+                                mid_speed=mid_m,
+                                composite_score=0.0,
+                                valid=False,
+                                rejection_reason="Perturbation flight diverged",
+                            )
+                            cand.descriptor = geom.compute_behavior_descriptor(
+                                stability=max(0.0, min(1.0, polar.static_margin_norm)),
+                                use_planform=True,
+                            )
+                            continue
                         worst_pert = min(
                             pert_a.deterministic_score,
                             pert_b_pos.deterministic_score,
@@ -507,10 +530,18 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 ),
+                replace(
+                    polar_mid_flex,
+                    cd0=polar_mid_flex.cd0 * 1.15,
+                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                ),
             ])
-            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
-            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
-            rolls.extend([0.0, 4.0])
+            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
+            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
+            rolls.extend([0.0, 4.0, -4.0])
 
         summaries = self.sim.simulate_batch(
             polars=polars,
@@ -538,8 +569,21 @@ class DeterministicFlightBenchmark:
         stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
-            pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
-            worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
+            pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
+            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
+            if pert_a.diverged or pert_b_pos.diverged or pert_b_neg.diverged:
+                return FlightBenchmarkResult(
+                    low_speed=low_m,
+                    mid_speed=mid_m,
+                    composite_score=0.0,
+                    valid=False,
+                    rejection_reason="High-fidelity perturbation flight diverged",
+                )
+            worst_pert = min(
+                pert_a.deterministic_score,
+                pert_b_pos.deterministic_score,
+                pert_b_neg.deterministic_score,
+            )
             w = self.perturbation_weight
             composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
         else:

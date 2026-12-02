@@ -60,14 +60,21 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
             cfg_d = data.get("config")
             if cfg_d:
                 try:
+                    nose_d = dict(cfg_d.get("nose", {}))
+                    if isinstance(nose_d.get("fold_angles_deg"), list):
+                        nose_d["fold_angles_deg"] = tuple(float(x) for x in nose_d["fold_angles_deg"])
                     cfg = ParametricOrigamiConfig(
-                        nose=ParametricNoseSpec(**cfg_d.get("nose", {})),
+                        nose=ParametricNoseSpec(**nose_d),
                         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
                         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
                         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+                        grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
                     )
                     cand = adapter.compile_candidate(cfg, candidate_id=data.get("candidate_id", base_name))
-                    meshes = step_meshes(cand.raw_genome)
+                    raw_genome = cand.raw_genome
+                    if raw_genome is None:
+                        continue
+                    meshes = step_meshes(raw_genome)
                     for m in meshes:
                         # Pack compact positions (rounded to 4 decimal places for size efficiency)
                         pos = [round(float(p), 4) for p in m.get("positions", [])]
@@ -80,7 +87,7 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
                         })
 
                     # Extract 2D crease lines with canonical mountain/valley types for vector drawing
-                    for step in cand.raw_genome.steps:
+                    for step in raw_genome.steps:
                         p0, p1 = step.crease_line
                         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing)
                         crease_lines_data.append({
@@ -113,7 +120,14 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
 
 def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
     """Build standalone HTML document embedding Three.js viewer and all elite models."""
-    elites_json = json.dumps(elites, ensure_ascii=False)
+    elites_json = (
+        json.dumps(elites, ensure_ascii=False)
+        .replace("<", r"\u003c")
+        .replace(">", r"\u003e")
+        .replace("&", r"\u0026")
+        .replace("\u2028", r"\u2028")
+        .replace("\u2029", r"\u2029")
+    )
 
     html = f"""<!DOCTYPE html>
 <html lang="ja">
@@ -517,7 +531,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
         <button class="btn" id="btn-reset-view">視点リセット</button>
         <button class="btn" id="btn-toggle-wire">ワイヤーフレーム</button>
         <button class="btn active" id="btn-toggle-traj">6DoF飛行軌跡</button>
-        <button class="btn" id="btn-toggle-axis">姿勢軸 (NED)</button>
+        <button class="btn" id="btn-toggle-axis">姿勢軸 (+Y Up)</button>
       </div>
 
       <!-- 3D Folding Step Banner -->
@@ -611,6 +625,11 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
   <script>
     const elitesData = {elites_json};
     let currentEliteIndex = 0;
+    function escapeHtml(val) {{
+      return String(val ?? "").replace(/[&<>"']/g, ch => ({{
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }}[ch]));
+    }}
 
     // Three.js Scene Setup
     const container = document.getElementById('webgl-canvas');
@@ -864,7 +883,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
       const isMtn = currentCl ? currentCl.mountain : false;
       const foldTypeStr = isMtn ? "赤破線で山折り" : "青一点鎖線で谷折り";
       const foldLabel = currentCl ? (currentCl.label || `Step ${{stepIdx}}`) : `Step ${{stepIdx}}`;
-      if (actionEl) actionEl.innerHTML = `いま折る線: <strong style="color: ${{isMtn ? '#ef4444' : '#38bdf8'}};">${{foldLabel}}（${{foldTypeStr}}）</strong>`;
+      if (actionEl) actionEl.innerHTML = `いま折る線: <strong style="color: ${{isMtn ? '#ef4444' : '#38bdf8'}};">${{escapeHtml(foldLabel)}}（${{foldTypeStr}}）</strong>`;
 
       // Next folded shape preview polygon from 3D step mesh (top-down 2D projection)
       const nextStepData = steps[stepIdx];
@@ -957,7 +976,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
 
       const points = [];
       const nSamples = 80;
-      const launchHeight = Math.min(maxAlt, 1.8); // Launch altitude (m)
+      const launchHeight = Math.min(maxAlt, 1.5); // Launch altitude (m)
       const scale = 0.08; // Physical meters to viewport scale
 
       // Physics-grounded glide slope calculation:
@@ -1022,25 +1041,25 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
       buildTrajectory(elite);
 
       // 2. Populate Specs Grid
-      const compScore = bench.composite_score != null ? bench.composite_score.toFixed(4) : "0.1909";
-      const maxLD = Math.max(low.max_ld_ratio || 0, mid.max_ld_ratio || 0).toFixed(2);
-      const flightTime = Math.max(low.flight_time_s || 0, mid.flight_time_s || 0).toFixed(2);
-      const survival = (robust.dryden_survival_rate !== undefined ? robust.dryden_survival_rate * 100 : 100).toFixed(0);
+      const compScore = bench.composite_score != null ? bench.composite_score.toFixed(4) : "N/A";
+      const maxLD = (low.max_ld_ratio != null || mid.max_ld_ratio != null) ? Math.max(low.max_ld_ratio || 0, mid.max_ld_ratio || 0).toFixed(2) : "N/A";
+      const flightTime = (low.flight_time_s != null || mid.flight_time_s != null) ? Math.max(low.flight_time_s || 0, mid.flight_time_s || 0).toFixed(2) : "N/A";
+      const survival = robust.dryden_survival_rate != null ? `${{(robust.dryden_survival_rate * 100).toFixed(0)}}%` : "N/A";
 
       document.getElementById('spec-grid-container').innerHTML = `
         <div class="spec-box"><div class="spec-label">複合滑空スコア</div><div class="spec-value" style="color: var(--success);">${{compScore}}</div></div>
         <div class="spec-box"><div class="spec-label">最大揚抗比 (L/D)</div><div class="spec-value">${{maxLD}}</div></div>
         <div class="spec-box"><div class="spec-label">滞空時間 (水平滑空)</div><div class="spec-value">${{flightTime}} 秒</div></div>
-        <div class="spec-box"><div class="spec-label">Dryden突風生存率</div><div class="spec-value" style="color: var(--accent);">${{survival}}%</div></div>
+        <div class="spec-box"><div class="spec-label">Dryden突風生存率</div><div class="spec-value" style="color: var(--accent);">${{survival}}</div></div>
       `;
 
       // 3. Populate Geometry Grid
-      const elevon = cfg.wing ? (cfg.wing.elevon_left_deg ?? 0).toFixed(2) : "-3.81";
-      const dihedral = cfg.wing ? (cfg.wing.dihedral_deg ?? 0).toFixed(2) : "5.29";
-      const spanCm = geom.wingspan_m != null ? (geom.wingspan_m * 100).toFixed(1) : "10.9";
-      const massG = geom.mass_kg != null ? (geom.mass_kg * 1000).toFixed(2) : "6.24";
-      const planformAR = geom.planform_aspect_ratio != null ? geom.planform_aspect_ratio.toFixed(2) : (geom.wingspan_m != null ? (geom.wingspan_m > 0 ? ((geom.wingspan_m * geom.wingspan_m) / (geom.wingspan_m * ((geom.chord_m != null && geom.chord_m > 0) ? geom.chord_m : 0.28) * 0.52)).toFixed(2) : "0.00") : "0.74");
-      const planformAreaCm2 = geom.planform_area_m2 != null ? (geom.planform_area_m2 * 10000).toFixed(0) : (geom.wingspan_m != null ? (geom.wingspan_m * (geom.chord_m ?? 0.28) * 0.52 * 10000).toFixed(0) : "162");
+      const elevon = cfg.wing ? (cfg.wing.elevon_left_deg ?? 0).toFixed(2) : "N/A";
+      const dihedral = cfg.wing ? (cfg.wing.dihedral_deg ?? 0).toFixed(2) : "N/A";
+      const spanCm = geom.wingspan_m != null ? (geom.wingspan_m * 100).toFixed(1) : "N/A";
+      const massG = geom.mass_kg != null ? (geom.mass_kg * 1000).toFixed(2) : "N/A";
+      const planformAR = geom.planform_aspect_ratio != null ? geom.planform_aspect_ratio.toFixed(2) : "N/A";
+      const planformAreaCm2 = geom.planform_area_m2 != null ? (geom.planform_area_m2 * 10000).toFixed(0) : "N/A";
       const ballastG = (cfg.nose && cfg.nose.nose_ballast_g != null) ? Number(cfg.nose.nose_ballast_g) : 0.0;
       const noseTipX = geom.nose_tip_x_m != null ? Number(geom.nose_tip_x_m) : 0.26;
       const ballastOffsetMm = Math.max(5, Math.round((noseTipX - Math.max(0.0, noseTipX - 0.025)) * 1000));
@@ -1097,7 +1116,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
 
           manualHTML += `
             <div class="step-item" data-step="${{s}}">
-              <div class="step-num">Step ${{s}}: ${{stepLabel}} ${{mtnText}}${{angleText}}</div>
+              <div class="step-num">Step ${{s}}: ${{escapeHtml(stepLabel)}} ${{mtnText}}${{angleText}}</div>
               工程 ${{s}} の折り目をつけます。${{note}}
             </div>
           `;
@@ -1144,7 +1163,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
     const listContainer = document.getElementById('elite-list-container');
     elitesData.forEach((elite, idx) => {{
       const b = elite.data.benchmark || {{}};
-      const score = b.composite_score != null ? b.composite_score.toFixed(4) : "0.1909";
+      const score = b.composite_score != null ? b.composite_score.toFixed(4) : "N/A";
       const card = document.createElement('div');
       card.className = `elite-card ${{idx === 0 ? 'active' : ''}}`;
       card.innerHTML = `
@@ -1152,7 +1171,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
           <div class="elite-rank">${{idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : '✈️'}} Rank #${{elite.rank}}</div>
           <div class="elite-score">${{score}}</div>
         </div>
-        <div class="elite-subtext">${{elite.data.candidate_id || elite.file_stem}}</div>
+        <div class="elite-subtext">${{escapeHtml(elite.data.candidate_id || elite.file_stem)}}</div>
       `;
       card.addEventListener('click', () => renderElite(idx));
       listContainer.appendChild(card);

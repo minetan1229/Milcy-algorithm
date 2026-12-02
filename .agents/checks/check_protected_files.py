@@ -70,7 +70,11 @@ def _extract_paths_from_stdin() -> list[str]:
         return [line.strip() for line in raw.splitlines() if line.strip()]
     if isinstance(payload, dict):
         paths: list[str] = []
-        for container in (payload, payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}):
+        tool_input = payload.get("tool_input")
+        containers = [payload]
+        if isinstance(tool_input, dict):
+            containers.append(tool_input)
+        for container in containers:
             for key in ("file_path", "path", "target_file", "TargetFile"):
                 val = container.get(key)
                 if isinstance(val, str) and val.strip():

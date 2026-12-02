@@ -33,6 +33,7 @@ def _build_cfg(cfg_d: Dict[str, Any]) -> ParametricOrigamiConfig:
         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+        grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
     )
 
 
@@ -57,7 +58,9 @@ def prepare_and_audit_elites(
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
         if cand.geometry is None:
             continue
-        elite_dir = cfd_root / f"rank{rank}_{cid}"
+        import re
+        safe_cid = re.sub(r"[^A-Za-z0-9._-]+", "_", cid).strip("._") or f"elite_{rank}"
+        elite_dir = cfd_root / f"rank{rank}_{safe_cid}"
         stl_path, meta_path = export_candidate_to_stl(cand, elite_dir)
 
         cases: List[Dict[str, Any]] = []

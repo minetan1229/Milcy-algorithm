@@ -161,7 +161,7 @@ def _compute_true_silhouette_area_m2(
     dx = max((max_x - min_x) / nx, 1.0e-6)
     dz = max((max_z - min_z) / nz, 1.0e-6)
 
-    covered_cells = 0
+    covered_cells = 0.0
     for row in range(nz):
         z_line = min_z + (row + 0.5) * dz
         intervals: List[Tuple[float, float]] = []
@@ -192,7 +192,7 @@ def _compute_true_silhouette_area_m2(
                 row_len += max(0.0, merged_hi - merged_lo)
                 merged_lo, merged_hi = lo, hi
         row_len += max(0.0, merged_hi - merged_lo)
-        covered_cells += int(round(row_len / dx))
+        covered_cells += row_len / dx
 
     return max(1.0e-5, covered_cells * dx * dz)
 

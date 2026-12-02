@@ -173,8 +173,8 @@ class FoldStep:
             "step_index": int(self.step_index),
             "crease_line": [list(self.crease_line[0]), list(self.crease_line[1])],
             "crease_line_mm": [
-                [self.crease_line[0][0] * SHEET_WIDTH_M, self.crease_line[0][1] * SHEET_LENGTH_M],
-                [self.crease_line[1][0] * SHEET_WIDTH_M, self.crease_line[1][1] * SHEET_LENGTH_M],
+                [self.crease_line[0][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[0][1] * SHEET_LENGTH_M * 1000.0],
+                [self.crease_line[1][0] * SHEET_WIDTH_M * 1000.0, self.crease_line[1][1] * SHEET_LENGTH_M * 1000.0],
             ],
             "fold_angle_deg": float(self.fold_angle_deg),
             "fold_angle_magnitude_deg": self.angle_magnitude_deg,
@@ -556,7 +556,7 @@ def mutate_genome(
                 set_group_pair=step.set_group_pair,
                 level=step.level,
                 residual_deg=step.residual_deg,
-                mountain=step.mountain,
+                mountain=step.mountain if fa == step.fold_angle_deg else (fa >= 0.0),
                 label=step.label,
             )
         )
@@ -1762,7 +1762,9 @@ def recipe_markdown(
     lines.append("")
     lines.append("## 展開図 / Crease pattern")
     lines.append("")
-    lines.append("![crease pattern](data:image/svg+xml;base64,)")
+    import base64
+    svg_b64 = base64.b64encode(crease_pattern_svg(genome).encode("utf-8")).decode("ascii")
+    lines.append(f"![crease pattern](data:image/svg+xml;base64,{svg_b64})")
     return "\n".join(lines)
 
 

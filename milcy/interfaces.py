@@ -66,6 +66,11 @@ class EvaluationMetric:
             and math.isfinite(self.max_ld_ratio)
             and math.isfinite(self.steady_glide_fraction)
             and math.isfinite(self.stability)
+            and math.isfinite(self.distance_m)
+            and math.isfinite(self.speed_mps)
+            and math.isfinite(self.launch_altitude_m)
+            and math.isfinite(self.max_abs_roll_deg)
+            and math.isfinite(self.ground_skim_fraction)
         ):
             return 0.0
         if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0:
@@ -119,6 +124,7 @@ class EvaluationMetric:
             "bounce_count": self.bounce_count,
             "max_abs_roll_deg": self.max_abs_roll_deg,
             "ground_skim_fraction": self.ground_skim_fraction,
+            "launch_altitude_m": self.launch_altitude_m,
             "deterministic_score": self.deterministic_score,
         }
 
@@ -240,6 +246,9 @@ class AirframeGeometry:
             "keel_layers": self.keel_layers,
             "step_count": self.step_count,
             "nose_tip_x_m": self.nose_tip_x_m,
+            "fold_valid": self.fold_valid,
+            "thickness_limit_ok": self.thickness_limit_ok,
+            "flat_foldable_ok": self.flat_foldable_ok,
         }
 
 

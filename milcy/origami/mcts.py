@@ -25,9 +25,13 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
         int(cfg.nose.fold_count),
         round(cfg.nose.taper_ratio, 3),
         round(cfg.nose.nose_length_ratio, 3),
+        tuple(round(float(a), 1) for a in cfg.nose.fold_angles_deg),
         round(float(getattr(cfg.nose, "nose_ballast_g", 0.0)), 3),
         round(cfg.keel.keel_depth_ratio, 3),
+        round(float(cfg.keel.crease_offset_u), 4),
         bool(cfg.keel.has_lock_fold),
+        round(float(cfg.keel.lock_fold_angle_deg), 1),
+        int(cfg.keel.keel_layers),
         round(cfg.wing.wingspan_ratio, 3),
         round(cfg.wing.dihedral_deg, 2),
         round(cfg.wing.elevon_left_deg, 2),
@@ -35,6 +39,7 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
         round(float(cfg.wing.winglet_angle_deg), 2),
         bool(cfg.wing.has_winglet),
         round(float(cfg.paper_gsm), 1),
+        round(float(getattr(cfg, "grain_angle_deg", 0.0)), 1),
     )
 
 
@@ -101,7 +106,7 @@ class MCTSOrigamiGenerator:
         if 0.25 <= cg_ratio <= 0.55:
             cg_score = 1.0 - abs(cg_ratio - 0.38) / 0.25
         else:
-            cg_score = max(0.0, 1.0 - abs(cg_ratio - 0.38))
+            cg_score = max(0.0, 1.0 - abs(cg_ratio - 0.38) / 0.25)
 
         # 2. Symmetry score: wing elevon & 3D lateral CG symmetry
         elevon_diff = abs(config.wing.elevon_left_deg - config.wing.elevon_right_deg)

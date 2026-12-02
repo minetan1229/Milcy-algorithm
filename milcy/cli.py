@@ -24,6 +24,8 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "milcy
 def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
     path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
     if not path.exists():
+        if config_path is not None:
+            raise FileNotFoundError(f"Config file not found: {path}")
         return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
@@ -153,10 +155,15 @@ def run_pipeline(
     # Re-sort descending after trim optimization so rank order matches final composite_score
     exported.sort(key=lambda e: (float(e.get("composite_score", 0.0)), float(e.get("robustness_score", 0.0))), reverse=True)
 
+    # Remove stale elite_rank*.json from previous runs in the same output_dir
+    import re
+    for old_elite in out.glob("elite_rank*.json"):
+        old_elite.unlink(missing_ok=True)
+
     # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):
-        cid = entry["candidate_id"]
-        (out / f"elite_rank{rank}_{cid}.json").write_text(
+        safe_cid = re.sub(r"[^A-Za-z0-9._-]+", "_", str(entry["candidate_id"])).strip("._") or f"elite_{rank}"
+        (out / f"elite_rank{rank}_{safe_cid}.json").write_text(
             json.dumps(entry, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 

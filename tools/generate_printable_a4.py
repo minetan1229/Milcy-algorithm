@@ -85,6 +85,9 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
+    elif "nose_tuck" in key:
+        # 6th nose fold: symmetric inward tuck
+        return (True, "⑥", "機首内側タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:
@@ -144,6 +147,8 @@ def _build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "nose_lock"
         elif "nose_reinforce" in k or "nose_rf" in k:
             g = "nose_reinforce"
+        elif "nose_tuck" in k:
+            g = "nose_tuck"
         elif "wing" in k and "winglet" not in k:
             g = "wing"
         elif "winglet" in k:
@@ -181,7 +186,7 @@ def _resolve_step_crease_style(
             raw_mtn = float(wing_cfg.elevon_left_deg) < 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
@@ -220,11 +225,12 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             m_name = str(m.get("name", ""))
             is_mtn_step = bool(m.get("mountain", False))
             desc = str(m.get("desc", ""))
-            if m_name == "keel_center_fold":
-                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so Step ⑤ Mountain fold opens outward
+            if m_name in ("keel_center_fold", "body_keel_fold"):
+                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so wing Mountain fold opens outward
                 is_mtn_step = False
-                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
-            elif m_name == "winglet_folds":
+                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に主翼線を軽く予折りすると折りやすい）")
+            elif m_name in ("winglet_folds", "nose_reinforce_folds"):
+                is_mtn_step = True
                 desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
             fold_type_str = "山折り (Mountain)" if is_mtn_step else "谷折り (Valley)"
             title = desc.split("（")[0] if "（" in desc else m.get("name", "")
@@ -359,10 +365,13 @@ def render_a4_printable_sheet(
         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+        grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
     )
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome
+    if genome is None:
+        raise ValueError("Compiled candidate has no raw_genome")
     instructions = build_folding_instructions(cand.to_dict())
 
     # A4 dimensions in inches (210 x 297 mm)
@@ -377,7 +386,7 @@ def render_a4_printable_sheet(
     # Paper area on canvas
     pw = 1.0 - 2 * margin_x
     ph = 1.0 - margin_top - margin_bottom
-    ax = fig.add_axes([margin_x, margin_bottom, pw, ph])
+    ax = fig.add_axes((margin_x, margin_bottom, pw, ph))
 
     # Sheet rectangle border (Simulates A4 paper boundary)
     sheet_rect = patches.Rectangle(
@@ -423,7 +432,7 @@ def render_a4_printable_sheet(
                 x1 = min(x1, wl_r_u - 0.025)
                 x0 = min(x1 - 0.02, x0 + 0.015)
             color = "#059669"  # Green = gentle fingertip curl (no sharp crease)
-            ls = (0, (2, 2))
+            ls: Any = (0, (2, 2))
             lw = 1.8
         else:
             color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
@@ -460,20 +469,30 @@ def render_a4_printable_sheet(
         ha="center",
         color="#0f172a"
     )
+    ft_str = f"{float(mid['flight_time_s']):.2f}s" if mid.get("flight_time_s") is not None else "N/A"
+    dist_str = f"{float(mid['distance_m']):.2f}m" if mid.get("distance_m") is not None else "N/A"
+    grain_label = "縦目(0°)" if abs(cfg.grain_angle_deg) < 45.0 else f"横目({cfg.grain_angle_deg:.0f}°)"
     fig.text(
         0.5, 0.932,
-        f"機体ID: {cid} | 複合滑空スコア: {score:.4f} | 6DoF滞空時間: {mid.get('flight_time_s', 2.4):.2f}s | 飛行距離: {mid.get('distance_m', 4.5):.2f}m",
-        fontsize=9,
+        f"機体ID: {cid} | スコア: {score:.4f} | 滞空: {ft_str} | 距離: {dist_str} | 用紙: {cfg.paper_gsm:.0f}gsm {grain_label}",
+        fontsize=8.5,
         ha="center",
         color="#475569"
     )
+
+    # 50mm calibration scale bar (50 / 210 in normalized sheet width)
+    scale_w = 50.0 / 210.0
+    ax.plot([0.05, 0.05 + scale_w], [0.955, 0.955], color="#0f172a", linewidth=2.0, zorder=6)
+    ax.plot([0.05, 0.05], [0.948, 0.962], color="#0f172a", linewidth=1.5, zorder=6)
+    ax.plot([0.05 + scale_w, 0.05 + scale_w], [0.948, 0.962], color="#0f172a", linewidth=1.5, zorder=6)
+    ax.text(0.05 + 0.5 * scale_w, 0.968, "50 mm (実寸確認)", fontsize=7.5, ha="center", color="#0f172a", zorder=6)
 
     # Legend / Key at top inside paper
     legend_box = dict(boxstyle="round,pad=0.5", facecolor="#ffffff", edgecolor="#cbd5e1", linewidth=1.2)
     ax.text(
         0.5, 0.04,
-        "【線の見方】  赤の破線 ( - - - ) : 山折り (Mountain Fold)    ／    青の一点鎖線 ( - · - · ) : 谷折り (Valley Fold)\n"
-        "番号順（① → ② → ③ → ④胴体半分折り → ⑤主翼...）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
+        "【線の見方】  赤破線(- - -): 山折り  ／  青一点鎖線(-·-·): 谷折り  ／  緑点線(···): エレボン指先カール\n"
+        "番号順（① → ② → ③ → 胴体半分折り → 主翼...）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
         fontsize=8.5,
         ha="center",
         va="center",
@@ -550,6 +569,8 @@ def render_a4_max_fullsize_sheet(
     """
     if not HAS_MATPLOTLIB:
         raise RuntimeError("matplotlib is required to render printable A4 sheets")
+    if "top_results" in cand_data and isinstance(cand_data["top_results"], list) and cand_data["top_results"]:
+        cand_data = cand_data["top_results"][0]
     cid = cand_data.get("candidate_id", "map-elite-plane")
     cfg_d = cand_data.get("config", {})
 
@@ -558,14 +579,17 @@ def render_a4_max_fullsize_sheet(
         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+        grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
     )
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome
+    if genome is None:
+        raise ValueError("Compiled candidate has no raw_genome")
 
     # Exact A4 dimensions (8.27 in x 11.69 in = 210mm x 297mm) at 300 DPI (2481 x 3507 px)
     fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
-    ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.0)
     ax.axis("off")
@@ -601,7 +625,7 @@ def render_a4_max_fullsize_sheet(
                 x1 = min(x1, wl_r_u - 0.025)
                 x0 = min(x1 - 0.02, x0 + 0.015)
             color = "#059669"
-            ls = (0, (2, 2))
+            ls: Any = (0, (2, 2))
             lw = 2.0
         else:
             color = "#dc2626" if is_mtn else "#2563eb"
@@ -693,21 +717,23 @@ def render_a4_step_manual(
 
     # Draw step cards (2 columns x 5 rows)
     cols = 2
+    n_rows = max(5, (len(instructions) + cols - 1) // cols)
     card_w = 0.42
-    card_h = 0.14
     start_x = 0.06
-    start_y = 0.76
     gap_x = 0.04
-    gap_y = 0.025
+    gap_y = 0.020 if n_rows > 5 else 0.025
+    avail_h = 0.80
+    card_h = min(0.14, (avail_h - gap_y * (n_rows - 1)) / n_rows)
+    start_y = 0.90 - card_h
 
-    for idx, inst in enumerate(instructions[:10]):
+    for idx, inst in enumerate(instructions):
         col = idx % cols
         row = idx // cols
 
         cx = start_x + col * (card_w + gap_x)
         cy = start_y - row * (card_h + gap_y)
 
-        ax = fig.add_axes([cx, cy, card_w, card_h])
+        ax = fig.add_axes((cx, cy, card_w, card_h))
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         ax.axis("off")
@@ -768,7 +794,7 @@ def render_a4_step_manual(
         )
 
     # Bottom Aerodynamic Tuning Tips Box
-    tip_ax = fig.add_axes([0.06, 0.04, 0.88, 0.12])
+    tip_ax = fig.add_axes((0.06, 0.04, 0.88, 0.12))
     tip_ax.set_xlim(0, 1)
     tip_ax.set_ylim(0, 1)
     tip_ax.axis("off")

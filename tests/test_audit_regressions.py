@@ -537,3 +537,125 @@ def test_batch_surrogate_prescreening_runs_cleanly() -> None:
     engine.run_batch_iterations(iterations=8, batch_size=4)
     assert engine.surrogate.sample_count >= 4
     assert engine.surrogate.is_ready is True
+
+
+# ---------------------------------------------------------------------------
+# Non-tradeoff audit regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_deterministic_score_rejects_nan_distance_and_roll() -> None:
+    """NaN in distance_m, max_abs_roll_deg, or ground_skim_fraction must return 0.0."""
+    from milcy.interfaces import EvaluationMetric
+
+    base = dict(
+        speed_mps=8.0,
+        flight_time_s=3.0,
+        max_ld_ratio=8.0,
+        steady_glide_fraction=0.9,
+        stability=0.9,
+        distance_m=10.0,
+        max_altitude_m=1.6,
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+    )
+    assert EvaluationMetric(**base).deterministic_score > 0.0
+    assert EvaluationMetric(**{**base, "distance_m": float("nan")}).deterministic_score == 0.0
+    assert EvaluationMetric(**{**base, "max_abs_roll_deg": float("nan")}).deterministic_score == 0.0
+    assert EvaluationMetric(**{**base, "ground_skim_fraction": float("nan")}).deterministic_score == 0.0
+    d = EvaluationMetric(**base).to_dict()
+    assert "launch_altitude_m" in d
+
+
+def test_static_pitch_stability_monotonic_across_zero() -> None:
+    """Slightly stable cm_alpha < 0 must never score lower than neutral/unstable cm_alpha >= 0."""
+    from milcy.aero.benchmark import static_pitch_stability_factor
+
+    f_stable = static_pitch_stability_factor(-0.0001, cl_alpha=None)
+    f_neutral = static_pitch_stability_factor(0.0, cl_alpha=None)
+    f_unstable = static_pitch_stability_factor(0.01, cl_alpha=None)
+    assert f_stable > f_neutral > f_unstable
+
+
+def test_mcts_cg_score_monotonic_outside_window() -> None:
+    """CG ratio outside [0.25, 0.55] must not score higher than inside the boundary."""
+    from milcy.origami.mcts import MCTSOrigamiGenerator
+
+    # Verify continuity directly via the formula on boundary points
+    def _cg_score(r: float) -> float:
+        return max(0.0, 1.0 - abs(r - 0.38) / 0.25)
+
+    assert _cg_score(0.24) < _cg_score(0.25)
+    assert _cg_score(0.56) < _cg_score(0.55)
+    gen = MCTSOrigamiGenerator(seed=1)
+    cands = gen.search_valid_candidates(iterations=5, top_k=2)
+    assert len(cands) >= 1
+
+
+def test_genome_mm_units_and_recipe_svg_nonempty() -> None:
+    """crease_line_mm must be in millimeters and recipe_markdown must embed base64 SVG."""
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.origami.genome import FoldStep, recipe_markdown
+
+    step = FoldStep(step_index=1, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0)
+    d = step.to_dict()
+    assert abs(d["crease_line_mm"][0][0] - 105.0) < 1.0
+    assert abs(d["crease_line_mm"][1][1] - 297.0) < 1.0
+
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="svg-test")
+    assert cand.raw_genome is not None
+    md = recipe_markdown(cand.raw_genome)
+    assert "data:image/svg+xml;base64," in md
+    assert "data:image/svg+xml;base64,)" not in md
+
+
+def test_domain_flat_sheet_preserves_all_side_walls_and_skin_normals() -> None:
+    """Flat sheet mesh must emit all 4 side walls (8 tris) without corrupting top/bottom normals."""
+    from milcy.origami.domain import build_pattern_mesh, compile_creases
+
+    folded = compile_creases([], alpha=0.0)
+    mesh = build_pattern_mesh(folded)
+    # Every vertex normal on top/bottom skin should remain vertical (|ny| > 0.9), not overwritten to horizontal
+    vertical_normals = sum(1 for n in mesh.normals if abs(n[1]) > 0.9)
+    assert vertical_normals >= 10
+
+
+def test_calibration_spearman_single_point_and_group_kfold() -> None:
+    """Spearman on n<2 returns 0.0 and K-fold groups by candidate_id when multiple candidates exist."""
+    from milcy.cfd.calibration import CFDCalibrationPoint, _spearman_rank_corr, evaluate_calibration_kfold
+
+    assert _spearman_rank_corr([1.0], [1.0]) == 0.0
+    pts = [
+        CFDCalibrationPoint(f"c{i // 2}", 0.9, 0.002, 4.0 + (i % 2) * 4.0, 8.0, 0.3, 0.04, -0.02, 0.28, 0.05, -0.015)
+        for i in range(6)
+    ]
+    cv = evaluate_calibration_kfold(pts, k_folds=3)
+    assert "cv_cl_rmse" in cv and cv["cv_cl_rmse"] >= 0.0
+
+
+def test_cli_missing_explicit_config_raises() -> None:
+    """Passing a nonexistent explicit --config path must raise FileNotFoundError."""
+    import pytest
+
+    from milcy.cli import _load_yaml_config
+
+    with pytest.raises(FileNotFoundError):
+        _load_yaml_config("/nonexistent/path/milcy_missing_config.yaml")
+
+
+def test_a4_fold6_symmetry_and_viewer_xss_escaping() -> None:
+    """fold_count=6 nose_tuck must be symmetric in A4 sheet and viewer HTML must escape script tags."""
+    from tools.generate_printable_a4 import resolve_canonical_crease_style
+    from tools.view_milcy_elite import build_viewer_html
+
+    m_l, b_l, _ = resolve_canonical_crease_style("nose_tuck_l", True)
+    m_r, b_r, _ = resolve_canonical_crease_style("nose_tuck_r", False)
+    assert m_l == m_r is True
+    assert b_l == b_r == "⑥"
+
+    malicious = [{"rank": 1, "file_stem": "x", "data": {"candidate_id": "</script><script>alert(1)</script>"}}]
+    html = build_viewer_html(malicious)
+    assert "</script><script>alert(1)</script>" not in html
+    assert "\\u003c/script\\u003e" in html

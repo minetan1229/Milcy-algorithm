@@ -198,6 +198,8 @@ class LightweightFlight6DoF:
         if B == 0:
             return []
 
+        if float(dt) <= 0.0:
+            raise ValueError("dt must be positive")
         xp = self.backend.xp
         dt = min(float(dt), 0.002)
         steps = int(math.ceil(duration_s / dt))
@@ -231,7 +233,7 @@ class LightweightFlight6DoF:
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
         cl_beta_list = [
-            float(p.cl_beta) if p.cl_beta is not None else float(-0.15 - 0.8 * max(float(dihedral_rad_np[i]), -0.1))
+            float(p.cl_beta) if p.cl_beta is not None else float(-0.8 * max(float(dihedral_rad_np[i]), -0.1))
             for i, p in enumerate(polars)
         ]
         cl_beta = xp.asarray(cl_beta_list, dtype=xp.float64)
@@ -411,9 +413,9 @@ class LightweightFlight6DoF:
             sy_y = vhz * lx
             sy_z = vhx * ly - vhy * lx
             sy_norm = xp.maximum(xp.sqrt(sy_x * sy_x + sy_y * sy_y + sy_z * sy_z), 1.0e-9)
-            sy_x = xp.where(has_xy, sy_x / sy_norm, 0.0)
+            sy_x = xp.where(has_xy, sy_x / sy_norm, xp.where(vhz >= 0.0, -1.0, 1.0))
             sy_y = xp.where(has_xy, sy_y / sy_norm, 0.0)
-            sy_z = xp.where(has_xy, sy_z / sy_norm, 1.0)
+            sy_z = xp.where(has_xy, sy_z / sy_norm, 0.0)
 
             fbx = -drag_n * vhx + lift_n * lx + side_n * sy_x
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y

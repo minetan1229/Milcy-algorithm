@@ -495,7 +495,6 @@ class VLMSolver:
     ) -> np.ndarray:
         """Vectorized Aerodynamic Influence Coefficient matrix A_ij = V_ind(j -> i) . n_i (zero Host<->Device round-trips)."""
         xp = self.backend.xp
-        n = len(panels)
         pts = np.stack([p.collocation for p in panels], axis=0)
         norms = np.stack([p.normal for p in panels], axis=0)
         a = np.stack([p.bound_a for p in panels], axis=0)
@@ -505,8 +504,10 @@ class VLMSolver:
         v_wake = self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir)
         N_vec = xp.asarray(norms, dtype=xp.float64)[:, None, :]
         aic = xp.sum((v_bound + v_wake) * N_vec, axis=-1)
-        diag_scale = xp.maximum(xp.mean(xp.abs(xp.diag(aic))), 1.0)
-        aic = aic - xp.eye(n, dtype=xp.float64) * (self.tikhonov_reg * diag_scale)
+        diag = xp.diag(aic)
+        diag_scale = xp.maximum(xp.mean(xp.abs(diag)), 1.0)
+        reg_sign = xp.where(diag >= 0.0, 1.0, -1.0)
+        aic = aic + xp.diag(reg_sign * (self.tikhonov_reg * diag_scale))
         return self.backend.to_numpy(aic)
 
     def _build_wake_matrix(
@@ -566,7 +567,8 @@ class VLMSolver:
         lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
         drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
 
-        q_dyn = 0.5 * self.rho * speed_mps * speed_mps
+        speed_eff = max(float(speed_mps), 1.0e-6)
+        q_dyn = 0.5 * self.rho * speed_eff * speed_eff
         s_ref = max(float(ref_area_m2), 1e-4)
         c_ref = max(float(ref_chord_m), 1e-3)
         span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)

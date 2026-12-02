@@ -186,14 +186,15 @@ class MAPElitesEngine:
                 continue
 
             self.benchmark.evaluate_candidate(candidate)
-            obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
-            self.surrogate.observe(candidate.config, obs_score)
+            is_bench_valid = bool(candidate.benchmark and candidate.benchmark.valid)
+            obs_score = candidate.benchmark.composite_score if is_bench_valid and candidate.benchmark else 0.0
+            self.surrogate.observe(candidate.config, obs_score, feasible=is_bench_valid)
             improved = self.archive.add_candidate(candidate)
             if parent_bin is not None:
                 self.archive.record_parent_outcome(parent_bin, succeeded=improved)
 
-            # Update local island independently of global archive dominance to preserve island diversity
-            if candidate.descriptor is not None and candidate.benchmark and candidate.benchmark.valid and candidate.benchmark.composite_score > 1.0e-6:
+            # Update local island independently of global archive dominance, enforcing full archive validity
+            if self.archive._is_candidate_valid(candidate) and candidate.descriptor is not None and candidate.benchmark:
                 b_idx = self.archive.get_bin_index(candidate.descriptor)
                 prev_local = self._islands[island_idx].get(b_idx)
                 prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
@@ -296,7 +297,6 @@ class MAPElitesEngine:
                     self.surrogate.observe(child_cfg, 0.0, feasible=False)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=False)
-                    stagnation_steps += 1
                     continue
                 batch_items.append((island_idx, parent_bin, cand))
 
@@ -309,12 +309,13 @@ class MAPElitesEngine:
                         self.benchmark.evaluate_candidate(c)
                 batch_improved = False
                 for island_idx, parent_bin, c in batch_items:
-                    obs_score = c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0
-                    self.surrogate.observe(c.config, obs_score)
+                    is_bench_valid = bool(c.benchmark and c.benchmark.valid)
+                    obs_score = c.benchmark.composite_score if is_bench_valid and c.benchmark else 0.0
+                    self.surrogate.observe(c.config, obs_score, feasible=is_bench_valid)
                     improved = self.archive.add_candidate(c)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=improved)
-                    if c.descriptor is not None and c.benchmark and c.benchmark.valid and c.benchmark.composite_score > 1.0e-6:
+                    if self.archive._is_candidate_valid(c) and c.descriptor is not None and c.benchmark:
                         b_idx = self.archive.get_bin_index(c.descriptor)
                         prev_local = self._islands[island_idx].get(b_idx)
                         prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
@@ -323,6 +324,8 @@ class MAPElitesEngine:
                     if improved:
                         batch_improved = True
                 stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
+            else:
+                stagnation_steps += 1
 
             prev_bucket = done // self.migration_interval
             done += step_n

@@ -1437,10 +1437,12 @@ def build_pattern_mesh(
             outward = _unit3(_cross3(cut_dir, ref))
             if _dot3(outward, _sub3(builder.positions[ta], face.centroid3d)) < 0.0:
                 outward = _scale3(outward, -1.0)
-            builder.oriented_triangle(ta, tb, bb, outward)
-            builder.oriented_triangle(ta, bb, ba, outward)
-            for index in (ta, tb, bb, ba):
-                builder.normals[index] = outward
+            sta = builder.vertex(builder.positions[ta], outward, (0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, face.fid)
+            stb = builder.vertex(builder.positions[tb], outward, (0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, face.fid)
+            sbb = builder.vertex(builder.positions[bb], outward, (0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, face.fid)
+            sba = builder.vertex(builder.positions[ba], outward, (0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, face.fid)
+            builder.oriented_triangle(sta, stb, sbb, outward)
+            builder.oriented_triangle(sta, sbb, sba, outward)
 
     # Emit the rolled crease strips (they close the surface between skins).
     for key, samples in roll_samples.items():
@@ -1637,7 +1639,7 @@ def _build_face_skin(
         bb = _sub3(pb, _scale3(ref, half - camber * wb))
         crease_a = _crease_weight(links, a)
         crease_b = _crease_weight(links, b)
-        if skin.top and _same_point3(builder.positions[skin.top[-1]], ta, 1e-9):
+        if _same_point3(ta, tb, 1e-9):
             continue
         top_a = builder.vertex(
             ta, ref, _uv_of(ta), layer + 1.0, crease_a, 0.0, 0.0, side, face.fid
@@ -1978,7 +1980,7 @@ def _archetype_creases(
                     up=up,
                     level=2,
                     groups=(group,),
-                    set_group="collar_" + ("l" if side > 0 else "r"),
+                    set_group=key,
                 )
             )
     else:
@@ -2143,7 +2145,7 @@ def _archetype_creases(
             p1=(1.0, elevon_v),
             angle_deg=abs(elevon_deg),
             side=-1,
-            up=False,
+            up=elevon_deg >= 0.0,
             level=0,
             groups=("wing_l", "winglet_l"),
             set_group="elevon_l",
@@ -2156,7 +2158,7 @@ def _archetype_creases(
             p1=(1.0, elevon_v),
             angle_deg=abs(elevon_deg),
             side=-1,
-            up=False,
+            up=elevon_deg >= 0.0,
             level=0,
             groups=("wing_r", "winglet_r"),
             set_group="elevon_r",

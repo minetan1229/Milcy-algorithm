@@ -120,7 +120,7 @@ def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
     """Compute Spearman rank correlation coefficient without external dependencies."""
     n = len(xs)
     if n < 2:
-        return 1.0
+        return 0.0
 
     def _ranks(vals: Sequence[float]) -> np.ndarray:
         arr = np.asarray(vals, dtype=float)
@@ -272,9 +272,17 @@ def evaluate_calibration_kfold(
     cm_errs: List[float] = []
     pred_lds: List[float] = []
     cfd_lds: List[float] = []
-    for f_idx in range(folds):
-        val_pts = [pt for idx, pt in enumerate(points) if idx % folds == f_idx]
-        trn_pts = [pt for idx, pt in enumerate(points) if idx % folds != f_idx]
+    unique_cids = list(dict.fromkeys(pt.candidate_id for pt in points))
+    use_group_cv = len(unique_cids) >= 2
+    eff_folds = min(folds, len(unique_cids)) if use_group_cv else folds
+    cid_to_fold = {cid: idx % eff_folds for idx, cid in enumerate(unique_cids)}
+    for f_idx in range(eff_folds):
+        if use_group_cv:
+            val_pts = [pt for pt in points if cid_to_fold[pt.candidate_id] == f_idx]
+            trn_pts = [pt for pt in points if cid_to_fold[pt.candidate_id] != f_idx]
+        else:
+            val_pts = [pt for idx, pt in enumerate(points) if idx % eff_folds == f_idx]
+            trn_pts = [pt for idx, pt in enumerate(points) if idx % eff_folds != f_idx]
         if not val_pts or not trn_pts:
             continue
         if parsimonious:

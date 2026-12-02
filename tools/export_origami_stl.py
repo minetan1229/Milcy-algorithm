@@ -37,6 +37,7 @@ def _config_from_json(json_path: Path) -> tuple[str, ParametricOrigamiConfig]:
         keel=ParametricKeelSpec(**keel_d),
         wing=ParametricWingSpec(**wing_d),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+        grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
     )
     cid = str(data.get("candidate_id", json_path.stem))
     return cid, cfg
@@ -60,7 +61,8 @@ def main() -> None:
 
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
-    assert cand.geometry is not None
+    if cand.geometry is None:
+        raise ValueError(f"Failed to compile geometry for candidate: {cid}")
     out_dir = Path(args.output_dir)
     stl_path, meta_path = export_candidate_to_stl(cand, out_dir, thickness_m=args.thickness_mm * 1.0e-3)
     case_dir = generate_openfoam_case(
