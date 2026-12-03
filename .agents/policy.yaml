@@ -28,6 +28,7 @@ verify_policy:
   module_test_map:
     milcy/aero/vlm.py:
       - tests/test_vlm_aero.py
+      - tests/test_professor_physics_audit.py
     milcy/aero/flight_6dof.py:
       - tests/test_flight_6dof.py
       - tests/test_quaternion_6dof.py
@@ -45,12 +46,15 @@ verify_policy:
     milcy/origami/:
       - tests/test_iter2_origami_and_cfd.py
       - tests/test_loop_iter1_physics_geometry.py
+      - tests/test_physics_architecture_audit_v2.py
     milcy/search/:
       - tests/test_loop_iter2_search_cfd_a4.py
     milcy/cli.py:
       - tests/test_milcy_pipeline.py
     milcy/interfaces.py:
       - tests/test_milcy_reliability.py
+    tools/:
+      - tests/test_loop_iter2_search_cfd_a4.py
     .agents/:
       - tests/test_agent_guards.py
 

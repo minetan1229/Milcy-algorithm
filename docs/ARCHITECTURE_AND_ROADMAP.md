@@ -30,9 +30,10 @@
         |
         v
 [Stage 4: milcy/eval/ -> tools/]
-  RobustnessEvaluator (Dryden 乱流×5 + 射出ジッター×4 + 高ピッチ18°回復×1 = 10フライト一括バッチ)
+  RobustnessEvaluator (Dryden 乱流×5 + 射出ジッター×4 + 高ピッチ18°回復×1 + 折り非対称×2 + CGずれ×2 + 複合外乱×2 = 16フライト一括バッチ)
     -> summary.json / elite_rank*.json
     -> tools/view_milcy_elite.py (Three.js 3Dビューア) / tools/generate_printable_a4.py (印刷用A4展開図)
+    -> milcy/cfd/ + tools/{export_origami_stl,calibrate_from_openfoam,verify_elites_with_cfd}.py (STL出力・OpenFOAM 校正・検証)
 ```
 
 ### モジュール責務一覧
@@ -43,11 +44,12 @@
 | `milcy/origami/` | `OrigamiAdapter`, `ParametricOrigamiCompiler`, `Sequential2DOrigamiKernel`, `MCTSOrigamiGenerator` | パラメトリック折り紙コンパイル、2.5D/3D 展開、Tier 0 幾何検証、MCTS 探索 |
 | `milcy/aero/backend.py` | `ComputeBackend`, `resolve_backend` | NumPy (CPU) / CuPy (CUDA GPU) の共通テンソル抽象化（`--device auto\|cpu\|cuda`） |
 | `milcy/aero/vlm.py` | `VLMSolver`, `VLMPolar`, `extract_vlm_panels_from_faces` | 3D 折り紙メッシュ直接 VLM 空力計算 |
-| `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF`, `euler_rates_from_body_omega` | エネルギー受動 `(B, 12)` ベクトル化 6DoF RK4 積分器 |
+| `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF`, `quaternion_from_euler`, `euler_rates_from_body_omega` | エネルギー受動・単位クォータニオン `(B, 13)` ベクトル化 6DoF RK4 積分器 |
 | `milcy/aero/benchmark.py` | `DeterministicFlightBenchmark` | 無風水平射出ベンチマーク、ポーラキャッシュ、バッチ評価 |
-| `milcy/search/` | `MAPElitesEngine`, `MAPElitesGridArchive`, `mutate_parametric_config` | 3D 行動空間アーカイブ、島モデル / バッチ探索、パラメトリック変異 |
+| `milcy/search/` | `MAPElitesEngine`, `MAPElitesGridArchive`, `mutate_parametric_config`, `RBFSurrogateModel` | 3D 行動空間アーカイブ、島モデル / バッチ探索、パラメトリック変異、SAIL 型 RBF サロゲート |
 | `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer` | 有界 Nelder-Mead シンプレックス法（停滞時リスタート付き） |
-| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Stage 4 10 フライト一括頑健性評価 |
+| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Stage 4 16 フライト一括頑健性評価（Dryden・射出・高ピッチ・折り非対称・CGずれ・複合外乱） |
+| `milcy/cfd/` | `CFDCalibrationProfile`, `generate_openfoam_case`, `export_candidate_to_stl` | オフライン 3D 粘性 CFD 向け STL 出力、OpenFOAM ケース生成・解析、VLM/6DoF 多忠実度校正（`config/cfd_calibration.json`） |
 | `milcy/cli.py` | `run_pipeline`, `main` | CLI エントリーポイント・`config/milcy_map_elites.yaml` 読込・JSON 出力 |
 
 ### 物理・数値の不変条件（AGENTS.md 準拠）

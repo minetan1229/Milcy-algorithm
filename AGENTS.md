@@ -7,7 +7,11 @@
 - `milcy/origami/`: 20 工程パラメトリック折り紙文法・2.5D 展開・Tier 0 検証・MCTS 骨格探索。
 - `milcy/aero/`: 3D VLM ソルバー（`vlm.py`、構造化格子サンプリングを維持）、最小・エネルギー受動 6DoF RK4 積分器（`flight_6dof.py`）、無風水平射出ベンチマーク（`benchmark.py`）。
 - `milcy/search/`・`milcy/trim/`・`milcy/eval/`: 3D MAP-Elites、Nelder-Mead トリム最適化、Stage 4 頑健性評価。
-- `milcy/cli.py`・`config/milcy_map_elites.yaml`: CLI エントリーポイントと設定の単一正本。
+- `milcy/cfd/`・`config/cfd_calibration.json`: オフライン 3D CFD 向け STL 出力・OpenFOAM ケース生成・VLM/6DoF 多忠実度校正。
+- `milcy/cli.py`・`config/milcy_map_elites.yaml`: CLI エントリーポイントと探索設定の単一正本。
+- `tools/`: 3D ビューア・印刷用 A4 展開図・STL/OpenFOAM 校正検証 CLI（`milcy/` の下流消費者）。
+- `docs/REPO_MAP.md`: エントリーポイント別コールフロー・関心事別逆引き・テスト対応表の単一索引。
+- **配置ルール**: 契約/定数は `milcy/interfaces.py`、折り紙構造力学は `milcy/origami/`、空力/6DoF は `milcy/aero/`、CFD 校正/STL は `milcy/cfd/`、補助 CLI は `tools/` へ配置し、`origami -> aero -> cfd` の一方向依存を守る。
 
 ## 2. 作業原則（低コスト・最小差分・自律検証）
 - **AST 索引で先に場所を絞る**: 巨大ファイル（`domain.py` / `genome.py` 等）を丸読みせず、`python .agents/code_index.py find <symbol>` または `outline <path>` で行範囲を特定してから必要な範囲だけ読む。
@@ -23,6 +27,7 @@
 ```bash
 git config core.hooksPath .agents/hooks                     # 初回のみ: ローカル Git フック有効化
 python .agents/code_index.py build                          # AST SQLite 索引を構築/更新（worktree 固有 .git 内）
+python .agents/code_index.py modules                        # 全モジュールの1行責務サマリーを一覧表示
 python .agents/code_index.py find evaluate_mesh             # 関数名・行範囲を低トークン検索
 python .agents/scope_manager.py lock --files <path>         # worktree 単位スコープロック＋他 worktree 衝突検知
 python .agents/verify.py --compact                          # 変更後の必須単一ゲート（短縮出力・pytest 自動隔離）

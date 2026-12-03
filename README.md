@@ -15,7 +15,10 @@
 3. **Stage 3: Nelder-Mead 局所トリム最適化 (`milcy/trim/`)**
    - 上位エリートのエレボン角・上反角を連続最適化します。
 4. **Stage 4: 多次元頑健性ストレステスト (`milcy/eval/`)**
-   - Dryden 乱流、射出ロール/ヨー摂動、高ピッチ投射からの回復性能を評価します。
+   - Dryden 乱流、射出ロール/ヨー摂動、高ピッチ投射、手折り非対称、CGずれ、複合外乱の 16 フライトを一括評価します。
+5. **オフライン CFD 校正・可視化・A4 展開図 (`milcy/cfd/`, `tools/`, `config/`)**
+   - `milcy/cfd/`: 水密薄肉 STL 出力、OpenFOAM `kOmegaSSTLM` ケース生成、VLM/6DoF 校正（`config/cfd_calibration.json`）。
+   - `tools/`: Three.js 3D ビューア、印刷用 A4 展開図・折り方マニュアル生成、OpenFOAM 校正/スポット検証 CLI。
 
 ## クイックスタート
 
@@ -27,6 +30,7 @@ python -m milcy.cli --iterations 20 --seed 42
 
 ## ドキュメント
 
+- [リポジトリ構造マップ（AI・開発者向け索引）](docs/REPO_MAP.md)
 - [アーキテクチャ & 物理忠実・高効率ロードマップ](docs/ARCHITECTURE_AND_ROADMAP.md)
 - [milcy プロジェクト実践ガイド](docs/MILCY_PROJECT_GUIDE.md)
 - [高校生でもわかる！AI紙飛行機研究所「milcy」完全入門](docs/MILCY_FOR_HIGH_SCHOOL.md)

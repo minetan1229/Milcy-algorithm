@@ -259,6 +259,8 @@ def test_code_index_build_find_and_outline(tmp_path: Path) -> None:
     assert any(h[0] == "milcy/aero/vlm.py" and h[1] == "evaluate_mesh" for h in hits)
 
     n_lines, entries = code_index.outline_file("milcy/aero/vlm.py", REPO_ROOT, db_path=db_path)
+    mods = code_index.list_modules("milcy/origami", REPO_ROOT, db_path=db_path)
+    assert any(p == "milcy/origami/__init__.py" and s for p, _n, s in mods)
     assert n_lines > 100
     assert any(e[0] == "VLMSolver" and e[1] == "class" for e in entries)
 

@@ -7,6 +7,7 @@ and stays isolated across parallel git worktrees.
 
 Usage:
   python .agents/code_index.py build
+  python .agents/code_index.py modules [prefix]
   python .agents/code_index.py find evaluate_mesh
   python .agents/code_index.py outline milcy/origami/domain.py
   python .agents/code_index.py sql "SELECT path, name, line_start, line_end FROM entries WHERE name LIKE '%vlm%'"
@@ -25,7 +26,7 @@ sys.path.insert(0, str(CHECKS_DIR))
 
 from common import get_git_dir, get_repo_root, iter_python_files, normalize_relpath
 
-DEFAULT_INDEX_ROOTS = ["milcy", "tests", "tools"]
+DEFAULT_INDEX_ROOTS = ["milcy", "tests", "tools", ".agents"]
 
 
 def get_default_index_path(repo_root: Path) -> Path:
@@ -45,13 +46,17 @@ def _format_signature(node: ast.AST) -> str:
     return ""
 
 
-def _extract_entries(py_file: Path, rel_path: str) -> tuple[int, list[tuple[str, str, str, str | None, int, int, str]]]:
+def _extract_entries(
+    py_file: Path, rel_path: str
+) -> tuple[int, str, list[tuple[str, str, str, str | None, int, int, str]]]:
     source = py_file.read_text(encoding="utf-8", errors="replace")
     n_lines = len(source.splitlines())
     try:
         tree = ast.parse(source, filename=str(py_file))
     except SyntaxError:
-        return n_lines, []
+        return n_lines, "", []
+    doc = ast.get_docstring(tree) or ""
+    summary = doc.splitlines()[0].strip() if doc.strip() else ""
 
     rows: list[tuple[str, str, str, str | None, int, int, str]] = []
 
@@ -72,7 +77,7 @@ def _extract_entries(py_file: Path, rel_path: str) -> tuple[int, list[tuple[str,
                 _visit(child, qual)
 
     _visit(tree)
-    return n_lines, rows
+    return n_lines, summary, rows
 
 
 def build_index(
@@ -92,7 +97,7 @@ def build_index(
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS files ("
-            "path TEXT PRIMARY KEY, n_lines INTEGER NOT NULL, mtime REAL NOT NULL)"
+            "path TEXT PRIMARY KEY, n_lines INTEGER NOT NULL, mtime REAL NOT NULL, summary TEXT NOT NULL DEFAULT '')"
         )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS entries ("
@@ -103,7 +108,12 @@ def build_index(
         conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_path ON entries(path)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name)")
 
-        existing_mtimes = dict(conn.execute("SELECT path, mtime FROM files").fetchall())
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(files)").fetchall()}
+        migrated = False
+        if "summary" not in cols:
+            conn.execute("ALTER TABLE files ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
+            migrated = True
+        existing_mtimes = {} if migrated else dict(conn.execute("SELECT path, mtime FROM files").fetchall())
         py_files = iter_python_files(root, scan_roots)
         current_paths: set[str] = set()
 
@@ -113,11 +123,11 @@ def build_index(
             mtime = py_file.stat().st_mtime
             if existing_mtimes.get(rel) == mtime:
                 continue
-            n_lines, entries = _extract_entries(py_file, rel)
+            n_lines, summary, entries = _extract_entries(py_file, rel)
             conn.execute("DELETE FROM entries WHERE path = ?", (rel,))
             conn.execute(
-                "INSERT OR REPLACE INTO files(path, n_lines, mtime) VALUES (?, ?, ?)",
-                (rel, n_lines, mtime),
+                "INSERT OR REPLACE INTO files(path, n_lines, mtime, summary) VALUES (?, ?, ?, ?)",
+                (rel, n_lines, mtime, summary),
             )
             if entries:
                 conn.executemany(
@@ -192,6 +202,40 @@ def outline_file(
         conn.close()
 
 
+
+def list_modules(
+    prefix: str = "",
+    repo_root: Path | None = None,
+    *,
+    db_path: Path | None = None,
+) -> list[tuple[str, int, str]]:
+    """Return (path, n_lines, first_docstring_line) for indexed Python modules."""
+    root = repo_root or get_repo_root()
+    target_db = db_path or get_default_index_path(root)
+    if not target_db.is_file():
+        build_index(root, db_path=target_db)
+    conn = sqlite3.connect(str(target_db))
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(files)").fetchall()}
+        if "summary" not in cols:
+            conn.close()
+            build_index(root, db_path=target_db)
+            conn = sqlite3.connect(str(target_db))
+        norm = prefix.replace("\\", "/").lstrip("./")
+        if norm:
+            rows = conn.execute(
+                "SELECT path, n_lines, summary FROM files WHERE path LIKE ? ORDER BY path",
+                (f"{norm}%",),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT path, n_lines, summary FROM files ORDER BY path"
+            ).fetchall()
+        return [(str(p), int(n), str(s)) for p, n, s in rows]
+    finally:
+        conn.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build and query the AST SQLite code index.")
     parser.add_argument("--db", default=None, help="Override SQLite index path.")
@@ -202,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
     p_find = sub.add_parser("find", help="Find classes/functions/methods matching a substring.")
     p_find.add_argument("pattern", help="Substring to match against symbol name or path.")
     p_find.add_argument("--limit", type=int, default=30, help="Max results to display.")
+
+    p_mod = sub.add_parser("modules", help="List indexed Python modules with line counts and 1-line summaries.")
+    p_mod.add_argument("prefix", nargs="?", default="", help="Optional path prefix filter (e.g. milcy/origami).")
 
     p_out = sub.add_parser("outline", help="Print compact symbol outline with line ranges for one file.")
     p_out.add_argument("path", help="Repo-relative path to a Python file.")
@@ -216,6 +263,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "build":
         path, n_files, n_entries = build_index(root, db_path=db_path)
         print(f"[OK] code_index: {n_files} files, {n_entries} symbols -> {path}")
+        return 0
+
+    if args.cmd == "modules":
+        mods = list_modules(args.prefix, root, db_path=db_path)
+        for path, n_lines, summary in mods:
+            note = f" | {summary}" if summary else ""
+            print(f"{path} ({n_lines}L){note}")
         return 0
 
     if args.cmd == "find":
