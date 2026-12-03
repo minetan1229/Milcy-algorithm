@@ -916,6 +916,24 @@ def fold_genome(
     creases = genome_to_creases(genome)
     pattern = compile_creases(creases, genome.sheet, alpha, genome.key, genome.label)
     faces = _fold_faces(pattern)
+    # Normalize ventral-keel vertical datum so wing root sits at y=0 and ventral keel hangs at y <= 0
+    body_ys = [pt[1] for f in faces if f.group in ("body_l", "body_r") for pt in f.poly3d]
+    wing_ys = [pt[1] for f in faces if f.group in ("wing_l", "wing_r") for pt in f.poly3d]
+    if body_ys and wing_ys:
+        y_body_min = min(body_ys)
+        y_wing_root = min(wing_ys)
+        if y_body_min >= -1.0e-5 and y_wing_root > 1.0e-4:
+            from dataclasses import replace as _dc_replace
+
+            y_datum = max(pt[1] for f in faces for pt in f.poly3d)
+            faces = [
+                _dc_replace(
+                    f,
+                    poly3d=[(p[0], p[1] - y_datum, p[2]) for p in f.poly3d],
+                    centroid3d=(f.centroid3d[0], f.centroid3d[1] - y_datum, f.centroid3d[2]),
+                )
+                for f in faces
+            ]
     layers = assign_layers(faces, _group_order(genome))
 
     areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
@@ -1036,13 +1054,12 @@ def _solid_bounds(faces: Sequence[FoldedFace]) -> Tuple[Vec3, Vec3]:
 
 
 def _planform_area(faces: Sequence[FoldedFace]) -> float:
-    """Planform (shadow) area of the folded solid.
+    """Planform (silhouette shadow) area of the folded solid on the XZ plane without double-counting stacked layers."""
+    from milcy.origami.validation_fixes import planform_area_silhouette
 
-    The planform is what the flight dynamics sees as the wing area: the
-    projection of every panel onto the horizontal plane, counted once per
-    panel (overlapping layers are different parts of the paper and therefore
-    both contribute).
-    """
+    sil = planform_area_silhouette(faces)
+    if sil > 1.0e-7:
+        return float(sil)
     total = 0.0
     for face in faces:
         if len(face.poly3d) < 3:

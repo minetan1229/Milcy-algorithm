@@ -208,7 +208,12 @@ class MAPElitesEngine:
                 continue
 
             adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
-            use_sail = self.use_surrogate and self.surrogate.is_ready and self.surrogate_oversample > 1
+            use_sail = (
+                self.use_surrogate
+                and self.surrogate.is_ready
+                and self.surrogate_oversample > 1
+                and (it % self.surrogate_oversample != 0)
+            )
             pool_n = self.surrogate_oversample if use_sail else 1
             prop_cfgs: List[ParametricOrigamiConfig] = []
             for _ in range(pool_n):
@@ -322,15 +327,32 @@ class MAPElitesEngine:
                 proposals.append((child_cfg, island_idx, parent_bin))
 
             if use_sail and len(proposals) > step_n:
-                # Keep 1 pure exploratory slot + (step_n - 1) UCB-selected proposals
+                # Per-island UCB pre-screening prevents high-scoring islands from starving others
                 ucb_k = max(1, step_n - 1)
-                top_idxs = self.surrogate.select_top_indices(
-                    [p[0] for p in proposals], k=ucb_k, kappa=self.surrogate_ucb_kappa
-                )
+                by_island: dict[int, List[int]] = {}
+                for idx_p, prop in enumerate(proposals):
+                    by_island.setdefault(prop[1], []).append(idx_p)
+                active_islands = sorted(by_island.keys())
+                quotas = {isl: 0 for isl in active_islands}
+                for q_i in range(ucb_k):
+                    isl = active_islands[q_i % len(active_islands)]
+                    quotas[isl] += 1
+                top_idxs: List[int] = []
+                for isl in active_islands:
+                    isl_idxs = by_island[isl]
+                    q = min(quotas[isl], len(isl_idxs))
+                    if q <= 0:
+                        continue
+                    local_top = self.surrogate.select_top_indices(
+                        [proposals[i][0] for i in isl_idxs], k=q, kappa=self.surrogate_ucb_kappa
+                    )
+                    top_idxs.extend(isl_idxs[j] for j in local_top)
                 chosen_set = set(top_idxs)
                 remaining = [i for i in range(len(proposals)) if i not in chosen_set]
-                if len(top_idxs) < step_n and remaining:
-                    top_idxs.append(self.rng.choice(remaining))
+                while len(top_idxs) < step_n and remaining:
+                    pick = self.rng.choice(remaining)
+                    top_idxs.append(pick)
+                    remaining.remove(pick)
                 selected_proposals = [proposals[i] for i in top_idxs[:step_n]]
             else:
                 selected_proposals = proposals[:step_n]

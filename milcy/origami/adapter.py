@@ -52,8 +52,8 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
-    stack_clear = max(eps, 1.6e-3)
+    # Require the segment to cross the plane cleanly on both sides beyond synthetic stack-separation clearance (1.0 mm)
+    stack_clear = max(eps, 1.0e-3)
     if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
     denom = d0 - d1
@@ -117,6 +117,25 @@ def detect_strict_self_intersections(
                     if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
                         pierced = True
                         break
+            if not pierced:
+                n_dot = abs(
+                    fi.normal[0] * fj.normal[0]
+                    + fi.normal[1] * fj.normal[1]
+                    + fi.normal[2] * fj.normal[2]
+                )
+                if n_dot > 0.99:
+                    from milcy.origami.genome import _segments_cross
+
+                    # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
+                    edge_eps = max(float(tolerance), 1.0e-5)
+                    for ki in range(len(pi)):
+                        a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
+                        for kj in range(len(pj)):
+                            if _segments_cross(a0, a1, pj[kj], pj[(kj + 1) % len(pj)], edge_eps):
+                                pierced = True
+                                break
+                        if pierced:
+                            break
 
             if pierced:
                 seen_pairs.add(pair_key)
@@ -514,6 +533,10 @@ def validate_tier0(
                 reasons.append("Degenerate wing_area_m2 (must be > 0)")
             if not (float(dims["wingspan_m"]) > 0.0):
                 reasons.append("Degenerate wingspan_m (must be > 0)")
+            elif float(dims["wingspan_m"]) > 0.211:
+                reasons.append(
+                    f"Uncut A4 span violation: wingspan {float(dims['wingspan_m']) * 1000.0:.1f} mm exceeds 210 mm sheet width"
+                )
             if not (float(dims["chord_m"]) > 0.0):
                 reasons.append("Degenerate chord_m (must be > 0)")
             if not (float(dims["planform_area_m2"]) > 1.0e-5):
@@ -659,7 +682,7 @@ class OrigamiAdapter:
                 all_ys = [pt[1] for _f in geometry_obj.faces for pt in getattr(_f, "poly3d", ())]
                 y_lo = min(all_ys) if all_ys else -0.02
                 y_hi = max(all_ys) if all_ys else 0.0
-                y_b_raw = -0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
+                y_b_raw = y_lo + 0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
                 y_b = max(y_lo, min(y_hi, y_b_raw))
                 keel_u = max(0.48, min(0.52, float(getattr(config.keel, "crease_offset_u", 0.5))))
                 z_b = (keel_u - 0.5) * 0.210

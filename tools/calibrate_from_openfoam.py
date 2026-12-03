@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import subprocess
+
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -159,7 +160,8 @@ def run_openfoam_calibration(
             cf_lam = 1.328 / (re_val ** 0.5)
             vert_wetted = raw_vlm._vertical_wetted_area(folded.faces) if hasattr(raw_vlm, "_vertical_wetted_area") else 0.0
             wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5)
-            v_cd_raw = 2.0 * cf_lam * wet_ratio + v_cdi
+            v_cd0_raw = 2.0 * cf_lam * wet_ratio
+            v_cd_raw = v_cd0_raw + v_cdi
 
             pt = CFDCalibrationPoint(
                 candidate_id=cid,
@@ -180,6 +182,8 @@ def run_openfoam_calibration(
                     min_thickness_m=thickness_m,
                 ),
                 ref_chord_m=c_ref,
+                vlm_cd0=v_cd0_raw,
+                vlm_cdi=v_cdi,
             )
             points.append(pt)
             case_logs.append(

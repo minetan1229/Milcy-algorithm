@@ -136,11 +136,12 @@ def validate_crease_pattern_physics(
         )
 
     flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 170.0]
-    uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
         p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
         p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
-        uv_segments.append((p0, p1, 1 if s.mountain else -1))
+        raw_uv_segments.append((p0, p1, 1 if s.mountain else -1))
+    uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
@@ -200,39 +201,53 @@ def validate_crease_pattern_physics(
         pass
 
     vertex_merge_tol_m = 5.0e-4
-    # Distance-based vertex clustering: (anchor_xy, rays) avoids grid-boundary splitting.
-    vertex_clusters: List[Tuple[Tuple[float, float], List[Tuple[float, int]]]] = []
 
-    for i in range(len(uv_segments)):
-        p0, p1, sense_i = uv_segments[i]
-        for j in range(i + 1, len(uv_segments)):
-            q0, q1, sense_j = uv_segments[j]
-            hit, pt = _segment_intersection_2d(p0, p1, q0, q1)
-            if not hit:
-                continue
-            bmargin = 1.0e-4
-            if not (bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin):
-                continue
-            best_idx = -1
-            best_dist = vertex_merge_tol_m
-            for idx, (anchor, _) in enumerate(vertex_clusters):
-                dist = math.hypot(pt[0] - anchor[0], pt[1] - anchor[1])
-                if dist <= best_dist:
-                    best_dist = dist
-                    best_idx = idx
-            if best_idx >= 0:
-                rays = vertex_clusters[best_idx][1]
-            else:
-                rays = []
-                vertex_clusters.append((pt, rays))
-            seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-            seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
-            for end_pt, sense, seg_len in ((p0, sense_i, seg_len_i), (p1, sense_i, seg_len_i), (q0, sense_j, seg_len_j), (q1, sense_j, seg_len_j)):
-                if math.hypot(end_pt[0] - pt[0], end_pt[1] - pt[1]) <= 1.0e-5 * max(seg_len, 1.0):
+    def _collect_vertex_clusters(
+        segs: Sequence[Tuple[Tuple[float, float], Tuple[float, float], int]],
+    ) -> List[Tuple[Tuple[float, float], List[Tuple[float, int]]]]:
+        clusters: List[Tuple[Tuple[float, float], List[Tuple[float, int]]]] = []
+        for i in range(len(segs)):
+            p0, p1, sense_i = segs[i]
+            for j in range(i + 1, len(segs)):
+                q0, q1, sense_j = segs[j]
+                hit, pt = _segment_intersection_2d(p0, p1, q0, q1)
+                if not hit:
                     continue
-                ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
-                if not any(abs(((ang - a + 180.0) % 360.0) - 180.0) < 0.5 for a, _ in rays):
-                    rays.append((ang, sense))
+                bmargin = 1.0e-4
+                if not (bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin):
+                    continue
+                best_idx = -1
+                best_dist = vertex_merge_tol_m
+                for idx, (anchor, _) in enumerate(clusters):
+                    dist = math.hypot(pt[0] - anchor[0], pt[1] - anchor[1])
+                    if dist <= best_dist:
+                        best_dist = dist
+                        best_idx = idx
+                if best_idx >= 0:
+                    rays = clusters[best_idx][1]
+                else:
+                    rays = []
+                    clusters.append((pt, rays))
+                seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+                seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
+                for end_pt, sense, seg_len in (
+                    (p0, sense_i, seg_len_i),
+                    (p1, sense_i, seg_len_i),
+                    (q0, sense_j, seg_len_j),
+                    (q1, sense_j, seg_len_j),
+                ):
+                    if math.hypot(end_pt[0] - pt[0], end_pt[1] - pt[1]) <= 1.0e-5 * max(seg_len, 1.0):
+                        continue
+                    ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
+                    if not any(abs(((ang - a + 180.0) % 360.0) - 180.0) < 0.5 for a, _ in rays):
+                        rays.append((ang, sense))
+        return clusters
+
+    # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
+    # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
+    vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
+    if len(uv_segments) > len(raw_uv_segments):
+        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
 
     max_kawasaki_err = 0.0
     maekawa_violations = 0
@@ -342,7 +357,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     body_angle = 180.0 - keel_beta
     body_half = body_angle * 0.5
-    wing_angle = body_half + dihedral
+    wing_angle = body_half - dihedral
 
     nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
     taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
@@ -426,7 +441,7 @@ class ParametricOrigamiCompiler:
                 p1=(p.keel_offset_u, 1.0),
                 angle_deg=p.body_angle,
                 side=0,
-                up=False,
+                up=True,
                 level=0,
                 set_group_pair=("body_l", "body_r"),
                 residual_deg=RESIDUAL_CREASE_DEG,
@@ -482,8 +497,8 @@ class ParametricOrigamiCompiler:
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(0.46, p.tip_v),
-                    p1=(0.5, p.tip_v),
+                    p0=(p.keel_offset_u - 0.04, p.tip_v),
+                    p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=1,
                     up=True,
@@ -493,8 +508,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(0.54, p.tip_v),
-                    p1=(0.5, p.tip_v),
+                    p0=(p.keel_offset_u + 0.04, p.tip_v),
+                    p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
@@ -505,55 +520,55 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 5:
-            # 5th fold: inner collar-layer nose-tip fold back inside nose-keel pocket (zero upward protrusion)
+            # 5th fold: inner collar-layer nose-tip fold using unreflected body frame (stays inside nose pocket)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
-                    p0=(0.47, p.tip_v2),
-                    p1=(0.5, p.tip_v2),
+                    p0=(p.keel_offset_u - 0.03, p.tip_v2),
+                    p1=(p.keel_offset_u, p.tip_v2),
                     angle_deg=180.0,
                     side=1,
                     up=True,
                     level=4,
-                    groups=("collar_l",),
+                    groups=("body_l", "collar_l"),
                     set_group="nose_rf_l",
                 ),
                 Crease(
                     key="nose_reinforce_r",
-                    p0=(0.53, p.tip_v2),
-                    p1=(0.5, p.tip_v2),
+                    p0=(p.keel_offset_u + 0.03, p.tip_v2),
+                    p1=(p.keel_offset_u, p.tip_v2),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
                     level=4,
-                    groups=("collar_r",),
+                    groups=("body_r", "collar_r"),
                     set_group="nose_rf_r",
                 ),
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: inner corner-flap nose-tip fold back for maximum nose density without keel protrusion
+            # 6th fold: inner corner-flap nose-tip fold using unreflected body frame
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
-                    p0=(0.48, p.tip_v3),
-                    p1=(0.5, p.tip_v3),
+                    p0=(p.keel_offset_u - 0.02, p.tip_v3),
+                    p1=(p.keel_offset_u, p.tip_v3),
                     angle_deg=180.0,
                     side=1,
                     up=True,
                     level=5,
-                    groups=("flap_l",),
+                    groups=("body_l", "flap_l"),
                     set_group="nose_tuck_l",
                 ),
                 Crease(
                     key="nose_tuck_r",
-                    p0=(0.52, p.tip_v3),
-                    p1=(0.5, p.tip_v3),
+                    p0=(p.keel_offset_u + 0.02, p.tip_v3),
+                    p1=(p.keel_offset_u, p.tip_v3),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
                     level=5,
-                    groups=("flap_r",),
+                    groups=("body_r", "flap_r"),
                     set_group="nose_tuck_r",
                 ),
             ])
@@ -568,7 +583,7 @@ class ParametricOrigamiCompiler:
                 p1=(p.wing_l_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=1,
-                up=True,
+                up=False,
                 level=0,
                 groups=left_stack,
                 set_group="wing_l",
@@ -579,13 +594,13 @@ class ParametricOrigamiCompiler:
                 p1=(p.wing_r_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=-1,
-                up=True,
+                up=False,
                 level=0,
                 groups=right_stack,
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= p.elevon_v + 0.08
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06)
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(
@@ -615,7 +630,7 @@ class ParametricOrigamiCompiler:
             Crease(
                 key="elevon_l",
                 p0=(p.elevon_u_outer, p.elevon_v),
-                p1=(p.wing_u, p.elevon_v),
+                p1=(p.wing_u - 0.005, p.elevon_v),
                 angle_deg=abs(p.elevon_left),
                 side=-1,
                 up=p.elevon_left >= 0,
@@ -625,7 +640,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="elevon_r",
-                p0=(1.0 - p.wing_u, p.elevon_v),
+                p0=(1.0 - p.wing_u + 0.005, p.elevon_v),
                 p1=(1.0 - p.elevon_u_outer, p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,

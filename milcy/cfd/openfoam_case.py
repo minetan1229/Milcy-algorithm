@@ -158,7 +158,7 @@ boundaryField
     airframe
     {{
         type            {"kLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "kqRWallFunction"};
-        value           uniform {"1e-10" if turbulence_model == "kOmegaSSTLM" else f"{k_in:.6e}"};
+        value           uniform {1.0e-10 if turbulence_model == "kOmegaSSTLM" else k_in:.6e};
     }}
 }}
 """,
@@ -193,30 +193,31 @@ boundaryField
         encoding="utf-8",
     )
 
+    nut_wall_bc = "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"
     (root / "0" / "nut").write_text(
-        """FoamFile
-{
+        f"""FoamFile
+{{
     version     2.0;
     format      ascii;
     class       volScalarField;
     object      nut;
-}
+}}
 dimensions      [0 2 -1 0 0 0 0];
 internalField   uniform 0;
 boundaryField
-{
+{{
     farfield
-    {
+    {{
         type            calculated;
         value           uniform 0;
-    }
+    }}
     airframe
-    {
-        type            __AIRFRAME_NUT_BC__;
+    {{
+        type            {nut_wall_bc};
         value           uniform 0;
-    }
-}
-""".replace("__AIRFRAME_NUT_BC__", "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"),
+    }}
+}}
+""",
         encoding="utf-8",
     )
 
@@ -430,7 +431,7 @@ snapControls
 }}
 addLayersControls
 {{
-    relativeSizes true;
+    relativeSizes {"false" if turbulence_model == "kOmegaSSTLM" else "true"};
     layers
     {{
         airframe
@@ -438,9 +439,9 @@ addLayersControls
             nSurfaceLayers 6;
         }}
     }}
-    expansionRatio 1.15;
-    finalLayerThickness 0.20;
-    minThickness 0.05;
+    expansionRatio {1.20 if turbulence_model == "kOmegaSSTLM" else 1.15};
+    {"firstLayerThickness 0.00005;" if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
+    minThickness {0.00001 if turbulence_model == "kOmegaSSTLM" else 0.05};
     nGrow 0;
     featureAngle 60;
     nRelaxIter 3;
@@ -625,6 +626,8 @@ relaxationFactors
         omega           0.7;
         ReThetat        0.7;
         gammaInt        0.7;
+        "(U|k|omega)Final" 1.0;
+        "(ReThetat|gammaInt)Final" 1.0;
     }
 }
 """,

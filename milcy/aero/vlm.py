@@ -119,9 +119,9 @@ def _estimate_lateral_derivatives_full(
             if 0.5 * n_mag < 1.0e-6:
                 continue
             nz_abs = abs(float(n_vec[2])) / n_mag
-            # Threshold 0.45 (~26.7 deg tilt) separates true vertical surfaces (keels/winglets)
+            # Threshold 0.50 (30 deg tilt) separates true vertical surfaces (keels/winglets)
             # from moderately dihedral main wings so main wings do not jump into vertical zones.
-            if nz_abs < 0.45:
+            if nz_abs < 0.50:
                 continue
             z_mean = float(np.mean(tri[:, 2]))
             key = "left" if z_mean < -0.01 else ("right" if z_mean > 0.01 else "center")
@@ -320,6 +320,13 @@ def extract_vlm_panels_from_faces(
         dz = zb - za
 
         mid_chord = _probe_chord_at_z(zm)
+        eps_z = max(1.0e-3 * z_span, 0.10 * dz)
+        if mid_chord is None or (mid_chord[0] - mid_chord[1]) < 8.0e-3 or abs(zm) < 0.25 * dz:
+            c_neg = _probe_chord_at_z(zm - eps_z)
+            c_pos = _probe_chord_at_z(zm + eps_z)
+            candidates = [c for c in (mid_chord, c_neg, c_pos) if c is not None]
+            if candidates:
+                mid_chord = (max(c[0] for c in candidates), min(c[1] for c in candidates))
         if mid_chord is None:
             continue
         x_le_m, x_te_m = mid_chord
@@ -361,6 +368,13 @@ def extract_vlm_panels_from_faces(
                 sample_surface(x_tc, zm),
             ]
             valid_s = [s for s in s_pts if s is not None]
+            if not valid_s:
+                eps_z_s = max(1.0e-3 * z_span, 0.10 * dz)
+                for z_alt in (zm - eps_z_s, zm + eps_z_s):
+                    for x_alt in (xf - 0.25 * dc, xf - 0.50 * dc, x_tc):
+                        s_alt = sample_surface(x_alt, z_alt)
+                        if s_alt is not None:
+                            valid_s.append(s_alt)
             if not valid_s:
                 continue
             yc = float(valid_s[-1][0])

@@ -27,7 +27,6 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
         round(cfg.nose.nose_length_ratio, 3),
         round(float(getattr(cfg.nose, "nose_ballast_g", 0.0)), 3),
         round(cfg.keel.keel_depth_ratio, 3),
-        bool(cfg.keel.has_lock_fold),
         round(cfg.wing.wingspan_ratio, 3),
         round(cfg.wing.dihedral_deg, 2),
         round(cfg.wing.elevon_left_deg, 2),
