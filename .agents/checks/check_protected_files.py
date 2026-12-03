@@ -5,10 +5,6 @@ Usage:
   python .agents/checks/check_protected_files.py --staged
   python .agents/checks/check_protected_files.py --files AGENTS.md milcy/interfaces.py
   echo '{"tool_input": {"file_path": "AGENTS.md"}}' | python .agents/checks/check_protected_files.py
-
-Environment overrides:
-  MILCY_ALLOW_PROTECTED_EDIT=1  Allow edits to hard_block files.
-  MILCY_ALLOW_GUARDED_EDIT=1    Allow edits to guarded files without test updates.
 """
 
 from __future__ import annotations
@@ -49,11 +45,11 @@ def check_protected_paths(
     for rel in normalized:
         if rel in hard_block and not allow_protected:
             violations.append(
-                f"Hard-blocked file '{rel}' cannot be modified without MILCY_ALLOW_PROTECTED_EDIT=1."
+                f"Hard-blocked file '{rel}' cannot be modified by automated edits."
             )
         elif rel in guarded and not allow_guarded and not has_test_update:
             violations.append(
-                f"Guarded SSOT/CI file '{rel}' requires accompanying tests/ update or MILCY_ALLOW_GUARDED_EDIT=1."
+                f"Guarded SSOT/CI file '{rel}' requires an accompanying test update under tests/."
             )
     return violations
 

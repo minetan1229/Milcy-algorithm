@@ -17,8 +17,8 @@ protected_files:
 
 verify_policy:
   # Default diff budget for core production code under core_roots (override with MILCY_ALLOW_LARGE_DIFF=1).
-  max_core_files: 3
-  max_core_changed_lines: 150
+  max_core_files: 2
+  max_core_changed_lines: 80
   core_roots:
     - milcy
   always_run_tests:
