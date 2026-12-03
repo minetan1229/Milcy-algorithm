@@ -399,14 +399,14 @@ castellatedMeshControls
     (
         {{
             file "airframe.eMesh";
-            level 5;
+            level 6;
         }}
     );
     refinementSurfaces
     {{
         airframe
         {{
-            level (4 5);
+            level (5 6);
             patchInfo {{ type wall; }}
         }}
     }}
@@ -713,11 +713,13 @@ def parse_openfoam_force_coeffs(
     n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
     tail = rows[-n_tail:]
     inv = 1.0 / float(len(tail))
+    # OpenFOAM forceCoeffs projects CmRoll onto dragDir (-X) and CmYaw onto pitchAxis x rollAxis (-Y);
+    # negate roll and yaw to match the repository (+X forward, +Y up, +Z right) coordinate convention.
     return {
         "cd": sum(r[0] for r in tail) * inv,
         "cl": sum(r[1] for r in tail) * inv,
         "cm_pitch": sum(r[2] for r in tail) * inv,
-        "cm_roll": sum(r[3] for r in tail) * inv,
-        "cm_yaw": sum(r[4] for r in tail) * inv,
+        "cm_roll": -sum(r[3] for r in tail) * inv,
+        "cm_yaw": -sum(r[4] for r in tail) * inv,
         "samples": float(len(tail)),
     }

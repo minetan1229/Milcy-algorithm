@@ -52,8 +52,8 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond synthetic stack-separation clearance (1.0 mm)
-    stack_clear = max(eps, 1.0e-3)
+    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
+    stack_clear = max(eps, 0.5e-3)
     if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
     denom = d0 - d1
@@ -98,6 +98,7 @@ def detect_strict_self_intersections(
         pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
         if len(pi) < 3:
             continue
+        raw_pi = list(fi.poly3d)
         for j in range(i + 1, count):
             fj = faces[j]
             pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
@@ -117,6 +118,17 @@ def detect_strict_self_intersections(
                     if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
                         pierced = True
                         break
+            # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
+            if pierced and polygons is not None:
+                raw_pj = list(fj.poly3d)
+                raw_pierced = any(
+                    _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
+                    for k in range(len(raw_pi))
+                ) or any(
+                    _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
+                    for k in range(len(raw_pj))
+                )
+                pierced = raw_pierced
             if not pierced:
                 n_dot = abs(
                     fi.normal[0] * fj.normal[0]

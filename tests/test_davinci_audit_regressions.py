@@ -266,7 +266,8 @@ def test_finding12_calibration_vlm_cd0_and_group_kfold() -> None:
         vlm_cd0=0.010, vlm_cdi=0.034,
     )
     _, pcd, _ = _predict_point(pt, prof)
-    k_floor = 1.0 / (math.pi * 0.65 * 1.2)
+    e_vlm = max(0.35, min(1.15, (0.30 ** 2) / (math.pi * 1.2 * 0.034)))
+    k_floor = 1.0 / (math.pi * 0.65 * min(e_vlm, 1.15) * 1.2)
     expected = max(0.044, 0.010 + k_floor * 0.30 * 0.30)
     assert abs(pcd - expected) < 1.0e-6
 

@@ -24,7 +24,7 @@ def estimate_analytical_trim_elevon_deg(
     current_elevon_deg: float = 0.0,
     speed_mps: float = 8.0,
     elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
-    cm_delta_e_per_deg: float = 0.0035,
+    cm_delta_e_per_deg: float = 0.0080,
     rho: float = 1.225,
     gravity: float = 9.80665,
 ) -> float:
@@ -142,8 +142,8 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        # Projected point (clamped_e, clamped_d) is strictly feasible; store its true unpenalized cost
-        cost = -score
+        # Include smooth out-of-bounds barrier_penalty in simplex cost to prevent boundary collapse
+        cost = -score + barrier_penalty
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -256,12 +256,23 @@ class NelderMeadTrimOptimizer:
                     else self.benchmark.build_polar(candidate, speed_mps=8.0)
                 )
                 if polar.valid:
+                    # Estimate airframe-specific dCm0/d(elevon_deg) from initial simplex if available
+                    cm_de = 0.0080
+                    if len(simplex) >= 2:
+                        e_a, e_b = simplex[0][1][0], simplex[1][1][0]
+                        p_a = simplex[0][2].metadata.get("vlm_polar", {})
+                        p_b = simplex[1][2].metadata.get("vlm_polar", {})
+                        if abs(e_b - e_a) > 0.1 and "cm0" in p_a and "cm0" in p_b:
+                            slope_est = (float(p_b["cm0"]) - float(p_a["cm0"])) / (e_b - e_a)
+                            if math.isfinite(slope_est) and slope_est > 1.0e-3:
+                                cm_de = _clamp(slope_est, 0.002, 0.025)
                     e_analytical = estimate_analytical_trim_elevon_deg(
                         polar=polar,
                         mass_kg=candidate.geometry.mass_kg,
                         current_elevon_deg=e0,
                         speed_mps=8.0,
                         elevon_bounds=self.elevon_bounds,
+                        cm_delta_e_per_deg=cm_de,
                     )
             except Exception:
                 e_analytical = e0
