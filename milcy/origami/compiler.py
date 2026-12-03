@@ -194,28 +194,58 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
-            # Advance kernel for full-sheet folds and unilateral nose/collar folds on intersecting polygons
-            is_full_sheet = (seg_u_lo <= 0.05 and seg_u_hi >= 0.95) or (
-                abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95
-            )
-            if is_full_sheet:
+            # Advance 2.5D kernel for polygons overlapping this finite crease segment
+            from milcy.origami.kernel_25d import FoldedPolygon2D, _matmul3, _matvec3, make_reflection_matrix
+
+            if seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
                 kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
             else:
-                # Replay unilateral fold only on polygons whose cut overlaps the finite crease segment
-                target_tag = f"_seg_{id(s)}"
-                matched_any = False
-                for poly in list(kernel.polygons):
-                    _, _, cseg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
-                    if cseg is None:
+                refl = make_reflection_matrix((u0, v0), (du, dv), kernel.sheet_width_m, kernel.sheet_length_m)
+                max_z = max((p.z_index for p in kernel.polygons), default=0)
+                min_z = min((p.z_index for p in kernel.polygons), default=0)
+                next_polys: List[FoldedPolygon2D] = []
+                moved_local = []
+                for poly in kernel.polygons:
+                    stay_v, move_v, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
+                    if cut_seg is None:
+                        next_polys.append(poly)
                         continue
-                    cu0, cv0 = cseg[0]
-                    cu1, cv1 = cseg[1]
+                    cu0, cv0 = cut_seg[0]
+                    cu1, cv1 = cut_seg[1]
                     if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
+                        next_polys.append(poly)
                         continue
-                    poly.group = target_tag
-                    matched_any = True
-                if matched_any:
-                    kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain), group_filter=target_tag)
+                    if stay_v is not None:
+                        next_polys.append(
+                            FoldedPolygon2D(
+                                fid=kernel.next_fid,
+                                vertices=stay_v,
+                                z_index=poly.z_index,
+                                face_up=poly.face_up,
+                                uv_affine_inv=poly.uv_affine_inv,
+                                group=poly.group,
+                            )
+                        )
+                        kernel.next_fid += 1
+                    if move_v is not None:
+                        refl_v = [_matvec3(refl, (vx, vy, 1.0))[:2] for vx, vy in move_v]
+                        refl_v.reverse()
+                        moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), poly.group))
+                moved_local.sort(key=lambda item: -item[0] if bool(s.mountain) else item[0])
+                for rank, (_, verts, f_up, aff, grp) in enumerate(moved_local):
+                    nz = (max_z + 1 + rank) if bool(s.mountain) else (min_z - 1 - rank)
+                    next_polys.append(
+                        FoldedPolygon2D(
+                            fid=kernel.next_fid,
+                            vertices=verts,
+                            z_index=nz,
+                            face_up=f_up,
+                            uv_affine_inv=aff,
+                            group=grp,
+                        )
+                    )
+                    kernel.next_fid += 1
+                kernel.polygons = next_polys
     except Exception:
         pass
 

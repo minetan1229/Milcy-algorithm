@@ -400,35 +400,56 @@ def planform_area_silhouette(faces: Sequence[Any]) -> float:
 
 
 def _planform_area_grid(faces: Sequence[Any], grid_size: int = 400) -> float:
-    """Grid-based silhouette area approximation (fallback without shapely)."""
+    """Vectorized NumPy grid-based silhouette area approximation (fallback without shapely)."""
     if not faces:
         return 1.0e-9
-    # Find bounds
-    min_x = min(p[0] for f in faces for p in f.poly3d)
-    max_x = max(p[0] for f in faces for p in f.poly3d)
-    min_z = min(p[2] for f in faces for p in f.poly3d)
-    max_z = max(p[2] for f in faces for p in f.poly3d)
+    polys = [
+        np.asarray([(p[0], p[2]) for p in f.poly3d], dtype=np.float64)
+        for f in faces
+        if len(f.poly3d) >= 3
+    ]
+    if not polys:
+        return 1.0e-9
+    all_pts = np.vstack(polys)
+    min_x = float(np.min(all_pts[:, 0]))
+    max_x = float(np.max(all_pts[:, 0]))
+    min_z = float(np.min(all_pts[:, 1]))
+    max_z = float(np.max(all_pts[:, 1]))
     if max_x <= min_x or max_z <= min_z:
         return 1.0e-9
     dx = (max_x - min_x) / grid_size
     dz = (max_z - min_z) / grid_size
-    # Track covered cells to avoid double-counting overlapping layers
-    covered = [[False] * grid_size for _ in range(grid_size)]
-    count = 0
-    for face in faces:
-        if len(face.poly3d) < 3:
+    xs = min_x + (np.arange(grid_size, dtype=np.float64) + 0.5) * dx
+    zs = min_z + (np.arange(grid_size, dtype=np.float64) + 0.5) * dz
+    covered = np.zeros((grid_size, grid_size), dtype=bool)
+    for poly in polys:
+        px_min, px_max = float(np.min(poly[:, 0])), float(np.max(poly[:, 0]))
+        pz_min, pz_max = float(np.min(poly[:, 1])), float(np.max(poly[:, 1]))
+        ix0 = max(0, int(math.floor((px_min - min_x) / dx)))
+        ix1 = min(grid_size, int(math.ceil((px_max - min_x) / dx)))
+        iz0 = max(0, int(math.floor((pz_min - min_z) / dz)))
+        iz1 = min(grid_size, int(math.ceil((pz_max - min_z) / dz)))
+        if ix0 >= ix1 or iz0 >= iz1:
             continue
-        poly_2d = [(p[0], p[2]) for p in face.poly3d]
-        for ix in range(grid_size):
-            x = min_x + (ix + 0.5) * dx
-            for iz in range(grid_size):
-                if covered[iz][ix]:
-                    continue
-                z = min_z + (iz + 0.5) * dz
-                if _point_in_polygon_2d(x, z, poly_2d):
-                    covered[iz][ix] = True
-                    count += 1
-    return count * dx * dz
+        sub_cov = covered[iz0:iz1, ix0:ix1]
+        if bool(np.all(sub_cov)):
+            continue
+        gx = xs[ix0:ix1][None, :]
+        gz = zs[iz0:iz1][:, None]
+        inside = np.zeros((iz1 - iz0, ix1 - ix0), dtype=bool)
+        n = len(poly)
+        for i in range(n):
+            x1, y1 = float(poly[i, 0]), float(poly[i, 1])
+            x2, y2 = float(poly[(i + 1) % n, 0]), float(poly[(i + 1) % n, 1])
+            if y1 == y2:
+                continue
+            cond_y = (y1 > gz) != (y2 > gz)
+            if not bool(np.any(cond_y)):
+                continue
+            x_int = (x2 - x1) * (gz - y1) / (y2 - y1) + x1
+            inside ^= cond_y & (gx < x_int)
+        sub_cov |= inside
+    return float(np.count_nonzero(covered)) * dx * dz
 
 
 def _point_in_polygon_2d(x: float, y: float, poly: Sequence[Tuple[float, float]]) -> bool:
