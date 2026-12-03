@@ -7,7 +7,82 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import yaml
+try:
+    import yaml  # type: ignore[import-untyped]
+except ModuleNotFoundError:
+    yaml = None
+
+_FALLBACK_POLICY: dict[str, Any] = {
+    "protected_files": {
+        "hard_block": ["AGENTS.md", ".agents/policy.yaml"],
+        "guarded": [
+            "milcy/interfaces.py",
+            "config/milcy_map_elites.yaml",
+            "config/cfd_calibration.json",
+            ".github/workflows/ci.yml",
+        ],
+    },
+    "verify_policy": {
+        "max_core_files": 2,
+        "max_core_changed_lines": 80,
+        "core_roots": ["milcy"],
+        "always_run_tests": ["tests/test_agent_guards.py"],
+        "fallback_tests": ["tests/test_agent_guards.py"],
+        "module_test_map": {},
+    },
+    "forbidden_commands": [
+        {
+            "pattern": r"(^|[;&|]\s*)rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\s+(/|~|\.\s*$|\.$|\*)",
+            "reason": "Recursive forced deletion of root, home, or workspace root is forbidden.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)git\s+push\b[^\n]*(\s--force\b|\s-f\b)",
+            "reason": "Force-pushing git history is forbidden.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)git\s+push\b[^\n]*\s(main|master)(\s|$)",
+            "reason": "Direct push to main/master is forbidden; use a mission/* or fix/* branch.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)git\s+reset\s+--hard\b",
+            "reason": "Destructive git reset --hard is forbidden.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)git\s+clean\s+-[a-zA-Z]*f",
+            "reason": "Destructive git clean -f is forbidden.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)git\s+(checkout\s+--\s+\.|restore\s+\.)(\s|$)",
+            "reason": "Bulk discard of working tree changes is forbidden.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)chmod\s+(-R\s+)?777\b",
+            "reason": "Setting world-writable 777 permissions is forbidden.",
+        },
+        {
+            "pattern": r"(curl|wget)\b[^\n]*\|\s*(ba)?sh\b",
+            "reason": "Piping remote scripts directly into a shell is forbidden.",
+        },
+        {
+            "pattern": r"(^|[;&|]\s*)(mkfs(\.[a-z0-9]+)?|dd\s+if=)",
+            "reason": "Low-level disk/device write commands are forbidden.",
+        },
+    ],
+    "forbidden_imports": ["air_simulation", "physics", "core", "geometry", "optimization"],
+    "import_scan_roots": ["milcy", "tools", "tests"],
+    "placeholder_scan_roots": ["milcy"],
+    "placeholder_markers": ["TODO", "FIXME", "XXX"],
+    "branch_policy": {
+        "protected_branches": ["main", "master"],
+        "allowed_prefixes": ["mission/", "fix/", "feat/", "refactor/"],
+    },
+    "ci_policy": {"workflows_dir": ".github/workflows", "required_shell": "bash"},
+    "physics_invariants": {
+        "flight_6dof_path": "milcy/aero/flight_6dof.py",
+        "benchmark_path": "milcy/aero/benchmark.py",
+        "max_dt_seconds": 0.002,
+    },
+}
 
 
 def get_repo_root(start: Path | None = None) -> Path:
@@ -22,9 +97,11 @@ def get_repo_root(start: Path | None = None) -> Path:
 
 
 def load_policy(repo_root: Path | None = None) -> dict[str, Any]:
-    """Load .agents/policy.yaml."""
+    """Load .agents/policy.yaml, falling back safely if PyYAML is unavailable in system Python."""
     root = repo_root or get_repo_root()
     policy_path = root / ".agents" / "policy.yaml"
+    if yaml is None:
+        return dict(_FALLBACK_POLICY)
     with policy_path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     if not isinstance(data, dict):
