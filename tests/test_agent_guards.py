@@ -550,6 +550,9 @@ def test_antigravity_hooks_work_without_pyyaml() -> None:
 
 
 def test_code_index_map_and_deps() -> None:
+    agents_dir = str(REPO_ROOT / '.agents')
+    if agents_dir not in sys.path:
+        sys.path.insert(0, agents_dir)
     import code_index
 
     entries = code_index.module_map(REPO_ROOT)

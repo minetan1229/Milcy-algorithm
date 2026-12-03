@@ -202,7 +202,7 @@ def test_printable_a4_unwraps_summary_json_and_viewer_reads_vlm_polar(tmp_path: 
     mod.render_a4_printable_sheet(summary, png_path, include_manual_page=True, dpi=72)
     assert png_path.exists()
 
-    viewer_src = (Path(__file__).resolve().parent.parent / "tools" / "view_milcy_elite.py").read_text(encoding="utf-8")
+    viewer_src = (Path(__file__).resolve().parent.parent / "tools" / "templates" / "elite_viewer.html").read_text(encoding="utf-8")
     assert "elite.vlm_polar" not in viewer_src
     assert "data.vlm_polar" in viewer_src
 
