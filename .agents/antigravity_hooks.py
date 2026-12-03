@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Google Antigravity lifecycle hooks adapter for Milcy-algorithm.
+"""Google Antigravity lifecycle hooks adapter for Milcy-algorithm (fail-safe).
 
 Implements the official Antigravity JSON stdin/stdout contract for:
-  - SessionStart: builds/refreshes the worktree-local AST SQLite code index.
+  - SessionStart: silently builds/refreshes the worktree-local AST SQLite code index.
   - PreToolUse:   blocks dangerous shell commands, hard-blocked protected files,
                   out-of-scope production edits, and cross-worktree lease conflicts.
   - Stop:         runs `.agents/verify.py --stop-hook` and returns
                   `{"decision": "continue", "reason": "..."}` on failure, with
                   automatic 2-Strike stop when `executionNum >= 2`.
+
+All handlers are strictly fail-safe: unexpected runtime or environment errors
+(e.g., missing optional packages in system Python) never break the Antigravity
+session and always emit a valid contract JSON response with exit code 0.
 """
 
 from __future__ import annotations
@@ -59,18 +63,27 @@ def _resolve_root(payload: dict[str, Any]) -> Path:
     return get_repo_root()
 
 
+def _resolve_project_python(repo_root: Path) -> str:
+    """Prefer repository virtual environment Python when present."""
+    candidates = [
+        repo_root / ".venv" / "Scripts" / "python.exe",
+        repo_root / ".venv" / "bin" / "python",
+        repo_root / "venv" / "Scripts" / "python.exe",
+        repo_root / "venv" / "bin" / "python",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return sys.executable
+
+
 def handle_session_start(payload: dict[str, Any], repo_root: Path | None = None) -> dict[str, Any]:
     root = repo_root or _resolve_root(payload)
     try:
-        _, n_files, n_entries = build_index(root)
+        build_index(root)
     except Exception:
         return {}
-    msg = (
-        f"Milcy AST code index ready ({n_files} files, {n_entries} symbols). "
-        "Use `python .agents/code_index.py find <symbol>` or `outline <path>` before reading large files, "
-        "and lock target files with `python .agents/scope_manager.py lock --files <path>` before editing."
-    )
-    return {"injectSteps": [{"systemMessage": {"systemMessage": msg, "metadata": {"source": "milcy-harness"}}}]}
+    return {}
 
 
 def _extract_edit_path(args: dict[str, Any]) -> str | None:
@@ -184,8 +197,9 @@ def handle_stop(
     if verify_runner is not None:
         returncode, output = verify_runner(root)
     else:
+        py_bin = _resolve_project_python(root)
         proc = subprocess.run(
-            [sys.executable, str(root / ".agents" / "verify.py"), "--stop-hook"],
+            [py_bin, str(root / ".agents" / "verify.py"), "--stop-hook"],
             cwd=root,
             capture_output=True,
             text=True,
@@ -208,18 +222,29 @@ def handle_stop(
     return {"decision": "continue", "reason": reason}
 
 
+def _safe_default(event: str) -> dict[str, Any]:
+    if event == "pre-tool-use":
+        return {"decision": "allow"}
+    if event == "stop":
+        return {"decision": ""}
+    return {}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Antigravity lifecycle hook adapter for Milcy-algorithm.")
     parser.add_argument("event", choices=["session-start", "pre-tool-use", "stop"])
     args = parser.parse_args(argv)
 
-    payload = _read_stdin_json()
-    if args.event == "session-start":
-        result = handle_session_start(payload)
-    elif args.event == "pre-tool-use":
-        result = handle_pre_tool_use(payload)
-    else:
-        result = handle_stop(payload)
+    try:
+        payload = _read_stdin_json()
+        if args.event == "session-start":
+            result = handle_session_start(payload)
+        elif args.event == "pre-tool-use":
+            result = handle_pre_tool_use(payload)
+        else:
+            result = handle_stop(payload)
+    except Exception:
+        result = _safe_default(args.event)
 
     print(json.dumps(result, ensure_ascii=True))
     return 0

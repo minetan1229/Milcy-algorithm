@@ -408,9 +408,9 @@ def test_antigravity_hook_adapter_contracts(tmp_path: Path) -> None:
     import antigravity_hooks
     import scope_manager
 
-    # 1. SessionStart builds index and returns injectSteps
+    # 1. SessionStart builds index silently and returns valid JSON object
     res_start = antigravity_hooks.handle_session_start({"cwd": str(REPO_ROOT)}, repo_root=REPO_ROOT)
-    assert "injectSteps" in res_start and res_start["injectSteps"]
+    assert isinstance(res_start, dict)
 
     # 2. PreToolUse run_command blocks dangerous commands and allows safe ones
     bad_cmd = "chmod 777 /tmp/x"
@@ -514,3 +514,36 @@ def test_antigravity_hook_adapter_contracts(tmp_path: Path) -> None:
         verify_runner=lambda _r: (0, ""),
     )
     assert res_pass["decision"] == ""
+
+
+def test_antigravity_hooks_work_without_pyyaml() -> None:
+    import json
+
+    # Simulate system Python where PyYAML is not installed.
+    code = (
+        "import builtins, json, sys; "
+        "real_imp = builtins.__import__; "
+        "builtins.__import__ = lambda n, *a, **k: (_ for _ in ()).throw(ModuleNotFoundError('No module named yaml')) if n == 'yaml' else real_imp(n, *a, **k); "
+        "sys.path.insert(0, '.agents'); "
+        "import antigravity_hooks; "
+        "out = {"
+        "'start': antigravity_hooks.handle_session_start({'cwd': '.'}), "
+        "'allow': antigravity_hooks.handle_pre_tool_use({'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'pytest -q'}}}), "
+        "'deny': antigravity_hooks.handle_pre_tool_use({'toolCall': {'name': 'edit_file', 'args': {'Path': 'AGENTS.md'}}}), "
+        "'stop': antigravity_hooks.handle_stop({'executionNum': 0, 'terminationReason': 'USER_CANCELED', 'fullyIdle': True})"
+        "}; "
+        "print(json.dumps(out))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    parsed = json.loads(proc.stdout.strip())
+    assert parsed["start"] == {}
+    assert parsed["allow"]["decision"] == "allow"
+    assert parsed["deny"]["decision"] == "deny"
+    assert parsed["stop"]["decision"] == ""
