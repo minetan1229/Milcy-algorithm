@@ -1,0 +1,48 @@
+{
+  "milcy-session-index": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python .agents/antigravity_hooks.py session-start",
+        "timeout": 30
+      }
+    ]
+  },
+  "milcy-write-scope-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .agents/antigravity_hooks.py pre-tool-use",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "milcy-command-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .agents/antigravity_hooks.py pre-tool-use",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "milcy-stop-verify-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python .agents/antigravity_hooks.py stop",
+        "timeout": 120
+      }
+    ]
+  }
+}

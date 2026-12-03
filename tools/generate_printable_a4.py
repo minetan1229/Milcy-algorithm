@@ -86,8 +86,8 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
     elif "nose_tuck" in key:
-        # 6th nose fold: inner corner-flap tuck
-        return (True, "⑥", "機首タック折り")
+        # 6th inner nose tuck fold
+        return (True, "⑥", "機首内側タック折り")
     elif "keel_lock" in key:
         return (False, "④", "キールロック折り")
     elif "nose_cap" in key:

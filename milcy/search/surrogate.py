@@ -23,19 +23,21 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
     wing = cfg.wing
     elevon_mean = 0.5 * (float(wing.elevon_left_deg) + float(wing.elevon_right_deg))
     elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
+    has_winglet = bool(getattr(wing, "has_winglet", True))
+    winglet_angle_feat = (float(wing.winglet_angle_deg) - 15.0) / 65.0 if has_winglet else 0.0
     raw = np.array(
         [
             (float(nose.fold_count) - 3.0) / 2.0,
-            (float(nose.taper_ratio) - 0.45) / 0.40,
-            (float(nose.nose_length_ratio) - 0.22) / 0.33,
+            float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
+            (float(nose.nose_length_ratio) - 0.22) / 0.20,
             float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
             (float(keel.keel_depth_ratio) - 0.06) / 0.08,
             (float(wing.wingspan_ratio) - 0.55) / 0.33,
             float(wing.dihedral_deg) / 8.0,
             (elevon_mean + 4.0) / 12.0,
             elevon_asym / 12.0,
-            1.0 if bool(getattr(wing, "has_winglet", True)) else 0.0,
-            (float(wing.winglet_angle_deg) - 15.0) / 65.0,
+            1.0 if has_winglet else 0.0,
+            winglet_angle_feat,
             (float(cfg.paper_gsm) - 60.0) / 100.0,
         ],
         dtype=np.float64,

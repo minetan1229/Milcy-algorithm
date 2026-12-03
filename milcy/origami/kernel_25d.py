@@ -430,7 +430,7 @@ def compile_macro_origami(
         )
     )
 
-    if p.has_winglet and p.winglet_v_top >= p.elevon_v + 0.08:
+    if p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06):
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
@@ -439,8 +439,8 @@ def compile_macro_origami(
                 line_p0=(p.winglet_u, 0.0),
                 line_p1=(p.winglet_u, p.winglet_v_top),
                 angle_deg=p.winglet_angle,
-                mountain=False,
-                desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に谷折り立ち上げ）",
+                mountain=True,
+                desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に上向き立ち上げ・印刷面は山折り）",
             )
         )
 

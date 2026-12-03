@@ -382,3 +382,168 @@ def test_verify_compact_and_stop_hook_modes() -> None:
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     assert "[PASS] verify ok" in proc.stdout
+
+
+def test_antigravity_hooks_json_schema() -> None:
+    import json
+
+    hooks_path = REPO_ROOT / ".agents" / "hooks.json"
+    assert hooks_path.is_file()
+    data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    events_found: set[str] = set()
+    for cfg in data.values():
+        assert isinstance(cfg, dict)
+        for ev in ("SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"):
+            if ev in cfg:
+                assert isinstance(cfg[ev], list) and cfg[ev]
+                events_found.add(ev)
+    assert {"SessionStart", "PreToolUse", "Stop"}.issubset(events_found)
+
+
+def test_antigravity_hook_adapter_contracts(tmp_path: Path) -> None:
+    agents_dir = REPO_ROOT / ".agents"
+    if str(agents_dir) not in sys.path:
+        sys.path.insert(0, str(agents_dir))
+    import antigravity_hooks
+    import scope_manager
+
+    # 1. SessionStart builds index silently and returns valid JSON object
+    res_start = antigravity_hooks.handle_session_start({"cwd": str(REPO_ROOT)}, repo_root=REPO_ROOT)
+    assert isinstance(res_start, dict)
+
+    # 2. PreToolUse run_command blocks dangerous commands and allows safe ones
+    bad_cmd = "chmod 777 /tmp/x"
+    res_cmd_bad = antigravity_hooks.handle_pre_tool_use(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+        repo_root=REPO_ROOT,
+    )
+    assert res_cmd_bad["decision"] == "deny"
+    res_cmd_ok = antigravity_hooks.handle_pre_tool_use(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q"}}},
+        repo_root=REPO_ROOT,
+    )
+    assert res_cmd_ok["decision"] == "allow"
+
+    # 3. PreToolUse write_file/edit_file blocks hard-blocked files, out-of-scope edits, and lease conflicts
+    res_hard = antigravity_hooks.handle_pre_tool_use(
+        {"toolCall": {"name": "edit_file", "args": {"Path": "AGENTS.md"}}},
+        repo_root=REPO_ROOT,
+    )
+    assert res_hard["decision"] == "deny"
+
+    wt_a = tmp_path / "wt_a"
+    wt_b = tmp_path / "wt_b"
+    wt_a.mkdir()
+    wt_b.mkdir()
+    git_dir_a = tmp_path / "gitdir_a"
+    git_dir_b = tmp_path / "gitdir_b"
+    common_dir = tmp_path / "git_common"
+    active_wts = {REPO_ROOT.resolve(), wt_a.resolve(), wt_b.resolve()}
+
+    scope_manager.acquire_scope(
+        ["milcy/aero/vlm.py"],
+        REPO_ROOT,
+        git_dir=git_dir_a,
+        common_dir=common_dir,
+        worktree_id="wt-a",
+        active_worktrees=active_wts,
+    )
+
+    # Allowed within scope
+    res_in_scope = antigravity_hooks.handle_pre_tool_use(
+        {"toolCall": {"name": "edit_file", "args": {"Path": "milcy/aero/vlm.py"}}},
+        repo_root=REPO_ROOT,
+        git_dir=git_dir_a,
+        common_dir=common_dir,
+        worktree_id="wt-a",
+        active_worktrees=active_wts,
+    )
+    assert res_in_scope["decision"] == "allow"
+
+    # Denied outside locked scope
+    res_out_scope = antigravity_hooks.handle_pre_tool_use(
+        {"toolCall": {"name": "edit_file", "args": {"Path": "milcy/origami/domain.py"}}},
+        repo_root=REPO_ROOT,
+        git_dir=git_dir_a,
+        common_dir=common_dir,
+        worktree_id="wt-a",
+        active_worktrees=active_wts,
+    )
+    assert res_out_scope["decision"] == "deny"
+    assert "Out-of-scope" in res_out_scope["reason"]
+
+    # Denied in another worktree due to lease conflict on vlm.py
+    res_lease = antigravity_hooks.handle_pre_tool_use(
+        {"toolCall": {"name": "write_file", "args": {"Path": "milcy/aero/vlm.py"}}},
+        repo_root=REPO_ROOT,
+        git_dir=git_dir_b,
+        common_dir=common_dir,
+        worktree_id="wt-b",
+        active_worktrees=active_wts,
+    )
+    assert res_lease["decision"] == "deny"
+    assert "Lease conflict" in res_lease["reason"]
+
+    # 4. Stop hook: continue on verify fail, allow on pass, allow on USER_CANCELED, 2-Strike stop at executionNum >= 2
+    res_fail = antigravity_hooks.handle_stop(
+        {"executionNum": 0, "terminationReason": "NO_TOOL_CALL", "fullyIdle": True},
+        repo_root=REPO_ROOT,
+        verify_runner=lambda _r: (2, "[FAIL] pytest (smart)"),
+    )
+    assert res_fail["decision"] == "continue"
+    assert "strike 1/2" in res_fail["reason"]
+
+    res_strike2 = antigravity_hooks.handle_stop(
+        {"executionNum": 2, "terminationReason": "NO_TOOL_CALL", "fullyIdle": True},
+        repo_root=REPO_ROOT,
+        verify_runner=lambda _r: (2, "[FAIL] pytest (smart)"),
+    )
+    assert res_strike2["decision"] == ""
+
+    res_cancel = antigravity_hooks.handle_stop(
+        {"executionNum": 0, "terminationReason": "USER_CANCELED", "fullyIdle": True},
+        repo_root=REPO_ROOT,
+        verify_runner=lambda _r: (2, "[FAIL] should not run"),
+    )
+    assert res_cancel["decision"] == ""
+
+    res_pass = antigravity_hooks.handle_stop(
+        {"executionNum": 0, "terminationReason": "NO_TOOL_CALL", "fullyIdle": True},
+        repo_root=REPO_ROOT,
+        verify_runner=lambda _r: (0, ""),
+    )
+    assert res_pass["decision"] == ""
+
+
+def test_antigravity_hooks_work_without_pyyaml() -> None:
+    import json
+
+    # Simulate system Python where PyYAML is not installed.
+    code = (
+        "import builtins, json, sys; "
+        "real_imp = builtins.__import__; "
+        "builtins.__import__ = lambda n, *a, **k: (_ for _ in ()).throw(ModuleNotFoundError('No module named yaml')) if n == 'yaml' else real_imp(n, *a, **k); "
+        "sys.path.insert(0, '.agents'); "
+        "import antigravity_hooks; "
+        "out = {"
+        "'start': antigravity_hooks.handle_session_start({'cwd': '.'}), "
+        "'allow': antigravity_hooks.handle_pre_tool_use({'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'pytest -q'}}}), "
+        "'deny': antigravity_hooks.handle_pre_tool_use({'toolCall': {'name': 'edit_file', 'args': {'Path': 'AGENTS.md'}}}), "
+        "'stop': antigravity_hooks.handle_stop({'executionNum': 0, 'terminationReason': 'USER_CANCELED', 'fullyIdle': True})"
+        "}; "
+        "print(json.dumps(out))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    parsed = json.loads(proc.stdout.strip())
+    assert parsed["start"] == {}
+    assert parsed["allow"]["decision"] == "allow"
+    assert parsed["deny"]["decision"] == "deny"
+    assert parsed["stop"]["decision"] == ""

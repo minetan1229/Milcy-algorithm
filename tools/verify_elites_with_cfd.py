@@ -65,6 +65,7 @@ def prepare_and_audit_elites(
             for a in alphas:
                 solver = "pimpleFoam" if abs(a) >= 12.0 else "simpleFoam"
                 cdir = elite_dir / f"u{u:.0f}_a{a:+.0f}_{solver}"
+
                 coeff_file = cdir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
                 if not coeff_file.exists():
                     generate_openfoam_case(

@@ -250,7 +250,7 @@ class DeterministicFlightBenchmark:
         # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
         from milcy.origami.compiler import compute_origami_layout_params
         layout = compute_origami_layout_params(candidate.config)
-        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.08)
+        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
         k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
@@ -454,6 +454,7 @@ class DeterministicFlightBenchmark:
                         "aeroelastic_dihedral_deg": float(batch_flex[k][1]),
                         "stiffness_factor": float(batch_flex[k][2]),
                         "static_stability_factor": float(stab_factor),
+                        "static_margin_norm": float(polar.static_margin_norm),
                     }
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
@@ -490,6 +491,8 @@ class DeterministicFlightBenchmark:
                 rejection_reason="Tier 0 invalid or missing geometry",
             )
             candidate.benchmark = res_fail
+            if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_fail
         polar_low = self.build_polar(candidate, speed_mps=self.LOW_SPEED_MPS, n_span=n_span, n_chord=n_chord)
         polar_mid = self.build_polar(candidate, speed_mps=self.MID_SPEED_MPS, n_span=n_span, n_chord=n_chord)
@@ -502,6 +505,8 @@ class DeterministicFlightBenchmark:
                 rejection_reason="Degenerate mesh under high-fidelity VLM lattice",
             )
             candidate.benchmark = res_degen
+            if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_degen
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
@@ -581,6 +586,8 @@ class DeterministicFlightBenchmark:
                 rejection_reason="High-fidelity flight diverged",
             )
             candidate.benchmark = res_div
+            if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_div
         nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
         stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
@@ -633,6 +640,7 @@ class DeterministicFlightBenchmark:
             "aeroelastic_dihedral_deg": float(flex_dih_deg),
             "stiffness_factor": float(stiff_factor),
             "static_stability_factor": float(stab_factor),
+            "static_margin_norm": float(0.5 * (polar_low.static_margin_norm + polar_mid.static_margin_norm)),
             "high_fidelity_lattice": f"{n_span}x{n_chord}",
         }
         return res

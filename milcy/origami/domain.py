@@ -1234,7 +1234,8 @@ def _roll_samples(
     samples: List[_RollSample] = []
     count = len(parent_pts)
     for i in range(count):
-        t = i / (count - 1) if count > 1 else 0.0
+        # Evaluate the rolled cross-section midpoint at every longitudinal station along the crease
+        t = 0.5
         p = parent_pts[i]
         c = child_pts[i]
         chord = _sub3(c, p)
