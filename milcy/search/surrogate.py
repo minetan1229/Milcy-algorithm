@@ -59,6 +59,8 @@ class RBFSurrogateModel:
         self.max_samples = max(self.min_samples, int(max_samples))
         self._xs: List[np.ndarray] = []
         self._ys: List[float] = []
+        self._feas_xs: List[np.ndarray] = []
+        self._feas_ys: List[float] = []
         self._dirty: bool = False
         self._X_fit: np.ndarray = np.empty((0, 12), dtype=np.float64)
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
@@ -75,11 +77,16 @@ class RBFSurrogateModel:
         return len(self._ys) >= self.min_samples
 
     def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
-        """Record a verified physical evaluation outcome (skips infeasible Tier-0 zeros to prevent GP distortion)."""
-        if not feasible or not np.isfinite(score):
-            return
+        """Record a verified physical evaluation outcome (tracks feasibility separately from score GP)."""
         feat = extract_config_features(cfg)
         if not np.all(np.isfinite(feat)):
+            return
+        self._feas_xs.append(feat)
+        self._feas_ys.append(1.0 if feasible else 0.0)
+        if len(self._feas_ys) > self.max_samples:
+            self._feas_xs = self._feas_xs[-self.max_samples :]
+            self._feas_ys = self._feas_ys[-self.max_samples :]
+        if not feasible or not np.isfinite(score):
             return
         self._xs.append(feat)
         self._ys.append(float(score))
@@ -149,13 +156,31 @@ class RBFSurrogateModel:
         std = self._y_std * np.sqrt(var_norm)
         return mu, std
 
+    def predict_feasibility(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
+        """Estimate P(feasible | x) via RBF Nadaraya-Watson with Beta(2, 1) prior smoothing."""
+        n = len(configs)
+        if n == 0:
+            return np.empty((0,), dtype=np.float64)
+        if not self._feas_xs:
+            return np.ones(n, dtype=np.float64)
+        Xq = np.stack([extract_config_features(c) for c in configs], axis=0)
+        Xf = np.stack(self._feas_xs, axis=0)
+        yf = np.asarray(self._feas_ys, dtype=np.float64)
+        W = self._kernel(Xq, Xf)  # (n, M)
+        # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
+        # while driving repeatedly infeasible pockets smoothly toward 0.0
+        alpha0, beta0 = 0.4, 0.2
+        num = alpha0 + W @ yf
+        den = (alpha0 + beta0) + np.sum(W, axis=1)
+        return np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+
     def select_top_indices(
         self,
         configs: Sequence[ParametricOrigamiConfig],
         k: int,
         kappa: float = 0.5,
     ) -> List[int]:
-        """Select top-k candidate indices by UCB = mean + kappa * std."""
+        """Select top-k candidate indices by Constrained UCB = P(feasible|x) * shifted_UCB."""
         n = len(configs)
         if k <= 0 or n == 0:
             return []
@@ -163,5 +188,10 @@ class RBFSurrogateModel:
             return list(range(n))
         mu, std = self.predict(configs)
         ucb = mu + float(kappa) * std
-        order = np.argsort(-ucb)
+        p_feas = self.predict_feasibility(configs)
+        # Keep UCB strictly positive relative to 0 (not batch min) before multiplying by P(feasible|x)
+        ucb_floor = min(0.0, float(np.min(ucb)))
+        ucb_pos = (ucb - ucb_floor) + 1.0e-3
+        acq = p_feas * ucb_pos
+        order = np.argsort(-acq)
         return [int(i) for i in order[:k]]

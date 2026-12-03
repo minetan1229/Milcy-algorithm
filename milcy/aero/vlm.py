@@ -584,24 +584,27 @@ class VLMSolver:
         a_e2 = a[:, 2]
         b_e1 = b[:, 1]
         b_e2 = b[:, 2]
-        m_e1 = 0.5 * (a_e1 + b_e1)
-        m_e2 = 0.5 * (a_e2 + b_e2)
         ds_e1 = b_e1 - a_e1
         ds_e2 = b_e2 - a_e2
-        # Trefftz normal n_T = drag_dir x ds -> in (e1, e2) coordinates: (ds_e2, -ds_e1)
-        # For +z span panel (ds_e1=0, ds_e2=+dz), n_T = (+dz, 0) along +lift_dir
+        # 2-point Gauss-Legendre quadrature on each Trefftz-plane panel [a_i, b_i]
+        # Eliminates coarse-grid midpoint self-induction underestimation (which violated Munk's e <= 1 bound)
         eps_t2 = (0.25 * self.core_eps) ** 2
-        d_b1 = m_e1[:, None] - b_e1[None, :]
-        d_b2 = m_e2[:, None] - b_e2[None, :]
-        r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
-        d_a1 = m_e1[:, None] - a_e1[None, :]
-        d_a2 = m_e2[:, None] - a_e2[None, :]
-        r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
-        # 2D vortex velocity in Trefftz plane: drag_dir x r = (r_e2, -r_e1) / (2*pi*r^2)
-        vt_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) @ gamma / (2.0 * math.pi)
-        vt_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) @ gamma / (2.0 * math.pi)
-        # D_i = -0.5 * rho * sum(gamma_i * (v_T . n_T_scaled))
-        trefftz_drag_n = -0.5 * self.rho * float(np.sum(gamma * (vt_e1 * ds_e2 - vt_e2 * ds_e1)))
+        gl_offset = 0.5 / math.sqrt(3.0)
+        flux_t = np.zeros(len(panels), dtype=float)
+        for xi in (0.5 - gl_offset, 0.5 + gl_offset):
+            q_e1 = a_e1 + xi * ds_e1
+            q_e2 = a_e2 + xi * ds_e2
+            d_b1 = q_e1[:, None] - b_e1[None, :]
+            d_b2 = q_e2[:, None] - b_e2[None, :]
+            r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
+            d_a1 = q_e1[:, None] - a_e1[None, :]
+            d_a2 = q_e2[:, None] - a_e2[None, :]
+            r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
+            vt_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) @ gamma / (2.0 * math.pi)
+            vt_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) @ gamma / (2.0 * math.pi)
+            flux_t += 0.5 * (vt_e1 * ds_e2 - vt_e2 * ds_e1)
+        # D_i = -0.5 * rho * sum(gamma_i * integral(v_T . n_T ds))
+        trefftz_drag_n = -0.5 * self.rho * float(np.sum(gamma * flux_t))
         cdi_trefftz = trefftz_drag_n / (q_dyn * s_ref)
         if math.isfinite(cdi_trefftz) and cdi_trefftz > 0.0:
             cdi = cdi_trefftz
@@ -614,34 +617,9 @@ class VLMSolver:
         cm = float(total_moment[2]) / (q_dyn * s_ref * c_ref)
         return float(cl), float(cdi), float(cm), float(cl_roll), float(cn_yaw)
 
-    def evaluate_mesh(
-        self,
-        faces: Sequence[object],
-        cg_m: Tuple[float, float, float],
-        ref_area_m2: float,
-        ref_chord_m: float,
-        ref_span_m: float,
-        speed_mps: float = 8.0,
-        elevon_deg: float = 0.0,
-        dihedral_deg: float = 0.0,
-        n_span: int = 8,
-        n_chord: int = 4,
-        layer_count: int = 4,
-        nose_thickness_m: float = 0.0,
-    ) -> VLMPolar:
-        """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
-        panels = extract_vlm_panels_from_faces(
-            faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord
-        )
-        s_ref = max(float(ref_area_m2), 1e-4)
-        c_ref = max(float(ref_chord_m), 1e-3)
-        b_ref = max(float(ref_span_m), 1e-3)
-        ar = (b_ref * b_ref) / s_ref
-
-        cal = self.calibration
-        re = max(speed_mps * c_ref / self.nu, 1.0e3)
-        cf_lam = 1.328 / math.sqrt(re)
-        # Deduplicated vertical keel/winglet projected area per span zone (prevents multi-ply 4x-8x drag billing)
+    @staticmethod
+    def _vertical_wetted_area(faces: Sequence[object]) -> float:
+        """Deduplicated vertical keel/winglet projected area per span zone (prevents multi-ply 4x-8x drag billing)."""
         vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
         for _f in faces:
             _poly = getattr(_f, "poly3d", None)
@@ -684,6 +662,36 @@ class VLMSolver:
             _w = 1.0 - _u - _v
             _cov = np.any(_ok & (_u >= -1e-6) & (_v >= -1e-6) & (_w >= -1e-6), axis=1)
             vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
+        return float(vert_wetted)
+
+    def evaluate_mesh(
+        self,
+        faces: Sequence[object],
+        cg_m: Tuple[float, float, float],
+        ref_area_m2: float,
+        ref_chord_m: float,
+        ref_span_m: float,
+        speed_mps: float = 8.0,
+        elevon_deg: float = 0.0,
+        dihedral_deg: float = 0.0,
+        n_span: int = 8,
+        n_chord: int = 4,
+        layer_count: int = 4,
+        nose_thickness_m: float = 0.0,
+    ) -> VLMPolar:
+        """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
+        panels = extract_vlm_panels_from_faces(
+            faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord
+        )
+        s_ref = max(float(ref_area_m2), 1e-4)
+        c_ref = max(float(ref_chord_m), 1e-3)
+        b_ref = max(float(ref_span_m), 1e-3)
+        ar = (b_ref * b_ref) / s_ref
+
+        cal = self.calibration
+        re = max(speed_mps * c_ref / self.nu, 1.0e3)
+        cf_lam = 1.328 / math.sqrt(re)
+        vert_wetted = self._vertical_wetted_area(faces)
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         # Physical folded-nose blunt/step drag verified by level-(4,5) OpenFOAM thickness sweep:

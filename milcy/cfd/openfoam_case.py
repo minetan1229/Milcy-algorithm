@@ -79,6 +79,11 @@ def generate_openfoam_case(
 
     # Wind-tunnel domain scaled to reference chord
     c = max(float(ref_chord_m), 0.10)
+    # Compute explicit first-layer wall thickness targeting y+ <= 1.0 for kOmegaSSTLM transition
+    re_c = max(float(speed_mps) * c / max(float(nu_m2_s), 1.0e-7), 1.0e3)
+    cf_est = 0.058 * (re_c ** -0.2)
+    u_tau = max(float(speed_mps) * math.sqrt(0.5 * cf_est), 1.0e-3)
+    first_layer_m = max(1.0e-5, min(2.0e-4, 1.5 * float(nu_m2_s) / u_tau))
     xmin, xmax = cg_m[0] - 12.0 * c, cg_m[0] + 8.0 * c
     ymin, ymax = cg_m[1] - 6.0 * c, cg_m[1] + 6.0 * c
     zmin, zmax = cg_m[2] - 6.0 * c, cg_m[2] + 6.0 * c
@@ -398,14 +403,14 @@ castellatedMeshControls
     (
         {{
             file "airframe.eMesh";
-            level 5;
+            level 6;
         }}
     );
     refinementSurfaces
     {{
         airframe
         {{
-            level (4 5);
+            level (5 6);
             patchInfo {{ type wall; }}
         }}
     }}
@@ -430,7 +435,7 @@ snapControls
 }}
 addLayersControls
 {{
-    relativeSizes true;
+    relativeSizes false;
     layers
     {{
         airframe
@@ -438,9 +443,9 @@ addLayersControls
             nSurfaceLayers 6;
         }}
     }}
-    expansionRatio 1.15;
-    finalLayerThickness 0.20;
-    minThickness 0.05;
+    expansionRatio 1.2;
+    firstLayerThickness {first_layer_m:.6f};
+    minThickness {0.25 * first_layer_m:.6f};
     nGrow 0;
     featureAngle 60;
     nRelaxIter 3;
@@ -710,11 +715,13 @@ def parse_openfoam_force_coeffs(
     n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
     tail = rows[-n_tail:]
     inv = 1.0 / float(len(tail))
+    # OpenFOAM forceCoeffs projects CmRoll onto dragDir (-X) and CmYaw onto pitchAxis x rollAxis (-Y);
+    # negate roll and yaw to match the repository (+X forward, +Y up, +Z right) coordinate convention.
     return {
         "cd": sum(r[0] for r in tail) * inv,
         "cl": sum(r[1] for r in tail) * inv,
         "cm_pitch": sum(r[2] for r in tail) * inv,
-        "cm_roll": sum(r[3] for r in tail) * inv,
-        "cm_yaw": sum(r[4] for r in tail) * inv,
+        "cm_roll": -sum(r[3] for r in tail) * inv,
+        "cm_yaw": -sum(r[4] for r in tail) * inv,
         "samples": float(len(tail)),
     }

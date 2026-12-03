@@ -179,9 +179,10 @@ def export_faces_to_stl(
                 pts_0, _, _ = entries[0]
                 all_tris.extend(_polygon_to_shell_triangles(pts_0.tolist(), thickness_m=total_t))
             else:
-                # Partition total physical stack thickness symmetrically across all stacked faces
-                face_t = max(min(base_t, total_t / float(n_stack)), 1.5e-4)
-                stride = max(0.0, (total_t - face_t) / float(n_stack - 1))
+                # Partition total physical stack thickness continuously (stride <= 0.9*face_t)
+                # so stacked nose/keel layers form a gap-free solid envelope for snappyHexMesh
+                face_t = max(base_t, total_t / max(1.0, 0.9 * float(n_stack - 1) + 1.0))
+                stride = max(0.0, min(0.9 * face_t, (total_t - face_t) / float(n_stack - 1)))
                 # Center around the bucket's shared mid-plane along n_canon
                 n_ref = entries[0][1]
                 mid_d = float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
