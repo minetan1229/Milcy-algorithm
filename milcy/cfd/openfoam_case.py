@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import stat
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 def _freestream_vector(speed_mps: float, alpha_deg: float, beta_deg: float) -> Tuple[float, float, float]:
@@ -35,7 +35,7 @@ def generate_openfoam_case(
     ref_chord_m: float = 0.25,
     nu_m2_s: float = 1.5e-5,
     solver: str = "simpleFoam",
-    end_time: int = 600,
+    end_time: Optional[float] = None,
     turbulence_model: str = "kOmegaSST",
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
@@ -157,8 +157,8 @@ boundaryField
     }}
     airframe
     {{
-        type            kqRWallFunction;
-        value           uniform {k_in:.6e};
+        type            {"kLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "kqRWallFunction"};
+        value           uniform {"1e-10" if turbulence_model == "kOmegaSSTLM" else f"{k_in:.6e}"};
     }}
 }}
 """,
@@ -212,11 +212,11 @@ boundaryField
     }
     airframe
     {
-        type            nutUSpaldingWallFunction;
+        type            __AIRFRAME_NUT_BC__;
         value           uniform 0;
     }
 }
-""",
+""".replace("__AIRFRAME_NUT_BC__", "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"),
         encoding="utf-8",
     )
 
@@ -477,7 +477,8 @@ mergeTolerance 1e-6;
 
     # 5. system/controlDict
     dt_val = "1" if solver == "simpleFoam" else "0.0002"
-    end_val = str(int(end_time)) if solver == "simpleFoam" else "0.5"
+    eff_end = (600.0 if solver == "simpleFoam" else 0.5) if end_time is None else float(end_time)
+    end_val = str(int(round(eff_end))) if solver == "simpleFoam" else f"{eff_end:g}"
     cfl_block = (
         "adjustTimeStep  yes;\nmaxCo           1.0;\nmaxDeltaT       0.0005;\n"
         if solver == "pimpleFoam"
@@ -695,7 +696,9 @@ def parse_openfoam_force_coeffs(
                     vals[cm_y_i] if 0 <= cm_y_i < len(vals) else 0.0,
                 ))
         elif len(vals) >= 10:
-            rows.append((vals[1], vals[4], vals[7], vals[8], vals[9]))
+            # Standard OpenFOAM v8+ 13-col layout fallback when header is absent:
+            # Time Cd Cs Cl CmRoll CmPitch CmYaw ...
+            rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 7:
             rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 5:

@@ -89,13 +89,12 @@ def _polygon_to_shell_triangles(
             else:
                 tris.append((nb, bot[0], bot[k + 1], bot[k]))
 
-    centroid = np.mean(pts, axis=0)
-    # Side-wall closing quads along perimeter edges with guaranteed outward normals
+    # Side-wall closing quads along perimeter edges with exact geometric outward normal (edge x normal)
     for k in range(m):
         kn = (k + 1) % m
         a_top, b_top = top[k], top[kn]
         a_bot, b_bot = bot[k], bot[kn]
-        out_hint = 0.5 * (pts[k] + pts[kn]) - centroid
+        out_hint = np.cross(pts[kn] - pts[k], normal)
         n1 = _unit_normal(a_top, a_bot, b_bot)
         if float(np.linalg.norm(n1)) > 0.5:
             if float(np.dot(n1, out_hint)) < 0.0:
@@ -136,8 +135,9 @@ def export_faces_to_stl(
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-    plane_buckets: Dict[Tuple[int, int, int, int], int] = {}
-    layer_sep = max(1.05 * max(float(thickness_m), 1.0e-4), 0.00018)
+    # Pass 1: group coplanar faces into buckets so offsets are symmetric around plane center
+    # and per-ply thickness sums to target nose_thickness_m without overlapping self-penetration.
+    bucket_entries: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, str]]] = {}
     for face in faces:
         poly = getattr(face, "poly3d", None)
         if not poly or len(poly) < 3:
@@ -161,19 +161,25 @@ def export_faces_to_stl(
             int(round(n_canon[2] * 20.0)),
             int(round(d_plane * 500.0)),
         )
-        stack_idx = plane_buckets.get(key, 0)
-        plane_buckets[key] = stack_idx + 1
-        if stack_idx > 0:
-            sign = 1.0 if (stack_idx % 2 == 1) else -1.0
-            step = (stack_idx + 1) // 2
-            pts = pts + (sign * step * layer_sep) * n_canon[None, :]
         grp = str(getattr(face, "group", ""))
-        face_t = (
-            max(float(thickness_m), float(nose_thickness_m))
-            if (nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES))
-            else float(thickness_m)
+        bucket_entries.setdefault(key, []).append((pts, n_canon, grp))
+
+    base_t = max(float(thickness_m), 1.0e-4)
+    for entries in bucket_entries.values():
+        n_ply = len(entries)
+        has_nose = any(
+            any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
+            for _, _, grp in entries
         )
-        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
+        if nose_thickness_m is not None and has_nose:
+            per_ply_t = max(base_t, float(nose_thickness_m) / max(n_ply, 1))
+        else:
+            per_ply_t = base_t
+        layer_sep = max(1.05 * per_ply_t, 0.00018)
+        for idx, (pts, n_canon, _) in enumerate(entries):
+            offset = (idx - 0.5 * (n_ply - 1)) * layer_sep if n_ply > 1 else 0.0
+            shifted_pts = pts + (offset * n_canon[None, :])
+            all_tris.extend(_polygon_to_shell_triangles(shifted_pts.tolist(), thickness_m=per_ply_t))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")

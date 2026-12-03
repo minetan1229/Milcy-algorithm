@@ -119,7 +119,9 @@ def _estimate_lateral_derivatives_full(
             if 0.5 * n_mag < 1.0e-6:
                 continue
             nz_abs = abs(float(n_vec[2])) / n_mag
-            if nz_abs < 0.25:
+            # Threshold 0.45 (~26.7 deg tilt) separates true vertical surfaces (keels/winglets)
+            # from moderately dihedral main wings so main wings do not jump into vertical zones.
+            if nz_abs < 0.45:
                 continue
             z_mean = float(np.mean(tri[:, 2]))
             key = "left" if z_mean < -0.01 else ("right" if z_mean > 0.01 else "center")
@@ -172,7 +174,7 @@ def _estimate_lateral_derivatives_full(
         zone_sv = n_cov * cell_area
         sv_total += zone_sv
         # Compute AR-scaled lift-curve slope for this vertical zone (Helmbold low-AR formula)
-        h_v = max(float(np.max(cov_y) - np.min(cov_y)), 1.0e-3)
+        h_v = max(float(np.max(cov_y) - np.min(cov_y)) + dy, 1.0e-3)
         ar_v_raw = (h_v * h_v) / max(zone_sv, 1.0e-6)
         ar_v_eff = ar_v_raw * (1.6 if zone_name != "center" else 1.0)
         cl_alpha_zone = (2.0 * math.pi * ar_v_eff) / (2.0 + math.sqrt(4.0 + ar_v_eff * ar_v_eff))
@@ -377,6 +379,8 @@ def extract_vlm_panels_from_faces(
             ya = float(sa_pt[0]) if sa_pt is not None else (yc + dy_dx * (x_qc_a - x_tc) + dy_dz * (za - zm))
             yb = float(sb_pt[0]) if sb_pt is not None else (yc + dy_dx * (x_qc_b - x_tc) + dy_dz * (zb - zm))
 
+            # True surface strip area dc * dz / |n_y| computed before elevon normal deflection
+            area = dc * dz / ny_safe
             if abs(elevon_rad) > 1e-6 and ic == n_chord - 1:
                 ca = math.cos(elevon_rad)
                 sa = math.sin(elevon_rad)
@@ -388,8 +392,6 @@ def extract_vlm_panels_from_faces(
             bound_a = np.array([x_qc_a, ya, za], dtype=float)
             bound_b = np.array([x_qc_b, yb, zb], dtype=float)
             colloc = np.array([x_tc, yc, zm], dtype=float)
-            # True surface strip area dc * dz / |n_y| (avoids 1/cos(sweep) overestimation)
-            area = dc * dz / max(abs(float(normal[1])), 0.25)
 
             panels.append(
                 VLMPanel(
@@ -723,7 +725,9 @@ class VLMSolver:
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
-        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
+        alpha_stall_rad = math.radians(stall_alpha_deg)
+        cl_vortex_stall = polhamus_kv * (math.sin(alpha_stall_rad) ** 2) * math.cos(alpha_stall_rad)
+        cl_max = float(np.clip(cl0_cal + cl_alpha * alpha_stall_rad * 0.85 + cl_vortex_stall, 0.55, 1.65))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
