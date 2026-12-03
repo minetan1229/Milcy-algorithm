@@ -142,7 +142,8 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        cost = -score + barrier_penalty
+        # Feasible projected vertex is evaluated cleanly without phantom out-of-box penalty
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -233,6 +234,16 @@ class NelderMeadTrimOptimizer:
         )
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
         initial_score = max(0.0, -(simplex[0][0]))
+        incoming_score = (
+            float(candidate.benchmark.composite_score)
+            if (
+                candidate.benchmark is not None
+                and candidate.benchmark.valid
+                and math.isfinite(candidate.benchmark.composite_score)
+            )
+            else 0.0
+        )
+        baseline_score = max(initial_score, incoming_score)
 
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed
         e_analytical = e0
@@ -376,7 +387,7 @@ class NelderMeadTrimOptimizer:
         clamped_best_elevon = _clamp(final_v[0], self.elevon_bounds[0], self.elevon_bounds[1])
         clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
 
-        if final_tier0_valid and final_score > initial_score:
+        if final_tier0_valid and final_score > baseline_score:
             candidate.config = final_cand.config
             candidate.geometry = final_cand.geometry
             candidate.benchmark = final_cand.benchmark

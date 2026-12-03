@@ -42,6 +42,7 @@ class MAPElitesGridArchive:
         self.use_planform_bd = bool(use_planform_bd)
         self.cells: Dict[Tuple[int, int, int], Tuple[float, AircraftCandidate]] = {}
         self.curiosity: Dict[Tuple[int, int, int], float] = {}
+        self.peak_scores: Dict[Tuple[int, int, int], float] = {}
         self.total_evaluations: int = 0
         self.improved_evaluations: int = 0
         self.rejected_evaluations: int = 0
@@ -164,18 +165,21 @@ class MAPElitesGridArchive:
 
         if bin_idx not in self.cells:
             self.cells[bin_idx] = (score, candidate)
+            self.peak_scores[bin_idx] = score
             self.curiosity[bin_idx] = 1.0
             self.improved_evaluations += 1
             return True
 
         current_score, current_cand = self.cells[bin_idx]
+        peak_score = max(self.peak_scores.get(bin_idx, current_score), current_score)
         if score > current_score + self.min_improvement_eps:
             self.cells[bin_idx] = (score, candidate)
+            self.peak_scores[bin_idx] = max(peak_score, score)
             self.curiosity[bin_idx] = min(5.0, self.curiosity.get(bin_idx, 0.0) + 1.0)
             self.improved_evaluations += 1
             return True
 
-        if abs(score - current_score) <= self.min_improvement_eps:
+        if abs(score - current_score) <= self.min_improvement_eps and score >= peak_score - self.min_improvement_eps:
             if candidate.step_count < current_cand.step_count:
                 self.cells[bin_idx] = (score, candidate)
                 return True

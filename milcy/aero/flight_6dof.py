@@ -294,6 +294,16 @@ class LightweightFlight6DoF:
         roll_gust_state = xp.zeros(B, dtype=xp.float64)
         if has_gust:
             rngs = [np.random.default_rng(int(s)) for s in seed_list]
+            init_z = xp.asarray(
+                np.stack([rng.standard_normal(6) for rng in rngs], axis=0),
+                dtype=xp.float64,
+            )
+            gust_state[:, 0] = gust_amp * init_z[:, 0]
+            gust_s1[:, 1] = gust_amp * init_z[:, 1]
+            gust_state[:, 1] = gust_amp * (init_z[:, 1] + init_z[:, 2]) / math.sqrt(2.0)
+            gust_s1[:, 2] = gust_amp * init_z[:, 3]
+            gust_state[:, 2] = gust_amp * (init_z[:, 3] + init_z[:, 4]) / math.sqrt(2.0)
+            roll_gust_state = gust_amp * init_z[:, 5]
             noise_all = xp.asarray(
                 np.stack([rng.standard_normal((steps, 4)) for rng in rngs], axis=1),
                 dtype=xp.float64,

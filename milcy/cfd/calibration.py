@@ -68,6 +68,8 @@ class CFDCalibrationPoint:
     layer_count: int = 4
     nose_thickness_m: float = 0.0
     ref_chord_m: float = 0.25
+    vlm_cd0: Optional[float] = None
+    vlm_cdi: Optional[float] = None
 
 
 def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
@@ -108,7 +110,12 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     k_floor = 1.0 / (math.pi * max(0.45, min(0.95, prof.oswald_efficiency_cap)) * ar)
     cl_lin = pt.vlm_cl * cl_scale + prof.cl0_bias
     cd_vortex = abs(cl_vortex * math.tan(max(-1.2, min(1.2, a_rad))))
-    cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * ar), 0.0)
+    if pt.vlm_cd0 is not None:
+        cd0_base = max(float(pt.vlm_cd0), 0.0)
+    elif pt.vlm_cdi is not None:
+        cd0_base = max(pt.vlm_cd - float(pt.vlm_cdi), 0.0)
+    else:
+        cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * ar), 0.0)
     pred_cd = max(pt.vlm_cd + cd0_add, cd0_base + cd0_add + k_floor * (cl_lin ** 2)) + cd_vortex
 
     # Pitch moment shift including Polhamus leading-edge vortex pitch coupling (exact parity with flight_6dof.py)
@@ -266,15 +273,22 @@ def evaluate_calibration_kfold(
     n = len(points)
     if n < 2:
         return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
-    folds = max(2, min(int(k_folds), n))
+    unique_cids = sorted({pt.candidate_id for pt in points})
+    use_group_cv = len(unique_cids) >= 2
+    folds = min(int(k_folds), len(unique_cids)) if use_group_cv else max(2, min(int(k_folds), n))
+    cid_to_fold = {cid: idx % folds for idx, cid in enumerate(unique_cids)}
     cl_errs: List[float] = []
     cd_errs: List[float] = []
     cm_errs: List[float] = []
     pred_lds: List[float] = []
     cfd_lds: List[float] = []
     for f_idx in range(folds):
-        val_pts = [pt for idx, pt in enumerate(points) if idx % folds == f_idx]
-        trn_pts = [pt for idx, pt in enumerate(points) if idx % folds != f_idx]
+        if use_group_cv:
+            val_pts = [pt for pt in points if cid_to_fold[pt.candidate_id] == f_idx]
+            trn_pts = [pt for pt in points if cid_to_fold[pt.candidate_id] != f_idx]
+        else:
+            val_pts = [pt for idx, pt in enumerate(points) if idx % folds == f_idx]
+            trn_pts = [pt for idx, pt in enumerate(points) if idx % folds != f_idx]
         if not val_pts or not trn_pts:
             continue
         if parsimonious:
@@ -364,20 +378,27 @@ def fit_parsimonious_cfd_calibration(
             **updates,
         )
 
+    def _huber_equiv(r: float, delta: float = 0.05) -> float:
+        ar_val = abs(r)
+        if ar_val <= delta:
+            return r
+        return math.copysign(math.sqrt(2.0 * delta * ar_val - delta * delta), r)
+
     def _residuals(vec: np.ndarray) -> np.ndarray:
         prof = _profile_from_vec(vec)
         res: List[float] = []
         for pt in points:
             pcl, pcd, pcm = _predict_point(pt, prof)
-            res.append(pcl - pt.cfd_cl)
-            res.append(4.0 * (pcd - pt.cfd_cd))
-            res.append(3.0 * (pcm - pt.cfd_cm))
+            res.append(_huber_equiv(pcl - pt.cfd_cl))
+            res.append(_huber_equiv(4.0 * (pcd - pt.cfd_cd)))
+            res.append(_huber_equiv(3.0 * (pcm - pt.cfd_cm)))
+        # Keep Gaussian MAP prior strictly quadratic outside Huber clipping
         if reg_weight > 0.0:
             for i in range(len(param_names)):
                 res.append(float(reg_weight) * (float(vec[i]) - float(p_mean[i])) / float(p_sig[i]))
         return np.asarray(res, dtype=float)
 
-    opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="huber", f_scale=0.05, max_nfev=300)
+    opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="linear", max_nfev=300)
     fitted = _profile_from_vec(opt.x)
     metrics = evaluate_calibration_holdout(points, fitted)
     if _run_cv and len(points) >= 4:

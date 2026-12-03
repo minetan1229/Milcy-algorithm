@@ -136,8 +136,20 @@ def export_faces_to_stl(
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-    plane_buckets: Dict[Tuple[int, int, int, int], int] = {}
-    layer_sep = max(1.05 * max(float(thickness_m), 1.0e-4), 0.00018)
+    # Track 3D AABB per coplanar bucket so non-overlapping left/right wings never get shifted
+    plane_buckets: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, int]]] = {}
+    base_t = max(float(thickness_m), 1.0e-4)
+    # Count overlapping nose/keel layers to prevent extruding every single ply to the full stack thickness
+    nose_keel_count = sum(
+        1
+        for f in faces
+        if any(str(getattr(f, "group", "")).startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
+    )
+    single_nose_ply_t = (
+        max(0.00012, min(base_t, float(nose_thickness_m) / max(1, nose_keel_count // 2)))
+        if (nose_thickness_m is not None and nose_keel_count > 2)
+        else (max(base_t, float(nose_thickness_m)) if nose_thickness_m is not None else base_t)
+    )
     for face in faces:
         poly = getattr(face, "poly3d", None)
         if not poly or len(poly) < 3:
@@ -161,18 +173,25 @@ def export_faces_to_stl(
             int(round(n_canon[2] * 20.0)),
             int(round(d_plane * 500.0)),
         )
-        stack_idx = plane_buckets.get(key, 0)
-        plane_buckets[key] = stack_idx + 1
+        grp = str(getattr(face, "group", ""))
+        is_nose_keel = any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
+        face_t = single_nose_ply_t if (nose_thickness_m is not None and is_nose_keel) else base_t
+        layer_sep = max(1.05 * face_t, 0.00014)
+
+        bmin = np.min(pts, axis=0)
+        bmax = np.max(pts, axis=0)
+        bucket = plane_buckets.setdefault(key, [])
+        overlapping_idxs = [
+            idx
+            for (omin, omax, idx) in bucket
+            if np.all(bmin <= omax - 1.0e-4) and np.all(bmax >= omin + 1.0e-4)
+        ]
+        stack_idx = (max(overlapping_idxs) + 1) if overlapping_idxs else 0
+        bucket.append((bmin, bmax, stack_idx))
         if stack_idx > 0:
             sign = 1.0 if (stack_idx % 2 == 1) else -1.0
             step = (stack_idx + 1) // 2
             pts = pts + (sign * step * layer_sep) * n_canon[None, :]
-        grp = str(getattr(face, "group", ""))
-        face_t = (
-            max(float(thickness_m), float(nose_thickness_m))
-            if (nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES))
-            else float(thickness_m)
-        )
         all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
 
     if not all_tris:

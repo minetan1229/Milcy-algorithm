@@ -108,8 +108,11 @@ def run_pipeline(
     for cand in shortlist:
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
+    valid_shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
+    if valid_shortlist:
+        shortlist = valid_shortlist
     shortlist.sort(
-        key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
+        key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0,
         reverse=True,
     )
     elites = shortlist[:top_k]

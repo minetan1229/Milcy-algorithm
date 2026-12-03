@@ -119,7 +119,7 @@ def _estimate_lateral_derivatives_full(
             if 0.5 * n_mag < 1.0e-6:
                 continue
             nz_abs = abs(float(n_vec[2])) / n_mag
-            if nz_abs < 0.25:
+            if nz_abs < 0.50:
                 continue
             z_mean = float(np.mean(tri[:, 2]))
             key = "left" if z_mean < -0.01 else ("right" if z_mean > 0.01 else "center")
@@ -318,6 +318,13 @@ def extract_vlm_panels_from_faces(
         dz = zb - za
 
         mid_chord = _probe_chord_at_z(zm)
+        eps_z = max(1.0e-3 * z_span, 0.10 * dz)
+        if mid_chord is None or (mid_chord[0] - mid_chord[1]) < 8.0e-3 or abs(zm) < 0.25 * dz:
+            c_neg = _probe_chord_at_z(zm - eps_z)
+            c_pos = _probe_chord_at_z(zm + eps_z)
+            candidates = [c for c in (mid_chord, c_neg, c_pos) if c is not None]
+            if candidates:
+                mid_chord = (max(c[0] for c in candidates), min(c[1] for c in candidates))
         if mid_chord is None:
             continue
         x_le_m, x_te_m = mid_chord
@@ -359,6 +366,13 @@ def extract_vlm_panels_from_faces(
                 sample_surface(x_tc, zm),
             ]
             valid_s = [s for s in s_pts if s is not None]
+            if not valid_s:
+                eps_z_s = max(1.0e-3 * z_span, 0.10 * dz)
+                for z_alt in (zm - eps_z_s, zm + eps_z_s):
+                    for x_alt in (xf - 0.25 * dc, xf - 0.50 * dc, x_tc):
+                        s_alt = sample_surface(x_alt, z_alt)
+                        if s_alt is not None:
+                            valid_s.append(s_alt)
             if not valid_s:
                 continue
             yc = float(valid_s[-1][0])
@@ -712,7 +726,7 @@ class VLMSolver:
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        cl_sq = np.array([(c * cl_scale) ** 2 for c in cls], dtype=float)
+        cl_sq = np.array([c * c for c in cls], dtype=float)
         denom = float(np.dot(cl_sq, cl_sq))
         e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
         k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)

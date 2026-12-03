@@ -500,7 +500,7 @@ def _split_polygon_3d(
             )
             plus.append(point)
             minus.append(point)
-            crossings.append((_dot3(_sub3(point, origin), e1), point))
+            crossings.append((_dot3(_sub3(point, origin), axis), point))
     if len(plus) < 3 or len(minus) < 3:
         return [], [], None
     if len(crossings) < 2:
@@ -1214,7 +1214,8 @@ def _roll_samples(
     samples: List[_RollSample] = []
     count = len(parent_pts)
     for i in range(count):
-        t = i / (count - 1) if count > 1 else 0.0
+        # Evaluate the rolled cross-section midpoint at every longitudinal station along the crease
+        t = 0.5
         p = parent_pts[i]
         c = child_pts[i]
         chord = _sub3(c, p)

@@ -157,8 +157,8 @@ boundaryField
     }}
     airframe
     {{
-        type            kqRWallFunction;
-        value           uniform {k_in:.6e};
+        type            {"kLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "kqRWallFunction"};
+        value           uniform {1.0e-10 if turbulence_model == "kOmegaSSTLM" else k_in:.6e};
     }}
 }}
 """,
@@ -193,29 +193,30 @@ boundaryField
         encoding="utf-8",
     )
 
+    nut_wall_bc = "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"
     (root / "0" / "nut").write_text(
-        """FoamFile
-{
+        f"""FoamFile
+{{
     version     2.0;
     format      ascii;
     class       volScalarField;
     object      nut;
-}
+}}
 dimensions      [0 2 -1 0 0 0 0];
 internalField   uniform 0;
 boundaryField
-{
+{{
     farfield
-    {
+    {{
         type            calculated;
         value           uniform 0;
-    }
+    }}
     airframe
-    {
-        type            nutUSpaldingWallFunction;
+    {{
+        type            {nut_wall_bc};
         value           uniform 0;
-    }
-}
+    }}
+}}
 """,
         encoding="utf-8",
     )
@@ -240,20 +241,20 @@ nu              [0 2 -1 0 0 0 0] {nu_m2_s:.6e};
         tu_pct = max(ti * 100.0, 0.027)
         re_thetat_in = 1173.51 - 589.428 * tu_pct + 0.2196 / (tu_pct * tu_pct) if tu_pct <= 1.3 else 331.50 * ((tu_pct - 0.5658) ** -0.671)
         (root / "0" / "gammaInt").write_text(
-            f"""FoamFile
-{{
+            """FoamFile
+{
     version     2.0;
     format      ascii;
     class       volScalarField;
     object      gammaInt;
-}}
+}
 dimensions      [0 0 0 0 0 0 0];
 internalField   uniform 1.0;
 boundaryField
-{{
-    farfield {{ type inletOutlet; inletValue uniform 1.0; value uniform 1.0; }}
-    airframe {{ type zeroGradient; }}
-}}
+{
+    farfield { type inletOutlet; inletValue uniform 1.0; value uniform 1.0; }
+    airframe { type zeroGradient; }
+}
 """,
             encoding="utf-8",
         )
@@ -430,7 +431,7 @@ snapControls
 }}
 addLayersControls
 {{
-    relativeSizes true;
+    relativeSizes {"false" if turbulence_model == "kOmegaSSTLM" else "true"};
     layers
     {{
         airframe
@@ -438,9 +439,9 @@ addLayersControls
             nSurfaceLayers 6;
         }}
     }}
-    expansionRatio 1.15;
-    finalLayerThickness 0.20;
-    minThickness 0.05;
+    expansionRatio {1.20 if turbulence_model == "kOmegaSSTLM" else 1.15};
+    {"firstLayerThickness 0.00005;" if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
+    minThickness {0.00001 if turbulence_model == "kOmegaSSTLM" else 0.05};
     nGrow 0;
     featureAngle 60;
     nRelaxIter 3;
@@ -624,6 +625,8 @@ relaxationFactors
         omega           0.7;
         ReThetat        0.7;
         gammaInt        0.7;
+        "(U|k|omega)Final" 1.0;
+        "(ReThetat|gammaInt)Final" 1.0;
     }
 }
 """,

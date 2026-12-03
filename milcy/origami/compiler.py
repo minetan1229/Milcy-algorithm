@@ -168,7 +168,13 @@ def validate_crease_pattern_physics(
     max_kawasaki_err = 0.0
     maekawa_violations = 0
     for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+        if len(rays) < 3:
+            continue
+        if len(rays) % 2 != 0:
+            maekawa_violations += 1
+            reasons.append(
+                f"Maekawa theorem violation at vertex {vkey}: odd interior vertex degree ({len(rays)})"
+            )
             continue
         rays.sort(key=lambda item: item[0])
         angles: List[float] = []
@@ -260,7 +266,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     body_angle = 180.0 - keel_beta
     body_half = body_angle * 0.5
-    wing_angle = body_half + dihedral
+    wing_angle = body_half - dihedral
 
     nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
     taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
@@ -344,7 +350,7 @@ class ParametricOrigamiCompiler:
                 p1=(p.keel_offset_u, 1.0),
                 angle_deg=p.body_angle,
                 side=0,
-                up=False,
+                up=True,
                 level=0,
                 set_group_pair=("body_l", "body_r"),
                 residual_deg=RESIDUAL_CREASE_DEG,
@@ -400,8 +406,8 @@ class ParametricOrigamiCompiler:
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(0.46, p.tip_v),
-                    p1=(0.5, p.tip_v),
+                    p0=(p.keel_offset_u - 0.04, p.tip_v),
+                    p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=1,
                     up=True,
@@ -411,8 +417,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(0.54, p.tip_v),
-                    p1=(0.5, p.tip_v),
+                    p0=(p.keel_offset_u + 0.04, p.tip_v),
+                    p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
@@ -423,55 +429,55 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 5:
-            # 5th fold: inner collar-layer nose-tip fold back inside nose-keel pocket (zero upward protrusion)
+            # 5th fold: inner collar-layer nose-tip fold using unreflected body frame (stays inside nose pocket)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
-                    p0=(0.47, p.tip_v2),
-                    p1=(0.5, p.tip_v2),
+                    p0=(p.keel_offset_u - 0.03, p.tip_v2),
+                    p1=(p.keel_offset_u, p.tip_v2),
                     angle_deg=180.0,
                     side=1,
                     up=True,
                     level=4,
-                    groups=("collar_l",),
+                    groups=("body_l", "collar_l"),
                     set_group="nose_rf_l",
                 ),
                 Crease(
                     key="nose_reinforce_r",
-                    p0=(0.53, p.tip_v2),
-                    p1=(0.5, p.tip_v2),
+                    p0=(p.keel_offset_u + 0.03, p.tip_v2),
+                    p1=(p.keel_offset_u, p.tip_v2),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
                     level=4,
-                    groups=("collar_r",),
+                    groups=("body_r", "collar_r"),
                     set_group="nose_rf_r",
                 ),
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: inner corner-flap nose-tip fold back for maximum nose density without keel protrusion
+            # 6th fold: inner corner-flap nose-tip fold using unreflected body frame
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
-                    p0=(0.48, p.tip_v3),
-                    p1=(0.5, p.tip_v3),
+                    p0=(p.keel_offset_u - 0.02, p.tip_v3),
+                    p1=(p.keel_offset_u, p.tip_v3),
                     angle_deg=180.0,
                     side=1,
                     up=True,
                     level=5,
-                    groups=("flap_l",),
+                    groups=("body_l", "flap_l"),
                     set_group="nose_tuck_l",
                 ),
                 Crease(
                     key="nose_tuck_r",
-                    p0=(0.52, p.tip_v3),
-                    p1=(0.5, p.tip_v3),
+                    p0=(p.keel_offset_u + 0.02, p.tip_v3),
+                    p1=(p.keel_offset_u, p.tip_v3),
                     angle_deg=180.0,
                     side=-1,
                     up=False,
                     level=5,
-                    groups=("flap_r",),
+                    groups=("body_r", "flap_r"),
                     set_group="nose_tuck_r",
                 ),
             ])
@@ -486,7 +492,7 @@ class ParametricOrigamiCompiler:
                 p1=(p.wing_l_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=1,
-                up=True,
+                up=False,
                 level=0,
                 groups=left_stack,
                 set_group="wing_l",
@@ -497,13 +503,13 @@ class ParametricOrigamiCompiler:
                 p1=(p.wing_r_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=-1,
-                up=True,
+                up=False,
                 level=0,
                 groups=right_stack,
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06)
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(
@@ -533,7 +539,7 @@ class ParametricOrigamiCompiler:
             Crease(
                 key="elevon_l",
                 p0=(p.elevon_u_outer, p.elevon_v),
-                p1=(p.wing_u, p.elevon_v),
+                p1=(p.wing_u - 0.005, p.elevon_v),
                 angle_deg=abs(p.elevon_left),
                 side=-1,
                 up=p.elevon_left >= 0,
@@ -543,7 +549,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="elevon_r",
-                p0=(1.0 - p.wing_u, p.elevon_v),
+                p0=(1.0 - p.wing_u + 0.005, p.elevon_v),
                 p1=(1.0 - p.elevon_u_outer, p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,

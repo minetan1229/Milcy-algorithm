@@ -23,11 +23,9 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
     """Canonical discretized key for transposition deduplication."""
     return (
         int(cfg.nose.fold_count),
-        round(cfg.nose.taper_ratio, 3),
         round(cfg.nose.nose_length_ratio, 3),
         round(float(getattr(cfg.nose, "nose_ballast_g", 0.0)), 3),
         round(cfg.keel.keel_depth_ratio, 3),
-        bool(cfg.keel.has_lock_fold),
         round(cfg.wing.wingspan_ratio, 3),
         round(cfg.wing.dihedral_deg, 2),
         round(cfg.wing.elevon_left_deg, 2),
@@ -134,8 +132,7 @@ class MCTSOrigamiGenerator:
             # Phase 1 Nose variations
             ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(5, base.nose.fold_count + 1)))),
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
-            ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
-            ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
+            # Dead taper_ratio variations omitted (taper_ratio does not affect compiled crease geometry)
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.20, base.nose.nose_length_ratio - 0.03)))),
             ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),

@@ -23,19 +23,21 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
     wing = cfg.wing
     elevon_mean = 0.5 * (float(wing.elevon_left_deg) + float(wing.elevon_right_deg))
     elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
+    has_winglet = bool(getattr(wing, "has_winglet", True))
+    winglet_angle_feat = (float(wing.winglet_angle_deg) - 15.0) / 65.0 if has_winglet else 0.0
     raw = np.array(
         [
             (float(nose.fold_count) - 3.0) / 2.0,
-            (float(nose.taper_ratio) - 0.45) / 0.40,
-            (float(nose.nose_length_ratio) - 0.22) / 0.33,
+            float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
+            (float(nose.nose_length_ratio) - 0.22) / 0.20,
             float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
             (float(keel.keel_depth_ratio) - 0.06) / 0.08,
             (float(wing.wingspan_ratio) - 0.55) / 0.33,
             float(wing.dihedral_deg) / 8.0,
             (elevon_mean + 4.0) / 12.0,
             elevon_asym / 12.0,
-            1.0 if bool(getattr(wing, "has_winglet", True)) else 0.0,
-            (float(wing.winglet_angle_deg) - 15.0) / 65.0,
+            1.0 if has_winglet else 0.0,
+            winglet_angle_feat,
             (float(cfg.paper_gsm) - 60.0) / 100.0,
         ],
         dtype=np.float64,
@@ -59,6 +61,7 @@ class RBFSurrogateModel:
         self.max_samples = max(self.min_samples, int(max_samples))
         self._xs: List[np.ndarray] = []
         self._ys: List[float] = []
+        self._infeasible_xs: List[np.ndarray] = []
         self._dirty: bool = False
         self._X_fit: np.ndarray = np.empty((0, 12), dtype=np.float64)
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
@@ -75,10 +78,15 @@ class RBFSurrogateModel:
         return len(self._ys) >= self.min_samples
 
     def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
-        """Record a verified physical evaluation outcome (skips infeasible Tier-0 zeros to prevent GP distortion)."""
-        if not feasible or not np.isfinite(score):
-            return
+        """Record a verified physical evaluation outcome and track infeasible regions for UCB avoidance."""
         feat = extract_config_features(cfg)
+        if not feasible:
+            self._infeasible_xs.append(feat)
+            if len(self._infeasible_xs) > self.max_samples:
+                self._infeasible_xs = self._infeasible_xs[-self.max_samples :]
+            return
+        if not np.isfinite(score):
+            return
         self._xs.append(feat)
         self._ys.append(float(score))
         if len(self._ys) > self.max_samples:
@@ -159,5 +167,15 @@ class RBFSurrogateModel:
             return list(range(n))
         mu, std = self.predict(configs)
         ucb = mu + float(kappa) * std
+        if self._infeasible_xs:
+            Xq = np.stack([extract_config_features(c) for c in configs], axis=0)
+            X_inf = np.stack(self._infeasible_xs, axis=0)
+            diff = Xq[:, None, :] - X_inf[None, :, :]
+            sq_dist = np.sum(diff * diff, axis=-1)
+            bw = 0.5 * self.length_scale
+            max_sim = np.max(np.exp(-0.5 * sq_dist / (bw * bw)), axis=1)
+            p_feas = np.clip(1.0 - max_sim, 0.05, 1.0)
+            penalty_scale = max(float(self._y_std), float(np.max(np.abs(ucb))) if n > 0 else 1.0, 1.0)
+            ucb = ucb * p_feas - (1.0 - p_feas) * penalty_scale
         order = np.argsort(-ucb)
         return [int(i) for i in order[:k]]

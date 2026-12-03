@@ -163,16 +163,34 @@ class MAPElitesEngine:
                 continue
 
             adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
-            base_cfg = parent.config
-            if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
-                _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
-                if mate is not None and mate is not parent:
-                    base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
-            mutated_cfg = mutate_parametric_config(
-                base_cfg,
-                mutation_rate=adaptive_rate,
-                rng=self.rng,
+            use_sail_single = (
+                self.use_surrogate
+                and self.surrogate.is_ready
+                and self.surrogate_oversample > 1
+                and (it % self.surrogate_oversample != 0)
             )
+            n_prop = self.surrogate_oversample if use_sail_single else 1
+            cand_cfgs: List[ParametricOrigamiConfig] = []
+            for _ in range(n_prop):
+                base_cfg = parent.config
+                if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
+                    _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+                    if mate is not None and mate is not parent:
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
+                cand_cfgs.append(
+                    mutate_parametric_config(
+                        base_cfg,
+                        mutation_rate=adaptive_rate,
+                        rng=self.rng,
+                    )
+                )
+            if use_sail_single and len(cand_cfgs) > 1:
+                chosen_idx = self.surrogate.select_top_indices(
+                    cand_cfgs, k=1, kappa=self.surrogate_ucb_kappa
+                )[0]
+                mutated_cfg = cand_cfgs[chosen_idx]
+            else:
+                mutated_cfg = cand_cfgs[0]
             candidate = self.adapter.compile_candidate(
                 mutated_cfg,
                 candidate_id=f"map-elite-{it:04d}",
@@ -192,8 +210,15 @@ class MAPElitesEngine:
             if parent_bin is not None:
                 self.archive.record_parent_outcome(parent_bin, succeeded=improved)
 
-            # Update local island independently of global archive dominance to preserve island diversity
-            if candidate.descriptor is not None and candidate.benchmark and candidate.benchmark.valid and candidate.benchmark.composite_score > 1.0e-6:
+            # Update local island independently of global archive dominance (using archive validity gates)
+            if (
+                self.archive._is_candidate_valid(candidate)
+                and candidate.descriptor is not None
+                and candidate.descriptor.is_finite()
+                and (not self.archive.reject_out_of_bounds or self.archive.is_in_bounds(candidate.descriptor))
+                and candidate.benchmark is not None
+                and candidate.benchmark.composite_score > 1.0e-6
+            ):
                 b_idx = self.archive.get_bin_index(candidate.descriptor)
                 prev_local = self._islands[island_idx].get(b_idx)
                 prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
@@ -271,15 +296,32 @@ class MAPElitesEngine:
                 proposals.append((child_cfg, island_idx, parent_bin))
 
             if use_sail and len(proposals) > step_n:
-                # Keep 1 pure exploratory slot + (step_n - 1) UCB-selected proposals
+                # Per-island UCB pre-screening prevents high-scoring islands from starving others
                 ucb_k = max(1, step_n - 1)
-                top_idxs = self.surrogate.select_top_indices(
-                    [p[0] for p in proposals], k=ucb_k, kappa=self.surrogate_ucb_kappa
-                )
+                by_island: dict[int, List[int]] = {}
+                for idx_p, prop in enumerate(proposals):
+                    by_island.setdefault(prop[1], []).append(idx_p)
+                active_islands = sorted(by_island.keys())
+                quotas = {isl: 0 for isl in active_islands}
+                for q_i in range(ucb_k):
+                    isl = active_islands[q_i % len(active_islands)]
+                    quotas[isl] += 1
+                top_idxs: List[int] = []
+                for isl in active_islands:
+                    isl_idxs = by_island[isl]
+                    q = min(quotas[isl], len(isl_idxs))
+                    if q <= 0:
+                        continue
+                    local_top = self.surrogate.select_top_indices(
+                        [proposals[i][0] for i in isl_idxs], k=q, kappa=self.surrogate_ucb_kappa
+                    )
+                    top_idxs.extend(isl_idxs[j] for j in local_top)
                 chosen_set = set(top_idxs)
                 remaining = [i for i in range(len(proposals)) if i not in chosen_set]
-                if len(top_idxs) < step_n and remaining:
-                    top_idxs.append(self.rng.choice(remaining))
+                while len(top_idxs) < step_n and remaining:
+                    pick = self.rng.choice(remaining)
+                    top_idxs.append(pick)
+                    remaining.remove(pick)
                 selected_proposals = [proposals[i] for i in top_idxs[:step_n]]
             else:
                 selected_proposals = proposals[:step_n]
@@ -314,7 +356,14 @@ class MAPElitesEngine:
                     improved = self.archive.add_candidate(c)
                     if parent_bin is not None:
                         self.archive.record_parent_outcome(parent_bin, succeeded=improved)
-                    if c.descriptor is not None and c.benchmark and c.benchmark.valid and c.benchmark.composite_score > 1.0e-6:
+                    if (
+                        self.archive._is_candidate_valid(c)
+                        and c.descriptor is not None
+                        and c.descriptor.is_finite()
+                        and (not self.archive.reject_out_of_bounds or self.archive.is_in_bounds(c.descriptor))
+                        and c.benchmark is not None
+                        and c.benchmark.composite_score > 1.0e-6
+                    ):
                         b_idx = self.archive.get_bin_index(c.descriptor)
                         prev_local = self._islands[island_idx].get(b_idx)
                         prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
