@@ -537,3 +537,238 @@ def test_batch_surrogate_prescreening_runs_cleanly() -> None:
     engine.run_batch_iterations(iterations=8, batch_size=4)
     assert engine.surrogate.sample_count >= 4
     assert engine.surrogate.is_ready is True
+
+
+def test_audit_winglet_reachable_and_improves_directional_stability() -> None:
+    """Winglets must be active across the parameter space and improve directional stability cn_beta."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    c_wl = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=True, winglet_angle_deg=60.0)),
+        candidate_id="audit-wl-on",
+    )
+    c_no = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=False)),
+        candidate_id="audit-wl-off",
+    )
+    assert c_wl.metadata.get("tier0_valid") is True
+    assert c_no.metadata.get("tier0_valid") is True
+    p_wl = bench.build_polar(c_wl)
+    p_no = bench.build_polar(c_no)
+    assert p_wl.cn_beta < p_no.cn_beta - 0.01
+
+
+def test_audit_vlm_trefftz_induced_k_responds_to_geometry() -> None:
+    """Trefftz-plane VLM induced_k must vary with planform/winglet geometry instead of floor-locking."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    c_no = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=0.0, has_winglet=False)),
+        candidate_id="audit-trefftz-no",
+    )
+    c_wl = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=0.0, has_winglet=True, winglet_angle_deg=70.0)),
+        candidate_id="audit-trefftz-wl",
+    )
+    p_no = bench.build_polar(c_no)
+    p_wl = bench.build_polar(c_wl)
+    e_cap = bench.vlm.calibration.oswald_efficiency_cap
+    ar_no = c_no.geometry.wingspan_m ** 2 / c_no.geometry.planform_area_m2
+    ar_wl = c_wl.geometry.wingspan_m ** 2 / c_wl.geometry.planform_area_m2
+    e_vlm_no = (1.0 / (math.pi * e_cap * ar_no)) / p_no.induced_k
+    e_vlm_wl = (1.0 / (math.pi * e_cap * ar_wl)) / p_wl.induced_k
+    assert abs(e_vlm_wl - e_vlm_no) > 0.05
+    assert abs(p_no.induced_k - (1.0 / (math.pi * e_cap * ar_no))) > 1.0e-3
+    assert abs(p_wl.induced_k - (1.0 / (math.pi * e_cap * ar_wl))) > 1.0e-3
+
+
+def test_audit_stl_keel_stack_thickness_bounded_and_symmetric(tmp_path: Path) -> None:
+    """STL export must partition folded nose/keel thickness symmetrically instead of N-fold bloating."""
+    from milcy.cfd.stl_export import export_faces_to_stl, folded_nose_thickness_m
+    from milcy.origami.genome import _separated_polygons
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit-stl")
+    folded = cand._folded_cache[1]
+    sep_map = _separated_polygons(folded, alpha=0.05)
+    nose_t = folded_nose_thickness_m(100.0, 4, min_thickness_m=0.0008)
+    keel_faces = [
+        SimpleNamespace(poly3d=sep_map.get(f.fid, f.poly3d), group=f.group)
+        for f in folded.faces
+        if any(f.group.startswith(pref) for pref in ("body_", "flap_", "collar_", "nose_", "keel_"))
+    ]
+    stats = export_faces_to_stl(keel_faces, tmp_path / "keel.stl", thickness_m=0.0008, nose_thickness_m=nose_t)
+    z_min, z_max = stats["bbox_min_m"][2], stats["bbox_max_m"][2]
+    assert (z_max - z_min) <= nose_t * 1.25
+    assert abs(z_min + z_max) < 5.0e-4
+
+
+def test_audit_cl_max_preserves_polhamus_vortex_lift_to_stall() -> None:
+    """VLM cl_max must include Polhamus vortex lift at stall_alpha so 6DoF does not truncate it."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit-clmax")
+    polar = bench.build_polar(cand)
+    a_rad = math.radians(polar.stall_alpha_deg)
+    cl_lin = polar.cl0 + polar.cl_alpha * a_rad
+    cl_vortex = polar.polhamus_kv * (math.sin(a_rad) ** 2) * abs(math.cos(a_rad))
+    assert polar.cl_max >= min(1.65, cl_lin + cl_vortex) - 1.0e-6
+
+
+def test_audit_taper_ratio_affects_geometry() -> None:
+    """nose.taper_ratio must physically change compiled geometry rather than acting as a dead gene."""
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    c1 = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.45)), candidate_id="t1")
+    c2 = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.85)), candidate_id="t2")
+    assert c1.metadata.get("tier0_valid") is True
+    assert c2.metadata.get("tier0_valid") is True
+    assert abs(c1.geometry.cg_m[0] - c2.geometry.cg_m[0]) > 1.0e-4
+
+
+def test_audit_stage25_high_fidelity_roll_perturbation_is_symmetric() -> None:
+    """Stage 2.5 evaluate_high_fidelity must score mirror-asymmetric elevons identically."""
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    c_pos = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=1.2),
+            wing=ParametricWingSpec(elevon_left_deg=1.0, elevon_right_deg=3.0),
+        ),
+        candidate_id="hf-sym-pos",
+    )
+    c_neg = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=1.2),
+            wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=1.0),
+        ),
+        candidate_id="hf-sym-neg",
+    )
+    r_pos = bench.evaluate_high_fidelity(c_pos, n_span=12, n_chord=6)
+    r_neg = bench.evaluate_high_fidelity(c_neg, n_span=12, n_chord=6)
+    assert abs(r_pos.composite_score - r_neg.composite_score) < 1.0e-6
+
+
+def test_kernel_25d_diagonal_reflection_is_isometric_in_a4_metric() -> None:
+    """2.5D reflection across a diagonal crease must preserve physical A4 lengths and involution."""
+    from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+    from milcy.origami.kernel_25d import Sequential2DOrigamiKernel, _matmul3, make_reflection_matrix
+
+    p0 = (0.0, 0.7)
+    direction = (0.5, 0.3)
+    refl = make_reflection_matrix(p0, direction)
+    # Exact involution: R^2 == I
+    r2 = _matmul3(refl, refl)
+    for r in range(3):
+        for c in range(3):
+            expected = 1.0 if r == c else 0.0
+            assert abs(r2[r][c] - expected) < 1.0e-12
+
+    kernel = Sequential2DOrigamiKernel()
+    kernel.execute_fold(p0, direction, mountain=False)
+    moved = [p for p in kernel.polygons if not p.face_up]
+    assert len(moved) == 1
+    pts_m = [(u * SHEET_WIDTH_M, v * SHEET_LENGTH_M) for u, v in moved[0].vertices]
+    edge_lens = sorted(
+        math.hypot(
+            pts_m[(i + 1) % len(pts_m)][0] - pts_m[i][0],
+            pts_m[(i + 1) % len(pts_m)][1] - pts_m[i][1],
+        )
+        for i in range(len(pts_m))
+    )
+    leg_a = 0.3 * SHEET_LENGTH_M
+    leg_b = 0.5 * SHEET_WIDTH_M
+    hyp = math.hypot(leg_a, leg_b)
+    expected_lens = sorted([leg_a, leg_b, hyp])
+    for got, exp in zip(edge_lens, expected_lens):
+        assert abs(got - exp) < 1.0e-12
+
+    # Physical total area conservation
+    total_phys_area = sum(p.area * SHEET_WIDTH_M * SHEET_LENGTH_M for p in kernel.polygons)
+    assert abs(total_phys_area - SHEET_WIDTH_M * SHEET_LENGTH_M) < 1.0e-12
+
+
+def test_validate_crease_pattern_rejects_degree3_tjunction_and_merges_near_grid_boundary() -> None:
+    """Interior degree-3 T-junction must be rejected; vertices near 0.5mm grid boundaries must merge."""
+    from milcy.origami.compiler import ParametricOrigamiCompiler, validate_crease_pattern_physics
+    from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+    from dataclasses import replace
+    from milcy.origami.genome import FoldStep
+
+    # 1. Degree-3 interior T-junction (impossible to flat-fold)
+    t_steps = [
+        FoldStep(step_index=0, crease_line=((0.2, 0.5), (0.8, 0.5)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=1, crease_line=((0.5, 0.5), (0.5, 0.9)), fold_angle_deg=180.0, mountain=False),
+    ]
+    res_t = validate_crease_pattern_physics(t_steps, nose_fold_count=3, nose_length_ratio=0.40)
+    assert res_t.flat_foldable_ok is False
+    assert res_t.maekawa_violations >= 1
+
+    # 2. Valid 4-ray flat vertex straddling the old 0.5mm grid boundary (x=0.05025m)
+    u_a = 0.050249 / SHEET_WIDTH_M
+    u_b = 0.050251 / SHEET_WIDTH_M
+    v_c = 0.100250 / SHEET_LENGTH_M
+    cross_steps = [
+        FoldStep(step_index=0, crease_line=((u_a, 0.1), (u_a, v_c)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=1, crease_line=((u_b, v_c), (u_b, 0.8)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=2, crease_line=((0.05, v_c), (u_a, v_c)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=3, crease_line=((u_b, v_c), (0.90, v_c)), fold_angle_deg=180.0, mountain=False),
+    ]
+    res_cross = validate_crease_pattern_physics(cross_steps, nose_fold_count=3, nose_length_ratio=0.40)
+    assert res_cross.flat_foldable_ok is True
+    assert res_cross.maekawa_violations == 0
+
+    # 3. Canonical parametric configs across fold_count=3..6 remain flat-foldable
+    compiler = ParametricOrigamiCompiler()
+    for fc in (3, 4, 5, 6):
+        base = ParametricOrigamiConfig()
+        cfg = replace(base, nose=replace(base.nose, fold_count=fc, nose_length_ratio=0.35))
+        steps = compiler.compile_steps(cfg)
+        res = validate_crease_pattern_physics(steps, nose_fold_count=fc, nose_length_ratio=0.35)
+        assert res.flat_foldable_ok is True
+
+
+def test_assign_layers_reports_cycle_and_tier0_rejects_cyclic_stack() -> None:
+    """Cyclic layer-ordering DAG must set LayerAssignment.has_cycle=True and fail Tier 0."""
+    from types import SimpleNamespace
+    from milcy.interfaces import AircraftCandidate
+    from milcy.origami.adapter import extract_airframe_geometry, validate_tier0
+    from milcy.origami.domain import DEPTH_EPS, FoldedFace, LayerAssignment, assign_layers
+
+    # Exact directed 3-cycle: A -> C (depth > DEPTH_EPS), C -> B (coplanar rank 0 < 1), B -> A (coplanar rank 1 < 2)
+    dy = 0.7 * DEPTH_EPS
+    sq = lambda y: [(0.0, y, 0.0), (0.05, y, 0.0), (0.05, y, 0.05), (0.0, y, 0.05)]
+    faces = [
+        FoldedFace(fid=1, poly3d=sq(0.0), normal=(0.0, 1.0, 0.0), centroid3d=(0.025, 0.0, 0.025), area_m2=0.0025, front=True, parent=None, group="gA", level=0, role="r"),
+        FoldedFace(fid=2, poly3d=sq(dy), normal=(0.0, 1.0, 0.0), centroid3d=(0.025, dy, 0.025), area_m2=0.0025, front=True, parent=None, group="gB", level=0, role="r"),
+        FoldedFace(fid=3, poly3d=sq(2.0 * dy), normal=(0.0, 1.0, 0.0), centroid3d=(0.025, 2.0 * dy, 0.025), area_m2=0.0025, front=True, parent=None, group="gC", level=0, role="r"),
+    ]
+    la = assign_layers(faces, group_order={"gC": 0, "gB": 1, "gA": 2})
+    assert la.has_cycle is True
+    assert la.cycle_face_count == 3
+
+    dummy_geom_obj = SimpleNamespace(
+        mass_kg=0.005,
+        wing_area_m2=0.02,
+        span_m=0.16,
+        chord_m=0.18,
+        cg=(0.05, 0.0, 0.0),
+        planform_area_m2=0.02,
+        faces=faces,
+        pattern=SimpleNamespace(faces=[], nodes=[], creases=[]),
+        layers=LayerAssignment(index=la.index, reference=la.reference, max_layers=la.max_layers, has_cycle=True, cycle_face_count=3),
+    )
+    geom = extract_airframe_geometry(dummy_geom_obj, step_count=20)
+    assert geom.fold_valid is False
+    cand = AircraftCandidate(
+        candidate_id="cyclic-layer-test",
+        config=ParametricOrigamiConfig(),
+        step_count=20,
+        geometry=geom,
+    )
+    ok, reasons = validate_tier0(cand)
+    assert ok is False
+    assert any("invalid" in r.lower() for r in reasons)

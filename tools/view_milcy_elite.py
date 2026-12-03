@@ -30,7 +30,7 @@ from milcy.interfaces import (
 )
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.genome import step_meshes
-from tools.generate_printable_a4 import _resolve_step_crease_style
+from tools.generate_printable_a4 import _build_dynamic_badge_map, _resolve_step_crease_style
 
 
 def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
@@ -60,8 +60,11 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
             cfg_d = data.get("config")
             if cfg_d:
                 try:
+                    nose_raw = dict(cfg_d.get("nose", {}))
+                    if "fold_angles_deg" in nose_raw and nose_raw["fold_angles_deg"] is not None:
+                        nose_raw["fold_angles_deg"] = tuple(float(x) for x in nose_raw["fold_angles_deg"])
                     cfg = ParametricOrigamiConfig(
-                        nose=ParametricNoseSpec(**cfg_d.get("nose", {})),
+                        nose=ParametricNoseSpec(**nose_raw),
                         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
                         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
                         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
@@ -80,9 +83,12 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
                         })
 
                     # Extract 2D crease lines with canonical mountain/valley types for vector drawing
+                    badge_map = _build_dynamic_badge_map(cand.raw_genome.steps)
                     for step in cand.raw_genome.steps:
                         p0, p1 = step.crease_line
-                        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing)
+                        is_mtn, badge_num, fold_name = _resolve_step_crease_style(
+                            step.label, step.mountain, cfg.wing, badge_map=badge_map
+                        )
                         crease_lines_data.append({
                             "step": step.step_index,
                             "p0": [round(float(p0[0]), 4), round(float(p0[1]), 4)],
@@ -113,7 +119,7 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
 
 def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
     """Build standalone HTML document embedding Three.js viewer and all elite models."""
-    elites_json = json.dumps(elites, ensure_ascii=False)
+    elites_json = json.dumps(elites, ensure_ascii=False).replace("</", "<\\/")
 
     html = f"""<!DOCTYPE html>
 <html lang="ja">
@@ -517,7 +523,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
         <button class="btn" id="btn-reset-view">視点リセット</button>
         <button class="btn" id="btn-toggle-wire">ワイヤーフレーム</button>
         <button class="btn active" id="btn-toggle-traj">6DoF飛行軌跡</button>
-        <button class="btn" id="btn-toggle-axis">姿勢軸 (NED)</button>
+        <button class="btn" id="btn-toggle-axis">姿勢軸 (+X前/+Y上/+Z右)</button>
       </div>
 
       <!-- 3D Folding Step Banner -->
@@ -746,7 +752,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
     function showFoldStep(stepIdx) {{
       const elite = elitesData[currentEliteIndex];
       const steps = elite.folding_steps_3d || [];
-      if (!steps.length) return;
+      if (!steps.length && !elite.obj_content) return;
 
       stepIdx = Math.max(0, Math.min(stepIdx, steps.length - 1));
       currentStepIndex = stepIdx;
@@ -1035,14 +1041,17 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
       `;
 
       // 3. Populate Geometry Grid
-      const elevon = cfg.wing ? (cfg.wing.elevon_left_deg ?? 0).toFixed(2) : "-3.81";
-      const dihedral = cfg.wing ? (cfg.wing.dihedral_deg ?? 0).toFixed(2) : "5.29";
-      const spanCm = geom.wingspan_m != null ? (geom.wingspan_m * 100).toFixed(1) : "10.9";
-      const massG = geom.mass_kg != null ? (geom.mass_kg * 1000).toFixed(2) : "6.24";
-      const planformAR = geom.planform_aspect_ratio != null ? geom.planform_aspect_ratio.toFixed(2) : (geom.wingspan_m != null ? (geom.wingspan_m > 0 ? ((geom.wingspan_m * geom.wingspan_m) / (geom.wingspan_m * ((geom.chord_m != null && geom.chord_m > 0) ? geom.chord_m : 0.28) * 0.52)).toFixed(2) : "0.00") : "0.74");
-      const planformAreaCm2 = geom.planform_area_m2 != null ? (geom.planform_area_m2 * 10000).toFixed(0) : (geom.wingspan_m != null ? (geom.wingspan_m * (geom.chord_m ?? 0.28) * 0.52 * 10000).toFixed(0) : "162");
+      const elevL = cfg.wing ? Number(cfg.wing.elevon_left_deg ?? 0) : null;
+      const elevR = cfg.wing ? Number(cfg.wing.elevon_right_deg ?? elevL ?? 0) : null;
+      const elevon = (elevL == null) ? "N/A" : (Math.abs(elevL - elevR) > 0.05 ? `${{elevL.toFixed(1)}} / ${{elevR.toFixed(1)}}` : elevL.toFixed(2));
+      const dihedral = cfg.wing ? Number(cfg.wing.dihedral_deg ?? 0).toFixed(2) : "N/A";
+      const spanCm = geom.wingspan_m != null ? (geom.wingspan_m * 100).toFixed(1) : "N/A";
+      const massG = geom.mass_kg != null ? (geom.mass_kg * 1000).toFixed(2) : "N/A";
+      const safeChord = (geom.chord_m != null && geom.chord_m > 0) ? geom.chord_m : 0.28;
+      const planformAR = geom.planform_aspect_ratio != null ? geom.planform_aspect_ratio.toFixed(2) : (geom.wingspan_m != null ? (geom.wingspan_m > 0 ? ((geom.wingspan_m * geom.wingspan_m) / (geom.wingspan_m * safeChord * 0.52)).toFixed(2) : "0.00") : "N/A");
+      const planformAreaCm2 = geom.planform_area_m2 != null ? (geom.planform_area_m2 * 10000).toFixed(0) : (geom.wingspan_m != null ? (geom.wingspan_m * safeChord * 0.52 * 10000).toFixed(0) : "N/A");
       const ballastG = (cfg.nose && cfg.nose.nose_ballast_g != null) ? Number(cfg.nose.nose_ballast_g) : 0.0;
-      const noseTipX = geom.nose_tip_x_m != null ? Number(geom.nose_tip_x_m) : 0.26;
+      const noseTipX = geom.nose_tip_x_m != null ? Number(geom.nose_tip_x_m) : 0.13;
       const ballastOffsetMm = Math.max(5, Math.round((noseTipX - Math.max(0.0, noseTipX - 0.025)) * 1000));
       const ballastLabel = ballastG > 0.01 ? `${{ballastG.toFixed(2)}} g (先端-${{ballastOffsetMm}}mm)` : "0.00 g (純紙)";
       const vlmPolar = data.vlm_polar || (data.metadata && data.metadata.vlm_polar) || null;
@@ -1341,7 +1350,7 @@ def build_viewer_html(elites: List[Dict[str, Any]]) -> str:
     }});
 
     // Initial Render
-    renderElite(0);
+    if (elitesData.length > 0) renderElite(0);
 
     // Animation Loop
     function animate() {{

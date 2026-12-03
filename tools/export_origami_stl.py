@@ -46,7 +46,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Export Milcy origami candidate to STL + OpenFOAM CFD case")
     parser.add_argument("--elite-json", type=str, default=None, help="Path to elite_rank*.json")
     parser.add_argument("--output-dir", type=str, default="output/cfd_case")
-    parser.add_argument("--thickness-mm", type=float, default=0.8)
+    parser.add_argument("--thickness-mm", type=float, default=2.0)
     parser.add_argument("--speed", type=float, default=8.0)
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--beta", type=float, default=0.0)
@@ -73,6 +73,7 @@ def main() -> None:
         ref_area_m2=cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2,
         ref_chord_m=cand.geometry.chord_m,
         solver=args.solver,
+        turbulence_model="kOmegaSSTLM",
     )
     print(json.dumps({"stl": str(stl_path), "meta": str(meta_path), "openfoam_case": str(case_dir)}, indent=2))
 

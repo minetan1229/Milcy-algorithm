@@ -226,9 +226,9 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             is_mtn_step = bool(m.get("mountain", False))
             desc = str(m.get("desc", ""))
             if m_name in ("keel_center_fold", "body_keel_fold"):
-                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel
+                # Physically consistent dart fold: Valley fold along ① tucks ②③ flaps inside keel so wing Mountain fold opens outward
                 is_mtn_step = False
-                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に⑤⑥を軽く予折りすると折りやすい）")
+                desc = desc.replace("裏返して半分に山折り", "①の線で半分に谷折り（②③を内側に挟む。先に主翼線を軽く予折りすると折りやすい）")
             elif m_name == "winglet_folds":
                 is_mtn_step = True
                 desc = desc.replace("谷折り立ち上げ", "上向きに立ち上げ（印刷面は山折り）")
@@ -245,7 +245,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             })
         ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
         if ballast_g > 0.01:
-            nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
+            nose_tip_x = float(geometry.get("nose_tip_x_m", 0.13) or 0.13)
             x_b = max(0.0, nose_tip_x - 0.025)
             offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
             instructions.append({
@@ -305,15 +305,15 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
         },
         {
             "step": "⑦",
-            "type": "谷折り (Valley)",
+            "type": "山折り (Mountain)",
             "title": f"翼端ウィングレット（{winglet}° 立ち上げ）",
-            "desc": f"主翼外側の青の一点鎖線⑦で、両端を斜め上約{winglet}度へ急角度に谷折りして立ち上げます。",
+            "desc": f"主翼外側の赤破線⑦で、両端を斜め上約{winglet}度へ立ち上げます（印刷面から山折り）。",
         },
         {
             "step": "⑧ & ⑨",
-            "type": "山折り (Mountain)" if elevon < 0.0 else "谷折り (Valley)",
+            "type": "山折り (Mountain)" if elevon >= 0.0 else "谷折り (Valley)",
             "title": f"エレボントリム（仕上げ反り {elevon}°）",
-            "desc": f"主翼後縁（後ろ端）の{'赤線' if elevon < 0.0 else '青線'}⑧⑨を指先で約1〜2mm（{elevon}度）{'下向き' if elevon < 0.0 else '上向き'}に反らせます。",
+            "desc": f"主翼後縁（後ろ端）の{'赤線' if elevon >= 0.0 else '青線'}⑧⑨を指先で約1〜2mm（{elevon}度）{'上向き' if elevon >= 0.0 else '下向き'}に反らせます。",
         },
         {
             "step": "調整",
@@ -324,7 +324,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     ]
     ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
     if ballast_g > 0.01:
-        nose_tip_x = float(geometry.get("nose_tip_x_m", 0.26) or 0.26)
+        nose_tip_x = float(geometry.get("nose_tip_x_m", 0.13) or 0.13)
         x_b = max(0.0, nose_tip_x - 0.025)
         offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
         steps_out.append({
@@ -375,14 +375,11 @@ def render_a4_printable_sheet(
     # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
     fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
 
-    # Margins in normalized coords
-    margin_x = 0.08  # left/right margin
-    margin_top = 0.10
-    margin_bottom = 0.08
-
-    # Paper area on canvas
+    # True isotropic A4 aspect ratio (zero horizontal stretch: pw == ph)
+    margin_x = 0.08
     pw = 1.0 - 2 * margin_x
-    ph = 1.0 - margin_top - margin_bottom
+    ph = pw
+    margin_bottom = 0.06
     ax = fig.add_axes([margin_x, margin_bottom, pw, ph])
 
     # Sheet rectangle border (Simulates A4 paper boundary)
@@ -560,7 +557,7 @@ def render_a4_max_fullsize_sheet(
     cfg_d = cand_data.get("config", {})
 
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**{**cfg_d.get("nose", {}), "fold_angles_deg": tuple(float(x) for x in cfg_d.get("nose", {}).get("fold_angles_deg", (180.0, -180.0, 180.0, -180.0)))}),
+        nose=ParametricNoseSpec(**{**cfg_d.get("nose", {}), "fold_angles_deg": tuple(float(x) for x in (cfg_d.get("nose", {}).get("fold_angles_deg") or (180.0, -180.0, 180.0, -180.0)))}),
         keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
         wing=ParametricWingSpec(**cfg_d.get("wing", {})),
         paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
@@ -702,16 +699,19 @@ def render_a4_step_manual(
     card_w = 0.42
     card_h = 0.14
     start_x = 0.06
-    start_y = 0.76
     gap_x = 0.04
     gap_y = 0.025
 
-    for idx, inst in enumerate(instructions[:10]):
+    n_inst = len(instructions)
+    n_rows = max(1, (n_inst + cols - 1) // cols)
+    eff_card_h = min(card_h, (0.86 - max(0, n_rows - 1) * gap_y) / n_rows)
+    eff_start_y = 0.90 - eff_card_h
+    for idx, inst in enumerate(instructions):
         col = idx % cols
         row = idx // cols
 
         cx = start_x + col * (card_w + gap_x)
-        cy = start_y - row * (card_h + gap_y)
+        cy = max(0.02, eff_start_y - row * (eff_card_h + gap_y))
 
         ax = fig.add_axes([cx, cy, card_w, card_h])
         ax.set_xlim(0, 1)

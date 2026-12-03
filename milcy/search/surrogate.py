@@ -80,6 +80,8 @@ class RBFSurrogateModel:
     def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
         """Record a verified physical evaluation outcome and track infeasible regions for UCB avoidance."""
         feat = extract_config_features(cfg)
+        if not np.all(np.isfinite(feat)):
+            return
         if not feasible:
             self._infeasible_xs.append(feat)
             if len(self._infeasible_xs) > self.max_samples:
@@ -163,6 +165,8 @@ class RBFSurrogateModel:
     ) -> List[int]:
         """Select top-k candidate indices by UCB = mean + kappa * std."""
         n = len(configs)
+        if k <= 0 or n == 0:
+            return []
         if k >= n:
             return list(range(n))
         mu, std = self.predict(configs)

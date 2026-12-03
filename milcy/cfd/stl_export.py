@@ -89,13 +89,12 @@ def _polygon_to_shell_triangles(
             else:
                 tris.append((nb, bot[0], bot[k + 1], bot[k]))
 
-    centroid = np.mean(pts, axis=0)
-    # Side-wall closing quads along perimeter edges with guaranteed outward normals
+    # Side-wall closing quads along perimeter edges with exact geometric outward normal (edge x normal)
     for k in range(m):
         kn = (k + 1) % m
         a_top, b_top = top[k], top[kn]
         a_bot, b_bot = bot[k], bot[kn]
-        out_hint = 0.5 * (pts[k] + pts[kn]) - centroid
+        out_hint = np.cross(pts[kn] - pts[k], normal)
         n1 = _unit_normal(a_top, a_bot, b_bot)
         if float(np.linalg.norm(n1)) > 0.5:
             if float(np.dot(n1, out_hint)) < 0.0:
@@ -136,20 +135,10 @@ def export_faces_to_stl(
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-    # Track 3D AABB per coplanar bucket so non-overlapping left/right wings never get shifted
-    plane_buckets: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, int]]] = {}
-    base_t = max(float(thickness_m), 1.0e-4)
-    # Count overlapping nose/keel layers to prevent extruding every single ply to the full stack thickness
-    nose_keel_count = sum(
-        1
-        for f in faces
-        if any(str(getattr(f, "group", "")).startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
-    )
-    single_nose_ply_t = (
-        max(0.00012, min(base_t, float(nose_thickness_m) / max(1, nose_keel_count // 2)))
-        if (nose_thickness_m is not None and nose_keel_count > 2)
-        else (max(base_t, float(nose_thickness_m)) if nose_thickness_m is not None else base_t)
-    )
+    # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
+    # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,
+    # while overlapping stacks (e.g. folded nose/keel) are partitioned symmetrically to nose_thickness_m.
+    bucket_entries: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, bool, np.ndarray, np.ndarray]]] = {}
     for face in faces:
         poly = getattr(face, "poly3d", None)
         if not poly or len(poly) < 3:
@@ -174,25 +163,66 @@ def export_faces_to_stl(
             int(round(d_plane * 500.0)),
         )
         grp = str(getattr(face, "group", ""))
-        is_nose_keel = any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
-        face_t = single_nose_ply_t if (nose_thickness_m is not None and is_nose_keel) else base_t
-        layer_sep = max(1.05 * face_t, 0.00014)
-
+        is_nose_keel = nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
+        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.005:
+            # Unify slightly V-tilted left/right center-keel layers into one symmetric z=0 stack
+            key = (0, 0, 20, 0)
+            n_canon = np.array([0.0, 0.0, 1.0], dtype=float)
         bmin = np.min(pts, axis=0)
         bmax = np.max(pts, axis=0)
-        bucket = plane_buckets.setdefault(key, [])
-        overlapping_idxs = [
-            idx
-            for (omin, omax, idx) in bucket
-            if np.all(bmin <= omax - 1.0e-4) and np.all(bmax >= omin + 1.0e-4)
-        ]
-        stack_idx = (max(overlapping_idxs) + 1) if overlapping_idxs else 0
-        bucket.append((bmin, bmax, stack_idx))
-        if stack_idx > 0:
-            sign = 1.0 if (stack_idx % 2 == 1) else -1.0
-            step = (stack_idx + 1) // 2
-            pts = pts + (sign * step * layer_sep) * n_canon[None, :]
-        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
+        bucket_entries.setdefault(key, []).append((pts, n_canon, is_nose_keel, bmin, bmax))
+
+    base_t = max(float(thickness_m), 1.0e-4)
+    layer_sep = max(1.05 * base_t, 0.00018)
+    for bkey, raw_entries in bucket_entries.items():
+        if bkey == (0, 0, 20, 0):
+            clusters = [[(e[0], e[1], e[2]) for e in raw_entries]]
+        else:
+            visited = [False] * len(raw_entries)
+            clusters = []
+            for i in range(len(raw_entries)):
+                if visited[i]:
+                    continue
+                comp_idxs = [i]
+                visited[i] = True
+                queue = [i]
+                while queue:
+                    cur = queue.pop()
+                    cmin, cmax = raw_entries[cur][3], raw_entries[cur][4]
+                    for j in range(len(raw_entries)):
+                        if visited[j]:
+                            continue
+                        omin, omax = raw_entries[j][3], raw_entries[j][4]
+                        if np.all(cmin <= omax - 1.0e-4) and np.all(cmax >= omin + 1.0e-4):
+                            visited[j] = True
+                            comp_idxs.append(j)
+                            queue.append(j)
+                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in sorted(comp_idxs)])
+
+        for entries in clusters:
+            n_stack = len(entries)
+            has_nose = any(flag for _, _, flag in entries)
+            if has_nose and nose_thickness_m is not None:
+                total_t = max(base_t, float(nose_thickness_m))
+                if n_stack == 1:
+                    pts_0, _, _ = entries[0]
+                    all_tris.extend(_polygon_to_shell_triangles(pts_0.tolist(), thickness_m=total_t))
+                else:
+                    face_t = max(min(base_t, total_t / float(n_stack)), 1.5e-4)
+                    stride = max(0.0, (total_t - face_t) / float(n_stack - 1))
+                    n_ref = entries[0][1]
+                    mid_d = float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
+                    for idx, (pts_k, n_canon, _) in enumerate(entries):
+                        cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
+                        target_offset = (idx - 0.5 * (n_stack - 1)) * stride
+                        shift = (mid_d - cur_d) + target_offset
+                        pts_shifted = pts_k + shift * n_canon[None, :]
+                        all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=face_t))
+            else:
+                for idx, (pts_k, n_canon, _) in enumerate(entries):
+                    offset = (idx - 0.5 * (n_stack - 1)) * layer_sep if n_stack > 1 else 0.0
+                    pts_shifted = pts_k + offset * n_canon[None, :] if offset != 0.0 else pts_k
+                    all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=base_t))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")
@@ -251,7 +281,7 @@ def export_candidate_to_stl(
     out_root.mkdir(parents=True, exist_ok=True)
     stl_path = out_root / f"{candidate.candidate_id}.stl"
     # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
-    sep_map = _separated_polygons(folded, alpha=0.35)
+    sep_map = _separated_polygons(folded, alpha=0.05)
     nose_t = folded_nose_thickness_m(
         paper_gsm=float(candidate.config.paper_gsm),
         fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),

@@ -361,6 +361,9 @@ def extract_airframe_geometry(
             sep_polys = _separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
+            layers_info = getattr(geometry_obj, "layers", None)
+            if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
+                fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
                 keel_height = float(report.grip_height_m)
@@ -597,8 +600,8 @@ def validate_tier0(
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
     # Post-ballast CG must remain physically inside the A4 nose envelope
-    if abs(float(geom.cg_m[0])) > 0.5 * 0.297:
-        reasons.append(f"CG x={geom.cg_m[0]:.4f} m lies outside physical A4 sheet length")
+    if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
+        reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
 
     return (len(reasons) == 0), reasons
 
@@ -644,9 +647,9 @@ class OrigamiAdapter:
         except (TypeError, ValueError):
             _nlr_f = float("nan")
         if math.isfinite(_nlr_f):
-            clamped_nose_length_ratio = max(0.20, min(0.55, _nlr_f))
+            clamped_nose_length_ratio = max(0.22, min(0.55, _nlr_f))
         else:
-            clamped_nose_length_ratio = 0.20
+            clamped_nose_length_ratio = 0.22
 
         foldability = validate_crease_pattern_physics(
             steps=steps,
@@ -681,7 +684,7 @@ class OrigamiAdapter:
                 y_hi = max(all_ys) if all_ys else 0.0
                 y_b_raw = y_lo + 0.5 * max(0.0, min(float(geometry.keel_height_m), 0.04))
                 y_b = max(y_lo, min(y_hi, y_b_raw))
-                keel_u = float(getattr(config.keel, "crease_offset_u", 0.5))
+                keel_u = max(0.48, min(0.52, float(getattr(config.keel, "crease_offset_u", 0.5))))
                 z_b = (keel_u - 0.5) * 0.210
                 cgx = (m_paper * geometry.cg_m[0] + m_b * x_b) / m_tot
                 cgy = (m_paper * geometry.cg_m[1] + m_b * y_b) / m_tot

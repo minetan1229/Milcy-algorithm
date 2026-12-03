@@ -23,6 +23,7 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
     """Canonical discretized key for transposition deduplication."""
     return (
         int(cfg.nose.fold_count),
+        round(cfg.nose.taper_ratio, 3),
         round(cfg.nose.nose_length_ratio, 3),
         round(float(getattr(cfg.nose, "nose_ballast_g", 0.0)), 3),
         round(cfg.keel.keel_depth_ratio, 3),
@@ -98,8 +99,12 @@ class MCTSOrigamiGenerator:
         cg_ratio = dist_from_nose / chord
         if 0.25 <= cg_ratio <= 0.55:
             cg_score = 1.0 - abs(cg_ratio - 0.38) / 0.25
+        elif cg_ratio < 0.25:
+            bound_s = 1.0 - abs(0.25 - 0.38) / 0.25
+            cg_score = max(0.0, bound_s - (0.25 - cg_ratio) / 0.15)
         else:
-            cg_score = max(0.0, 1.0 - abs(cg_ratio - 0.38))
+            bound_s = 1.0 - abs(0.55 - 0.38) / 0.25
+            cg_score = max(0.0, bound_s - (cg_ratio - 0.55) / 0.15)
 
         # 2. Symmetry score: wing elevon & 3D lateral CG symmetry
         elevon_diff = abs(config.wing.elevon_left_deg - config.wing.elevon_right_deg)
@@ -114,7 +119,8 @@ class MCTSOrigamiGenerator:
         if 0.12 <= loading <= 0.24:
             loading_score = max(0.2, 1.0 - abs(loading - 0.18) / 0.10)
         else:
-            loading_score = max(0.0, 1.0 - abs(loading - 0.18) / 0.18)
+            dist_out = (0.12 - loading) if loading < 0.12 else (loading - 0.24)
+            loading_score = max(0.0, 0.40 - dist_out / 0.08)
 
         return GeometricStaticScore(
             cg_margin_score=cg_score,
@@ -132,9 +138,10 @@ class MCTSOrigamiGenerator:
             # Phase 1 Nose variations
             ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(5, base.nose.fold_count + 1)))),
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
-            # Dead taper_ratio variations omitted (taper_ratio does not affect compiled crease geometry)
+            ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
+            ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
-            ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.20, base.nose.nose_length_ratio - 0.03)))),
+            ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
             ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
             ("nose_ballast_12g", replace(base, nose=replace(base.nose, nose_ballast_g=1.2))),
             ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),

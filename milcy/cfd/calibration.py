@@ -115,7 +115,8 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     elif pt.vlm_cdi is not None:
         cd0_base = max(pt.vlm_cd - float(pt.vlm_cdi), 0.0)
     else:
-        cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * ar), 0.0)
+        # Avoid double-counting non-elliptic VLM induced drag into cd0_base
+        cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * 0.78 * ar), 0.0)
     pred_cd = max(pt.vlm_cd + cd0_add, cd0_base + cd0_add + k_floor * (cl_lin ** 2)) + cd_vortex
 
     # Pitch moment shift including Polhamus leading-edge vortex pitch coupling (exact parity with flight_6dof.py)

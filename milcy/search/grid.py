@@ -41,8 +41,8 @@ class MAPElitesGridArchive:
         self.reject_out_of_bounds = bool(reject_out_of_bounds)
         self.use_planform_bd = bool(use_planform_bd)
         self.cells: Dict[Tuple[int, int, int], Tuple[float, AircraftCandidate]] = {}
+        self._cell_peak_score: Dict[Tuple[int, int, int], float] = {}
         self.curiosity: Dict[Tuple[int, int, int], float] = {}
-        self.peak_scores: Dict[Tuple[int, int, int], float] = {}
         self.total_evaluations: int = 0
         self.improved_evaluations: int = 0
         self.rejected_evaluations: int = 0
@@ -144,11 +144,20 @@ class MAPElitesGridArchive:
             vlm_meta = candidate.metadata.get("vlm_polar", {})
             if isinstance(vlm_meta, dict) and "static_margin_norm" in vlm_meta:
                 conservative_stability = float(vlm_meta["static_margin_norm"])
+            elif isinstance(vlm_meta, dict) and "cm_alpha" in vlm_meta and "cl_alpha" in vlm_meta:
+                sm_val = -float(vlm_meta["cm_alpha"]) / max(float(vlm_meta["cl_alpha"]), 0.2)
+                conservative_stability = max(0.0, min(1.0, sm_val / 0.30)) if sm_val > 0.0 else 0.0
             else:
                 conservative_stability = 0.0
             desc = candidate.geometry.compute_behavior_descriptor(
                 stability=conservative_stability,
                 use_planform=self.use_planform_bd,
+            )
+            candidate.descriptor = desc
+        elif not self.use_planform_bd and candidate.geometry is not None:
+            desc = candidate.geometry.compute_behavior_descriptor(
+                stability=float(desc.static_stability),
+                use_planform=False,
             )
             candidate.descriptor = desc
 
@@ -165,24 +174,25 @@ class MAPElitesGridArchive:
 
         if bin_idx not in self.cells:
             self.cells[bin_idx] = (score, candidate)
-            self.peak_scores[bin_idx] = score
+            self._cell_peak_score[bin_idx] = score
             self.curiosity[bin_idx] = 1.0
             self.improved_evaluations += 1
             return True
 
         current_score, current_cand = self.cells[bin_idx]
-        peak_score = max(self.peak_scores.get(bin_idx, current_score), current_score)
-        if score > current_score + self.min_improvement_eps:
+        peak_score = self._cell_peak_score.get(bin_idx, current_score)
+        if score > peak_score + self.min_improvement_eps:
             self.cells[bin_idx] = (score, candidate)
-            self.peak_scores[bin_idx] = max(peak_score, score)
+            self._cell_peak_score[bin_idx] = score
             self.curiosity[bin_idx] = min(5.0, self.curiosity.get(bin_idx, 0.0) + 1.0)
             self.improved_evaluations += 1
             return True
 
-        if abs(score - current_score) <= self.min_improvement_eps and score >= peak_score - self.min_improvement_eps:
+        # Tie-breaking anchored to peak_score prevents chained downward score drift
+        if score >= peak_score - self.min_improvement_eps and abs(score - current_score) <= self.min_improvement_eps:
+            tie_won = False
             if candidate.step_count < current_cand.step_count:
-                self.cells[bin_idx] = (score, candidate)
-                return True
+                tie_won = True
             elif candidate.step_count == current_cand.step_count:
                 cand_stab = min(bench.low_speed.stability, bench.mid_speed.stability)
                 curr_stab = (
@@ -194,14 +204,17 @@ class MAPElitesGridArchive:
                     else 0.0
                 )
                 if cand_stab > curr_stab + 1.0e-3:
-                    self.cells[bin_idx] = (score, candidate)
-                    return True
-                if abs(cand_stab - curr_stab) <= 1.0e-3:
+                    tie_won = True
+                elif abs(cand_stab - curr_stab) <= 1.0e-3:
                     cand_m = candidate.geometry.mass_kg if candidate.geometry else 1.0
                     curr_m = current_cand.geometry.mass_kg if current_cand.geometry else 1.0
                     if cand_m < curr_m - 1.0e-6:
-                        self.cells[bin_idx] = (score, candidate)
-                        return True
+                        tie_won = True
+            if tie_won:
+                self.cells[bin_idx] = (score, candidate)
+                self._cell_peak_score[bin_idx] = max(peak_score, score)
+                self.improved_evaluations += 1
+                return True
 
         return False
 

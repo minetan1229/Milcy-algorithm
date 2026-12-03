@@ -14,7 +14,6 @@ import json
 import os
 import subprocess
 
-import numpy as np
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -99,7 +98,7 @@ def run_openfoam_calibration(
         source="raw_vlm",
         low_ar_cl_alpha_blend=0.0,
         polhamus_kv=0.0,
-        cd0_form_offset=0.012,
+        cd0_form_offset=0.0,
         cd0_layer_drag=0.0,
         oswald_efficiency_cap=0.95,
         cm0_bias=0.0,
@@ -159,18 +158,8 @@ def run_openfoam_calibration(
             )
             re_val = speed_mps * c_ref / raw_vlm.nu
             cf_lam = 1.328 / (re_val ** 0.5)
-            vert_wetted = 0.0
-            for _f in folded.faces:
-                _poly = getattr(_f, "poly3d", None)
-                if not _poly or len(_poly) < 3:
-                    continue
-                _arr = np.asarray(_poly, dtype=float)
-                for _k in range(1, len(_arr) - 1):
-                    _n = np.cross(_arr[_k] - _arr[0], _arr[_k + 1] - _arr[0])
-                    _mag = float(np.linalg.norm(_n))
-                    if _mag > 1.0e-8 and abs(float(_n[1]) / _mag) < 0.25:
-                        vert_wetted += 0.5 * _mag
-            wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 3.0)
+            vert_wetted = raw_vlm._vertical_wetted_area(folded.faces) if hasattr(raw_vlm, "_vertical_wetted_area") else 0.0
+            wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5)
             v_cd0_raw = 2.0 * cf_lam * wet_ratio
             v_cd_raw = v_cd0_raw + v_cdi
 

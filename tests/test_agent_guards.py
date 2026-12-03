@@ -239,3 +239,146 @@ def test_verify_script_stage1_runs_cleanly() -> None:
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_code_index_build_find_and_outline(tmp_path: Path) -> None:
+    agents_dir = REPO_ROOT / ".agents"
+    if str(agents_dir) not in sys.path:
+        sys.path.insert(0, str(agents_dir))
+    import code_index
+
+    db_path = tmp_path / "code-index.sqlite"
+    built_path, n_files, n_entries = code_index.build_index(
+        REPO_ROOT, db_path=db_path, roots=["milcy/aero"]
+    )
+    assert built_path == db_path
+    assert n_files >= 3
+    assert n_entries >= 10
+
+    hits = code_index.find_symbols("evaluate_mesh", REPO_ROOT, db_path=db_path)
+    assert any(h[0] == "milcy/aero/vlm.py" and h[1] == "evaluate_mesh" for h in hits)
+
+    n_lines, entries = code_index.outline_file("milcy/aero/vlm.py", REPO_ROOT, db_path=db_path)
+    assert n_lines > 100
+    assert any(e[0] == "VLMSolver" and e[1] == "class" for e in entries)
+
+
+def test_scope_manager_worktree_isolation_and_lease_conflict(tmp_path: Path) -> None:
+    agents_dir = REPO_ROOT / ".agents"
+    if str(agents_dir) not in sys.path:
+        sys.path.insert(0, str(agents_dir))
+    import scope_manager
+
+    wt_a = tmp_path / "wt_a"
+    wt_b = tmp_path / "wt_b"
+    wt_a.mkdir()
+    wt_b.mkdir()
+    git_dir_a = tmp_path / "gitdir_a"
+    git_dir_b = tmp_path / "gitdir_b"
+    common_dir = tmp_path / "git_common"
+    active_wts = {wt_a.resolve(), wt_b.resolve()}
+
+    # Worktree A locks vlm.py
+    rec_a, err_a = scope_manager.acquire_scope(
+        ["milcy/aero/vlm.py"],
+        wt_a,
+        max_lines=40,
+        git_dir=git_dir_a,
+        common_dir=common_dir,
+        worktree_id="wt-a",
+        active_worktrees=active_wts,
+    )
+    assert not err_a and rec_a is not None
+    assert (git_dir_a / "agent-scope.json").is_file()
+    assert not (git_dir_b / "agent-scope.json").exists()
+
+    # Worktree B trying to lock the same file is blocked
+    rec_b, err_b = scope_manager.acquire_scope(
+        ["milcy/aero/vlm.py"],
+        wt_b,
+        git_dir=git_dir_b,
+        common_dir=common_dir,
+        worktree_id="wt-b",
+        active_worktrees=active_wts,
+    )
+    assert rec_b is None
+    assert err_b and "Lease conflict" in err_b[0]
+
+    # Worktree B locking a disjoint file succeeds
+    rec_b2, err_b2 = scope_manager.acquire_scope(
+        ["milcy/aero/flight_6dof.py"],
+        wt_b,
+        git_dir=git_dir_b,
+        common_dir=common_dir,
+        worktree_id="wt-b",
+        active_worktrees=active_wts,
+    )
+    assert not err_b2 and rec_b2 is not None
+
+    # After A releases, B can acquire vlm.py
+    scope_manager.release_scope(wt_a, git_dir=git_dir_a, common_dir=common_dir, worktree_id="wt-a")
+    rec_b3, err_b3 = scope_manager.acquire_scope(
+        ["milcy/aero/vlm.py"],
+        wt_b,
+        git_dir=git_dir_b,
+        common_dir=common_dir,
+        worktree_id="wt-b",
+        active_worktrees=active_wts,
+    )
+    assert not err_b3 and rec_b3 is not None
+
+
+def test_scope_compliance_and_no_override_hints() -> None:
+    from check_diff_and_tests import check_diff_budget, check_scope_compliance, check_test_tampering
+
+    scope = {"target_files": ["milcy/aero/vlm.py"], "max_lines": 30}
+    assert not check_scope_compliance(
+        ["milcy/aero/vlm.py", "tests/test_vlm_aero.py"],
+        {"milcy/aero/vlm.py": (15, 5), "tests/test_vlm_aero.py": (100, 0)},
+        scope,
+        REPO_ROOT,
+    )
+
+    out_of_scope = check_scope_compliance(
+        ["milcy/aero/vlm.py", "milcy/origami/domain.py"],
+        {"milcy/aero/vlm.py": (5, 0), "milcy/origami/domain.py": (3, 1)},
+        scope,
+        REPO_ROOT,
+    )
+    assert out_of_scope and "milcy/origami/domain.py" in out_of_scope[0]
+
+    over_lines = check_scope_compliance(
+        ["milcy/aero/vlm.py"],
+        {"milcy/aero/vlm.py": (25, 10)},
+        scope,
+        REPO_ROOT,
+    )
+    assert over_lines and "Scoped line budget exceeded" in over_lines[0]
+
+    # Ensure override env var names are not leaked in violation messages
+    budget_msgs = check_diff_budget({"milcy/origami/domain.py": (100, 100)}, REPO_ROOT, allow_large_diff=False)
+    assert budget_msgs and all("MILCY_ALLOW_" not in m for m in budget_msgs)
+
+    tamper_msgs = check_test_tampering(
+        "diff --git a/tests/test_vlm_aero.py b/tests/test_vlm_aero.py\n"
+        "--- a/tests/test_vlm_aero.py\n+++ b/tests/test_vlm_aero.py\n"
+        "@@ -1,2 +1,2 @@\n+@pytest.mark.skip()\n",
+        allow_test_weakening=False,
+    )
+    assert tamper_msgs and all("MILCY_ALLOW_" not in m for m in tamper_msgs)
+
+    prot_msgs = check_protected_paths(["AGENTS.md"], REPO_ROOT, allow_protected=False, allow_guarded=False)
+    assert prot_msgs and all("MILCY_ALLOW_" not in m for m in prot_msgs)
+
+
+def test_verify_compact_and_stop_hook_modes() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / ".agents" / "verify.py"), "--stage1-only", "--compact"],
+        cwd=REPO_ROOT,
+        env={**__import__("os").environ, "MILCY_ALLOW_PROTECTED_EDIT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert "[PASS] verify ok" in proc.stdout

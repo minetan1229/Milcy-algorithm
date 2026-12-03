@@ -556,7 +556,7 @@ def mutate_genome(
                 set_group_pair=step.set_group_pair,
                 level=step.level,
                 residual_deg=step.residual_deg,
-                mountain=(fa >= 0.0),
+                mountain=(not step.mountain) if (fa * step.fold_angle_deg < 0.0) else step.mountain,
                 label=step.label,
             )
         )
@@ -1333,6 +1333,22 @@ def _panels_intersect(
     for point in poly_b:
         if _point_in_polygon3d(point, poly_a, face_a.normal, tolerance):
             return True
+    # Test proper 3D edge-through-polygon piercing for non-parallel faces (catches X-crossings
+    # missed by vertex-containment alone while avoiding false positives on flat-stacked parallel plies).
+    n_a, n_b = len(poly_a), len(poly_b)
+    ndot = abs(
+        face_a.normal[0] * face_b.normal[0]
+        + face_a.normal[1] * face_b.normal[1]
+        + face_a.normal[2] * face_b.normal[2]
+    )
+    if ndot < 0.995:
+        pierce_tol = max(tolerance, 1.6e-3)
+        for i in range(n_a):
+            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, face_b.normal, pierce_tol):
+                return True
+        for j in range(n_b):
+            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, face_a.normal, pierce_tol):
+                return True
     return False
 
 
@@ -1533,7 +1549,21 @@ def evaluate_grip(
         if not covering:
             continue
         layers = len(covering)
-        ys = [point[1] for face in covering for point in face.poly3d]
+        # Measure actual cross-section height at x = middle (not distant polygon vertices)
+        ys: List[float] = []
+        for face in covering:
+            pts = face.poly3d
+            n_pts = len(pts)
+            for k in range(n_pts):
+                pa = pts[k]
+                pb = pts[(k + 1) % n_pts]
+                if abs(pa[0] - middle) <= 1.0e-9:
+                    ys.append(pa[1])
+                if (pa[0] < middle < pb[0]) or (pb[0] < middle < pa[0]):
+                    t = (middle - pa[0]) / (pb[0] - pa[0])
+                    ys.append(pa[1] + t * (pb[1] - pa[1]))
+        if not ys:
+            ys = [point[1] for face in covering for point in face.poly3d]
         height = max(ys) - min(ys)
         if layers >= limits.min_grip_layers:
             grip_intervals.append((start, end))
@@ -1779,7 +1809,9 @@ def recipe_markdown(
     lines.append("")
     lines.append("## 展開図 / Crease pattern")
     lines.append("")
-    lines.append("![crease pattern](data:image/svg+xml;base64,)")
+    import base64
+    svg_b64 = base64.b64encode(crease_pattern_svg(genome).encode("utf-8")).decode("ascii")
+    lines.append(f"![crease pattern](data:image/svg+xml;base64,{svg_b64})")
     return "\n".join(lines)
 
 

@@ -60,7 +60,8 @@ def stall_and_zoom_factor(
         margin_deficit = max(0.0, 8.0 - stall_margin)
         trim_f = math.exp(-0.18 * excess_trim) * math.exp(-0.22 * margin_deficit)
     else:
-        trim_f = 0.5
+        # Neutral or statically unstable pitch slope has no valid positive trim equilibrium
+        trim_f = 0.05
     return float(max(0.05, min(1.0, zoom_f * trim_f)))
 
 
@@ -166,7 +167,30 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        cache_key = (candidate.config, float(speed_mps), int(n_span), int(n_chord))
+        from milcy.origami.compiler import compute_origami_layout_params
+
+        geom_key = (
+            compute_origami_layout_params(candidate.config),
+            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
+            float(getattr(candidate.config, "grain_angle_deg", 0.0)),
+        )
+        cache_key = (
+            geom_key,
+            float(speed_mps),
+            int(n_span),
+            int(n_chord),
+            self.vlm.calibration,
+            float(self.vlm.rho),
+            float(self.vlm.nu),
+            float(self.vlm.core_eps),
+            float(self.vlm.tikhonov_reg),
+            tuple(float(v) for v in geom.cg_m),
+            float(geom.planform_area_m2 or geom.wing_area_m2),
+            float(geom.chord_m),
+            float(geom.wingspan_m),
+            int(getattr(geom, "keel_layers", 4) or 4),
+        )
         cached = getattr(candidate, "_vlm_polar_cache", None)
         if cached is not None and cached[0] == cache_key:
             return cached[1]
@@ -175,14 +199,14 @@ class DeterministicFlightBenchmark:
         if (
             isinstance(cached_fold, tuple)
             and len(cached_fold) == 2
-            and cached_fold[0] == candidate.config
+            and (cached_fold[0] == candidate.config or cached_fold[0] == geom_key)
         ):
             folded = cached_fold[1]
         else:
             if candidate.raw_genome is None:
                 raise ValueError("Candidate has no compiled raw_genome")
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
-            setattr(candidate, "_folded_cache", (candidate.config, folded))
+            setattr(candidate, "_folded_cache", (geom_key, folded))
 
         polar = self.vlm.evaluate_mesh(
             faces=folded.faces,
@@ -226,7 +250,7 @@ class DeterministicFlightBenchmark:
         # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
         from milcy.origami.compiler import compute_origami_layout_params
         layout = compute_origami_layout_params(candidate.config)
-        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= 0.28)
+        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
         k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
@@ -292,7 +316,7 @@ class DeterministicFlightBenchmark:
             cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
             polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
             cl_beta_flex = (
-                max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+                max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
                 if polar.cl_beta is not None
                 else None
             )
@@ -317,13 +341,18 @@ class DeterministicFlightBenchmark:
 
             if use_pert:
                 # Direction 2: Physics-model & fold-error perturbation ensemble (worst-case gate)
+                cl_a_pert = polar_low.cl_alpha * 0.90
+                cm_a_pert = polar_low.cm_alpha + 0.025
+                sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
+                sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
                 polar_drag_stall = replace(
                     polar_low,
                     cd0=polar_low.cd0 * 1.20,
-                    cl_alpha=polar_low.cl_alpha * 0.90,
+                    cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.015,
-                    cm_alpha=polar_low.cm_alpha + 0.025,
+                    cm_alpha=cm_a_pert,
+                    static_margin_norm=sm_norm_pert,
                 )
                 # Symmetric +/- roll/yaw trim jitter prevents asymmetric-elevon reward hacking
                 polar_trim_pos = replace(
@@ -468,22 +497,22 @@ class DeterministicFlightBenchmark:
         polar_low = self.build_polar(candidate, speed_mps=self.LOW_SPEED_MPS, n_span=n_span, n_chord=n_chord)
         polar_mid = self.build_polar(candidate, speed_mps=self.MID_SPEED_MPS, n_span=n_span, n_chord=n_chord)
         if not polar_low.valid or not polar_mid.valid:
-            res_fail = FlightBenchmarkResult(
+            res_degen = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
                 mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="degenerate_mesh"),
                 composite_score=0.0,
                 valid=False,
                 rejection_reason="Degenerate mesh under high-fidelity VLM lattice",
             )
-            candidate.benchmark = res_fail
+            candidate.benchmark = res_degen
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
-            return res_fail
+            return res_degen
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
         cl_beta_hf_flex = (
-            max(-0.60, min(0.15, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+            max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar_mid.cl_beta is not None
             else None
         )
@@ -499,14 +528,19 @@ class DeterministicFlightBenchmark:
         rolls = [0.0, 0.0]
         use_pert = self.perturbation_weight > 0.0
         if use_pert:
+            cl_a_pert = polar_low.cl_alpha * 0.90
+            cm_a_pert = polar_low.cm_alpha + 0.025
+            sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
+            sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
             polars.extend([
                 replace(
                     polar_low,
                     cd0=polar_low.cd0 * 1.20,
-                    cl_alpha=polar_low.cl_alpha * 0.90,
+                    cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.015,
-                    cm_alpha=polar_low.cm_alpha + 0.025,
+                    cm_alpha=cm_a_pert,
+                    static_margin_norm=sm_norm_pert,
                 ),
                 replace(
                     polar_mid_flex,
