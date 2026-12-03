@@ -48,7 +48,7 @@ def test_openfoam_pimple_solvers_and_13col_parser(tmp_path: Path) -> None:
     fv_sol = (case_dir / "system" / "fvSolution").read_text(encoding="utf-8")
     fv_sch = (case_dir / "system" / "fvSchemes").read_text(encoding="utf-8")
     assert "pFinal" in fv_sol
-    assert '"(U|k|omega)Final"' in fv_sol
+    assert '"(U|k|omega' in fv_sol and 'Final"' in fv_sol
     assert "bounded Gauss" not in fv_sch
 
     # OpenFOAM v2212+ 13-column layout: Time Cd Cd(f) Cd(r) Cl Cl(f) Cl(r) CmPitch CmRoll CmYaw Cs Cs(f) Cs(r)

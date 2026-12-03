@@ -573,9 +573,39 @@ class VLMSolver:
         b_ref = max(span_eff, 1e-3)
 
         cl = float(np.dot(total_force, lift_dir)) / (q_dyn * s_ref)
-        drag_raw = float(np.dot(total_force, drag_dir)) / (q_dyn * s_ref)
         ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
-        cdi = max(drag_raw, (cl * cl) / (math.pi * ar_eff), 0.0)
+
+        # Far-field Trefftz-plane induced drag (strictly positive-definite, captures spanwise loading & winglet efficiency)
+        # Project bound-vortex endpoints onto the Y-Z Trefftz plane orthogonal to wake_dir=(-1,0,0)
+        # so chordwise panels on a planar wing share the same wake sheet without spurious c*sin(alpha) stagger
+        a_e1 = a[:, 1]
+        a_e2 = a[:, 2]
+        b_e1 = b[:, 1]
+        b_e2 = b[:, 2]
+        m_e1 = 0.5 * (a_e1 + b_e1)
+        m_e2 = 0.5 * (a_e2 + b_e2)
+        ds_e1 = b_e1 - a_e1
+        ds_e2 = b_e2 - a_e2
+        # Trefftz normal n_T = drag_dir x ds -> in (e1, e2) coordinates: (ds_e2, -ds_e1)
+        # For +z span panel (ds_e1=0, ds_e2=+dz), n_T = (+dz, 0) along +lift_dir
+        eps_t2 = (0.25 * self.core_eps) ** 2
+        d_b1 = m_e1[:, None] - b_e1[None, :]
+        d_b2 = m_e2[:, None] - b_e2[None, :]
+        r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
+        d_a1 = m_e1[:, None] - a_e1[None, :]
+        d_a2 = m_e2[:, None] - a_e2[None, :]
+        r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
+        # 2D vortex velocity in Trefftz plane: drag_dir x r = (r_e2, -r_e1) / (2*pi*r^2)
+        vt_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) @ gamma / (2.0 * math.pi)
+        vt_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) @ gamma / (2.0 * math.pi)
+        # D_i = -0.5 * rho * sum(gamma_i * (v_T . n_T_scaled))
+        trefftz_drag_n = -0.5 * self.rho * float(np.sum(gamma * (vt_e1 * ds_e2 - vt_e2 * ds_e1)))
+        cdi_trefftz = trefftz_drag_n / (q_dyn * s_ref)
+        if math.isfinite(cdi_trefftz) and cdi_trefftz > 0.0:
+            cdi = cdi_trefftz
+        else:
+            drag_raw = float(np.dot(total_force, drag_dir)) / (q_dyn * s_ref)
+            cdi = max(drag_raw, (cl * cl) / (math.pi * ar_eff), 0.0)
 
         cl_roll = float(total_moment[0]) / (q_dyn * s_ref * b_ref)
         cn_yaw = float(total_moment[1]) / (q_dyn * s_ref * b_ref)
@@ -712,18 +742,25 @@ class VLMSolver:
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        cl_sq = np.array([(c * cl_scale) ** 2 for c in cls], dtype=float)
-        denom = float(np.dot(cl_sq, cl_sq))
+        # Preserve VLM inviscid span efficiency e_vlm from Trefftz-plane drag, scaled by viscous e_cap
+        cl_raw_sq = np.array([c * c for c in cls], dtype=float)
+        denom_raw = float(np.dot(cl_raw_sq, cl_raw_sq))
         e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
-        k_fit = float(np.dot(cl_sq, cdis) / denom) if denom > 1e-8 else 1.0 / (math.pi * 0.75 * ar_safe)
-        induced_k = max(k_fit, 1.0 / (math.pi * e_cap * ar_safe))
+        if denom_raw > 1e-8:
+            k_inviscid = float(np.dot(cl_raw_sq, cdis) / denom_raw)
+            e_vlm = float(np.clip(1.0 / max(math.pi * ar_safe * k_inviscid, 1.0e-6), 0.35, 1.25))
+        else:
+            e_vlm = 0.85
+        induced_k = 1.0 / (math.pi * e_cap * min(e_vlm, 1.15) * ar_safe)
 
         sm = -cm_alpha / max(cl_alpha, 0.2)
         static_margin_norm = float(np.clip(sm / 0.30, 0.0, 1.0)) if sm > 0.0 else 0.0
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
         polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
-        cl_max = float(np.clip(cl0_cal + cl_alpha * math.radians(stall_alpha_deg) * 0.85, 0.55, 1.45))
+        a_stall_rad = math.radians(stall_alpha_deg)
+        cl_vortex_stall = polhamus_kv * (math.sin(a_stall_rad) ** 2) * abs(math.cos(a_stall_rad))
+        cl_max = float(np.clip(cl0_cal + cl_alpha * a_stall_rad + cl_vortex_stall, 0.55, 1.65))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )

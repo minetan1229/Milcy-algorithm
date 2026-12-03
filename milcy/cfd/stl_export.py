@@ -136,8 +136,8 @@ def export_faces_to_stl(
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-    plane_buckets: Dict[Tuple[int, int, int, int], int] = {}
-    layer_sep = max(1.05 * max(float(thickness_m), 1.0e-4), 0.00018)
+    # Two-pass symmetric coplanar bucketing prevents asymmetric bias and N-fold thickness bloat
+    bucket_entries: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, bool]]] = {}
     for face in faces:
         poly = getattr(face, "poly3d", None)
         if not poly or len(poly) < 3:
@@ -161,19 +161,42 @@ def export_faces_to_stl(
             int(round(n_canon[2] * 20.0)),
             int(round(d_plane * 500.0)),
         )
-        stack_idx = plane_buckets.get(key, 0)
-        plane_buckets[key] = stack_idx + 1
-        if stack_idx > 0:
-            sign = 1.0 if (stack_idx % 2 == 1) else -1.0
-            step = (stack_idx + 1) // 2
-            pts = pts + (sign * step * layer_sep) * n_canon[None, :]
         grp = str(getattr(face, "group", ""))
-        face_t = (
-            max(float(thickness_m), float(nose_thickness_m))
-            if (nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES))
-            else float(thickness_m)
-        )
-        all_tris.extend(_polygon_to_shell_triangles(pts.tolist(), thickness_m=face_t))
+        is_nose_keel = nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
+        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.005:
+            # Unify slightly V-tilted left/right center-keel layers into one symmetric z=0 stack
+            key = (0, 0, 20, 0)
+            n_canon = np.array([0.0, 0.0, 1.0], dtype=float)
+        bucket_entries.setdefault(key, []).append((pts, n_canon, is_nose_keel))
+
+    base_t = max(float(thickness_m), 1.0e-4)
+    layer_sep = max(1.05 * base_t, 0.00018)
+    for entries in bucket_entries.values():
+        n_stack = len(entries)
+        has_nose = any(flag for _, _, flag in entries)
+        if has_nose and nose_thickness_m is not None:
+            total_t = max(base_t, float(nose_thickness_m))
+            if n_stack == 1:
+                pts_0, _, _ = entries[0]
+                all_tris.extend(_polygon_to_shell_triangles(pts_0.tolist(), thickness_m=total_t))
+            else:
+                # Partition total physical stack thickness symmetrically across all stacked faces
+                face_t = max(min(base_t, total_t / float(n_stack)), 1.5e-4)
+                stride = max(0.0, (total_t - face_t) / float(n_stack - 1))
+                # Center around the bucket's shared mid-plane along n_canon
+                n_ref = entries[0][1]
+                mid_d = float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
+                for idx, (pts_k, n_canon, _) in enumerate(entries):
+                    cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
+                    target_offset = (idx - 0.5 * (n_stack - 1)) * stride
+                    shift = (mid_d - cur_d) + target_offset
+                    pts_shifted = pts_k + shift * n_canon[None, :]
+                    all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=face_t))
+        else:
+            for idx, (pts_k, n_canon, _) in enumerate(entries):
+                offset = (idx - 0.5 * (n_stack - 1)) * layer_sep if n_stack > 1 else 0.0
+                pts_shifted = pts_k + offset * n_canon[None, :] if offset != 0.0 else pts_k
+                all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=base_t))
 
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")
@@ -232,7 +255,7 @@ def export_candidate_to_stl(
     out_root.mkdir(parents=True, exist_ok=True)
     stl_path = out_root / f"{candidate.candidate_id}.stl"
     # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
-    sep_map = _separated_polygons(folded, alpha=0.35)
+    sep_map = _separated_polygons(folded, alpha=0.05)
     nose_t = folded_nose_thickness_m(
         paper_gsm=float(candidate.config.paper_gsm),
         fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),

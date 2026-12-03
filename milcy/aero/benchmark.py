@@ -166,7 +166,15 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        cache_key = (candidate.config, float(speed_mps), int(n_span), int(n_chord))
+        from milcy.origami.compiler import compute_origami_layout_params
+
+        geom_key = (
+            compute_origami_layout_params(candidate.config),
+            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
+            float(getattr(candidate.config, "grain_angle_deg", 0.0)),
+        )
+        cache_key = (geom_key, float(speed_mps), int(n_span), int(n_chord))
         cached = getattr(candidate, "_vlm_polar_cache", None)
         if cached is not None and cached[0] == cache_key:
             return cached[1]
@@ -175,14 +183,14 @@ class DeterministicFlightBenchmark:
         if (
             isinstance(cached_fold, tuple)
             and len(cached_fold) == 2
-            and cached_fold[0] == candidate.config
+            and (cached_fold[0] == candidate.config or cached_fold[0] == geom_key)
         ):
             folded = cached_fold[1]
         else:
             if candidate.raw_genome is None:
                 raise ValueError("Candidate has no compiled raw_genome")
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
-            setattr(candidate, "_folded_cache", (candidate.config, folded))
+            setattr(candidate, "_folded_cache", (geom_key, folded))
 
         polar = self.vlm.evaluate_mesh(
             faces=folded.faces,
@@ -226,7 +234,7 @@ class DeterministicFlightBenchmark:
         # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
         from milcy.origami.compiler import compute_origami_layout_params
         layout = compute_origami_layout_params(candidate.config)
-        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= 0.28)
+        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.08)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
         k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
@@ -507,10 +515,18 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 ),
+                replace(
+                    polar_mid_flex,
+                    cd0=polar_mid_flex.cd0 * 1.15,
+                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                ),
             ])
-            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
-            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
-            rolls.extend([0.0, 4.0])
+            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
+            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
+            rolls.extend([0.0, 4.0, -4.0])
 
         summaries = self.sim.simulate_batch(
             polars=polars,
@@ -538,8 +554,13 @@ class DeterministicFlightBenchmark:
         stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
-            pert_b = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
-            worst_pert = min(pert_a.deterministic_score, pert_b.deterministic_score)
+            pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
+            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
+            worst_pert = min(
+                pert_a.deterministic_score,
+                pert_b_pos.deterministic_score,
+                pert_b_neg.deterministic_score,
+            )
             w = self.perturbation_weight
             composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
         else:

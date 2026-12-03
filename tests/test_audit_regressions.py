@@ -537,3 +537,116 @@ def test_batch_surrogate_prescreening_runs_cleanly() -> None:
     engine.run_batch_iterations(iterations=8, batch_size=4)
     assert engine.surrogate.sample_count >= 4
     assert engine.surrogate.is_ready is True
+
+
+def test_audit_winglet_reachable_and_improves_directional_stability() -> None:
+    """Winglets must be active across the parameter space and improve directional stability cn_beta."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    c_wl = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=True, winglet_angle_deg=60.0)),
+        candidate_id="audit-wl-on",
+    )
+    c_no = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=False)),
+        candidate_id="audit-wl-off",
+    )
+    assert c_wl.metadata.get("tier0_valid") is True
+    assert c_no.metadata.get("tier0_valid") is True
+    p_wl = bench.build_polar(c_wl)
+    p_no = bench.build_polar(c_no)
+    assert p_wl.cn_beta < p_no.cn_beta - 0.01
+
+
+def test_audit_vlm_trefftz_induced_k_responds_to_geometry() -> None:
+    """Trefftz-plane VLM induced_k must vary with planform/winglet geometry instead of floor-locking."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    c_no = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=0.0, has_winglet=False)),
+        candidate_id="audit-trefftz-no",
+    )
+    c_wl = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=0.0, has_winglet=True, winglet_angle_deg=70.0)),
+        candidate_id="audit-trefftz-wl",
+    )
+    p_no = bench.build_polar(c_no)
+    p_wl = bench.build_polar(c_wl)
+    e_cap = bench.vlm.calibration.oswald_efficiency_cap
+    ar_no = c_no.geometry.wingspan_m ** 2 / c_no.geometry.planform_area_m2
+    ar_wl = c_wl.geometry.wingspan_m ** 2 / c_wl.geometry.planform_area_m2
+    e_vlm_no = (1.0 / (math.pi * e_cap * ar_no)) / p_no.induced_k
+    e_vlm_wl = (1.0 / (math.pi * e_cap * ar_wl)) / p_wl.induced_k
+    assert abs(e_vlm_wl - e_vlm_no) > 0.05
+    assert abs(p_no.induced_k - (1.0 / (math.pi * e_cap * ar_no))) > 1.0e-3
+    assert abs(p_wl.induced_k - (1.0 / (math.pi * e_cap * ar_wl))) > 1.0e-3
+
+
+def test_audit_stl_keel_stack_thickness_bounded_and_symmetric(tmp_path: Path) -> None:
+    """STL export must partition folded nose/keel thickness symmetrically instead of N-fold bloating."""
+    from milcy.cfd.stl_export import export_faces_to_stl, folded_nose_thickness_m
+    from milcy.origami.genome import _separated_polygons
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit-stl")
+    folded = cand._folded_cache[1]
+    sep_map = _separated_polygons(folded, alpha=0.05)
+    nose_t = folded_nose_thickness_m(100.0, 4, min_thickness_m=0.0008)
+    keel_faces = [
+        SimpleNamespace(poly3d=sep_map.get(f.fid, f.poly3d), group=f.group)
+        for f in folded.faces
+        if any(f.group.startswith(pref) for pref in ("body_", "flap_", "collar_", "nose_", "keel_"))
+    ]
+    stats = export_faces_to_stl(keel_faces, tmp_path / "keel.stl", thickness_m=0.0008, nose_thickness_m=nose_t)
+    z_min, z_max = stats["bbox_min_m"][2], stats["bbox_max_m"][2]
+    assert (z_max - z_min) <= nose_t * 1.25
+    assert abs(z_min + z_max) < 5.0e-4
+
+
+def test_audit_cl_max_preserves_polhamus_vortex_lift_to_stall() -> None:
+    """VLM cl_max must include Polhamus vortex lift at stall_alpha so 6DoF does not truncate it."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit-clmax")
+    polar = bench.build_polar(cand)
+    a_rad = math.radians(polar.stall_alpha_deg)
+    cl_lin = polar.cl0 + polar.cl_alpha * a_rad
+    cl_vortex = polar.polhamus_kv * (math.sin(a_rad) ** 2) * abs(math.cos(a_rad))
+    assert polar.cl_max >= min(1.65, cl_lin + cl_vortex) - 1.0e-6
+
+
+def test_audit_taper_ratio_affects_geometry() -> None:
+    """nose.taper_ratio must physically change compiled geometry rather than acting as a dead gene."""
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    c1 = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.45)), candidate_id="t1")
+    c2 = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.85)), candidate_id="t2")
+    assert c1.metadata.get("tier0_valid") is True
+    assert c2.metadata.get("tier0_valid") is True
+    assert abs(c1.geometry.cg_m[0] - c2.geometry.cg_m[0]) > 1.0e-4
+
+
+def test_audit_stage25_high_fidelity_roll_perturbation_is_symmetric() -> None:
+    """Stage 2.5 evaluate_high_fidelity must score mirror-asymmetric elevons identically."""
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    c_pos = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=1.2),
+            wing=ParametricWingSpec(elevon_left_deg=1.0, elevon_right_deg=3.0),
+        ),
+        candidate_id="hf-sym-pos",
+    )
+    c_neg = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(nose_ballast_g=1.2),
+            wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=1.0),
+        ),
+        candidate_id="hf-sym-neg",
+    )
+    r_pos = bench.evaluate_high_fidelity(c_pos, n_span=12, n_chord=6)
+    r_neg = bench.evaluate_high_fidelity(c_neg, n_span=12, n_chord=6)
+    assert abs(r_pos.composite_score - r_neg.composite_score) < 1.0e-6

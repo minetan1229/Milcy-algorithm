@@ -136,17 +136,75 @@ def validate_crease_pattern_physics(
         )
 
     flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 170.0]
+    uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    for s in flat_steps:
+        p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
+        p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
+        uv_segments.append((p0, p1, 1 if s.mountain else -1))
+
+    # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
+    # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
+    # (e.g. left-only corner/collar folds) do not cut unrelated opposite-side layers.
+    try:
+        from milcy.origami.kernel_25d import Sequential2DOrigamiKernel
+
+        kernel = Sequential2DOrigamiKernel()
+        for s in flat_steps:
+            u0, v0 = float(s.crease_line[0][0]), float(s.crease_line[0][1])
+            u1, v1 = float(s.crease_line[1][0]), float(s.crease_line[1][1])
+            du, dv = u1 - u0, v1 - v0
+            seg_len_uv = math.hypot(du, dv)
+            if seg_len_uv < 1.0e-9:
+                continue
+            step_sense = 1 if s.mountain else -1
+            seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
+            seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
+            # Check only layers that were already flipped (face_up=False) and whose cut overlaps this finite segment
+            for poly in list(kernel.polygons):
+                if poly.face_up:
+                    continue
+                _, _, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
+                if cut_seg is None:
+                    continue
+                cu0, cv0 = cut_seg[0]
+                cu1, cv1 = cut_seg[1]
+                if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
+                    continue
+                # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
+                t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
+                if tb - ta <= 1.0e-3:
+                    continue
+                p_a = (u0 + ta * du, v0 + ta * dv)
+                p_b = (u0 + tb * du, v0 + tb * dv)
+                uv0 = poly.to_uv(p_a)
+                uv1 = poly.to_uv(p_b)
+                mp0 = (uv0[0] * SHEET_WIDTH_M, uv0[1] * SHEET_LENGTH_M)
+                mp1 = (uv1[0] * SHEET_WIDTH_M, uv1[1] * SHEET_LENGTH_M)
+                if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
+                    continue
+                # On a flipped layer (face_up=False), mountain/valley sense reverses in flat UV space
+                eff_sense = -step_sense
+                raw_p0 = (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M)
+                raw_p1 = (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M)
+                if (
+                    min(math.hypot(mp0[0] - raw_p0[0], mp0[1] - raw_p0[1]), math.hypot(mp0[0] - raw_p1[0], mp0[1] - raw_p1[1])) > 2.0e-3
+                    or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
+                ):
+                    uv_segments.append((mp0, mp1, eff_sense))
+            # Advance kernel only for full-sheet centerline/symmetric folds or polygons intersecting this finite segment
+            if seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
+                kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
+    except Exception:
+        pass
+
     vertex_rays: Dict[Tuple[int, int], List[Tuple[float, int]]] = {}
 
-    for i in range(len(flat_steps)):
-        si = flat_steps[i]
-        p0 = (si.crease_line[0][0] * SHEET_WIDTH_M, si.crease_line[0][1] * SHEET_LENGTH_M)
-        p1 = (si.crease_line[1][0] * SHEET_WIDTH_M, si.crease_line[1][1] * SHEET_LENGTH_M)
-        sense_i = 1 if si.mountain else -1
-        for j in range(i + 1, len(flat_steps)):
-            sj = flat_steps[j]
-            q0 = (sj.crease_line[0][0] * SHEET_WIDTH_M, sj.crease_line[0][1] * SHEET_LENGTH_M)
-            q1 = (sj.crease_line[1][0] * SHEET_WIDTH_M, sj.crease_line[1][1] * SHEET_LENGTH_M)
+    for i in range(len(uv_segments)):
+        p0, p1, sense_i = uv_segments[i]
+        for j in range(i + 1, len(uv_segments)):
+            q0, q1, sense_j = uv_segments[j]
             hit, pt = _segment_intersection_2d(p0, p1, q0, q1)
             if not hit:
                 continue
@@ -155,7 +213,6 @@ def validate_crease_pattern_physics(
                 continue
             vkey = (int(round(pt[0] / 5.0e-4)), int(round(pt[1] / 5.0e-4)))
             rays = vertex_rays.setdefault(vkey, [])
-            sense_j = 1 if sj.mountain else -1
             seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
             seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
             for end_pt, sense, seg_len in ((p0, sense_i, seg_len_i), (p1, sense_i, seg_len_i), (q0, sense_j, seg_len_j), (q1, sense_j, seg_len_j)):
@@ -254,7 +311,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
     elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
     elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
-    winglet_u = _clamp(0.08 * (1.0 - span_ratio * 0.2), 0.04, 0.12)
+    winglet_u = _clamp(0.115 * (1.0 - span_ratio * 0.15), 0.085, 0.125)
     winglet_angle = _clamp(float(wing_cfg.winglet_angle_deg), 10.0, 85.0)
     has_winglet = bool(wing_cfg.has_winglet)
 
@@ -267,7 +324,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.11 * nose_len, 0.6465, 0.70)
+    eff_nose_v = _clamp(0.71 - 0.08 * nose_len - 0.04 * (taper - 0.65), 0.6465, 0.72)
 
     crease_l = _corner_crease(eff_nose_v)
     crease_r = _mirror_crease(crease_l)
@@ -503,7 +560,7 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= 0.28
+        has_winglet_eff = p.has_winglet and p.winglet_v_top >= p.elevon_v + 0.08
         if has_winglet_eff:
             wing_creases.extend([
                 Crease(
