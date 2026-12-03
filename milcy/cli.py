@@ -198,7 +198,11 @@ def main() -> None:
         device=args.device,
         batch_size=args.batch_size,
     )
-    print(json.dumps(res, indent=2, ensure_ascii=False))
+    out_text = json.dumps(res, indent=2, ensure_ascii=False)
+    try:
+        print(out_text)
+    except UnicodeEncodeError:
+        print(json.dumps(res, indent=2, ensure_ascii=True))
 
 
 if __name__ == "__main__":
