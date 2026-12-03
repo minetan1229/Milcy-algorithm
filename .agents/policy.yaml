@@ -51,6 +51,8 @@ verify_policy:
       - tests/test_milcy_pipeline.py
     milcy/interfaces.py:
       - tests/test_milcy_reliability.py
+    tools/:
+      - tests/test_loop_iter2_search_cfd_a4.py
     .agents/:
       - tests/test_agent_guards.py
 
