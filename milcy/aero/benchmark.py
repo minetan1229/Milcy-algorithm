@@ -24,7 +24,7 @@ from milcy.interfaces import (
 )
 from milcy.origami.compiler import folded_nose_thickness_m, paper_thickness_m
 from milcy.origami.genome import fold_genome
-from milcy.origami.validation_fixes import elastica_cantilever_tip, orthotropic_spanwise_modulus
+from milcy.aero.aeroelastic import elastica_cantilever_tip, orthotropic_spanwise_modulus
 
 
 def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMetric:

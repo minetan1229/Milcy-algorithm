@@ -47,7 +47,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from milcy.origami.validation_fixes import cluster_signed_depth
+from milcy.origami.geometry_utils import cluster_signed_depth
 logger = logging.getLogger(__name__)
 
 Vec2 = Tuple[float, float]
@@ -747,7 +747,7 @@ def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
 
 def _poly3d_centroid(poly: Sequence[Vec3]) -> Vec3:
     """Area-weighted centroid of a planar polygon."""
-    from milcy.origami.validation_fixes import area_weighted_centroid_3d
+    from milcy.origami.geometry_utils import area_weighted_centroid_3d
     c, _ = area_weighted_centroid_3d(poly)
     return c
 

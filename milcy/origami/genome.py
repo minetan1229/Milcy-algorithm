@@ -1063,7 +1063,7 @@ def _solid_bounds(faces: Sequence[FoldedFace]) -> Tuple[Vec3, Vec3]:
 
 def _planform_area(faces: Sequence[FoldedFace]) -> float:
     """Planform (silhouette shadow) area of the folded solid on the XZ plane without double-counting stacked layers."""
-    from milcy.origami.validation_fixes import planform_area_silhouette
+    from milcy.origami.geometry_utils import planform_area_silhouette
 
     sil = planform_area_silhouette(faces)
     if sil > 1.0e-7:
