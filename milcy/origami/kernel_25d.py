@@ -10,6 +10,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+
 Vec2 = Tuple[float, float]
 Mat3 = Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]
 
@@ -48,32 +50,46 @@ def identity3() -> Mat3:
 def make_reflection_matrix(
     p0: Vec2,
     d: Vec2,
-    sx: float = 0.210,
-    sy: float = 0.297,
+    sheet_width_m: float = SHEET_WIDTH_M,
+    sheet_length_m: float = SHEET_LENGTH_M,
 ) -> Mat3:
-    """Create 3x3 homogeneous matrix for isometric 2D reflection in physical A4 (sx x sy) metric."""
-    dx_p, dy_p = d[0] * sx, d[1] * sy
-    norm = math.hypot(dx_p, dy_p)
+    """Create 3x3 homogeneous matrix for isometric 2D reflection in physical sheet metric.
+
+    Maps normalized UV coordinates (u, v) to physical metres (W*u, L*v), applies
+    an exact Euclidean reflection across the crease line, and conjugates back
+    into UV coordinates: R_uv = S^{-1} R_phys S. This preserves all physical
+    edge lengths, angles, and involution (R_uv^2 = I) on non-square sheets (e.g. A4).
+    """
+    w = float(sheet_width_m)
+    h = float(sheet_length_m)
+    if w <= 1e-12 or h <= 1e-12:
+        return identity3()
+    px, py = p0[0] * w, p0[1] * h
+    dx_m, dy_m = d[0] * w, d[1] * h
+    norm = math.hypot(dx_m, dy_m)
     if norm < 1e-12:
         return identity3()
-    dx, dy = dx_p / norm, dy_p / norm
+    dx, dy = dx_m / norm, dy_m / norm
+    # Unit normal vector in physical metric
     nx, ny = -dy, dx
-    p0x, p0y = p0[0] * sx, p0[1] * sy
-    dot_p0_n = p0x * nx + p0y * ny
+    dot_p0_n = px * nx + py * ny
 
-    # Conjugate physical orthogonal reflection by S = diag(sx, sy, 1): S^-1 * R_phys * S
-    r00 = 1.0 - 2.0 * nx * nx
-    r01 = -2.0 * nx * ny
-    r02 = 2.0 * nx * dot_p0_n
-    r10 = -2.0 * nx * ny
-    r11 = 1.0 - 2.0 * ny * ny
-    r12 = 2.0 * ny * dot_p0_n
-
-    return (
-        (r00, r01 * (sy / sx), r02 / sx),
-        (r10 * (sx / sy), r11, r12 / sy),
+    r_phys: Mat3 = (
+        (1.0 - 2.0 * nx * nx, -2.0 * nx * ny, 2.0 * nx * dot_p0_n),
+        (-2.0 * nx * ny, 1.0 - 2.0 * ny * ny, 2.0 * ny * dot_p0_n),
         (0.0, 0.0, 1.0),
     )
+    scale: Mat3 = (
+        (w, 0.0, 0.0),
+        (0.0, h, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    scale_inv: Mat3 = (
+        (1.0 / w, 0.0, 0.0),
+        (0.0, 1.0 / h, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    return _matmul3(scale_inv, _matmul3(r_phys, scale))
 
 
 @dataclass
@@ -125,7 +141,13 @@ class MacroFoldStep:
 class Sequential2DOrigamiKernel:
     """2.5D layer-stack state machine simulating sequential flat and structural folds."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        sheet_width_m: float = SHEET_WIDTH_M,
+        sheet_length_m: float = SHEET_LENGTH_M,
+    ) -> None:
+        self.sheet_width_m = float(sheet_width_m)
+        self.sheet_length_m = float(sheet_length_m)
         # Initial sheet in normalized UV [0, 1] x [0, 1]
         # Nose at v=1.0, trailing edge at v=0.0
         init_poly = FoldedPolygon2D(
@@ -220,7 +242,7 @@ class Sequential2DOrigamiKernel:
 
         Returns list of UV crease lines produced by this fold.
         """
-        refl = make_reflection_matrix(p0, direction)
+        refl = make_reflection_matrix(p0, direction, self.sheet_width_m, self.sheet_length_m)
         new_polygons: List[FoldedPolygon2D] = []
         uv_creases: List[Tuple[Vec2, Vec2]] = []
 
