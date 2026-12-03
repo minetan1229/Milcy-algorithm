@@ -18,7 +18,7 @@ import numpy as np
 
 from milcy.interfaces import AircraftCandidate
 from milcy.origami.compiler import folded_nose_thickness_m
-from milcy.origami.genome import _separated_polygons, fold_genome
+from milcy.origami.genome import fold_genome, separated_polygons
 
 
 _NOSE_KEEL_GROUP_PREFIXES: Tuple[str, ...] = ("body_", "flap_", "collar_", "nose_", "keel_")
@@ -269,7 +269,7 @@ def export_candidate_to_stl(
     out_root.mkdir(parents=True, exist_ok=True)
     stl_path = out_root / f"{candidate.candidate_id}.stl"
     # Separate overlapping nose/keel layers before shell extrusion to prevent coincident mid-planes
-    sep_map = _separated_polygons(folded, alpha=0.05)
+    sep_map = separated_polygons(folded, alpha=0.05)
     nose_t = folded_nose_thickness_m(
         paper_gsm=float(candidate.config.paper_gsm),
         fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),

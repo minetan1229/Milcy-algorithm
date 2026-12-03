@@ -5,6 +5,7 @@ from milcy.origami.compiler import ParametricOrigamiCompiler, compile_macro_step
 from milcy.origami.domain import Crease, CreasePattern, FoldedFace, OrigamiMesh
 from milcy.origami.genome import FoldStep, OrigamiGenome, fold_genome
 from milcy.origami.kernel_25d import Sequential2DOrigamiKernel, compile_macro_origami
+from milcy.origami.layout import OrigamiLayoutParams, compute_origami_layout_params
 from milcy.origami.mcts import MCTSOrigamiGenerator
 
 __all__ = [
@@ -15,12 +16,14 @@ __all__ = [
     "MCTSOrigamiGenerator",
     "OrigamiAdapter",
     "OrigamiGenome",
+    "OrigamiLayoutParams",
     "OrigamiMesh",
     "ParametricOrigamiCompiler",
     "Sequential2DOrigamiKernel",
     "compile_macro_origami",
     "compile_macro_steps",
     "compile_steps",
+    "compute_origami_layout_params",
     "extract_airframe_geometry",
     "fold_genome",
     "folded_nose_thickness_m",

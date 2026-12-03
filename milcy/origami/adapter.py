@@ -24,8 +24,8 @@ from milcy.origami.domain import FoldedFace, Vec3
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
-    _point_in_polygon3d,
-    _separated_polygons,
+    point_in_polygon3d,
+    separated_polygons,
     adjacent_panel_pairs,
     detect_penetrations,
     evaluate_grip,
@@ -73,7 +73,7 @@ def _segment_pierces_polygon_3d(
         p0[1] + t * (p1[1] - p0[1]),
         p0[2] + t * (p1[2] - p0[2]),
     )
-    return _point_in_polygon3d(hit_pt, polygon, normal, eps)
+    return point_in_polygon3d(hit_pt, polygon, normal, eps)
 
 
 def detect_strict_self_intersections(
@@ -142,14 +142,14 @@ def detect_strict_self_intersections(
                     + fi.normal[2] * fj.normal[2]
                 )
                 if n_dot > 0.99:
-                    from milcy.origami.genome import _segments_cross
+                    from milcy.origami.genome import segments_cross
 
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
                     edge_eps = max(float(tolerance), 1.0e-5)
                     for ki in range(len(pi)):
                         a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
                         for kj in range(len(pj)):
-                            if _segments_cross(a0, a1, pj[kj], pj[(kj + 1) % len(pj)], edge_eps):
+                            if segments_cross(a0, a1, pj[kj], pj[(kj + 1) % len(pj)], edge_eps):
                                 pierced = True
                                 break
                         if pierced:
@@ -376,7 +376,7 @@ def extract_airframe_geometry(
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
-            sep_polys = _separated_polygons(geometry_obj, alpha=0.30)
+            sep_polys = separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
@@ -570,7 +570,7 @@ def validate_tier0(
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
                     adj = adjacent_panel_pairs(genome.pattern)
-                    sep = _separated_polygons(genome)
+                    sep = separated_polygons(genome)
                     hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
                 else:
                     hits = detect_penetrations(genome.faces)

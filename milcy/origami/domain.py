@@ -2454,3 +2454,9 @@ def apply_aero_parameters(cfg: Any, params: Optional[Dict[str, float]] = None, a
                 exc_info=True,
             )
             return cfg
+
+
+# Public aliases for cross-module origami layout & compiler usage
+corner_crease = _corner_crease
+mirror_crease = _mirror_crease
+collar_crease = _collar_crease

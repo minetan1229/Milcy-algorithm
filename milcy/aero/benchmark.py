@@ -23,6 +23,7 @@ from milcy.interfaces import (
     FlightBenchmarkResult,
 )
 from milcy.origami.compiler import folded_nose_thickness_m, paper_thickness_m
+from milcy.origami.layout import compute_origami_layout_params
 from milcy.origami.genome import fold_genome
 from milcy.aero.aeroelastic import elastica_cantilever_tip, orthotropic_spanwise_modulus
 
@@ -172,7 +173,6 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        from milcy.origami.compiler import compute_origami_layout_params
 
         geom_key = (
             compute_origami_layout_params(candidate.config),
@@ -253,7 +253,6 @@ class DeterministicFlightBenchmark:
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
         # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
-        from milcy.origami.compiler import compute_origami_layout_params
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))

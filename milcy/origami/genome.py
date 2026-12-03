@@ -1954,3 +1954,9 @@ def genome_payload(
         payload["grip"] = grip.to_dict()
     payload["recipe"] = recipe_steps(genome, geometry)
     return payload
+
+
+# Public aliases for cross-module Tier-0 & STL usage
+separated_polygons = _separated_polygons
+point_in_polygon3d = _point_in_polygon3d
+segments_cross = _segments_cross
