@@ -10,6 +10,16 @@ Internal submodules (strictly acyclic DAG):
 
 from __future__ import annotations
 
+from milcy.origami.domain import (
+    SHEET_LENGTH_M as SHEET_LENGTH_M,
+    SHEET_WIDTH_M as SHEET_WIDTH_M,
+    Crease as Crease,
+    CreasePattern as CreasePattern,
+    FoldedFace as FoldedFace,
+    Vec2 as Vec2,
+    Vec3 as Vec3,
+)
+
 from milcy.origami._genome_models import (
     SHEET_OUTLINE as SHEET_OUTLINE,
     SYMMETRY_SYMMETRIC as SYMMETRY_SYMMETRIC,

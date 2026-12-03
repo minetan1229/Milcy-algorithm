@@ -477,7 +477,7 @@ def test_phase1_printable_a4_and_viewer_include_nose_ballast() -> None:
     steps_ballast = build_folding_instructions(cand_with_ballast)
     assert any("1.25g" in s["title"] for s in steps_ballast)
 
-    viewer_src = Path("tools/view_milcy_elite.py").read_text(encoding="utf-8")
+    viewer_src = Path("tools/templates/elite_viewer.html").read_text(encoding="utf-8")
     assert "ノーズバラスト" in viewer_src
     assert "Cm_α" in viewer_src
 def test_surrogate_ucb_prefers_promising_and_uncertain_configs() -> None:
