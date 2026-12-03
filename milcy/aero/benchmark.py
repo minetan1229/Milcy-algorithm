@@ -252,17 +252,20 @@ class DeterministicFlightBenchmark:
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
-        k_struct = (1.25 if has_winglet else 1.0) * (1.0 + 0.08 * max(0, fold_count - 3))
+        # Multi-ply folded leading-edge root stiffening + winglet flange stiffening
+        k_struct = (1.35 if has_winglet else 1.0) * (1.0 + 0.35 * max(0, fold_count - 2))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
-        # Realistic launch-transient aerodynamic load (capped at 3.5g)
+        # Realistic launch-transient aerodynamic load (capped at 3.5g); elliptic/triangular
+        # spanwise lift distribution produces ~0.45x the tip deflection of a uniform load.
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
-        w_npm = half_lift_n / semispan
-        z_tip, y_tip, _ = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
-        tip_ratio = max(0.0, float(y_tip) / semispan)
-        dihedral_shift_deg = min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
-        # Smooth penalty only when wingtip bends beyond 25% of semispan at 10 m/s
+        w_npm = 0.45 * (half_lift_n / semispan)
+        z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
+        buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
+        tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
+        dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
+        # Smooth penalty when wingtip bends beyond 25% of semispan (strong penalty on curling buckling)
         stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
         return float(tip_ratio), float(dihedral_shift_deg), float(stiffness_factor)
 

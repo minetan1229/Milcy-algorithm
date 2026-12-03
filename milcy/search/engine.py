@@ -152,7 +152,8 @@ class MAPElitesEngine:
                 self.benchmark.evaluate_candidate(candidate)
                 obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
                 self.surrogate.observe(candidate.config, obs_score)
-                if self.archive.add_candidate(candidate):
+                self.archive.add_candidate(candidate)
+                if candidate.descriptor is not None and candidate.benchmark is not None and candidate.benchmark.valid:
                     self._update_island(idx % self.num_islands, candidate)
 
         # Ensure at least one statically stable nose-ballasted seed enters the initial archive
@@ -182,6 +183,8 @@ class MAPElitesEngine:
             valid, _ = validate_tier0(default_cand)
             if valid and default_cand.geometry is not None and (default_cand.metadata.get("tier0_valid") is not False):
                 self.benchmark.evaluate_candidate(default_cand)
+                obs_d = default_cand.benchmark.composite_score if (default_cand.benchmark and default_cand.benchmark.valid) else 0.0
+                self.surrogate.observe(default_cand.config, obs_d)
                 if self.archive.add_candidate(default_cand) and default_cand.descriptor is not None:
                     b_idx = self.archive.get_bin_index(default_cand.descriptor)
                     self._islands[0][b_idx] = default_cand
@@ -218,8 +221,8 @@ class MAPElitesEngine:
             prop_cfgs: List[ParametricOrigamiConfig] = []
             for _ in range(pool_n):
                 base_cfg = parent.config
-                if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
-                    _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+                if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
+                    _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
                         base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
                 prop_cfgs.append(
@@ -315,8 +318,8 @@ class MAPElitesEngine:
                 if parent is None:
                     continue
                 base_cfg = parent.config
-                if len(self.archive.cells) >= 2 and self.rng.random() < 0.30:
-                    _, mate = self._select_parent_curiosity((island_idx + 1) % self.num_islands)
+                if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
+                    _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
                         base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
                 child_cfg = mutate_parametric_config(

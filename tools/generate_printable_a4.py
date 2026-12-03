@@ -293,9 +293,9 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
         },
         {
             "step": "胴体",
-            "type": "山折り (Mountain)",
-            "title": "胴体キール折り（裏返し二つ折り）",
-            "desc": "全体を裏返し、中心線①に沿って機首が外側に出るように半分に山折りします。",
+            "type": "谷折り (Valley)",
+            "title": "胴体キール折り（中心線①で谷折り）",
+            "desc": "印刷面を内側にして中心線①に沿って半分に谷折りし、機首②③を内側に挟み込みます。",
         },
         {
             "step": "⑥",
@@ -704,16 +704,18 @@ def render_a4_step_manual(
 
     n_inst = len(instructions)
     n_rows = max(1, (n_inst + cols - 1) // cols)
-    eff_card_h = min(card_h, (0.86 - max(0, n_rows - 1) * gap_y) / n_rows)
+    # Reserve bottom y=[0.04, 0.17] for the adjustment tip box so cards never overlap it
+    avail_h = 0.72
+    eff_card_h = min(card_h, (avail_h - max(0, n_rows - 1) * gap_y) / n_rows)
     eff_start_y = 0.90 - eff_card_h
     for idx, inst in enumerate(instructions):
         col = idx % cols
         row = idx // cols
 
         cx = start_x + col * (card_w + gap_x)
-        cy = max(0.02, eff_start_y - row * (eff_card_h + gap_y))
+        cy = max(0.18, eff_start_y - row * (eff_card_h + gap_y))
 
-        ax = fig.add_axes([cx, cy, card_w, card_h])
+        ax = fig.add_axes([cx, cy, card_w, eff_card_h])
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         ax.axis("off")

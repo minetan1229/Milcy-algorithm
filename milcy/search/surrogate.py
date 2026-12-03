@@ -17,7 +17,7 @@ from milcy.interfaces import ParametricOrigamiConfig
 
 
 def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
-    """Map a ``ParametricOrigamiConfig`` to a normalized 10D feature vector in ~[0, 1]."""
+    """Map a ``ParametricOrigamiConfig`` to a normalized 12D feature vector in ~[0, 1]."""
     nose = cfg.nose
     keel = cfg.keel
     wing = cfg.wing
@@ -25,11 +25,13 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
     elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
     has_winglet = bool(getattr(wing, "has_winglet", True))
     winglet_angle_feat = (float(wing.winglet_angle_deg) - 15.0) / 65.0 if has_winglet else 0.0
+    # Combine nose_length_ratio and taper_ratio via compiler.py effective nose law (eff_nose_v)
+    eff_nose_len = float(nose.nose_length_ratio) + 0.5 * (float(getattr(nose, "taper_ratio", 0.65)) - 0.65)
     raw = np.array(
         [
             (float(nose.fold_count) - 3.0) / 2.0,
             float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
-            (float(nose.nose_length_ratio) - 0.22) / 0.20,
+            (eff_nose_len - 0.22) / 0.20,
             float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
             (float(keel.keel_depth_ratio) - 0.06) / 0.08,
             (float(wing.wingspan_ratio) - 0.55) / 0.33,
@@ -191,9 +193,8 @@ class RBFSurrogateModel:
         mu, std = self.predict(configs)
         ucb = mu + float(kappa) * std
         p_feas = self.predict_feasibility(configs)
-        # Keep UCB strictly positive relative to 0 (not batch min) before multiplying by P(feasible|x)
-        ucb_floor = min(0.0, float(np.min(ucb)))
-        ucb_pos = (ucb - ucb_floor) + 1.0e-3
+        # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
+        ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
         acq = p_feas * ucb_pos
         order = np.argsort(-acq)
         return [int(i) for i in order[:k]]

@@ -38,6 +38,10 @@ from milcy.origami.genome import (
 PAPER_BULK_DENSITY_KGM3: float = 800.0
 
 
+def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
+    return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
+
+
 def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
@@ -260,6 +264,17 @@ def validate_crease_pattern_physics(
                     ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
                     if not any(abs(((ang - a + 180.0) % 360.0) - 180.0) < 0.5 for a, _ in rays):
                         rays.append((ang, sense))
+        # Catch isolated interior slits when no flat-fold vertices exist at all
+        # (a crease with both endpoints strictly inside the sheet and zero intersections
+        # cannot be flat-folded on an uncut sheet).
+        if not clusters:
+            bmargin = 1.0e-4
+            for p0, p1, sense_i in segs:
+                p0_in = bmargin < p0[0] < SHEET_WIDTH_M - bmargin and bmargin < p0[1] < SHEET_LENGTH_M - bmargin
+                p1_in = bmargin < p1[0] < SHEET_WIDTH_M - bmargin and bmargin < p1[1] < SHEET_LENGTH_M - bmargin
+                if p0_in and p1_in:
+                    ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0])) % 360.0
+                    clusters.append((p0, [(ang, sense_i)]))
         return clusters
 
     # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
@@ -407,6 +422,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         elevon_u_outer = _clamp(collar_l[0][0] + t_el * col_du, 0.0, wing_u - 0.05)
     else:
         elevon_u_outer = 0.0
+    if has_winglet and winglet_v_top >= (elevon_v + 0.06):
+        elevon_u_outer = _clamp(max(elevon_u_outer, winglet_u + 0.025), 0.0, wing_u - 0.03)
 
     tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
     tip_v2 = _clamp(eff_nose_v - 0.02, 0.62, 0.70)
@@ -628,8 +645,8 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
-            rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
+            rf_p0 = _clip_uv_point(_matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2])
+            rf_p1 = _clip_uv_point(_matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2])
             rf_r0, rf_r1 = _mirror_crease((rf_p0, rf_p1))
             creases.extend([
                 Crease(
@@ -667,8 +684,8 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
-            tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
+            tk_p0 = _clip_uv_point(_matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2])
+            tk_p1 = _clip_uv_point(_matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2])
             tk_r0, tk_r1 = _mirror_crease((tk_p0, tk_p1))
             creases.extend([
                 Crease(

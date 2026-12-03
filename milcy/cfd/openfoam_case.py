@@ -37,6 +37,7 @@ def generate_openfoam_case(
     solver: str = "simpleFoam",
     end_time: Optional[float] = None,
     turbulence_model: str = "kOmegaSST",
+    n_surface_layers: Optional[int] = None,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -436,7 +437,7 @@ addLayersControls
     {{
         airframe
         {{
-            nSurfaceLayers 6;
+            nSurfaceLayers {int(n_surface_layers) if n_surface_layers is not None else 6};
         }}
     }}
     expansionRatio {1.20 if turbulence_model == "kOmegaSSTLM" else 1.15};
@@ -715,11 +716,20 @@ def parse_openfoam_force_coeffs(
     inv = 1.0 / float(len(tail))
     # OpenFOAM forceCoeffs projects CmRoll onto dragDir (-X) and CmYaw onto pitchAxis x rollAxis (-Y);
     # negate roll and yaw to match the repository (+X forward, +Y up, +Z right) coordinate convention.
+    cd_mean = sum(r[0] for r in tail) * inv
+    cl_mean = sum(r[1] for r in tail) * inv
+    cm_pitch_mean = sum(r[2] for r in tail) * inv
+    cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
+    cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
+    converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
     return {
-        "cd": sum(r[0] for r in tail) * inv,
-        "cl": sum(r[1] for r in tail) * inv,
-        "cm_pitch": sum(r[2] for r in tail) * inv,
+        "cd": cd_mean,
+        "cl": cl_mean,
+        "cm_pitch": cm_pitch_mean,
         "cm_roll": -sum(r[3] for r in tail) * inv,
         "cm_yaw": -sum(r[4] for r in tail) * inv,
         "samples": float(len(tail)),
+        "cd_tail_std": cd_std,
+        "cl_tail_std": cl_std,
+        "converged": converged,
     }

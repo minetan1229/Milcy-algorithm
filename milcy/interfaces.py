@@ -59,7 +59,7 @@ class EvaluationMetric:
     @property
     def deterministic_score(self) -> float:
         """Deterministic hang-time & glide efficiency score with continuous anti-cheat penalties."""
-        if self.crashed or self.diverged or self.status in ("failed", "diverged", "error"):
+        if self.crashed or self.diverged or self.status in ("crashed", "failed", "diverged", "error"):
             return 0.0
         if not (
             math.isfinite(self.flight_time_s)
@@ -73,18 +73,18 @@ class EvaluationMetric:
             and math.isfinite(self.launch_altitude_m)
         ):
             return 0.0
-        if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0:
+        if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0 or self.distance_m <= 0.0:
             return 0.0
 
         ld_clamped = max(0.0, min(self.max_ld_ratio, 40.0))
         # Total specific energy height h_E = h0 + v0^2 / (2g) prevents launch-KE L/D inflation
         h_energy = max(0.25, float(self.launch_altitude_m)) + (max(0.0, float(self.speed_mps)) ** 2) / (2.0 * 9.80665)
-        eff_ld = max(0.1, min(ld_clamped, max(0.5, self.distance_m / h_energy), 25.0))
+        eff_ld = max(0.0, min(ld_clamped, self.distance_m / h_energy, 25.0))
         glide_clamped = max(0.0, min(self.steady_glide_fraction, 1.0))
         stability_clamped = max(0.0, min(self.stability, 1.0))
 
         mean_speed = self.distance_m / max(0.1, self.flight_time_s)
-        speed_factor = max(0.1, min(1.0, mean_speed / 2.0))
+        speed_factor = max(0.0, min(1.0, mean_speed / 2.0))
 
         bounces = max(0, int(self.bounce_count))
         bounce_penalty = 1.0 / (1.0 + 2.0 * bounces)

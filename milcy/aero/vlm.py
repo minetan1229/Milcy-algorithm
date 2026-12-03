@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from milcy.aero.aero_model import induced_k_effective, low_ar_cl_scale, polhamus_kv_effective
 from milcy.aero.backend import ComputeBackend, resolve_backend
 from milcy.cfd.calibration import CFDCalibrationProfile, load_calibration_profile
 
@@ -119,13 +120,14 @@ def _estimate_lateral_derivatives_full(
             if 0.5 * n_mag < 1.0e-6:
                 continue
             nz_abs = abs(float(n_vec[2])) / n_mag
-            # Threshold 0.50 (30 deg tilt) separates true vertical surfaces (keels/winglets)
-            # from moderately dihedral main wings so main wings do not jump into vertical zones.
-            if nz_abs < 0.50:
+            # Smooth ramp weight from 33.4 deg (nz=0.55) to 53.1 deg (nz=0.80) avoids step
+            # discontinuities at 30 deg dihedral and prevents double-counting main-wing dihedral.
+            w_vert = float(np.clip((nz_abs - 0.55) / 0.25, 0.0, 1.0))
+            if w_vert <= 1.0e-6:
                 continue
             z_mean = float(np.mean(tri[:, 2]))
             key = "left" if z_mean < -0.01 else ("right" if z_mean > 0.01 else "center")
-            zones[key].append((tri, nz_abs))
+            zones[key].append((tri, w_vert))
 
     sv_total = 0.0
     cy_beta_accum = 0.0
@@ -151,9 +153,9 @@ def _estimate_lateral_derivatives_full(
         px_grid, py_grid = np.meshgrid(gx, gy)
         px_flat = px_grid.ravel()
         py_flat = py_grid.ravel()
-        covered = np.zeros(px_flat.shape, dtype=bool)
+        weight_grid = np.zeros(px_flat.shape, dtype=float)
 
-        for tri, _ in zone_tris:
+        for tri, w_vert in zone_tris:
             x0, y0 = float(tri[0, 0]), float(tri[0, 1])
             x1, y1 = float(tri[1, 0]), float(tri[1, 1])
             x2, y2 = float(tri[2, 0]), float(tri[2, 1])
@@ -163,30 +165,34 @@ def _estimate_lateral_derivatives_full(
             u = ((y1 - y2) * (px_flat - x2) + (x2 - x1) * (py_flat - y2)) / det
             v = ((y2 - y0) * (px_flat - x2) + (x0 - x2) * (py_flat - y2)) / det
             w = 1.0 - u - v
-            covered |= (u >= -1.0e-6) & (v >= -1.0e-6) & (w >= -1.0e-6)
+            hit = (u >= -1.0e-6) & (v >= -1.0e-6) & (w >= -1.0e-6)
+            if np.any(hit):
+                weight_grid[hit] = np.maximum(weight_grid[hit], w_vert)
 
+        covered = weight_grid > 1.0e-6
         n_cov = int(np.count_nonzero(covered))
         if n_cov == 0:
             continue
         cell_area = dx * dy
         cov_x = px_flat[covered]
         cov_y = py_flat[covered]
-        zone_sv = n_cov * cell_area
+        cov_w = weight_grid[covered]
+        zone_sv = float(np.sum(cov_w)) * cell_area
+        if zone_sv < 1.0e-7:
+            continue
         sv_total += zone_sv
         # Compute AR-scaled lift-curve slope for this vertical zone (Helmbold low-AR formula)
         h_v = max(float(np.max(cov_y) - np.min(cov_y)) + dy, 1.0e-3)
-        ar_v_raw = (h_v * h_v) / max(zone_sv, 1.0e-6)
+        ar_v_raw = (h_v * h_v) / max(n_cov * cell_area, 1.0e-6)
         ar_v_eff = ar_v_raw * (1.6 if zone_name != "center" else 1.0)
         cl_alpha_zone = (2.0 * math.pi * ar_v_eff) / (2.0 + math.sqrt(4.0 + ar_v_eff * ar_v_eff))
         cl_alpha_zone = max(0.15, min(2.4, cl_alpha_zone))
-        # Forward keel sees clean freestream (higher dynamic-pressure weighting than aft wake)
-        # so a CG-centered keel is never artificially yaw-stable.
         arm_x = cg_x - cov_x
-        eta_cells = np.full_like(arm_x, 0.75)
+        eta_cells = np.full_like(arm_x, 0.75) * cov_w
         moment_yaw_arm += cl_alpha_zone * float(np.sum(eta_cells * arm_x)) * cell_area
         moment_yaw_damp_arm += cl_alpha_zone * float(np.sum(eta_cells * (arm_x * arm_x))) * cell_area
-        moment_roll_arm += cl_alpha_zone * float(np.sum(cov_y - cg_y)) * cell_area
-        cy_beta_accum += cl_alpha_zone * zone_sv
+        moment_roll_arm += cl_alpha_zone * float(np.sum(eta_cells * (cov_y - cg_y))) * cell_area
+        cy_beta_accum += cl_alpha_zone * float(np.sum(eta_cells)) * cell_area
 
     cy_beta = float(np.clip(-(cy_beta_accum / s_ref) - 0.03, -1.2, -0.03))
     # +Y up right-handed frame: weathercock stability requires cn_beta < 0
@@ -225,9 +231,11 @@ def extract_vlm_panels_from_faces(
     n_span: int = 8,
     n_chord: int = 4,
     min_panel_area: float = 1.0e-5,
+    elevon_chord_fraction: float = 0.20,
 ) -> List[VLMPanel]:
     """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice."""
     lifting_tris: List[Tuple[np.ndarray, np.ndarray]] = []
+    winglet_tris: Dict[str, List[Tuple[np.ndarray, np.ndarray]]] = {"left": [], "right": []}
     all_x: List[float] = []
     all_z: List[float] = []
 
@@ -246,10 +254,15 @@ def extract_vlm_panels_from_faces(
             if 0.5 * n_mag < min_panel_area:
                 continue
             normal = n_vec / n_mag
-            if abs(normal[1]) < 0.25:
-                continue
             if normal[1] < 0.0:
                 normal = -normal
+            if abs(normal[1]) < 0.50:
+                z_mean_tri = float(np.mean(tri[:, 2]))
+                if z_mean_tri < -0.015:
+                    winglet_tris["left"].append((tri, normal))
+                elif z_mean_tri > 0.015:
+                    winglet_tris["right"].append((tri, normal))
+                continue
             lifting_tris.append((tri, normal))
             all_x.extend(tri[:, 0].tolist())
             all_z.extend(tri[:, 2].tolist())
@@ -384,20 +397,34 @@ def extract_vlm_panels_from_faces(
                 continue
             normal = (n_avg / n_norm).copy()
 
-            # Sample shared spanwise vertices directly on the folded 3D surface so bound_b[j] == bound_a[j+1]
+            # Sample shared spanwise vertices only when normal matches the strip plane
+            # so steep folds/winglets cannot lift bound_a/bound_b away from collocation.
             sa_pt = sample_surface(x_qc_a, za_sample)
             sb_pt = sample_surface(x_qc_b, zb_sample)
-            ny_safe = max(abs(float(normal[1])), 0.25)
+            ny_safe = max(abs(float(normal[1])), 0.50)
             dy_dz = -float(normal[2]) / ny_safe
             dy_dx = -float(normal[0]) / ny_safe
-            ya = float(sa_pt[0]) if sa_pt is not None else (yc + dy_dx * (x_qc_a - x_tc) + dy_dz * (za - zm))
-            yb = float(sb_pt[0]) if sb_pt is not None else (yc + dy_dx * (x_qc_b - x_tc) + dy_dz * (zb - zm))
+            ya = (
+                float(sa_pt[0])
+                if (sa_pt is not None and float(np.dot(sa_pt[1], normal)) >= 0.85)
+                else (yc + dy_dx * (x_qc_a - x_tc) + dy_dz * (za - zm))
+            )
+            yb = (
+                float(sb_pt[0])
+                if (sb_pt is not None and float(np.dot(sb_pt[1], normal)) >= 0.85)
+                else (yc + dy_dx * (x_qc_b - x_tc) + dy_dz * (zb - zm))
+            )
 
             # True surface strip area dc * dz / |n_y| computed before elevon normal deflection
             area = dc * dz / ny_safe
-            if abs(elevon_rad) > 1e-6 and ic == n_chord - 1:
-                ca = math.cos(elevon_rad)
-                sa = math.sin(elevon_rad)
+            c_lo = float(ic) / float(n_chord)
+            c_hi = float(ic + 1) / float(n_chord)
+            el_start = 1.0 - max(0.05, min(0.50, float(elevon_chord_fraction)))
+            el_overlap = max(0.0, min(c_hi, 1.0) - max(c_lo, el_start)) / max(c_hi - c_lo, 1.0e-9)
+            if abs(elevon_rad) > 1e-6 and el_overlap > 1e-6:
+                eff_el = elevon_rad * el_overlap
+                ca = math.cos(eff_el)
+                sa = math.sin(eff_el)
                 nx = normal[0] * ca + normal[1] * sa
                 ny = -normal[0] * sa + normal[1] * ca
                 normal = np.array([nx, ny, normal[2]], dtype=float)
@@ -415,6 +442,60 @@ def extract_vlm_panels_from_faces(
                     normal=normal,
                     area=area,
                     chord=dc,
+                )
+            )
+
+    # Append dedicated non-planar 3D panels for steep winglets (>60 deg) so 60..90 deg
+    # transition smoothly without X-Z projection compression or 76 deg drop-off.
+    for side in ("left", "right"):
+        w_tris = winglet_tris[side]
+        if not w_tris:
+            continue
+        pts_all = np.vstack([t for t, _ in w_tris])
+        y_lo_w = float(np.min(pts_all[:, 1]))
+        y_hi_w = float(np.max(pts_all[:, 1]))
+        if (y_hi_w - y_lo_w) < 4.0e-3:
+            continue
+        lo_mask = pts_all[:, 1] <= y_lo_w + 0.15 * (y_hi_w - y_lo_w)
+        hi_mask = pts_all[:, 1] >= y_hi_w - 0.15 * (y_hi_w - y_lo_w)
+        z_hinge = float(np.mean(pts_all[lo_mask, 2]))
+        z_tip = float(np.mean(pts_all[hi_mask, 2]))
+        x_le_w = float(np.max(pts_all[:, 0]))
+        x_te_w = float(np.min(pts_all[:, 0]))
+        if (x_le_w - x_te_w) < 4.0e-3:
+            continue
+        if side == "left":
+            ya_w, za_w = y_hi_w, z_tip
+            yb_w, zb_w = y_lo_w, z_hinge
+        else:
+            ya_w, za_w = y_lo_w, z_hinge
+            yb_w, zb_w = y_hi_w, z_tip
+        span_vec = np.array([0.0, yb_w - ya_w, zb_w - za_w], dtype=float)
+        ds_w = float(np.linalg.norm(span_vec))
+        if ds_w < 4.0e-3:
+            continue
+        n_wl = np.array([0.0, span_vec[2] / ds_w, -span_vec[1] / ds_w], dtype=float)
+        if n_wl[1] < 0.0:
+            n_wl = -n_wl
+        x_edges_w = np.linspace(x_le_w, x_te_w, n_chord + 1)
+        ym_w = 0.5 * (ya_w + yb_w)
+        zm_w = 0.5 * (za_w + zb_w)
+        for ic in range(n_chord):
+            xf_w = float(x_edges_w[ic])
+            xb_w = float(x_edges_w[ic + 1])
+            dc_w = xf_w - xb_w
+            if dc_w < 1.0e-4:
+                continue
+            x_qc_w = xf_w - 0.25 * dc_w
+            x_tc_w = xf_w - 0.75 * dc_w
+            panels.append(
+                VLMPanel(
+                    bound_a=np.array([x_qc_w, ya_w, za_w], dtype=float),
+                    bound_b=np.array([x_qc_w, yb_w, zb_w], dtype=float),
+                    collocation=np.array([x_tc_w, ym_w, zm_w], dtype=float),
+                    normal=n_wl.copy(),
+                    area=dc_w * ds_w,
+                    chord=dc_w,
                 )
             )
 
@@ -756,10 +837,9 @@ class VLMSolver:
         cl_slope, cl0 = np.polyfit(alphas_rad, cls, 1)
         cm_slope, cm0 = np.polyfit(alphas_rad, cms, 1)
 
-        # Low-AR viscous correction (eliminates +16..+26% linear VLM overprediction at AR 0.5-0.9)
+        # Low-AR viscous correction (SSOT via milcy.aero.aero_model)
         ar_safe = max(ar, 0.2)
-        low_ar_ratio = 1.0 / (1.0 + 0.34 / (1.0 + (ar_safe / 0.85) ** 2))
-        cl_scale = (1.0 - cal.low_ar_cl_alpha_blend) + cal.low_ar_cl_alpha_blend * low_ar_ratio
+        cl_scale = low_ar_cl_scale(ar_safe, cal.low_ar_cl_alpha_blend)
 
         cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
         cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias)
@@ -769,19 +849,18 @@ class VLMSolver:
         # Preserve VLM inviscid span efficiency e_vlm from Trefftz-plane drag, scaled by viscous e_cap
         cl_raw_sq = np.array([c * c for c in cls], dtype=float)
         denom_raw = float(np.dot(cl_raw_sq, cl_raw_sq))
-        e_cap = max(0.45, min(0.95, float(cal.oswald_efficiency_cap)))
         if denom_raw > 1e-8:
             k_inviscid = float(np.dot(cl_raw_sq, cdis) / denom_raw)
             e_vlm = float(np.clip(1.0 / max(math.pi * ar_safe * k_inviscid, 1.0e-6), 0.35, 1.25))
         else:
             e_vlm = 0.85
-        induced_k = 1.0 / (math.pi * e_cap * min(e_vlm, 1.15) * ar_safe)
+        induced_k = induced_k_effective(ar_safe, cal.oswald_efficiency_cap, e_vlm)
 
         sm = -cm_alpha / max(cl_alpha, 0.2)
         static_margin_norm = float(np.clip(sm / 0.30, 0.0, 1.0)) if sm > 0.0 else 0.0
 
         stall_alpha_deg = float(np.clip(22.0 - 2.5 * ar + cal.stall_alpha_offset_deg, 10.0, 24.0))
-        polhamus_kv = float(cal.polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
+        polhamus_kv = polhamus_kv_effective(ar_safe, cal.polhamus_kv)
         a_stall_rad = math.radians(stall_alpha_deg)
         cl_vortex_stall = polhamus_kv * (math.sin(a_stall_rad) ** 2) * abs(math.cos(a_stall_rad))
         cl_max = float(np.clip(cl0_cal + cl_alpha * a_stall_rad + cl_vortex_stall, 0.55, 1.65))
