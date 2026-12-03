@@ -220,3 +220,14 @@ def test_corner_and_collar_creases_reach_a4_top_edge_without_tear() -> None:
             if "corner_" in lbl or "collar_" in lbl:
                 v_max = max(st.crease_line[0][1], st.crease_line[1][1])
                 assert v_max >= 0.999, f"{lbl} at nose_len={nose_len} stops below top edge: v_max={v_max}"
+
+
+def test_parametric_origami_config_from_dict_roundtrip() -> None:
+    orig = ParametricOrigamiConfig(
+        paper_gsm=120.0,
+        grain_angle_deg=15.0,
+    )
+    payload = orig.to_dict()
+    restored = ParametricOrigamiConfig.from_dict(payload)
+    assert restored == orig
+    assert isinstance(restored.nose.fold_angles_deg, tuple)

@@ -17,25 +17,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from milcy.interfaces import AircraftCandidate
-from milcy.origami.compiler import paper_thickness_m
+from milcy.origami.compiler import folded_nose_thickness_m
 from milcy.origami.genome import _separated_polygons, fold_genome
 
 
 _NOSE_KEEL_GROUP_PREFIXES: Tuple[str, ...] = ("body_", "flap_", "collar_", "nose_", "keel_")
-
-
-def folded_nose_thickness_m(
-    paper_gsm: float,
-    fold_count: int,
-    min_thickness_m: float = 0.0008,
-    max_thickness_m: float = 0.0080,
-    springback_factor: float = 1.8,
-) -> float:
-    """Estimate physical folded nose/keel stack thickness [m] including paper springback."""
-    n_folds = max(1, min(6, int(fold_count)))
-    t_sheet = paper_thickness_m(float(paper_gsm))
-    t_stack = float(springback_factor) * t_sheet * float(1 << n_folds)
-    return max(float(min_thickness_m), min(float(max_thickness_m), t_stack))
 
 
 def _unit_normal(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> np.ndarray:

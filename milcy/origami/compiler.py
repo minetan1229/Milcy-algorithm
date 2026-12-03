@@ -54,6 +54,20 @@ def paper_thickness_m(paper_gsm: float) -> float:
     return (safe_gsm * 1.0e-3) / PAPER_BULK_DENSITY_KGM3
 
 
+def folded_nose_thickness_m(
+    paper_gsm: float,
+    fold_count: int,
+    min_thickness_m: float = 0.0008,
+    max_thickness_m: float = 0.0080,
+    springback_factor: float = 1.8,
+) -> float:
+    """Estimate physical folded nose/keel stack thickness [m] including paper springback."""
+    n_folds = max(1, min(6, int(fold_count)))
+    t_sheet = paper_thickness_m(float(paper_gsm))
+    t_stack = float(springback_factor) * t_sheet * float(1 << n_folds)
+    return max(float(min_thickness_m), min(float(max_thickness_m), t_stack))
+
+
 def gallivan_min_fold_length_m(thickness_m: float, fold_count: int) -> float:
     """Gallivan's single-direction paper-folding length lower bound."""
     n = max(0, int(fold_count))

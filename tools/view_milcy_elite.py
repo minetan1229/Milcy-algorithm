@@ -24,9 +24,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from milcy.interfaces import (
     ParametricOrigamiConfig,
-    ParametricNoseSpec,
-    ParametricKeelSpec,
-    ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.genome import step_meshes
@@ -60,15 +57,7 @@ def load_elites(marathon_dir: Path) -> List[Dict[str, Any]]:
             cfg_d = data.get("config")
             if cfg_d:
                 try:
-                    nose_raw = dict(cfg_d.get("nose", {}))
-                    if "fold_angles_deg" in nose_raw and nose_raw["fold_angles_deg"] is not None:
-                        nose_raw["fold_angles_deg"] = tuple(float(x) for x in nose_raw["fold_angles_deg"])
-                    cfg = ParametricOrigamiConfig(
-                        nose=ParametricNoseSpec(**nose_raw),
-                        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-                        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-                        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-                    )
+                    cfg = ParametricOrigamiConfig.from_dict(cfg_d)
                     cand = adapter.compile_candidate(cfg, candidate_id=data.get("candidate_id", base_name))
                     meshes = step_meshes(cand.raw_genome)
                     for m in meshes:
