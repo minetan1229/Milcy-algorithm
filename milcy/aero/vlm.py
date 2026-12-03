@@ -228,6 +228,7 @@ def extract_vlm_panels_from_faces(
 ) -> List[VLMPanel]:
     """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice."""
     lifting_tris: List[Tuple[np.ndarray, np.ndarray]] = []
+    winglet_tris: dict[str, List[Tuple[np.ndarray, np.ndarray]]] = {"left": [], "right": []}
     all_x: List[float] = []
     all_z: List[float] = []
 
@@ -238,6 +239,8 @@ def extract_vlm_panels_from_faces(
         arr = np.asarray(poly, dtype=float)
         if arr.ndim != 2 or arr.shape[1] != 3:
             continue
+        grp = str(getattr(f, "group", ""))
+        is_winglet_grp = grp.startswith("winglet")
         v0 = arr[0]
         for k in range(1, len(arr) - 1):
             tri = np.vstack([v0, arr[k], arr[k + 1]])
@@ -246,10 +249,21 @@ def extract_vlm_panels_from_faces(
             if 0.5 * n_mag < min_panel_area:
                 continue
             normal = n_vec / n_mag
-            if abs(normal[1]) < 0.25:
-                continue
             if normal[1] < 0.0:
                 normal = -normal
+            z_tri_mean = float(np.mean(tri[:, 2]))
+            is_steep_tip = abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42
+            if is_winglet_grp or is_steep_tip:
+                side_key = "left" if z_tri_mean < 0.0 else "right"
+                # Ensure outward/upward consistent normal for non-planar winglet panels
+                if abs(normal[1]) < 1.0e-3:
+                    target_z = -1.0 if side_key == "left" else 1.0
+                    if normal[2] * target_z < 0.0:
+                        normal = -normal
+                winglet_tris[side_key].append((tri, normal))
+                continue
+            if abs(normal[1]) < 0.25:
+                continue
             lifting_tris.append((tri, normal))
             all_x.extend(tri[:, 0].tolist())
             all_z.extend(tri[:, 2].tolist())
@@ -415,6 +429,97 @@ def extract_vlm_panels_from_faces(
                     normal=normal,
                     area=area,
                     chord=dc,
+                )
+            )
+
+    # Non-planar 3D winglet panels parameterized along true local span (no 75.5 deg normal cliff)
+    for side_key, wtris in winglet_tris.items():
+        if not wtris:
+            continue
+        w_pts = np.vstack([t for t, _ in wtris])
+        w_norms = np.stack([n for _, n in wtris], axis=0)
+        w_areas = np.array([0.5 * float(np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0]))) for t, _ in wtris], dtype=float)
+        n_mean = np.sum(w_norms * w_areas[:, None], axis=0)
+        n_mag = float(np.linalg.norm(n_mean))
+        if n_mag < 1.0e-9:
+            continue
+        w_norm = n_mean / n_mag
+        # Local winglet span unit vector orthogonal to +X and w_norm, pointing from wingtip outward/upward
+        s_vec = np.cross(np.array([1.0, 0.0, 0.0], dtype=float), w_norm)
+        s_mag = float(np.linalg.norm(s_vec))
+        if s_mag < 1.0e-6:
+            continue
+        s_hat = s_vec / s_mag
+        # Orient bound_a -> bound_b consistently along +Z (left: tip -> root, right: root -> tip)
+        if side_key == "left":
+            if s_hat[2] < 0.0 and s_hat[1] > 0.0:
+                pass
+            if float(np.dot(s_hat, np.array([0.0, -1.0, 1.0]))) < 0.0:
+                s_hat = -s_hat
+        else:
+            if float(np.dot(s_hat, np.array([0.0, 1.0, 1.0]))) < 0.0:
+                s_hat = -s_hat
+        s_coords = w_pts @ s_hat
+        s_lo, s_hi = float(np.min(s_coords)), float(np.max(s_coords))
+        s_len = s_hi - s_lo
+        if s_len < 3.0e-3:
+            continue
+        origin = 0.5 * (np.min(w_pts, axis=0) + np.max(w_pts, axis=0))
+        p_a_base = origin + (s_lo - float(np.dot(origin, s_hat))) * s_hat
+        p_b_base = origin + (s_hi - float(np.dot(origin, s_hat))) * s_hat
+
+        # Sample true swept leading/trailing x-extents at s_lo and s_hi (avoids phantom rectangular forward area)
+        def _winglet_x_bounds(s_target: float) -> Optional[Tuple[float, float]]:
+            xs_hit: List[float] = []
+            for tri, _ in wtris:
+                sv = tri @ s_hat
+                for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+                    d0, d1 = float(sv[e0] - s_target), float(sv[e1] - s_target)
+                    if abs(d0) <= 1.0e-6:
+                        xs_hit.append(float(tri[e0, 0]))
+                    if (d0 < 0.0 and d1 > 0.0) or (d0 > 0.0 and d1 < 0.0):
+                        t_e = d0 / (d0 - d1)
+                        xs_hit.append(float(tri[e0, 0] + t_e * (tri[e1, 0] - tri[e0, 0])))
+            if len(xs_hit) < 2:
+                return None
+            return max(xs_hit), min(xs_hit)
+
+        wl_xb_a = _winglet_x_bounds(s_lo + 0.05 * s_len)
+        wl_xb_b = _winglet_x_bounds(s_hi - 0.05 * s_len)
+        wl_xb_m = _winglet_x_bounds(0.5 * (s_lo + s_hi))
+        if wl_xb_m is None:
+            continue
+        x_le_a, x_te_a = wl_xb_a if wl_xb_a is not None else wl_xb_m
+        x_le_b, x_te_b = wl_xb_b if wl_xb_b is not None else wl_xb_m
+        if 0.5 * ((x_le_a - x_te_a) + (x_le_b - x_te_b)) < 8.0e-3:
+            continue
+        # Ensure normal obeys right-hand rule with bound_b - bound_a so positive gamma gives consistent Trefftz sign
+        if float(np.dot(np.cross(np.array([-1.0, 0.0, 0.0]), s_hat), w_norm)) < 0.0:
+            w_norm = -w_norm
+        x_edges_wa = np.linspace(x_le_a, x_te_a, n_chord + 1)
+        x_edges_wb = np.linspace(x_le_b, x_te_b, n_chord + 1)
+        x_edges_wm = 0.5 * (x_edges_wa + x_edges_wb)
+        for ic in range(n_chord):
+            xf_wa, xb_wa = float(x_edges_wa[ic]), float(x_edges_wa[ic + 1])
+            xf_wb, xb_wb = float(x_edges_wb[ic]), float(x_edges_wb[ic + 1])
+            xf_wm, xb_wm = float(x_edges_wm[ic]), float(x_edges_wm[ic + 1])
+            dc_w = xf_wm - xb_wm
+            if dc_w < 1.0e-4:
+                continue
+            x_qc_wa = xf_wa - 0.25 * (xf_wa - xb_wa)
+            x_qc_wb = xf_wb - 0.25 * (xf_wb - xb_wb)
+            x_tc_w = xf_wm - 0.75 * dc_w
+            ba = np.array([x_qc_wa, p_a_base[1], p_a_base[2]], dtype=float)
+            bb = np.array([x_qc_wb, p_b_base[1], p_b_base[2]], dtype=float)
+            cc = np.array([x_tc_w, 0.5 * (p_a_base[1] + p_b_base[1]), 0.5 * (p_a_base[2] + p_b_base[2])], dtype=float)
+            panels.append(
+                VLMPanel(
+                    bound_a=ba,
+                    bound_b=bb,
+                    collocation=cc,
+                    normal=w_norm.copy(),
+                    area=dc_w * s_len,
+                    chord=dc_w,
                 )
             )
 
@@ -598,24 +703,25 @@ class VLMSolver:
         a_e2 = a[:, 2]
         b_e1 = b[:, 1]
         b_e2 = b[:, 2]
-        m_e1 = 0.5 * (a_e1 + b_e1)
-        m_e2 = 0.5 * (a_e2 + b_e2)
         ds_e1 = b_e1 - a_e1
         ds_e2 = b_e2 - a_e2
-        # Trefftz normal n_T = drag_dir x ds -> in (e1, e2) coordinates: (ds_e2, -ds_e1)
-        # For +z span panel (ds_e1=0, ds_e2=+dz), n_T = (+dz, 0) along +lift_dir
+        # 2-point Gauss-Legendre quadrature in the Trefftz plane eliminates midpoint O(1) singularity bias
         eps_t2 = (0.25 * self.core_eps) ** 2
-        d_b1 = m_e1[:, None] - b_e1[None, :]
-        d_b2 = m_e2[:, None] - b_e2[None, :]
-        r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
-        d_a1 = m_e1[:, None] - a_e1[None, :]
-        d_a2 = m_e2[:, None] - a_e2[None, :]
-        r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
-        # 2D vortex velocity in Trefftz plane: drag_dir x r = (r_e2, -r_e1) / (2*pi*r^2)
-        vt_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) @ gamma / (2.0 * math.pi)
-        vt_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) @ gamma / (2.0 * math.pi)
-        # D_i = -0.5 * rho * sum(gamma_i * (v_T . n_T_scaled))
-        trefftz_drag_n = -0.5 * self.rho * float(np.sum(gamma * (vt_e1 * ds_e2 - vt_e2 * ds_e1)))
+        gl_offset = 0.5 / math.sqrt(3.0)
+        trefftz_drag_n = 0.0
+        for xi in (0.5 - gl_offset, 0.5 + gl_offset):
+            q_e1 = a_e1 + xi * ds_e1
+            q_e2 = a_e2 + xi * ds_e2
+            d_b1 = q_e1[:, None] - b_e1[None, :]
+            d_b2 = q_e2[:, None] - b_e2[None, :]
+            r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
+            d_a1 = q_e1[:, None] - a_e1[None, :]
+            d_a2 = q_e2[:, None] - a_e2[None, :]
+            r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
+            # 2D vortex velocity in Trefftz plane: drag_dir x r = (r_e2, -r_e1) / (2*pi*r^2)
+            vt_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) @ gamma / (2.0 * math.pi)
+            vt_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) @ gamma / (2.0 * math.pi)
+            trefftz_drag_n += 0.5 * (-0.5 * self.rho * float(np.sum(gamma * (vt_e1 * ds_e2 - vt_e2 * ds_e1))))
         cdi_trefftz = trefftz_drag_n / (q_dyn * s_ref)
         if math.isfinite(cdi_trefftz) and cdi_trefftz > 0.0:
             cdi = cdi_trefftz
@@ -627,6 +733,57 @@ class VLMSolver:
         cn_yaw = float(total_moment[1]) / (q_dyn * s_ref * b_ref)
         cm = float(total_moment[2]) / (q_dyn * s_ref * c_ref)
         return float(cl), float(cdi), float(cm), float(cl_roll), float(cn_yaw)
+
+    @staticmethod
+    def _vertical_wetted_area(faces: Sequence[object]) -> float:
+        """Deduplicated vertical keel/non-lifting surface projected area per span zone (SSOT with CFD calibration)."""
+        vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
+        for _f in faces:
+            _poly = getattr(_f, "poly3d", None)
+            if not _poly or len(_poly) < 3:
+                continue
+            if str(getattr(_f, "group", "")).startswith("winglet"):
+                continue
+            _arr = np.asarray(_poly, dtype=float)
+            if _arr.ndim != 2 or _arr.shape[1] != 3:
+                continue
+            _v0 = _arr[0]
+            for _k in range(1, len(_arr) - 1):
+                _tri = np.vstack([_v0, _arr[_k], _arr[_k + 1]])
+                _n = np.cross(_tri[1] - _tri[0], _tri[2] - _tri[0])
+                _mag = float(np.linalg.norm(_n))
+                if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
+                    _zc = float(np.mean(_tri[:, 2]))
+                    if abs(_zc) > 0.015:
+                        # Outer winglet/tip surfaces are already represented as non-planar VLM panels
+                        continue
+                    vert_zones["center"].append(_tri)
+        vert_wetted = 0.0
+        for _ztris in vert_zones.values():
+            if not _ztris:
+                continue
+            _tarr = np.stack(_ztris, axis=0)
+            _xlo, _xhi = float(np.min(_tarr[:, :, 0])), float(np.max(_tarr[:, :, 0]))
+            _ylo, _yhi = float(np.min(_tarr[:, :, 1])), float(np.max(_tarr[:, :, 1]))
+            if (_xhi - _xlo) < 1.0e-4 or (_yhi - _ylo) < 1.0e-4:
+                continue
+            _nx_g, _ny_g = 24, 16
+            _gx = np.linspace(_xlo, _xhi, _nx_g, endpoint=False) + 0.5 * (_xhi - _xlo) / _nx_g
+            _gy = np.linspace(_ylo, _yhi, _ny_g, endpoint=False) + 0.5 * (_yhi - _ylo) / _ny_g
+            _px, _py = np.meshgrid(_gx, _gy)
+            _pxf, _pyf = _px.ravel()[:, None], _py.ravel()[:, None]
+            _x0, _y0 = _tarr[:, 0, 0][None, :], _tarr[:, 0, 1][None, :]
+            _x1, _y1 = _tarr[:, 1, 0][None, :], _tarr[:, 1, 1][None, :]
+            _x2, _y2 = _tarr[:, 2, 0][None, :], _tarr[:, 2, 1][None, :]
+            _det = (_y1 - _y2) * (_x0 - _x2) + (_x2 - _x1) * (_y0 - _y2)
+            _ok = np.abs(_det) >= 1.0e-12
+            _sdet = np.where(_ok, _det, 1.0)
+            _u = ((_y1 - _y2) * (_pxf - _x2) + (_x2 - _x1) * (_pyf - _y2)) / _sdet
+            _v = ((_y2 - _y0) * (_pxf - _x2) + (_x0 - _x2) * (_pyf - _y2)) / _sdet
+            _w = 1.0 - _u - _v
+            _cov = np.any(_ok & (_u >= -1e-6) & (_v >= -1e-6) & (_w >= -1e-6), axis=1)
+            vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
+        return vert_wetted
 
     def evaluate_mesh(
         self,
@@ -655,49 +812,7 @@ class VLMSolver:
         cal = self.calibration
         re = max(speed_mps * c_ref / self.nu, 1.0e3)
         cf_lam = 1.328 / math.sqrt(re)
-        # Deduplicated vertical keel/winglet projected area per span zone (prevents multi-ply 4x-8x drag billing)
-        vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
-        for _f in faces:
-            _poly = getattr(_f, "poly3d", None)
-            if not _poly or len(_poly) < 3:
-                continue
-            _arr = np.asarray(_poly, dtype=float)
-            if _arr.ndim != 2 or _arr.shape[1] != 3:
-                continue
-            _v0 = _arr[0]
-            for _k in range(1, len(_arr) - 1):
-                _tri = np.vstack([_v0, _arr[_k], _arr[_k + 1]])
-                _n = np.cross(_tri[1] - _tri[0], _tri[2] - _tri[0])
-                _mag = float(np.linalg.norm(_n))
-                if _mag > 1.0e-10 and abs(_n[1] / _mag) < 0.25:
-                    _zc = float(np.mean(_tri[:, 2]))
-                    _zkey = "center" if abs(_zc) < 0.015 else ("right" if _zc > 0.0 else "left")
-                    vert_zones[_zkey].append(_tri)
-        vert_wetted = 0.0
-        for _ztris in vert_zones.values():
-            if not _ztris:
-                continue
-            _tarr = np.stack(_ztris, axis=0)
-            _xlo, _xhi = float(np.min(_tarr[:, :, 0])), float(np.max(_tarr[:, :, 0]))
-            _ylo, _yhi = float(np.min(_tarr[:, :, 1])), float(np.max(_tarr[:, :, 1]))
-            if (_xhi - _xlo) < 1.0e-4 or (_yhi - _ylo) < 1.0e-4:
-                continue
-            _nx_g, _ny_g = 24, 16
-            _gx = np.linspace(_xlo, _xhi, _nx_g, endpoint=False) + 0.5 * (_xhi - _xlo) / _nx_g
-            _gy = np.linspace(_ylo, _yhi, _ny_g, endpoint=False) + 0.5 * (_yhi - _ylo) / _ny_g
-            _px, _py = np.meshgrid(_gx, _gy)
-            _pxf, _pyf = _px.ravel()[:, None], _py.ravel()[:, None]
-            _x0, _y0 = _tarr[:, 0, 0][None, :], _tarr[:, 0, 1][None, :]
-            _x1, _y1 = _tarr[:, 1, 0][None, :], _tarr[:, 1, 1][None, :]
-            _x2, _y2 = _tarr[:, 2, 0][None, :], _tarr[:, 2, 1][None, :]
-            _det = (_y1 - _y2) * (_x0 - _x2) + (_x2 - _x1) * (_y0 - _y2)
-            _ok = np.abs(_det) >= 1.0e-12
-            _sdet = np.where(_ok, _det, 1.0)
-            _u = ((_y1 - _y2) * (_pxf - _x2) + (_x2 - _x1) * (_pyf - _y2)) / _sdet
-            _v = ((_y2 - _y0) * (_pxf - _x2) + (_x0 - _x2) * (_pyf - _y2)) / _sdet
-            _w = 1.0 - _u - _v
-            _cov = np.any(_ok & (_u >= -1e-6) & (_v >= -1e-6) & (_w >= -1e-6), axis=1)
-            vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
+        vert_wetted = self._vertical_wetted_area(faces)
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
         # Physical folded-nose blunt/step drag verified by level-(4,5) OpenFOAM thickness sweep:

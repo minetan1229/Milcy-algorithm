@@ -16,8 +16,12 @@ import numpy as np
 from milcy.interfaces import ParametricOrigamiConfig
 
 
-def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
-    """Map a ``ParametricOrigamiConfig`` to a normalized 10D feature vector in ~[0, 1]."""
+def extract_config_features(
+    cfg: ParametricOrigamiConfig,
+    *,
+    include_extended: bool = False,
+) -> np.ndarray:
+    """Map a ``ParametricOrigamiConfig`` to a normalized 12D (or 14D extended) feature vector in ~[0, 1]."""
     nose = cfg.nose
     keel = cfg.keel
     wing = cfg.wing
@@ -25,24 +29,28 @@ def extract_config_features(cfg: ParametricOrigamiConfig) -> np.ndarray:
     elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
     has_winglet = bool(getattr(wing, "has_winglet", True))
     winglet_angle_feat = (float(wing.winglet_angle_deg) - 15.0) / 65.0 if has_winglet else 0.0
-    raw = np.array(
-        [
-            (float(nose.fold_count) - 3.0) / 2.0,
-            float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
-            (float(nose.nose_length_ratio) - 0.22) / 0.20,
-            float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
-            (float(keel.keel_depth_ratio) - 0.06) / 0.08,
-            (float(wing.wingspan_ratio) - 0.55) / 0.33,
-            float(wing.dihedral_deg) / 8.0,
-            (elevon_mean + 4.0) / 12.0,
-            elevon_asym / 12.0,
-            1.0 if has_winglet else 0.0,
-            winglet_angle_feat,
-            (float(cfg.paper_gsm) - 60.0) / 100.0,
-        ],
-        dtype=np.float64,
-    )
-    return np.clip(raw, -0.5, 1.5)
+    feats = [
+        (float(nose.fold_count) - 3.0) / 2.0,
+        float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
+        (float(nose.nose_length_ratio) - 0.22) / 0.20,
+        float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
+        (float(keel.keel_depth_ratio) - 0.06) / 0.08,
+        (float(wing.wingspan_ratio) - 0.55) / 0.33,
+        float(wing.dihedral_deg) / 8.0,
+        (elevon_mean + 4.0) / 12.0,
+        elevon_asym / 12.0,
+        1.0 if has_winglet else 0.0,
+        winglet_angle_feat,
+        (float(cfg.paper_gsm) - 60.0) / 100.0,
+    ]
+    if include_extended:
+        feats.extend(
+            [
+                (float(nose.taper_ratio) - 0.45) / 0.40,
+                (float(keel.crease_offset_u) - 0.48) / 0.04,
+            ]
+        )
+    return np.clip(np.array(feats, dtype=np.float64), -0.5, 1.5)
 
 
 class RBFSurrogateModel:
@@ -63,7 +71,7 @@ class RBFSurrogateModel:
         self._ys: List[float] = []
         self._infeasible_xs: List[np.ndarray] = []
         self._dirty: bool = False
-        self._X_fit: np.ndarray = np.empty((0, 12), dtype=np.float64)
+        self._X_fit: np.ndarray = np.empty((0, 14), dtype=np.float64)
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
         self._alpha: np.ndarray = np.empty((0,), dtype=np.float64)
         self._y_mean: float = 0.0
@@ -79,7 +87,7 @@ class RBFSurrogateModel:
 
     def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
         """Record a verified physical evaluation outcome and track infeasible regions for UCB avoidance."""
-        feat = extract_config_features(cfg)
+        feat = extract_config_features(cfg, include_extended=True)
         if not np.all(np.isfinite(feat)):
             return
         if not feasible:
@@ -148,7 +156,7 @@ class RBFSurrogateModel:
         if not self._fit_if_needed():
             return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
 
-        Xq = np.stack([extract_config_features(c) for c in configs], axis=0)
+        Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
         K_star = self._kernel(Xq, self._X_fit)  # (n, N)
         mu_norm = K_star @ self._alpha
         v = np.linalg.solve(self._L, K_star.T)  # (N, n)
@@ -172,7 +180,7 @@ class RBFSurrogateModel:
         mu, std = self.predict(configs)
         ucb = mu + float(kappa) * std
         if self._infeasible_xs:
-            Xq = np.stack([extract_config_features(c) for c in configs], axis=0)
+            Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
             X_inf = np.stack(self._infeasible_xs, axis=0)
             diff = Xq[:, None, :] - X_inf[None, :, :]
             sq_dist = np.sum(diff * diff, axis=-1)

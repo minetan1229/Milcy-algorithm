@@ -194,9 +194,58 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
-            # Advance kernel only for full-sheet centerline/symmetric folds or polygons intersecting this finite segment
+            # Advance 2.5D kernel for polygons overlapping this finite crease segment
+            from milcy.origami.kernel_25d import FoldedPolygon2D, _matmul3, _matvec3, make_reflection_matrix
+
             if seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
                 kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
+            else:
+                refl = make_reflection_matrix((u0, v0), (du, dv), kernel.sheet_width_m, kernel.sheet_length_m)
+                max_z = max((p.z_index for p in kernel.polygons), default=0)
+                min_z = min((p.z_index for p in kernel.polygons), default=0)
+                next_polys: List[FoldedPolygon2D] = []
+                moved_local = []
+                for poly in kernel.polygons:
+                    stay_v, move_v, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
+                    if cut_seg is None:
+                        next_polys.append(poly)
+                        continue
+                    cu0, cv0 = cut_seg[0]
+                    cu1, cv1 = cut_seg[1]
+                    if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
+                        next_polys.append(poly)
+                        continue
+                    if stay_v is not None:
+                        next_polys.append(
+                            FoldedPolygon2D(
+                                fid=kernel.next_fid,
+                                vertices=stay_v,
+                                z_index=poly.z_index,
+                                face_up=poly.face_up,
+                                uv_affine_inv=poly.uv_affine_inv,
+                                group=poly.group,
+                            )
+                        )
+                        kernel.next_fid += 1
+                    if move_v is not None:
+                        refl_v = [_matvec3(refl, (vx, vy, 1.0))[:2] for vx, vy in move_v]
+                        refl_v.reverse()
+                        moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), poly.group))
+                moved_local.sort(key=lambda item: -item[0] if bool(s.mountain) else item[0])
+                for rank, (_, verts, f_up, aff, grp) in enumerate(moved_local):
+                    nz = (max_z + 1 + rank) if bool(s.mountain) else (min_z - 1 - rank)
+                    next_polys.append(
+                        FoldedPolygon2D(
+                            fid=kernel.next_fid,
+                            vertices=verts,
+                            z_index=nz,
+                            face_up=f_up,
+                            uv_affine_inv=aff,
+                            group=grp,
+                        )
+                    )
+                    kernel.next_fid += 1
+                kernel.polygons = next_polys
     except Exception:
         pass
 
@@ -390,8 +439,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         elevon_u_outer = 0.0
 
     tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
-    tip_v2 = _clamp(eff_nose_v - 0.08, 0.55, 0.65)
-    tip_v3 = _clamp(eff_nose_v - 0.03, 0.60, 0.70)
+    tip_v2 = _clamp(tip_v - 0.06, 0.82, 0.86)
+    tip_v3 = _clamp(tip_v + 0.03, 0.91, 0.95)
 
     return OrigamiLayoutParams(
         keel_depth_ratio=keel_depth_ratio,
@@ -520,7 +569,7 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 5:
-            # 5th fold: inner collar-layer nose-tip fold using unreflected body frame (stays inside nose pocket)
+            # 5th fold: compact nose-pocket secondary fold (keeps CG forward inside nose pocket)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
@@ -547,7 +596,7 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: inner corner-flap nose-tip fold using unreflected body frame
+            # 6th fold: inner nose-pocket tuck fold including level-4 nose_rf layers so it is geometrically active
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
@@ -557,7 +606,7 @@ class ParametricOrigamiCompiler:
                     side=1,
                     up=True,
                     level=5,
-                    groups=("body_l", "flap_l"),
+                    groups=("nose_tip_l",),
                     set_group="nose_tuck_l",
                 ),
                 Crease(
@@ -568,7 +617,7 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=False,
                     level=5,
-                    groups=("body_r", "flap_r"),
+                    groups=("nose_tip_r",),
                     set_group="nose_tuck_r",
                 ),
             ])

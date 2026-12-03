@@ -24,11 +24,12 @@ def estimate_analytical_trim_elevon_deg(
     current_elevon_deg: float = 0.0,
     speed_mps: float = 8.0,
     elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
-    cm_delta_e_per_deg: float = 0.0035,
+    cm_delta_e_per_deg: float = 0.0080,
+    cl_delta_e_per_deg: float = -0.0190,
     rho: float = 1.225,
     gravity: float = 9.80665,
 ) -> float:
-    """Analytically invert Cm(alpha_trim) = 0 at steady-glide CL to seed elevon trim."""
+    """Analytically invert coupled (CL=CL_req, Cm=0) linear trim equations to seed elevon trim."""
     s_ref = max(float(getattr(polar, "ref_area_m2", 0.02)), 1.0e-4)
     cl_alpha = max(float(getattr(polar, "cl_alpha", 2.0)), 0.3)
     cl0 = float(getattr(polar, "cl0", 0.0))
@@ -40,8 +41,11 @@ def estimate_analytical_trim_elevon_deg(
     cl_req = _clamp((max(mass_kg, 1.0e-4) * gravity) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
     alpha_trim_rad = (cl_req - cl0) / cl_alpha
     cm_at_trim = cm0 + cm_alpha * alpha_trim_rad
-    # Upward elevon reflex (+deg) produces positive nose-up Cm -> delta_e = -Cm / Cm_delta_e
-    delta_e = -cm_at_trim / max(cm_delta_e_per_deg, 1.0e-4)
+    # Coupled control effectiveness accounting for CL_delta_e shift of alpha_trim
+    eff_cm_de = cm_delta_e_per_deg - (cm_alpha / cl_alpha) * cl_delta_e_per_deg
+    if eff_cm_de < 1.0e-4:
+        eff_cm_de = max(cm_delta_e_per_deg, 1.0e-4)
+    delta_e = -cm_at_trim / eff_cm_de
     return _clamp(current_elevon_deg + delta_e, elevon_bounds[0], elevon_bounds[1])
 
 
@@ -256,12 +260,26 @@ class NelderMeadTrimOptimizer:
                     else self.benchmark.build_polar(candidate, speed_mps=8.0)
                 )
                 if polar.valid:
+                    cm_de_eff = 0.0080
+                    cl_de_eff = -0.0190
+                    if len(simplex) >= 2:
+                        p0_m = simplex[0][2].metadata.get("vlm_polar") if isinstance(simplex[0][2].metadata, dict) else None
+                        p1_m = simplex[1][2].metadata.get("vlm_polar") if isinstance(simplex[1][2].metadata, dict) else None
+                        de_s = float(simplex[1][1][0]) - float(simplex[0][1][0])
+                        if isinstance(p0_m, dict) and isinstance(p1_m, dict) and abs(de_s) > 0.1 and "cm0" in p0_m and "cm0" in p1_m:
+                            fd_cm = (float(p1_m["cm0"]) - float(p0_m["cm0"])) / de_s
+                            fd_cl = (float(p1_m["cl0"]) - float(p0_m["cl0"])) / de_s
+                            if fd_cm > 1.0e-3:
+                                cm_de_eff = fd_cm
+                                cl_de_eff = fd_cl
                     e_analytical = estimate_analytical_trim_elevon_deg(
                         polar=polar,
                         mass_kg=candidate.geometry.mass_kg,
                         current_elevon_deg=e0,
                         speed_mps=8.0,
                         elevon_bounds=self.elevon_bounds,
+                        cm_delta_e_per_deg=cm_de_eff,
+                        cl_delta_e_per_deg=cl_de_eff,
                     )
             except Exception:
                 e_analytical = e0
