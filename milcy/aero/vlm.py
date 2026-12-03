@@ -7,6 +7,12 @@ Coordinate convention matches ``milcy.origami.domain.FoldedFace.poly3d``:
 
 AIC and trailing-wake matrices are built with fully vectorized (N, N, 3) tensor
 broadcasting on NumPy (CPU) or CuPy (CUDA GPU) via ``milcy.aero.backend``.
+
+Navigation Guide:
+  - Entry point: VLMSolver.evaluate_mesh() -> VLMPolar (CL, CDi, Cm, lateral derivatives, static margin)
+  - Panel extraction: extract_vlm_panels_from_faces() + _estimate_lateral_derivatives_full()
+  - Calibration: loads config/cfd_calibration.json via milcy/cfd/calibration.py
+  - Backend: CPU (NumPy) / CUDA GPU (CuPy) via milcy/aero/backend.py
 """
 
 from __future__ import annotations

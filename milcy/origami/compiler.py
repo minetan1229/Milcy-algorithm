@@ -9,6 +9,12 @@ Enforces computational origami physics:
   - Gallivan paper-thickness bend-limit constraint for multi-layer nose/keel folds
   - Kawasaki's theorem (alternating sector angle sum == 180 deg) for flat-fold vertices
   - Maekawa's theorem (|M - V| == 2) for flat-fold interior vertices
+
+Navigation Guide:
+  - Entry point: ParametricOrigamiCompiler.compile_steps() / compile_macro_steps()
+  - Layout & material helpers: compute_origami_layout_params(), paper_thickness_m(), gallivan_min_fold_length_m()
+  - Foldability checks: check_vertex_kawasaki_maekawa(), validate_crease_pattern_physics()
+  - Called by: milcy/origami/adapter.py, milcy/origami/kernel_25d.py, milcy/aero/benchmark.py, milcy/cfd/stl_export.py
 """
 
 from __future__ import annotations

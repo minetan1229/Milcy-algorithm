@@ -1,4 +1,10 @@
-"""Deterministic 6-DoF horizontal flight benchmark powered by 3D Mesh VLM (CPU/GPU batch)."""
+"""Deterministic 6-DoF horizontal flight benchmark powered by 3D Mesh VLM (CPU/GPU batch).
+Navigation Guide:
+  - Entry point: DeterministicFlightBenchmark.evaluate_batch() / evaluate_candidate() / evaluate_high_fidelity()
+  - Stage 2 flow: 3D folded faces -> VLMSolver polar (+ aeroelastic flex) -> LightweightFlight6DoF.simulate_batch()
+    -> EvaluationMetric.deterministic_score (with perturbation worst-case blending)
+  - Called by: milcy/search/engine.py, milcy/trim/nelder_mead.py, milcy/eval/robustness.py, milcy/cli.py
+"""
 
 from __future__ import annotations
 

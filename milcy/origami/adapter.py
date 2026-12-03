@@ -1,4 +1,10 @@
-"""OrigamiAdapter: Lossless conversion to OrigamiGenome and strict Tier 0 filter."""
+"""OrigamiAdapter: Lossless conversion to OrigamiGenome and strict Tier 0 filter.
+Navigation Guide:
+  - Entry point: OrigamiAdapter.compile_candidate() -> AircraftCandidate (3D faces + AirframeGeometry)
+  - Tier 0 gate: validate_tier0() (strict 3D self-intersection, grip clearance, foldability, silhouette area)
+  - Mass/inertia: _compute_mesh_inertia_tensor() (full 3x3 inertia tensor + nose ballast)
+  - Called by: milcy/origami/mcts.py, milcy/search/engine.py, milcy/trim/nelder_mead.py, milcy/cli.py, tools/*
+"""
 
 from __future__ import annotations
 

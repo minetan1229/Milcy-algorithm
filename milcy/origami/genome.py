@@ -28,6 +28,14 @@ sheet.  This module makes that programme the unit of design:
 The folding engine itself lives in :mod:`physics.origami_domain`; this module
 adds the genome, the filter and the recipe on top of it.  Both are pure
 geometry: the flight dynamics is not touched.
+
+Navigation Guide (AI / Developer Map):
+  - Core active pipeline (used by compiler.py / adapter.py / benchmark.py / stl_export.py / view_milcy_elite.py):
+      FoldStep, OrigamiGenome, GripThresholds, genome_from_creases, fold_genome,
+      detect_penetrations, adjacent_panel_pairs, evaluate_grip, step_meshes
+  - Legacy / standalone GA & SVG recipe helpers (not used in Stage 1-4 CLI):
+      random_genome, mutate_genome, crossover_genomes, repair_by_mutation,
+      genome_from_archetype, genome_to_aircraft_config, recipe_markdown, crease_pattern_svg
 """
 
 from __future__ import annotations
