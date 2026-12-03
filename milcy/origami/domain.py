@@ -482,16 +482,19 @@ def _split_polygon_3d(
     minus: List[Vec3] = []
     count = len(poly)
     crossings: List[Tuple[float, Vec3]] = []
+    eps_on = 1e-12
     for i in range(count):
         a = poly[i]
         b = poly[(i + 1) % count]
         da = points[i]
         db = points[(i + 1) % count]
-        if da >= 0.0:
+        if da >= -eps_on:
             plus.append(a)
-        if da <= 0.0:
+        if da <= eps_on:
             minus.append(a)
-        if (da > 0.0) != (db > 0.0) and abs(da - db) > 1e-15:
+        if abs(da) <= eps_on:
+            crossings.append((_dot3(_sub3(a, origin), axis), a))
+        if (da > eps_on and db < -eps_on) or (da < -eps_on and db > eps_on):
             t = da / (da - db)
             point = (
                 a[0] + (b[0] - a[0]) * t,
@@ -500,7 +503,7 @@ def _split_polygon_3d(
             )
             plus.append(point)
             minus.append(point)
-            crossings.append((_dot3(_sub3(point, origin), e1), point))
+            crossings.append((_dot3(_sub3(point, origin), axis), point))
     if len(plus) < 3 or len(minus) < 3:
         return [], [], None
     if len(crossings) < 2:
@@ -567,6 +570,7 @@ def _compile_pattern(
             moved_group = crease.set_group or face.group
             if crease.side == 0:
                 # Symmetric crease: both halves move, each by half the angle.
+                sym_children: List[Face] = []
                 for part, is_plus in ((plus, True), (minus, False)):
                     if crease.set_group_pair is not None:
                         moved_group = crease.set_group_pair[0 if is_plus else 1]
@@ -583,20 +587,24 @@ def _compile_pattern(
                     )
                     next_nid += 1
                     nodes.append(node)
-                    produced.append(
-                        Face(
-                            fid=next_fid,
-                            poly3d=_rotate_polygon(origin, axis, phi, part),
-                            rot=rot,
-                            trans=trans,
-                            parent=node.nid,
-                            group=moved_group,
-                            level=max(face.level, crease.level),
-                            role=crease.key,
-                            depth=face.depth + 1,
-                        )
+                    child_face = Face(
+                        fid=next_fid,
+                        poly3d=_rotate_polygon(origin, axis, phi, part),
+                        rot=rot,
+                        trans=trans,
+                        parent=node.nid,
+                        group=moved_group,
+                        level=max(face.level, crease.level),
+                        role=crease.key,
+                        depth=face.depth + 1,
                     )
+                    sym_children.append(child_face)
+                    produced.append(child_face)
                     next_fid += 1
+                if shared is not None and len(sym_children) == 2:
+                    c_plus, c_minus = sym_children
+                    c_plus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_minus.fid))
+                    c_minus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_plus.fid))
             else:
                 moving = plus if crease.side > 0 else minus
                 static = minus if crease.side > 0 else plus
@@ -831,6 +839,8 @@ class LayerAssignment:
     index: Dict[int, int]
     reference: Dict[int, Vec3]
     max_layers: int
+    has_cycle: bool = False
+    cycle_face_count: int = 0
 
 
 def assign_layers(
@@ -857,6 +867,8 @@ def assign_layers(
     reference: Dict[int, Vec3] = {face.fid: face.normal for face in faces}
     if count == 0:
         return LayerAssignment(index=index, reference=reference, max_layers=0)
+    has_cycle = False
+    cycle_face_count = 0
 
     def rank(face: FoldedFace) -> int:
         if not group_order:
@@ -971,7 +983,9 @@ def assign_layers(
                 if indegree[nxt] == 0:
                     queue.append(nxt)
         if len(order) != len(members):
-            # Cyclic fallback: order strictly by depth then level then id.
+            # Record topological cycle explicitly while keeping deterministic rendering fallback.
+            has_cycle = True
+            cycle_face_count += len(members) - len(order)
             order = sorted(members, key=lambda i: (depths[i], faces[i].level, faces[i].fid))
 
         longest: Dict[int, int] = {}
@@ -984,7 +998,13 @@ def assign_layers(
             index[faces[node].fid] = value
 
     max_layers = max(index.values()) + 1 if index else 0
-    return LayerAssignment(index=index, reference=reference, max_layers=max_layers)
+    return LayerAssignment(
+        index=index,
+        reference=reference,
+        max_layers=max_layers,
+        has_cycle=has_cycle,
+        cycle_face_count=cycle_face_count,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1437,10 +1457,26 @@ def build_pattern_mesh(
             outward = _unit3(_cross3(cut_dir, ref))
             if _dot3(outward, _sub3(builder.positions[ta], face.centroid3d)) < 0.0:
                 outward = _scale3(outward, -1.0)
-            builder.oriented_triangle(ta, tb, bb, outward)
-            builder.oriented_triangle(ta, bb, ba, outward)
-            for index in (ta, tb, bb, ba):
-                builder.normals[index] = outward
+            # Emit dedicated side-wall vertices so top/bottom skin vertex normals remain intact
+            side_layer = float(layers.index[face.fid]) + 1.0
+            s_ta = builder.vertex(
+                builder.positions[ta], outward, builder.uvs[ta], side_layer,
+                builder.crease_weights[ta], 0.0, 0.0, 0.0, face.fid,
+            )
+            s_tb = builder.vertex(
+                builder.positions[tb], outward, builder.uvs[tb], side_layer,
+                builder.crease_weights[tb], 0.0, 0.0, 0.0, face.fid,
+            )
+            s_bb = builder.vertex(
+                builder.positions[bb], outward, builder.uvs[bb], side_layer,
+                builder.crease_weights[bb], 0.0, 0.0, 0.0, face.fid,
+            )
+            s_ba = builder.vertex(
+                builder.positions[ba], outward, builder.uvs[ba], side_layer,
+                builder.crease_weights[ba], 0.0, 0.0, 0.0, face.fid,
+            )
+            builder.oriented_triangle(s_ta, s_tb, s_bb, outward)
+            builder.oriented_triangle(s_ta, s_bb, s_ba, outward)
 
     # Emit the rolled crease strips (they close the surface between skins).
     for key, samples in roll_samples.items():
@@ -1638,23 +1674,29 @@ def _build_face_skin(
         crease_a = _crease_weight(links, a)
         crease_b = _crease_weight(links, b)
         if skin.top and _same_point3(builder.positions[skin.top[-1]], ta, 1e-9):
-            continue
-        top_a = builder.vertex(
-            ta, ref, _uv_of(ta), layer + 1.0, crease_a, 0.0, 0.0, side, face.fid
-        )
-        top_b = builder.vertex(
-            tb, ref, _uv_of(tb), layer + 1.0, crease_b, 0.0, 0.0, side, face.fid
-        )
-        bottom_a = builder.vertex(
-            ba, _scale3(ref, -1.0), _uv_of(ba), layer + 1.0, crease_a, 0.0, 0.0, -side, face.fid
-        )
-        bottom_b = builder.vertex(
-            bb, _scale3(ref, -1.0), _uv_of(bb), layer + 1.0, crease_b, 0.0, 0.0, -side, face.fid
-        )
-        skin.top.append(top_a)
-        skin.top.append(top_b)
-        skin.bottom.append(bottom_a)
-        skin.bottom.append(bottom_b)
+            top_a = skin.top[-1]
+            bottom_a = skin.bottom[-1]
+        else:
+            top_a = builder.vertex(
+                ta, ref, _uv_of(ta), layer + 1.0, crease_a, 0.0, 0.0, side, face.fid
+            )
+            bottom_a = builder.vertex(
+                ba, _scale3(ref, -1.0), _uv_of(ba), layer + 1.0, crease_a, 0.0, 0.0, -side, face.fid
+            )
+            skin.top.append(top_a)
+            skin.bottom.append(bottom_a)
+        if skin.top and _same_point3(builder.positions[skin.top[0]], tb, 1e-9):
+            top_b = skin.top[0]
+            bottom_b = skin.bottom[0]
+        else:
+            top_b = builder.vertex(
+                tb, ref, _uv_of(tb), layer + 1.0, crease_b, 0.0, 0.0, side, face.fid
+            )
+            bottom_b = builder.vertex(
+                bb, _scale3(ref, -1.0), _uv_of(bb), layer + 1.0, crease_b, 0.0, 0.0, -side, face.fid
+            )
+            skin.top.append(top_b)
+            skin.bottom.append(bottom_b)
         skin.cut_edges.append((top_a, top_b, bottom_b, bottom_a))
     return skin
 
@@ -1978,7 +2020,7 @@ def _archetype_creases(
                     up=up,
                     level=2,
                     groups=(group,),
-                    set_group="collar_" + ("l" if side > 0 else "r"),
+                    set_group=key,
                 )
             )
     else:
@@ -2143,7 +2185,7 @@ def _archetype_creases(
             p1=(1.0, elevon_v),
             angle_deg=abs(elevon_deg),
             side=-1,
-            up=False,
+            up=(elevon_deg < 0.0),
             level=0,
             groups=("wing_l", "winglet_l"),
             set_group="elevon_l",
@@ -2156,7 +2198,7 @@ def _archetype_creases(
             p1=(1.0, elevon_v),
             angle_deg=abs(elevon_deg),
             side=-1,
-            up=False,
+            up=(elevon_deg < 0.0),
             level=0,
             groups=("wing_r", "winglet_r"),
             set_group="elevon_r",

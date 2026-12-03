@@ -231,7 +231,7 @@ class LightweightFlight6DoF:
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
         cl_beta_list = [
-            float(p.cl_beta) if p.cl_beta is not None else float(-0.15 - 0.8 * max(float(dihedral_rad_np[i]), -0.1))
+            float(p.cl_beta) if p.cl_beta is not None else float(-0.8 * max(float(dihedral_rad_np[i]), -0.25))
             for i, p in enumerate(polars)
         ]
         cl_beta = xp.asarray(cl_beta_list, dtype=xp.float64)

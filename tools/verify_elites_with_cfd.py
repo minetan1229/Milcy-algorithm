@@ -58,24 +58,26 @@ def prepare_and_audit_elites(
         if cand.geometry is None:
             continue
         elite_dir = cfd_root / f"rank{rank}_{cid}"
-        stl_path, meta_path = export_candidate_to_stl(cand, elite_dir)
+        stl_path, meta_path = export_candidate_to_stl(cand, elite_dir, thickness_m=0.002)
 
         cases: List[Dict[str, Any]] = []
         for u in speeds:
             for a in alphas:
                 solver = "pimpleFoam" if abs(a) >= 12.0 else "simpleFoam"
                 cdir = elite_dir / f"u{u:.0f}_a{a:+.0f}_{solver}"
-                generate_openfoam_case(
-                    stl_path=stl_path,
-                    case_dir=cdir,
-                    speed_mps=u,
-                    alpha_deg=a,
-                    cg_m=cand.geometry.cg_m,
-                    ref_area_m2=cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2,
-                    ref_chord_m=cand.geometry.chord_m,
-                    solver=solver,
-                )
                 coeff_file = cdir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
+                if not coeff_file.exists():
+                    generate_openfoam_case(
+                        stl_path=stl_path,
+                        case_dir=cdir,
+                        speed_mps=u,
+                        alpha_deg=a,
+                        cg_m=cand.geometry.cg_m,
+                        ref_area_m2=cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2,
+                        ref_chord_m=cand.geometry.chord_m,
+                        solver=solver,
+                        turbulence_model="kOmegaSSTLM",
+                    )
                 parsed = parse_openfoam_force_coeffs(coeff_file) if coeff_file.exists() else None
                 cases.append(
                     {

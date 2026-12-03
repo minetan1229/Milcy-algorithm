@@ -79,6 +79,8 @@ class RBFSurrogateModel:
         if not feasible or not np.isfinite(score):
             return
         feat = extract_config_features(cfg)
+        if not np.all(np.isfinite(feat)):
+            return
         self._xs.append(feat)
         self._ys.append(float(score))
         if len(self._ys) > self.max_samples:
@@ -155,6 +157,8 @@ class RBFSurrogateModel:
     ) -> List[int]:
         """Select top-k candidate indices by UCB = mean + kappa * std."""
         n = len(configs)
+        if k <= 0 or n == 0:
+            return []
         if k >= n:
             return list(range(n))
         mu, std = self.predict(configs)
