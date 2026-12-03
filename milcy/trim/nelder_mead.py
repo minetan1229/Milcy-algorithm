@@ -142,7 +142,8 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        cost = -score + barrier_penalty
+        # Projected point (clamped_e, clamped_d) is strictly feasible; store its true unpenalized cost
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -202,7 +203,9 @@ class NelderMeadTrimOptimizer:
             if valid_cands:
                 if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
                     for vc in valid_cands:
-                        self.benchmark.evaluate_high_fidelity(vc, n_span=self.n_span, n_chord=self.n_chord)
+                        vc.benchmark = self.benchmark.evaluate_high_fidelity(
+                            vc, n_span=self.n_span, n_chord=self.n_chord
+                        )
                 else:
                     self.benchmark.evaluate_batch(valid_cands)
             simplex_out: List[Tuple[float, Tuple[float, float], AircraftCandidate]] = []
@@ -231,8 +234,17 @@ class NelderMeadTrimOptimizer:
             self.dihedral_bounds[0],
             self.dihedral_bounds[1],
         )
+        orig_score = (
+            float(candidate.benchmark.composite_score)
+            if (
+                candidate.benchmark is not None
+                and candidate.benchmark.valid
+                and math.isfinite(candidate.benchmark.composite_score)
+            )
+            else 0.0
+        )
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
-        initial_score = max(0.0, -(simplex[0][0]))
+        initial_score = max(orig_score, max(0.0, -(simplex[0][0])))
 
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed
         e_analytical = e0
@@ -337,16 +349,21 @@ class NelderMeadTrimOptimizer:
                 continue
 
             if cost_r < worst_cost:
+                # Outside contraction (Lagarias et al. 1998): accept iff cost_con <= cost_r
                 con_e_raw = c_e + rho * (v_r[0] - c_e)
                 con_d_raw = c_d + rho * (v_r[1] - c_d)
+                cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate)
+                if cost_con <= cost_r:
+                    simplex[-1] = (cost_con, v_con, cand_con)
+                    continue
             else:
+                # Inside contraction: accept iff cost_con < worst_cost
                 con_e_raw = c_e + rho * (worst_v[0] - c_e)
                 con_d_raw = c_d + rho * (worst_v[1] - c_d)
-
-            cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate)
-            if cost_con < worst_cost:
-                simplex[-1] = (cost_con, v_con, cand_con)
-                continue
+                cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate)
+                if cost_con < worst_cost:
+                    simplex[-1] = (cost_con, v_con, cand_con)
+                    continue
 
             v1_raw = (
                 best_v[0] + sigma * (simplex[1][1][0] - best_v[0]),
@@ -376,7 +393,9 @@ class NelderMeadTrimOptimizer:
         clamped_best_elevon = _clamp(final_v[0], self.elevon_bounds[0], self.elevon_bounds[1])
         clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
 
+        applied = False
         if final_tier0_valid and final_score > initial_score:
+            applied = True
             candidate.config = final_cand.config
             candidate.geometry = final_cand.geometry
             candidate.benchmark = final_cand.benchmark
@@ -398,12 +417,23 @@ class NelderMeadTrimOptimizer:
                 elif hasattr(candidate, cache_attr):
                     delattr(candidate, cache_attr)
 
+        if not applied:
+            reported_elevon = 0.5 * (
+                candidate.config.wing.elevon_left_deg + candidate.config.wing.elevon_right_deg
+            )
+            reported_dihedral = float(candidate.config.wing.dihedral_deg)
+            reported_score = orig_score
+        else:
+            reported_elevon = clamped_best_elevon
+            reported_dihedral = clamped_best_dihedral
+            reported_score = final_score
+
         return TrimResult(
             candidate_id=candidate.candidate_id,
-            optimal_elevon_deg=clamped_best_elevon,
-            optimal_dihedral_deg=clamped_best_dihedral,
+            optimal_elevon_deg=reported_elevon,
+            optimal_dihedral_deg=reported_dihedral,
             initial_score=initial_score,
-            optimized_score=final_score,
+            optimized_score=reported_score,
             iterations=iterations,
             converged=converged,
         )

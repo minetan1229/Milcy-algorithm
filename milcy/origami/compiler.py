@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Tuple
+from typing import List, Sequence, Tuple
 
 from milcy.interfaces import (
     MAX_FOLD_STEPS,
@@ -199,7 +199,9 @@ def validate_crease_pattern_physics(
     except Exception:
         pass
 
-    vertex_rays: Dict[Tuple[int, int], List[Tuple[float, int]]] = {}
+    vertex_merge_tol_m = 5.0e-4
+    # Distance-based vertex clustering: (anchor_xy, rays) avoids grid-boundary splitting.
+    vertex_clusters: List[Tuple[Tuple[float, float], List[Tuple[float, int]]]] = []
 
     for i in range(len(uv_segments)):
         p0, p1, sense_i = uv_segments[i]
@@ -211,8 +213,18 @@ def validate_crease_pattern_physics(
             bmargin = 1.0e-4
             if not (bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin):
                 continue
-            vkey = (int(round(pt[0] / 5.0e-4)), int(round(pt[1] / 5.0e-4)))
-            rays = vertex_rays.setdefault(vkey, [])
+            best_idx = -1
+            best_dist = vertex_merge_tol_m
+            for idx, (anchor, _) in enumerate(vertex_clusters):
+                dist = math.hypot(pt[0] - anchor[0], pt[1] - anchor[1])
+                if dist <= best_dist:
+                    best_dist = dist
+                    best_idx = idx
+            if best_idx >= 0:
+                rays = vertex_clusters[best_idx][1]
+            else:
+                rays = []
+                vertex_clusters.append((pt, rays))
             seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
             seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
             for end_pt, sense, seg_len in ((p0, sense_i, seg_len_i), (p1, sense_i, seg_len_i), (q0, sense_j, seg_len_j), (q1, sense_j, seg_len_j)):
@@ -224,10 +236,15 @@ def validate_crease_pattern_physics(
 
     max_kawasaki_err = 0.0
     maekawa_violations = 0
-    for vkey, rays in vertex_rays.items():
-        if len(rays) < 4:
+    for anchor, rays in vertex_clusters:
+        if not rays:
             continue
         rays.sort(key=lambda item: item[0])
+        # Two collinear opposite rays (180 deg apart) represent a straight crease, not a vertex.
+        if len(rays) == 2:
+            sep = (rays[1][0] - rays[0][0]) % 360.0
+            if abs(sep - 180.0) <= 1.5:
+                continue
         angles: List[float] = []
         senses: List[int] = []
         for idx in range(len(rays)):
@@ -235,16 +252,24 @@ def validate_crease_pattern_physics(
             a1 = rays[(idx + 1) % len(rays)][0]
             angles.append((a1 - a0) % 360.0)
             senses.append(rays[idx][1])
+        vlabel = f"({anchor[0] * 1000.0:.1f}mm, {anchor[1] * 1000.0:.1f}mm)"
         k_ok, m_ok, k_err = check_vertex_kawasaki_maekawa(angles, senses)
         max_kawasaki_err = max(max_kawasaki_err, k_err)
+        if len(rays) < 4 or len(rays) % 2 != 0:
+            maekawa_violations += 1
+            reasons.append(
+                f"Invalid interior flat-fold vertex degree {len(rays)} at {vlabel}: "
+                f"must be even and >= 4"
+            )
+            continue
         if not k_ok:
             reasons.append(
-                f"Kawasaki flat-foldability violation at vertex {vkey}: "
+                f"Kawasaki flat-foldability violation at vertex {vlabel}: "
                 f"alternating angle error {k_err:.2f} deg"
             )
         if not m_ok:
             maekawa_violations += 1
-            reasons.append(f"Maekawa theorem violation at vertex {vkey}: |M - V| != 2")
+            reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
     flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
     return FoldabilityAuditResult(

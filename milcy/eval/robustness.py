@@ -40,6 +40,16 @@ class RobustnessEvaluator:
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 10 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
+        if candidate.metadata.get("tier0_valid") is False:
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={"error": "tier0_invalid"},
+            )
         if geom is None:
             return RobustnessReport(
                 candidate_id=candidate.candidate_id,

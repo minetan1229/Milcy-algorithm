@@ -89,13 +89,12 @@ def _polygon_to_shell_triangles(
             else:
                 tris.append((nb, bot[0], bot[k + 1], bot[k]))
 
-    centroid = np.mean(pts, axis=0)
-    # Side-wall closing quads along perimeter edges with guaranteed outward normals
+    # Side-wall closing quads along perimeter edges with exact geometric outward normal (edge x normal)
     for k in range(m):
         kn = (k + 1) % m
         a_top, b_top = top[k], top[kn]
         a_bot, b_bot = bot[k], bot[kn]
-        out_hint = 0.5 * (pts[k] + pts[kn]) - centroid
+        out_hint = np.cross(pts[kn] - pts[k], normal)
         n1 = _unit_normal(a_top, a_bot, b_bot)
         if float(np.linalg.norm(n1)) > 0.5:
             if float(np.dot(n1, out_hint)) < 0.0:
