@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 # ============================================================================
 # 1. FIXED HORIZONTAL LAUNCH CONSTANTS (Immutable Benchmark Specification)
@@ -329,6 +329,37 @@ class ParametricOrigamiConfig:
             "paper_gsm": self.paper_gsm,
             "grain_angle_deg": self.grain_angle_deg,
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ParametricOrigamiConfig":
+        """Reconstruct a ParametricOrigamiConfig from a serialized dict (tolerant of legacy keys)."""
+        cfg_d = data.get("config", data) if isinstance(data, Mapping) else {}
+        if not isinstance(cfg_d, Mapping):
+            cfg_d = {}
+
+        nose_raw = dict(cfg_d.get("nose") or {})
+        if "fold_angles_deg" in nose_raw and nose_raw["fold_angles_deg"] is not None:
+            nose_raw["fold_angles_deg"] = tuple(float(x) for x in nose_raw["fold_angles_deg"])
+        elif "fold_angles_deg" in nose_raw:
+            nose_raw.pop("fold_angles_deg")
+        nose_fields = set(ParametricNoseSpec.__dataclass_fields__)
+        nose_spec = ParametricNoseSpec(**{k: v for k, v in nose_raw.items() if k in nose_fields})
+
+        keel_raw = dict(cfg_d.get("keel") or {})
+        keel_fields = set(ParametricKeelSpec.__dataclass_fields__)
+        keel_spec = ParametricKeelSpec(**{k: v for k, v in keel_raw.items() if k in keel_fields})
+
+        wing_raw = dict(cfg_d.get("wing") or {})
+        wing_fields = set(ParametricWingSpec.__dataclass_fields__)
+        wing_spec = ParametricWingSpec(**{k: v for k, v in wing_raw.items() if k in wing_fields})
+
+        return cls(
+            nose=nose_spec,
+            keel=keel_spec,
+            wing=wing_spec,
+            paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
+            grain_angle_deg=float(cfg_d.get("grain_angle_deg", 0.0)),
+        )
 
 
 # ============================================================================

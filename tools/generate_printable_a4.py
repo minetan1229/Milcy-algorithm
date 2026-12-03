@@ -37,12 +37,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from milcy.interfaces import (
-    ParametricOrigamiConfig,
-    ParametricNoseSpec,
-    ParametricKeelSpec,
-    ParametricWingSpec,
-)
+from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
 from milcy.origami.adapter import OrigamiAdapter
 
 # Setup Japanese Font support for Matplotlib
@@ -357,15 +352,7 @@ def render_a4_printable_sheet(
     mid = bench.get("mid_speed", {})
     score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
 
-    nose_d = dict(cfg_d.get("nose", {}))
-    if isinstance(nose_d.get("fold_angles_deg"), list):
-        nose_d["fold_angles_deg"] = tuple(float(x) for x in nose_d["fold_angles_deg"])
-    cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose_d),
-        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome
@@ -556,12 +543,7 @@ def render_a4_max_fullsize_sheet(
     cid = cand_data.get("candidate_id", "map-elite-plane")
     cfg_d = cand_data.get("config", {})
 
-    cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**{**cfg_d.get("nose", {}), "fold_angles_deg": tuple(float(x) for x in (cfg_d.get("nose", {}).get("fold_angles_deg") or (180.0, -180.0, 180.0, -180.0)))}),
-        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome

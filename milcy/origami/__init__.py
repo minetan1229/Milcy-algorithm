@@ -2,6 +2,8 @@
 
 Modules:
   - adapter: OrigamiAdapter, Tier-0 physical gate, airframe geometry & inertia extraction.
+  - layout: OrigamiLayoutParams & canonical fold coordinate calculation (shared SSOT).
+  - mechanics: Paper thickness, Gallivan limit, orthotropic modulus, elastica & inertia transform.
   - compiler: ParametricOrigamiCompiler, crease-pattern physics & Kawasaki/Maekawa audit.
   - kernel_25d: Sequential2DOrigamiKernel, 2.5D macro fold compilation.
   - domain: Procedural 3D crease-pattern folding engine, layer assignment, skinning mesh.

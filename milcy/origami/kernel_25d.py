@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from milcy.origami.layout import compute_origami_layout_params
 from typing import Any, Dict, List, Optional, Tuple
 
 from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
@@ -320,10 +321,7 @@ def compile_macro_origami(
     as the Single Source of Truth so human-printable folding instructions and 3D physics
     meshes share exact crease coordinates, angles, and fold counts (3..6).
     """
-    from milcy.origami.compiler import (
-        ParametricOrigamiCompiler,
-        compute_origami_layout_params,
-    )
+    from milcy.origami.compiler import ParametricOrigamiCompiler
 
     p = compute_origami_layout_params(config)
     elevon = 0.5 * (p.elevon_left + p.elevon_right)

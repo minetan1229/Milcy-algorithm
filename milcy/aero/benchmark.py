@@ -16,10 +16,14 @@ from milcy.interfaces import (
     EvaluationMetric,
     FlightBenchmarkResult,
 )
-from milcy.cfd.stl_export import folded_nose_thickness_m
-from milcy.origami.compiler import paper_thickness_m
 from milcy.origami.genome import fold_genome
-from milcy.origami.validation_fixes import elastica_cantilever_tip, orthotropic_spanwise_modulus
+from milcy.origami.layout import compute_origami_layout_params
+from milcy.origami.mechanics import (
+    elastica_cantilever_tip,
+    folded_nose_thickness_m,
+    orthotropic_spanwise_modulus,
+    paper_thickness_m,
+)
 
 
 def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMetric:
@@ -166,8 +170,6 @@ class DeterministicFlightBenchmark:
         geom = candidate.geometry
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
-
-        from milcy.origami.compiler import compute_origami_layout_params
 
         geom_key = (
             compute_origami_layout_params(candidate.config),

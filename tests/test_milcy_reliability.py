@@ -202,7 +202,7 @@ def test_printable_a4_unwraps_summary_json_and_viewer_reads_vlm_polar(tmp_path: 
     mod.render_a4_printable_sheet(summary, png_path, include_manual_page=True, dpi=72)
     assert png_path.exists()
 
-    viewer_src = (Path(__file__).resolve().parent.parent / "tools" / "view_milcy_elite.py").read_text(encoding="utf-8")
+    viewer_src = (Path(__file__).resolve().parent.parent / "tools" / "templates" / "elite_viewer.html").read_text(encoding="utf-8")
     assert "elite.vlm_polar" not in viewer_src
     assert "data.vlm_polar" in viewer_src
 
@@ -220,3 +220,24 @@ def test_corner_and_collar_creases_reach_a4_top_edge_without_tear() -> None:
             if "corner_" in lbl or "collar_" in lbl:
                 v_max = max(st.crease_line[0][1], st.crease_line[1][1])
                 assert v_max >= 0.999, f"{lbl} at nose_len={nose_len} stops below top edge: v_max={v_max}"
+
+
+def test_parametric_origami_config_from_dict_roundtrip() -> None:
+    """ParametricOrigamiConfig.from_dict must round-trip to_dict() and accept wrapped elite JSON."""
+    from milcy.interfaces import ParametricKeelSpec, ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
+
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.72, nose_length_ratio=0.31, nose_ballast_g=0.4, fold_angles_deg=(180.0, -180.0, 175.0, -175.0)),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.11, has_lock_fold=True, lock_fold_angle_deg=170.0, keel_layers=2, crease_offset_u=0.505),
+        wing=ParametricWingSpec(wingspan_ratio=0.82, dihedral_deg=4.5, elevon_left_deg=2.0, elevon_right_deg=2.5, winglet_angle_deg=80.0, has_winglet=True),
+        paper_gsm=90.0,
+        grain_angle_deg=15.0,
+    )
+    assert ParametricOrigamiConfig.from_dict(cfg.to_dict()) == cfg
+    assert ParametricOrigamiConfig.from_dict({"candidate_id": "e1", "config": cfg.to_dict()}) == cfg
+    # Legacy dict without grain_angle_deg must default cleanly
+    legacy = cfg.to_dict()
+    legacy.pop("grain_angle_deg")
+    restored = ParametricOrigamiConfig.from_dict(legacy)
+    assert restored.grain_angle_deg == 0.0
+    assert restored.paper_gsm == 90.0
