@@ -120,7 +120,7 @@ def test_v3_02_trefftz_2pt_gl_respects_munk_bound_and_calibration_parity() -> No
         vlm_cdi=vlm_cdi,
     )
     _, pred_cd, _ = _predict_point(pt, prof)
-    expected_cd = max(0.02 + vlm_cdi, 0.02 + (vlm_cl ** 2) / (math.pi * 0.60 * ar))
+    expected_cd = max(0.02 + vlm_cdi, 0.02 + (vlm_cl ** 2) / (math.pi * 0.60 * e_vlm_in * ar))
     assert abs(pred_cd - expected_cd) < 1.0e-9
 
 

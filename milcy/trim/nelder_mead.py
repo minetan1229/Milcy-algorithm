@@ -146,8 +146,8 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        # Projected point (clamped_e, clamped_d) is strictly feasible; store its true unpenalized cost
-        cost = -score
+        # Include smooth out-of-bounds barrier_penalty in simplex cost to prevent boundary collapse
+        cost = -score + barrier_penalty
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(

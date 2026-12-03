@@ -439,8 +439,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         elevon_u_outer = 0.0
 
     tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
-    tip_v2 = _clamp(tip_v - 0.06, 0.82, 0.86)
-    tip_v3 = _clamp(tip_v + 0.03, 0.91, 0.95)
+    tip_v2 = _clamp(eff_nose_v - 0.02, 0.62, 0.70)
+    tip_v3 = _clamp(eff_nose_v + 0.12, 0.76, 0.84)
 
     return OrigamiLayoutParams(
         keel_depth_ratio=keel_depth_ratio,
@@ -568,60 +568,6 @@ class ParametricOrigamiCompiler:
                 ),
             ])
 
-        if p.fold_count >= 5:
-            # 5th fold: compact nose-pocket secondary fold (keeps CG forward inside nose pocket)
-            creases.extend([
-                Crease(
-                    key="nose_reinforce_l",
-                    p0=(p.keel_offset_u - 0.03, p.tip_v2),
-                    p1=(p.keel_offset_u, p.tip_v2),
-                    angle_deg=180.0,
-                    side=1,
-                    up=True,
-                    level=4,
-                    groups=("body_l", "collar_l"),
-                    set_group="nose_rf_l",
-                ),
-                Crease(
-                    key="nose_reinforce_r",
-                    p0=(p.keel_offset_u + 0.03, p.tip_v2),
-                    p1=(p.keel_offset_u, p.tip_v2),
-                    angle_deg=180.0,
-                    side=-1,
-                    up=False,
-                    level=4,
-                    groups=("body_r", "collar_r"),
-                    set_group="nose_rf_r",
-                ),
-            ])
-
-        if p.fold_count >= 6:
-            # 6th fold: inner nose-pocket tuck fold including level-4 nose_rf layers so it is geometrically active
-            creases.extend([
-                Crease(
-                    key="nose_tuck_l",
-                    p0=(p.keel_offset_u - 0.02, p.tip_v3),
-                    p1=(p.keel_offset_u, p.tip_v3),
-                    angle_deg=180.0,
-                    side=1,
-                    up=True,
-                    level=5,
-                    groups=("nose_tip_l",),
-                    set_group="nose_tuck_l",
-                ),
-                Crease(
-                    key="nose_tuck_r",
-                    p0=(p.keel_offset_u + 0.02, p.tip_v3),
-                    p1=(p.keel_offset_u, p.tip_v3),
-                    angle_deg=180.0,
-                    side=-1,
-                    up=False,
-                    level=5,
-                    groups=("nose_tip_r",),
-                    set_group="nose_tuck_r",
-                ),
-            ])
-
         # Wings and control surfaces (single unified crease per side using body_l/r as depth-1 reference)
         left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l", "nose_tuck_l")
         right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r", "nose_tuck_r")
@@ -700,6 +646,84 @@ class ParametricOrigamiCompiler:
             ),
         ])
         creases.extend(wing_creases)
+
+        if p.fold_count >= 5:
+            # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
+            # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
+            from milcy.origami.kernel_25d import _matvec3, make_reflection_matrix
+
+            m_col = make_reflection_matrix(
+                p.collar_l[0],
+                (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
+            rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
+            rf_r0, rf_r1 = _mirror_crease((rf_p0, rf_p1))
+            creases.extend([
+                Crease(
+                    key="nose_reinforce_l",
+                    p0=rf_p0,
+                    p1=rf_p1,
+                    angle_deg=180.0,
+                    side=1,
+                    up=True,
+                    level=4,
+                    groups=("collar_l",),
+                    set_group="nose_rf_l",
+                ),
+                Crease(
+                    key="nose_reinforce_r",
+                    p0=rf_r0,
+                    p1=rf_r1,
+                    angle_deg=180.0,
+                    side=1,
+                    up=False,
+                    level=4,
+                    groups=("collar_r",),
+                    set_group="nose_rf_r",
+                ),
+            ])
+
+        if p.fold_count >= 6:
+            # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
+            # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
+            from milcy.origami.kernel_25d import _matvec3, make_reflection_matrix
+
+            m_crn = make_reflection_matrix(
+                p.crease_l[0],
+                (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
+            tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
+            tk_r0, tk_r1 = _mirror_crease((tk_p0, tk_p1))
+            creases.extend([
+                Crease(
+                    key="nose_tuck_l",
+                    p0=tk_p0,
+                    p1=tk_p1,
+                    angle_deg=180.0,
+                    side=1,
+                    up=True,
+                    level=5,
+                    groups=("flap_l",),
+                    set_group="nose_tuck_l",
+                ),
+                Crease(
+                    key="nose_tuck_r",
+                    p0=tk_r0,
+                    p1=tk_r1,
+                    angle_deg=180.0,
+                    side=1,
+                    up=False,
+                    level=5,
+                    groups=("flap_r",),
+                    set_group="nose_tuck_r",
+                ),
+            ])
 
         g = genome_from_creases(creases, key="v3_origami")
         steps = list(g.steps)

@@ -399,14 +399,14 @@ castellatedMeshControls
     (
         {{
             file "airframe.eMesh";
-            level 5;
+            level 6;
         }}
     );
     refinementSurfaces
     {{
         airframe
         {{
-            level (4 5);
+            level (5 6);
             patchInfo {{ type wall; }}
         }}
     }}
