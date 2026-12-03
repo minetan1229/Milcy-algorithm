@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diff budget, test-tampering, AST changed-function summary, and smart test resolution."""
+"""Diff budget, scope lock, test-tampering, AST changed-function summary, and smart test resolution."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import get_repo_root, load_policy, normalize_relpath
@@ -35,8 +36,8 @@ def check_diff_budget(
     root = repo_root or get_repo_root()
     policy = load_policy(root)
     cfg = policy.get("verify_policy", {})
-    max_files = int(cfg.get("max_core_files", 3))
-    max_lines = int(cfg.get("max_core_changed_lines", 150))
+    max_files = int(cfg.get("max_core_files", 2))
+    max_lines = int(cfg.get("max_core_changed_lines", 80))
     core_roots = [str(r).rstrip("/") for r in cfg.get("core_roots", ["milcy"])]
 
     core_changes: dict[str, int] = {}
@@ -50,14 +51,58 @@ def check_diff_budget(
         listed = ", ".join(sorted(core_changes))
         violations.append(
             f"Core file diff budget exceeded: {len(core_changes)} file(s) changed "
-            f"(limit {max_files}): {listed}. Set MILCY_ALLOW_LARGE_DIFF=1 only if intentional."
+            f"(limit {max_files}): {listed}. Keep edits focused or split the task."
         )
 
     total_lines = sum(core_changes.values())
     if total_lines > max_lines:
         violations.append(
             f"Core line diff budget exceeded: {total_lines} line(s) changed "
-            f"(limit {max_lines}). Keep edits minimal or set MILCY_ALLOW_LARGE_DIFF=1 if intentional."
+            f"(limit {max_lines}). Remove unrelated refactors or split the task."
+        )
+    return violations
+
+
+def check_scope_compliance(
+    changed_files: list[str],
+    diff_stats: dict[str, tuple[int, int]],
+    scope: dict[str, Any] | None,
+    repo_root: Path | None = None,
+) -> list[str]:
+    """Verify production edits stay strictly within the active worktree's locked scope."""
+    if not scope:
+        return []
+
+    root = repo_root or get_repo_root()
+    policy = load_policy(root)
+    cfg = policy.get("verify_policy", {})
+    core_roots = [str(r).rstrip("/") for r in cfg.get("core_roots", ["milcy"])]
+
+    allowed = {normalize_relpath(str(p), root) for p in scope.get("target_files", [])}
+    violations: list[str] = []
+
+    out_of_scope: list[str] = []
+    scoped_lines = 0
+    for raw_path in changed_files:
+        rel = normalize_relpath(raw_path, root)
+        is_core = any(rel == r or rel.startswith(f"{r}/") for r in core_roots)
+        if not is_core:
+            continue
+        added, deleted = diff_stats.get(raw_path, (0, 0))
+        scoped_lines += added + deleted
+        if allowed and rel not in allowed:
+            out_of_scope.append(rel)
+
+    if out_of_scope:
+        violations.append(
+            f"Out-of-scope production edit(s): {', '.join(sorted(out_of_scope))} "
+            f"(allowed: {', '.join(sorted(allowed))})."
+        )
+
+    max_lines = scope.get("max_lines")
+    if isinstance(max_lines, int) and max_lines > 0 and scoped_lines > max_lines:
+        violations.append(
+            f"Scoped line budget exceeded: {scoped_lines} line(s) changed (scope limit {max_lines})."
         )
     return violations
 
@@ -103,7 +148,7 @@ def check_test_tampering(
         if _SKIP_OR_XFAIL_RE.match(line):
             violations.append(
                 f"{current_file}: newly added skip/xfail is blocked ({line[1:].strip()}). "
-                "Fix the underlying failure instead or set MILCY_ALLOW_TEST_WEAKENING=1."
+                "Fix the underlying failure instead of skipping tests."
             )
 
         assert_match = _ASSERT_LINE_RE.match(line)
@@ -125,14 +170,14 @@ def check_test_tampering(
                 if prev is not None and val > prev * 1.0001:
                     violations.append(
                         f"{current_file}: loosened tolerance '{key}' from {prev:g} to {val:g}. "
-                        "Keep test tolerances intact or set MILCY_ALLOW_TEST_WEAKENING=1."
+                        "Keep existing test tolerances intact."
                     )
 
     for path, (added, removed) in sorted(assert_counts.items()):
         if removed > added:
             violations.append(
                 f"{path}: net assertion count decreased (-{removed}/+{added}). "
-                "Do not delete assertions to pass tests (override: MILCY_ALLOW_TEST_WEAKENING=1)."
+                "Do not delete assertions to make tests pass."
             )
 
     return violations
@@ -161,7 +206,6 @@ def parse_changed_lines_by_file(diff_text: str) -> dict[str, set[int]]:
             changed[current_file].add(new_line)
             new_line += 1
         elif line.startswith("-"):
-            # Record nearest line in new file so pure deletions still map to enclosing function.
             changed[current_file].add(max(1, new_line))
         elif line.startswith(" "):
             new_line += 1
@@ -201,7 +245,6 @@ def extract_changed_functions(file_path: Path, changed_lines: set[int]) -> list[
     for line_no in sorted(changed_lines):
         matching = [span for span in spans if span[0] <= line_no <= span[1]]
         if matching:
-            # Pick innermost enclosing function.
             _, _, name = min(matching, key=lambda s: s[1] - s[0])
             if name not in seen:
                 seen.add(name)
@@ -221,7 +264,10 @@ def resolve_target_tests(changed_files: list[str], repo_root: Path | None = None
     cfg = policy.get("verify_policy", {})
     module_map: dict[str, list[str]] = cfg.get("module_test_map", {})
     always_run = [str(t) for t in cfg.get("always_run_tests", ["tests/test_audit_regressions.py"])]
-    fallback = [str(t) for t in cfg.get("fallback_tests", ["tests/test_agent_guards.py", "tests/test_audit_regressions.py"])]
+    fallback = [
+        str(t)
+        for t in cfg.get("fallback_tests", ["tests/test_agent_guards.py", "tests/test_audit_regressions.py"])
+    ]
 
     selected: list[str] = []
 

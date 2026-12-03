@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,70 @@ def normalize_relpath(path_str: str, repo_root: Path) -> str:
         return Path(path_str).as_posix().lstrip("./")
 
 
+def get_git_dir(repo_root: Path) -> Path:
+    """Return the worktree-local git directory (isolated per worktree, never tracked)."""
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-dir"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        raw = Path(proc.stdout.strip())
+        return raw.resolve() if raw.is_absolute() else (repo_root / raw).resolve()
+    return (repo_root / ".git").resolve()
+
+
+def get_git_common_dir(repo_root: Path) -> Path:
+    """Return the shared git common directory across all worktrees."""
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-common-dir"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        raw = Path(proc.stdout.strip())
+        return raw.resolve() if raw.is_absolute() else (repo_root / raw).resolve()
+    return get_git_dir(repo_root)
+
+
+def get_worktree_id(repo_root: Path) -> str:
+    """Return a stable, filesystem-safe identifier for the active worktree."""
+    resolved = repo_root.resolve()
+    digest = hashlib.sha1(resolved.as_posix().encode("utf-8")).hexdigest()[:10]
+    safe_name = "".join(c if (c.isalnum() or c in "-_") else "_" for c in resolved.name)[:32] or "wt"
+    return f"{safe_name}-{digest}"
+
+
+def list_active_worktree_paths(repo_root: Path) -> set[Path]:
+    """Return resolved root paths of all registered git worktrees."""
+    proc = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {repo_root.resolve()}
+    paths: set[Path] = set()
+    for line in proc.stdout.splitlines():
+        if line.startswith("worktree "):
+            wt_path = Path(line[len("worktree ") :].strip())
+            if wt_path.exists():
+                paths.add(wt_path.resolve())
+    return paths or {repo_root.resolve()}
+
+
 def get_staged_files(repo_root: Path) -> list[str]:
     """Return POSIX relative paths of staged files in git."""
     proc = subprocess.run(
@@ -49,6 +114,8 @@ def get_staged_files(repo_root: Path) -> list[str]:
         cwd=repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -63,6 +130,8 @@ def get_current_branch(repo_root: Path) -> str | None:
         cwd=repo_root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
