@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -20,6 +21,35 @@ from milcy.search.grid import MAPElitesGridArchive
 from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "milcy_map_elites.yaml"
+
+
+def _get_config_section(cfg: Dict[str, Any], key: str) -> Dict[str, Any]:
+    val = cfg.get(key)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ValueError(f"Config section '{key}' must be a mapping, got {type(val).__name__}")
+    return val
+
+
+def _parse_bins(raw: Any) -> Tuple[int, int, int]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        raise ValueError(f"Config 'map_elites.bins' must be a 3-element list of positive integers, got {raw!r}")
+    vals = []
+    for x in raw:
+        if isinstance(x, bool) or not isinstance(x, int) or x < 1:
+            raise ValueError(f"Config 'map_elites.bins' entries must be positive integers, got {raw!r}")
+        vals.append(int(x))
+    return (vals[0], vals[1], vals[2])
+
+
+def _parse_range(raw: Any, name: str) -> Tuple[float, float]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError(f"Config '{name}' must be a 2-element [low, high] list, got {raw!r}")
+    lo, hi = float(raw[0]), float(raw[1])
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo >= hi:
+        raise ValueError(f"Config '{name}' must have finite bounds with low < high, got {raw!r}")
+    return (lo, hi)
 
 
 def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
@@ -52,24 +82,17 @@ def run_pipeline(
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     cfg = _load_yaml_config(config_path)
-    me_cfg = cfg.get("map_elites", {})
-    bench_cfg = cfg.get("benchmark", {})
-    trim_cfg = cfg.get("trim", {})
-    surr_cfg = cfg.get("surrogate", {})
+    me_cfg = _get_config_section(cfg, "map_elites")
+    bench_cfg = _get_config_section(cfg, "benchmark")
+    trim_cfg = _get_config_section(cfg, "trim")
+    surr_cfg = _get_config_section(cfg, "surrogate")
 
-    if grid_bins is not None:
-        bins: Tuple[int, int, int] = grid_bins
-    else:
-        raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
-        bins = (raw_bins[0], raw_bins[1], raw_bins[2])
+    bins: Tuple[int, int, int] = grid_bins if grid_bins is not None else _parse_bins(me_cfg.get("bins", [6, 6, 6]))
     if grid_ranges is None:
-        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.18, 0.34])]
-        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.50])]
-        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.75, 1.85])]
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
-            (wl_raw[0], wl_raw[1]),
-            (st_raw[0], st_raw[1]),
-            (ar_raw[0], ar_raw[1]),
+            _parse_range(me_cfg.get("wing_loading_range", [0.18, 0.34]), "map_elites.wing_loading_range"),
+            _parse_range(me_cfg.get("stability_range", [0.00, 0.50]), "map_elites.stability_range"),
+            _parse_range(me_cfg.get("aspect_ratio_range", [0.75, 1.85]), "map_elites.aspect_ratio_range"),
         )
     else:
         ranges = grid_ranges
@@ -122,8 +145,8 @@ def run_pipeline(
         reverse=True,
     )
     elites = shortlist[:top_k]
-    elevon_bounds = tuple(float(x) for x in trim_cfg.get("elevon_bounds", [-4.0, 8.0]))
-    dihedral_bounds = tuple(float(x) for x in trim_cfg.get("dihedral_bounds", [0.0, 8.0]))
+    elevon_bounds = _parse_range(trim_cfg.get("elevon_bounds", [-4.0, 8.0]), "trim.elevon_bounds")
+    dihedral_bounds = _parse_range(trim_cfg.get("dihedral_bounds", [0.0, 8.0]), "trim.dihedral_bounds")
     trimmer = NelderMeadTrimOptimizer(
         adapter=adapter,
         benchmark=benchmark,
