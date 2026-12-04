@@ -114,14 +114,12 @@ def run_pipeline(
     for cand in shortlist:
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             cand.benchmark = benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
-    valid_shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
-    if valid_shortlist:
-        shortlist = valid_shortlist
-    shortlist.sort(
-        key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0,
+    valid_shortlist = [c for c in shortlist if archive._is_candidate_valid(c)]
+    valid_shortlist.sort(
+        key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
         reverse=True,
     )
-    elites = shortlist[:top_k]
+    elites = valid_shortlist[:top_k]
     elevon_bounds = tuple(float(x) for x in trim_cfg.get("elevon_bounds", [-4.0, 8.0]))
     dihedral_bounds = tuple(float(x) for x in trim_cfg.get("dihedral_bounds", [0.0, 8.0]))
     trimmer = NelderMeadTrimOptimizer(
@@ -141,6 +139,8 @@ def run_pipeline(
         trimmer.optimize_trim(elite)
         if elite.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             elite.benchmark = benchmark.evaluate_high_fidelity(elite)
+        if not archive._is_candidate_valid(elite):
+            continue
         rob = evaluator.evaluate(elite, seed=seed)
         entry: Dict[str, Any] = {
             "candidate_id": elite.candidate_id,

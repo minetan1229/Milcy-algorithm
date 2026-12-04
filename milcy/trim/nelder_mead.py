@@ -260,12 +260,13 @@ class NelderMeadTrimOptimizer:
 
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed (with CL_delta_e coupling)
         e_analytical = e0
-        if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
+        base_pt_cand = simplex[0][2] if simplex else candidate
+        if base_pt_cand.geometry is not None and base_pt_cand.metadata.get("tier0_valid", False):
             try:
                 polar = (
-                    self.benchmark.build_polar(candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
+                    self.benchmark.build_polar(base_pt_cand, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
                     if self.high_fidelity
-                    else self.benchmark.build_polar(candidate, speed_mps=8.0)
+                    else self.benchmark.build_polar(base_pt_cand, speed_mps=8.0)
                 )
                 if polar.valid:
                     # Estimate airframe-specific dCm0/d(elevon_deg) and dCL0/d(elevon_deg) from initial simplex
@@ -285,7 +286,7 @@ class NelderMeadTrimOptimizer:
                                 cl_de = _clamp(cl_est, -0.060, -0.002)
                     e_analytical = estimate_analytical_trim_elevon_deg(
                         polar=polar,
-                        mass_kg=candidate.geometry.mass_kg,
+                        mass_kg=base_pt_cand.geometry.mass_kg,
                         current_elevon_deg=e0,
                         speed_mps=8.0,
                         elevon_bounds=self.elevon_bounds,
@@ -451,7 +452,24 @@ class NelderMeadTrimOptimizer:
                 candidate.config.wing.elevon_left_deg + candidate.config.wing.elevon_right_deg
             )
             reported_dihedral = float(candidate.config.wing.dihedral_deg)
-            reported_score = orig_score
+            reported_score = orig_score if same_fidelity else initial_score
+            # When high_fidelity=True evaluated the unchanged (e0, d0) candidate without improvement,
+            # synchronize candidate benchmark/polar metadata to the high-fidelity lattice so callers
+            # never compare stale Stage 2 scores against high-fidelity scores.
+            if (
+                not same_fidelity
+                and base_pt_cand is not candidate
+                and abs(e0 - reported_elevon) < 1.0e-6
+                and abs(d0 - reported_dihedral) < 1.0e-6
+                and base_pt_cand.metadata.get("tier0_valid", False)
+                and base_pt_cand.benchmark is not None
+            ):
+                candidate.benchmark = base_pt_cand.benchmark
+                if "vlm_polar" in base_pt_cand.metadata:
+                    candidate.metadata["vlm_polar"] = dict(base_pt_cand.metadata["vlm_polar"])
+                for cache_attr in ("_folded_cache", "_vlm_polar_cache"):
+                    if hasattr(base_pt_cand, cache_attr):
+                        setattr(candidate, cache_attr, getattr(base_pt_cand, cache_attr))
         else:
             reported_elevon = clamped_best_elevon
             reported_dihedral = clamped_best_dihedral
