@@ -535,14 +535,18 @@ class LightweightFlight6DoF:
             v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
             q_eff_v = 0.25 * self.rho * v_air_now * s_ref
             lam_p = q_eff_v * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0])
-            lam_q = q_eff_v * (c_ref * c_ref) * xp.abs(cm_q_arr) * xp.abs(I_inv[:, 2, 2])
+            lam_q = q_eff_v * (c_ref * c_ref) * (xp.abs(cm_q_arr) + xp.abs(cm_adot_arr)) * xp.abs(I_inv[:, 2, 2])
             lam_r = q_eff_v * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])
-            lam_max = xp.where(active, xp.maximum(xp.maximum(lam_p, lam_q), lam_r), 0.0)
+            q_dyn_now = 0.5 * self.rho * v_air_now * v_air_now * s_ref
+            wn_pitch = xp.sqrt(q_dyn_now * c_ref * xp.abs(cm_alpha) * xp.abs(I_inv[:, 2, 2]))
+            wn_yaw = xp.sqrt(q_dyn_now * b_ref * xp.abs(cn_beta) * xp.abs(I_inv[:, 1, 1]))
+            lam_damp = xp.maximum(xp.maximum(lam_p, lam_q), lam_r)
+            lam_max = xp.where(active, xp.maximum(lam_damp, xp.maximum(wn_pitch, wn_yaw)), 0.0)
             lam_dt = lam_max * dt
             n_sub_arr = xp.where(
                 lam_dt <= 1.5,
                 1,
-                xp.minimum(16, xp.maximum(2, xp.ceil(lam_dt / 1.5).astype(xp.int64))),
+                xp.minimum(128, xp.maximum(2, xp.ceil(lam_dt / 1.5).astype(xp.int64))),
             )
             max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
             sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
