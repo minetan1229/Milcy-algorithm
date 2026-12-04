@@ -15,29 +15,14 @@ if _REPO_ROOT not in sys.path:
 from milcy.cfd.openfoam_case import generate_openfoam_case
 from milcy.cfd.stl_export import export_candidate_to_stl
 from milcy.interfaces import (
-    ParametricKeelSpec,
-    ParametricNoseSpec,
     ParametricOrigamiConfig,
-    ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter
 
 
 def _config_from_json(json_path: Path) -> tuple[str, ParametricOrigamiConfig]:
     data = json.loads(json_path.read_text(encoding="utf-8"))
-    cfg_d = data.get("config", data)
-    nose_d = cfg_d.get("nose", {})
-    keel_d = cfg_d.get("keel", {})
-    wing_d = cfg_d.get("wing", {})
-    if "fold_angles_deg" in nose_d and isinstance(nose_d["fold_angles_deg"], list):
-        nose_d = dict(nose_d)
-        nose_d["fold_angles_deg"] = tuple(nose_d["fold_angles_deg"])
-    cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose_d),
-        keel=ParametricKeelSpec(**keel_d),
-        wing=ParametricWingSpec(**wing_d),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    cfg = ParametricOrigamiConfig.from_dict(data.get("config", data))
     cid = str(data.get("candidate_id", json_path.stem))
     return cid, cfg
 

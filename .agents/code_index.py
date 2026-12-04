@@ -192,6 +192,71 @@ def outline_file(
         conn.close()
 
 
+
+def _extract_module_meta(py_file: Path) -> tuple[str, list[str]]:
+    """Extract first-line module docstring and internal milcy/tools imports."""
+    source = py_file.read_text(encoding="utf-8", errors="replace")
+    try:
+        tree = ast.parse(source, filename=str(py_file))
+    except SyntaxError:
+        return "", []
+    doc = ast.get_docstring(tree) or ""
+    summary = doc.splitlines()[0].strip() if doc else ""
+    imports: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith(("milcy", "tools")):
+                    imports.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod.startswith(("milcy", "tools")):
+                imports.add(mod)
+    return summary, sorted(imports)
+
+
+def module_map(
+    repo_root: Path | None = None,
+    *,
+    roots: list[str] | None = None,
+) -> list[tuple[str, int, str]]:
+    """Return (rel_path, n_lines, docstring_first_line) for indexed Python modules."""
+    root = repo_root or get_repo_root()
+    scan_roots = roots if roots is not None else ["milcy", "tools"]
+    result: list[tuple[str, int, str]] = []
+    for py_file in iter_python_files(root, scan_roots):
+        rel = normalize_relpath(str(py_file), root)
+        n_lines = len(py_file.read_text(encoding="utf-8", errors="replace").splitlines())
+        summary, _ = _extract_module_meta(py_file)
+        result.append((rel, n_lines, summary))
+    return result
+
+
+def module_deps(
+    target_path: str,
+    repo_root: Path | None = None,
+    *,
+    roots: list[str] | None = None,
+) -> tuple[str, list[str], list[str]]:
+    """Return (rel_path, imports_list, imported_by_list) for a Python module."""
+    root = repo_root or get_repo_root()
+    rel_target = normalize_relpath(target_path, root)
+    target_mod = rel_target[:-3].replace("/", ".") if rel_target.endswith(".py") else rel_target.replace("/", ".")
+    if target_mod.endswith(".__init__"):
+        target_mod = target_mod[:-9]
+    scan_roots = roots if roots is not None else DEFAULT_INDEX_ROOTS
+    target_imports: list[str] = []
+    imported_by: list[str] = []
+    for py_file in iter_python_files(root, scan_roots):
+        rel = normalize_relpath(str(py_file), root)
+        _, imps = _extract_module_meta(py_file)
+        if rel == rel_target:
+            target_imports = imps
+        elif any(imp == target_mod or imp.startswith(target_mod + ".") for imp in imps):
+            imported_by.append(rel)
+    return rel_target, target_imports, sorted(imported_by)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build and query the AST SQLite code index.")
     parser.add_argument("--db", default=None, help="Override SQLite index path.")
@@ -208,6 +273,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p_sql = sub.add_parser("sql", help="Run a read-only SELECT query against the index.")
     p_sql.add_argument("query", help="SQL SELECT statement.")
+
+    sub.add_parser("map", help="List milcy/ and tools/ modules with line counts and docstrings.")
+
+    p_deps = sub.add_parser("deps", help="Show internal imports and reverse dependents for a module.")
+    p_deps.add_argument("path", help="Relative path to Python file.")
 
     args = parser.parse_args(argv)
     root = get_repo_root()
@@ -235,6 +305,22 @@ def main(argv: list[str] | None = None) -> int:
         for name, kind, parent, start, end, sig in entries:
             indent = "  " if parent else ""
             print(f"{indent}{start:>4}-{end:<4} {sig}")
+        return 0
+
+    if args.cmd == "map":
+        for rel, n_lines, summary in module_map(root):
+            print(f"{rel} ({n_lines}L): {summary or '<no docstring>'}")
+        return 0
+
+    if args.cmd == "deps":
+        rel, imps, rev = module_deps(args.path, root)
+        print(f"=== {rel} ===")
+        print("Imports:")
+        for m in imps:
+            print(f"  -> {m}")
+        print("Imported by:")
+        for r in rev:
+            print(f"  <- {r}")
         return 0
 
     if args.cmd == "sql":
