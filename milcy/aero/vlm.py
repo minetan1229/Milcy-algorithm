@@ -683,7 +683,7 @@ class VLMSolver:
         ref_span_m: Optional[float] = None,
         wake_mat: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, float, float, float]:
-        """Solve panel circulations at a single alpha with freestream-aligned wake and mutual bound induction."""
+        """Solve panel circulations at a single alpha with body-axis (-X) trailing wake and mutual bound induction."""
         alpha = math.radians(float(alpha_deg))
         wake_dir = (-1.0, 0.0, 0.0)
         v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)

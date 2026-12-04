@@ -42,7 +42,7 @@ class CFDCalibrationProfile:
     cm0_bias: float = 0.0
     x_ac_shift_c: float = 0.0
     stall_alpha_offset_deg: float = 0.0
-    # Dynamic damping calibrated from forced-oscillation CFD (replaces overly generous -1.5)
+    # Empirical baseline damping scales used by VLM strip-theory damping derivatives
     cm_q_base: float = -0.95
     cl_p_base: float = -0.50
     cn_r_base: float = -0.22
@@ -348,7 +348,7 @@ PARSIMONIOUS_CFD_PARAMS: Tuple[str, ...] = (
 
 _PARAM_BOUNDS_AND_PRIORS: Dict[str, Tuple[float, float, float, float]] = {
     "low_ar_cl_alpha_blend": (0.0, 1.0, 0.85, 0.35),
-    "polhamus_kv": (0.0, 2.2, 1.10, 0.70),
+    "polhamus_kv": (0.0, 2.5, 1.10, 0.70),
     "cd0_form_offset": (0.005, 0.06, 0.014, 0.015),
     "oswald_efficiency_cap": (0.45, 0.90, 0.65, 0.20),
     "cl0_bias": (-0.20, 0.25, 0.0, 0.05),
@@ -425,6 +425,12 @@ def fit_parsimonious_cfd_calibration(
     opt = least_squares(_residuals, x0, bounds=(lb, ub), loss="linear", max_nfev=300)
     fitted = _profile_from_vec(opt.x)
     metrics = evaluate_calibration_holdout(points, fitted)
+    active_bounds = sum(
+        1
+        for v, lo, hi in zip(opt.x, lb, ub)
+        if (v - lo) <= 1.0e-5 * max(hi - lo, 1.0) or (hi - v) <= 1.0e-5 * max(hi - lo, 1.0)
+    )
+    metrics["active_bound_count"] = float(active_bounds)
     if _run_cv and len(points) >= 4:
         cv = evaluate_calibration_kfold(
             points, base=init_prof, active_params=param_names, reg_weight=reg_weight, parsimonious=True

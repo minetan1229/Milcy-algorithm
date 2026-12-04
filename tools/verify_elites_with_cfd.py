@@ -31,6 +31,7 @@ def prepare_and_audit_elites(
     top_k: int = 3,
     alphas_deg: List[float] | None = None,
     speeds_mps: List[float] | None = None,
+    thickness_m: float = 0.0008,
 ) -> Dict[str, Any]:
     """Generate STL + OpenFOAM sweep cases for top-k elites and parse completed results if present."""
     summary = json.loads(summary_json.read_text(encoding="utf-8"))
@@ -47,7 +48,7 @@ def prepare_and_audit_elites(
         if cand.geometry is None:
             continue
         elite_dir = cfd_root / f"rank{rank}_{cid}"
-        stl_path, meta_path = export_candidate_to_stl(cand, elite_dir, thickness_m=0.002)
+        stl_path, meta_path = export_candidate_to_stl(cand, elite_dir, thickness_m=thickness_m)
 
         cases: List[Dict[str, Any]] = []
         for u in speeds:
@@ -102,8 +103,9 @@ def main() -> None:
     parser.add_argument("--summary-json", type=str, required=True)
     parser.add_argument("--cfd-dir", type=str, default="output/cfd_audit")
     parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--thickness-m", type=float, default=0.0008)
     args = parser.parse_args()
-    rep = prepare_and_audit_elites(Path(args.summary_json), Path(args.cfd_dir), top_k=args.top_k)
+    rep = prepare_and_audit_elites(Path(args.summary_json), Path(args.cfd_dir), top_k=args.top_k, thickness_m=args.thickness_m)
     print(json.dumps({"prepared_elites": len(rep["elites"]), "manifest": str(Path(args.cfd_dir) / "cfd_audit_manifest.json")}, indent=2))
 
 

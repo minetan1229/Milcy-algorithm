@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
 """End-to-end automated OpenFOAM 3D viscous CFD calibration runner for Milcy-algorithm.
 
-Exports a diverse suite of folded origami airframes to watertight STLs, runs OpenFOAM
-(`blockMesh` -> `snappyHexMesh` -> `simpleFoam`), compares real viscous CFD `forceCoeffs`
-against uncalibrated VLM predictions, fits `config/cfd_calibration.json` via Huber
-least-squares, and reports before/after RMSE and Spearman rank correlation.
+Exports a diverse suite of folded origami airframes to watertight thin-shell STLs, runs
+OpenFOAM (`blockMesh` -> `snappyHexMesh` -> `simpleFoam`), filters unconverged runs,
+pairs real viscous CFD `forceCoeffs` against uncalibrated VLM predictions (including
+`vlm_x_ac_rel` for exact Polhamus vortex pitch-moment SSOT parity with 6DoF), fits
+`config/cfd_calibration.json` via MAP-regularized Huber least-squares, and reports
+before/after RMSE, leave-one-airframe-out CV, and active-bound diagnostics.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
-
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from milcy.aero.vlm import VLMSolver
+from milcy.aero.vlm import VLMPanel, VLMSolver, extract_vlm_panels_from_faces
 from milcy.cfd.calibration import (
     DEFAULT_CALIBRATION_PATH,
     CFDCalibrationPoint,
@@ -33,7 +35,6 @@ from milcy.cfd.calibration import (
 )
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
 from milcy.cfd.stl_export import export_candidate_to_stl
-from milcy.origami.compiler import folded_nose_thickness_m
 from milcy.interfaces import (
     ParametricKeelSpec,
     ParametricNoseSpec,
@@ -41,6 +42,7 @@ from milcy.interfaces import (
     ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter
+from milcy.origami.compiler import folded_nose_thickness_m
 
 
 def _openfoam_env() -> Dict[str, str]:
@@ -52,7 +54,7 @@ def _openfoam_env() -> Dict[str, str]:
 
 
 def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, List[Tuple[float, float]]]]:
-    """Return diverse (candidate_id, config, [(speed_mps, alpha_deg), ...]) CFD suite."""
+    """Return diverse 5-airframe x 3-point (15-case) CFD calibration suite."""
     return [
         (
             "cal_balanced_ballast12",
@@ -81,19 +83,103 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
             ),
             [(8.0, 2.0), (8.0, 6.0), (10.0, 8.0)],
         ),
+        (
+            "cal_glider_high_ar",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=0.8),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+                wing=ParametricWingSpec(wingspan_ratio=0.88, dihedral_deg=5.0, elevon_left_deg=3.0, elevon_right_deg=3.0, winglet_angle_deg=55.0),
+            ),
+            [(6.0, 2.0), (8.0, 6.0), (10.0, 8.0)],
+        ),
+        (
+            "cal_heavy_nose_6fold",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.60, nose_length_ratio=0.34, nose_ballast_g=1.4),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(wingspan_ratio=0.70, dihedral_deg=3.0, elevon_left_deg=1.5, elevon_right_deg=1.5),
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
     ]
+
+
+def compute_raw_vlm_x_ac_rel(
+    raw_vlm: VLMSolver,
+    panels: List[VLMPanel],
+    aic: Any,
+    wake_mat: Any,
+    speed_mps: float,
+    cg_m: Tuple[float, float, float],
+    s_ref: float,
+    c_ref: float,
+    b_ref: float,
+) -> float:
+    """Compute raw VLM aerodynamic-center lever arm (x_ac - x_cg)/c = dCm/dCL for SSOT calibration."""
+    cl_lo, _, cm_lo, _, _ = raw_vlm.solve_alpha(
+        panels, aic, 2.0, speed_mps, cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+    )
+    cl_hi, _, cm_hi, _, _ = raw_vlm.solve_alpha(
+        panels, aic, 6.0, speed_mps, cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+    )
+    d_alpha = math.radians(4.0)
+    cl_slope = (cl_hi - cl_lo) / d_alpha
+    cm_slope = (cm_hi - cm_lo) / d_alpha
+    return float(cm_slope / max(abs(cl_slope), 0.2))
+
+
+def build_calibration_point_from_vlm_cfd(
+    *,
+    candidate_id: str,
+    ar: float,
+    speed_mps: float,
+    alpha_deg: float,
+    v_cl: float,
+    v_cd0_raw: float,
+    v_cdi: float,
+    v_cm: float,
+    vlm_x_ac_rel: float,
+    cfd: Dict[str, float],
+    reynolds: float,
+    layer_count: int,
+    nose_thickness_m: float,
+    ref_chord_m: float,
+    require_converged: bool = True,
+) -> Optional[CFDCalibrationPoint]:
+    """Create a CFDCalibrationPoint with vlm_x_ac_rel, rejecting unconverged CFD runs when required."""
+    if require_converged and float(cfd.get("converged", 1.0)) < 0.5:
+        return None
+    return CFDCalibrationPoint(
+        candidate_id=candidate_id,
+        ar=ar,
+        speed_mps=speed_mps,
+        alpha_deg=alpha_deg,
+        vlm_cl=v_cl,
+        vlm_cd=v_cd0_raw + v_cdi,
+        vlm_cm=v_cm,
+        cfd_cl=float(cfd["cl"]),
+        cfd_cd=float(cfd["cd"]),
+        cfd_cm=float(cfd["cm_pitch"]),
+        reynolds=reynolds,
+        layer_count=layer_count,
+        nose_thickness_m=nose_thickness_m,
+        ref_chord_m=ref_chord_m,
+        vlm_cd0=v_cd0_raw,
+        vlm_cdi=v_cdi,
+        vlm_x_ac_rel=float(vlm_x_ac_rel),
+    )
 
 
 def run_openfoam_calibration(
     work_dir: Path,
     end_time: int = 400,
-    thickness_m: float = 0.002,
+    thickness_m: float = 0.0008,
     write_config: bool = True,
     turbulence_model: str = "kOmegaSSTLM",
+    require_converged: bool = True,
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
-    # Raw (uncalibrated) VLM solver for pairing raw_vlm vs real OpenFOAM CFD
     raw_cal = CFDCalibrationProfile(
         version="0.0-raw-uncalibrated",
         source="raw_vlm",
@@ -110,6 +196,7 @@ def run_openfoam_calibration(
 
     points: List[CFDCalibrationPoint] = []
     case_logs: List[Dict[str, Any]] = []
+    skipped_unconverged: List[Dict[str, Any]] = []
 
     for cid, cfg, sweeps in _default_calibration_suite():
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
@@ -126,11 +213,13 @@ def run_openfoam_calibration(
 
         raw_cache: Any = getattr(cand, "_folded_cache", None)
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
-        from milcy.aero.vlm import extract_vlm_panels_from_faces
 
         panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=12, n_chord=6)
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
+        vlm_x_ac_rel = compute_raw_vlm_x_ac_rel(
+            raw_vlm, panels, aic, wake_mat, 8.0, geom.cg_m, s_ref, c_ref, b_ref
+        )
 
         for speed_mps, alpha_deg in sweeps:
             case_dir = cand_dir / f"u{speed_mps:.0f}_a{alpha_deg:+.0f}"
@@ -163,19 +252,18 @@ def run_openfoam_calibration(
             vert_wetted = raw_vlm._vertical_wetted_area(folded.faces) if hasattr(raw_vlm, "_vertical_wetted_area") else 0.0
             wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5)
             v_cd0_raw = 2.0 * cf_lam * wet_ratio
-            v_cd_raw = v_cd0_raw + v_cdi
 
-            pt = CFDCalibrationPoint(
+            pt = build_calibration_point_from_vlm_cfd(
                 candidate_id=cid,
                 ar=ar,
                 speed_mps=speed_mps,
                 alpha_deg=alpha_deg,
-                vlm_cl=v_cl,
-                vlm_cd=v_cd_raw,
-                vlm_cm=v_cm,
-                cfd_cl=cfd["cl"],
-                cfd_cd=cfd["cd"],
-                cfd_cm=cfd["cm_pitch"],
+                v_cl=v_cl,
+                v_cd0_raw=v_cd0_raw,
+                v_cdi=v_cdi,
+                v_cm=v_cm,
+                vlm_x_ac_rel=vlm_x_ac_rel,
+                cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
                 nose_thickness_m=folded_nose_thickness_m(
@@ -184,39 +272,48 @@ def run_openfoam_calibration(
                     min_thickness_m=thickness_m,
                 ),
                 ref_chord_m=c_ref,
-                vlm_cd0=v_cd0_raw,
-                vlm_cdi=v_cdi,
+                require_converged=require_converged,
             )
+            log_entry = {
+                "candidate_id": cid,
+                "ar": round(ar, 3),
+                "speed_mps": speed_mps,
+                "alpha_deg": alpha_deg,
+                "vlm_x_ac_rel": round(vlm_x_ac_rel, 4),
+                "vlm_cl": round(v_cl, 4),
+                "cfd_cl": round(cfd["cl"], 4),
+                "vlm_cd": round(v_cd0_raw + v_cdi, 4),
+                "cfd_cd": round(cfd["cd"], 4),
+                "vlm_cm": round(v_cm, 4),
+                "cfd_cm": round(cfd["cm_pitch"], 4),
+                "converged": bool(cfd.get("converged", 0.0) >= 0.5),
+                "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 5),
+                "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 5),
+            }
+            if pt is None:
+                skipped_unconverged.append(log_entry)
+                continue
             points.append(pt)
-            case_logs.append(
-                {
-                    "candidate_id": cid,
-                    "ar": round(ar, 3),
-                    "speed_mps": speed_mps,
-                    "alpha_deg": alpha_deg,
-                    "vlm_cl": round(v_cl, 4),
-                    "cfd_cl": round(cfd["cl"], 4),
-                    "vlm_cd": round(v_cd_raw, 4),
-                    "cfd_cd": round(cfd["cd"], 4),
-                    "vlm_cm": round(v_cm, 4),
-                    "cfd_cm": round(cfd["cm_pitch"], 4),
-                }
-            )
+            case_logs.append(log_entry)
 
     before_metrics = evaluate_calibration_holdout(points, raw_cal)
     fitted_profile, after_metrics = fit_parsimonious_cfd_calibration(points)
 
-    # Leave-one-airframe-out holdout check on the 3rd airframe
     train_pts = [p for p in points if p.candidate_id != "cal_dart_narrow_no_winglet"]
     test_pts = [p for p in points if p.candidate_id == "cal_dart_narrow_no_winglet"]
     holdout_prof, _ = fit_parsimonious_cfd_calibration(train_pts)
     holdout_metrics = evaluate_calibration_holdout(test_pts, holdout_prof)
 
-    if write_config:
+    if write_config and points:
         save_calibration_profile(fitted_profile, DEFAULT_CALIBRATION_PATH)
 
     report = {
         "total_cfd_cases": len(points),
+        "skipped_unconverged_count": len(skipped_unconverged),
+        "skipped_unconverged": skipped_unconverged,
+        "thickness_m": float(thickness_m),
+        "end_time": int(end_time),
+        "turbulence_model": turbulence_model,
         "cases": case_logs,
         "before_raw_vlm": before_metrics,
         "after_cfd_fitted": after_metrics,
@@ -233,13 +330,17 @@ def run_openfoam_calibration(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run live OpenFOAM 3D viscous CFD calibration suite")
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_cal")
-    parser.add_argument("--end-time", type=int, default=120)
+    parser.add_argument("--end-time", type=int, default=400)
+    parser.add_argument("--thickness-m", type=float, default=0.0008)
+    parser.add_argument("--allow-unconverged", action="store_true")
     parser.add_argument("--no-write-config", action="store_true")
     args = parser.parse_args()
     rep = run_openfoam_calibration(
         work_dir=Path(args.work_dir),
         end_time=args.end_time,
+        thickness_m=args.thickness_m,
         write_config=not args.no_write_config,
+        require_converged=not args.allow_unconverged,
     )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
