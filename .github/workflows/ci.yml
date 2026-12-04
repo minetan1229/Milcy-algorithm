@@ -5,29 +5,29 @@ on:
     branches: [ "main", "mission/*", "fix/*", "refactor/*" ]
   pull_request:
     branches: [ "main" ]
+  schedule:
+    - cron: "0 18 * * *" # Daily full-matrix check (03:00 JST)
+  workflow_dispatch:
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  lint-and-typecheck:
-    name: Lint & Static Type Check
+  fast-checks:
+    name: Guardrails & Ruff
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v6
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.11"
-          cache: "pip"
 
-      - name: Install package and lint/typecheck dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,tools]"
+      - name: Install ruff & pyyaml
+        run: uv pip install --system ruff pyyaml
 
       - name: Agent Guardrail Checks
         run: python .agents/run_checks.py
@@ -35,35 +35,89 @@ jobs:
       - name: Syntax & Style Lint (Ruff)
         run: ruff check .
 
+  typecheck:
+    name: Static Type Check (Mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Cache mypy
+        uses: actions/cache@v4
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'milcy/**/*.py') }}
+          restore-keys: |
+            mypy-${{ runner.os }}-
+
+      - name: Install package and typecheck dependencies
+        run: uv pip install --system -e ".[dev,tools]"
+
       - name: Static Type Check (Mypy)
         run: mypy milcy
 
   test:
     name: Test (${{ matrix.os }} - Python ${{ matrix.python-version }})
-    needs: lint-and-typecheck
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest ]
-        python-version: [ "3.10", "3.11", "3.12" ]
+        os: [ ubuntu-latest ]
+        python-version: [ "3.11" ]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+            full_matrix_only: true
+          - os: ubuntu-latest
+            python-version: "3.12"
+            full_matrix_only: true
+          - os: windows-latest
+            python-version: "3.10"
+            full_matrix_only: true
+          - os: windows-latest
+            python-version: "3.11"
+            full_matrix_only: true
+          - os: windows-latest
+            python-version: "3.12"
+            full_matrix_only: true
+    if: ${{ !matrix.full_matrix_only || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
-          cache: "pip"
+          enable-cache: true
 
       - name: Install package, dev, and tools dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,tools]"
+        run: uv pip install --system -e ".[dev,tools]"
 
       - name: Run pytest suite
         run: pytest -v --timeout=120
+
+  smoke-test:
+    name: CLI Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install package, dev, and tools dependencies
+        run: uv pip install --system -e ".[dev,tools]"
 
       - name: CLI smoke test
         run: |
