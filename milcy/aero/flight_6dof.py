@@ -388,18 +388,13 @@ class LightweightFlight6DoF:
             # Dynamic low-Re cd0 scaling from each polar's reference speed
             cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
             # SSOT calibrated attached-flow aerodynamics with CG-relative vortex lever arm
-            cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
-                alpha=alpha,
-                cl_lin=cl0 + cl_alpha * alpha,
-                cm_lin=cm0 + cm_alpha * alpha,
-                cd0=cd0_dyn,
-                induced_k=induced_k,
-                polhamus_kv=polhamus_kv,
-                x_ac_rel=x_ac_rel,
-                polhamus_cm_coeff=polhamus_cm_arr,
-                cl_max=cl_max,
-                xp=xp, sin_alpha=sa, cos_alpha=ca,
-            )
+            with np.errstate(invalid="ignore", over="ignore"):
+                cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
+                    alpha=alpha, cl_lin=cl0 + cl_alpha * alpha, cm_lin=cm0 + cm_alpha * alpha,
+                    cd0=cd0_dyn, induced_k=induced_k, polhamus_kv=polhamus_kv,
+                    x_ac_rel=x_ac_rel, polhamus_cm_coeff=polhamus_cm_arr, cl_max=cl_max,
+                    xp=xp, sin_alpha=sa, cos_alpha=ca,
+                )
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
