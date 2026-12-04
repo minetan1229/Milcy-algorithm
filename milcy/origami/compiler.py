@@ -563,9 +563,8 @@ class ParametricOrigamiCompiler:
             ),
         ]
         has_winglet_eff = p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06)
-        # Fold elevons before winglets so winglets fold only the forward main wing (v > elevon_v)
-        # and are never rigidly cut/penetrated by elevon deflection.
-        wing_creases.extend([
+        elevon_active = abs(p.elevon_left) >= 1.0e-6 or abs(p.elevon_right) >= 1.0e-6
+        elevon_creases = [
             Crease(
                 key="elevon_l",
                 p0=(p.elevon_u_outer, p.elevon_v),
@@ -588,12 +587,13 @@ class ParametricOrigamiCompiler:
                 groups=("wing_r", "winglet_r") if has_winglet_eff else ("wing_r",),
                 set_group="elevon_r",
             ),
-        ])
-        if has_winglet_eff:
-            wing_creases.extend([
+        ]
+        wl_v0 = p.elevon_v if elevon_active else 0.0
+        winglet_creases = (
+            [
                 Crease(
                     key="winglet_l",
-                    p0=(p.winglet_u, p.elevon_v),
+                    p0=(p.winglet_u, wl_v0),
                     p1=(p.winglet_u, p.winglet_v_top),
                     angle_deg=p.winglet_angle,
                     side=1,
@@ -604,7 +604,7 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="winglet_r",
-                    p0=(1.0 - p.winglet_u, p.elevon_v),
+                    p0=(1.0 - p.winglet_u, wl_v0),
                     p1=(1.0 - p.winglet_u, p.winglet_v_top),
                     angle_deg=p.winglet_angle,
                     side=-1,
@@ -613,7 +613,18 @@ class ParametricOrigamiCompiler:
                     groups=("wing_r",),
                     set_group="winglet_r",
                 ),
-            ])
+            ]
+            if has_winglet_eff
+            else []
+        )
+        # When elevons deflect, fold elevons before winglets so winglets only fold the forward wing (v > elevon_v)
+        # and are never rigidly cut/penetrated by elevon deflection; at zero elevon, keep full-chord winglet order.
+        if elevon_active:
+            wing_creases.extend(elevon_creases)
+            wing_creases.extend(winglet_creases)
+        else:
+            wing_creases.extend(winglet_creases)
+            wing_creases.extend(elevon_creases)
         creases.extend(wing_creases)
 
         if p.fold_count >= 5:
