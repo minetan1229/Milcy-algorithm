@@ -15,10 +15,14 @@ import argparse
 import json
 import math
 import os
+import platform
 import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import numpy as np
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -55,8 +59,45 @@ def _openfoam_env() -> Dict[str, str]:
     return env
 
 
+CALIBRATION_AR_DOMAIN_META: Dict[str, Any] = {
+    "portrait_a4_reachable_ar_range": [0.632, 1.210],
+    "uncovered_low_ar_range": [0.63, 0.99],
+    "next_recalibration_target_ar_range": [0.65, 1.21],
+    "naming_note": (
+        "cal_glider_high_ar (wingspan_ratio=0.88, winglet_angle_deg=55 deg) has measured "
+        "AR ~ 0.995 < cal_dart_narrow_no_winglet (AR ~ 1.181) because 55 deg upward winglets "
+        "reduce horizontal projected span; legacy ID is retained for offline report parity."
+    ),
+}
+
+
+def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
+    """Capture reproducibility provenance metadata (git commit, runtime versions, UTC timestamp, CLI)."""
+    try:
+        git_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except Exception:
+        git_commit = "unknown"
+    return {
+        "git_commit": git_commit,
+        "python_version": platform.python_version(),
+        "numpy_version": str(np.__version__),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "command": command if command is not None else " ".join(sys.argv),
+    }
+
+
 def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, List[Tuple[float, float]]]]:
-    """Return diverse 5-airframe x 3-point (15-case) CFD calibration suite."""
+    """Return 5-airframe x 3-point (15-case) CFD calibration suite (measured AR in [0.995, 1.181]).
+
+    Uncut portrait A4 reachable AR is [0.632, 1.210]; the current 5-airframe suite
+    covers the upper band [0.995, 1.181] while leaving low-AR darts [0.63, 0.99] uncovered.
+    Next OpenFOAM recalibration should target AR in [0.65, 1.21].
+    """
     return [
         (
             "cal_balanced_ballast12",
@@ -86,6 +127,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
             [(8.0, 2.0), (8.0, 6.0), (10.0, 8.0)],
         ),
         (
+            # Legacy ID: 55 deg winglets shrink projected span so measured AR (~0.995) < narrow no-winglet (~1.181)
             "cal_glider_high_ar",
             ParametricOrigamiConfig(
                 nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=0.8),
@@ -356,7 +398,14 @@ def run_openfoam_calibration(
     if write_config and points:
         save_calibration_profile(fitted_profile, DEFAULT_CALIBRATION_PATH)
 
+    measured_ars = [float(c["ar"]) for c in case_logs]
+    ar_domain_meta = {
+        **CALIBRATION_AR_DOMAIN_META,
+        "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
+    }
     report = {
+        "provenance": _build_provenance(),
+        "ar_domain": ar_domain_meta,
         "total_cfd_cases": len(points),
         "skipped_unconverged_count": len(skipped_unconverged),
         "skipped_unconverged": skipped_unconverged,
@@ -506,7 +555,14 @@ def refit_from_openfoam_report(
     if write_config and points:
         save_calibration_profile(fitted_profile, DEFAULT_CALIBRATION_PATH)
 
+    measured_ars = [float(c["ar"]) for c in case_logs]
+    ar_domain_meta = {
+        **CALIBRATION_AR_DOMAIN_META,
+        "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
+    }
     report = {
+        "provenance": _build_provenance(),
+        "ar_domain": ar_domain_meta,
         "total_cfd_cases": len(points),
         "skipped_unconverged_count": 0,
         "skipped_unconverged": [],
