@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from typing import Mapping, Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 # ============================================================================
 # 1. FIXED HORIZONTAL LAUNCH CONSTANTS (Immutable Benchmark Specification)
@@ -329,6 +329,25 @@ class ParametricOrigamiConfig:
             "paper_gsm": self.paper_gsm,
             "grain_angle_deg": self.grain_angle_deg,
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ParametricOrigamiConfig":
+        """Deserialize a ParametricOrigamiConfig from a dict/JSON payload."""
+        nose_raw = dict(data.get("nose") or {})
+        angles = nose_raw.get("fold_angles_deg")
+        if angles is not None:
+            nose_raw["fold_angles_deg"] = tuple(float(x) for x in angles)
+        elif "fold_angles_deg" in nose_raw:
+            nose_raw.pop("fold_angles_deg")
+        keel_raw = dict(data.get("keel") or {})
+        wing_raw = dict(data.get("wing") or {})
+        return cls(
+            nose=ParametricNoseSpec(**nose_raw),
+            keel=ParametricKeelSpec(**keel_raw),
+            wing=ParametricWingSpec(**wing_raw),
+            paper_gsm=float(data.get("paper_gsm", 100.0)),
+            grain_angle_deg=float(data.get("grain_angle_deg", 0.0)),
+        )
 
 
 # ============================================================================

@@ -43,12 +43,14 @@
 | `milcy/origami/` | `OrigamiAdapter`, `ParametricOrigamiCompiler`, `Sequential2DOrigamiKernel`, `MCTSOrigamiGenerator` | パラメトリック折り紙コンパイル、2.5D/3D 展開、Tier 0 幾何検証、MCTS 探索 |
 | `milcy/aero/backend.py` | `ComputeBackend`, `resolve_backend` | NumPy (CPU) / CuPy (CUDA GPU) の共通テンソル抽象化（`--device auto\|cpu\|cuda`） |
 | `milcy/aero/vlm.py` | `VLMSolver`, `VLMPolar`, `extract_vlm_panels_from_faces` | 3D 折り紙メッシュ直接 VLM 空力計算 |
-| `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF`, `euler_rates_from_body_omega` | エネルギー受動 `(B, 12)` ベクトル化 6DoF RK4 積分器 |
+| `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF`, `quaternion_from_euler`, `euler_rates_from_body_omega` | エネルギー受動・単位クォータニオン `(B, 13)` ベクトル化 6DoF RK4 積分器 |
 | `milcy/aero/benchmark.py` | `DeterministicFlightBenchmark` | 無風水平射出ベンチマーク、ポーラキャッシュ、バッチ評価 |
 | `milcy/search/` | `MAPElitesEngine`, `MAPElitesGridArchive`, `mutate_parametric_config` | 3D 行動空間アーカイブ、島モデル / バッチ探索、パラメトリック変異 |
 | `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer` | 有界 Nelder-Mead シンプレックス法（停滞時リスタート付き） |
 | `milcy/eval/robustness.py` | `RobustnessEvaluator` | Stage 4 10 フライト一括頑健性評価 |
+| `milcy/cfd/` | `export_candidate_to_stl`, `generate_openfoam_case`, `fit_parsimonious_cfd_calibration` | 薄肉 STL 出力、OpenFOAM `kOmegaSSTLM` ケース生成、VLM 校正（`config/cfd_calibration.json`） |
 | `milcy/cli.py` | `run_pipeline`, `main` | CLI エントリーポイント・`config/milcy_map_elites.yaml` 読込・JSON 出力 |
+| `tools/` | `view_milcy_elite.py`, `tools/generate_printable_a4.py`, `export_origami_stl.py`, `calibrate_from_openfoam.py`, `verify_elites_with_cfd.py` | 3D HTML ビューア、A4 印刷展開図、STL/CFD 校正・スポット監査 CLI |
 
 ### 物理・数値の不変条件（AGENTS.md 準拠）
 - **座標系**: `+X` 前方（機首）、`+Y` 上向き（揚力）、`+Z` 右（スパン方向）の右手系。回転行列 $R = R_y(\psi) R_z(\theta) R_x(\phi)$。
@@ -80,7 +82,7 @@
 | **2. モデル摂動のワーストケース最適化 (CVaR / Minimax)** | 粘性抗力・失速角・折り誤差等の摂動アンサンブルで下位/最悪値を評価 | 既存の `simulate_batch` へ並列投入（オーバーヘッド小） | 単一モデルの近似チートや手折り誤差に弱い機体を構造的に排除 | **最優先（Phase 1 導入）**: 既存バッチ構造と最適合 |
 | **3. 物理逆算型の表現空間 (Correct-by-Construction)** | $C_m(\alpha_{\text{trim}})=0$ や目標静安定余裕からエレボン・バラストを解析推定 | 墜落・不安定な無駄評価と Nelder-Mead 反復を大幅削減 | 物理釣り合い式を初期解・パラメータ制約へ直接埋め込む | **最優先（Phase 1 導入）**: 実装コスト低・効果大 |
 | **4. 微分可能物理ハイブリッド (JAX / PyTorch)** | 離散折り構造は QD、連続変数は自動微分（または `jax.lax.scan` 高速化） | `lax.scan + vmap + jit` で 3000 ステップ Python ループ融合 / 高次元勾配最適化 | VLM 連立方程式（陰関数微分）や平滑 6DoF を計算グラフ化 | **将来（Phase 3）**: 現状の連続変数は 2〜6 次元のためフル導入は過剰。速度壁や 10 次元超の翼面ねじり最適化時に部分導入 |
-| **5. Sim-to-Real 校正ループ** | `generate_printable_a4.py` で折った実機テスト結果から残差モデルを校正 | 物理ソルバー自体は軽量維持 | 実測の滞空時間・距離・旋回傾向で $C_{D0}$・紙剛性の系統誤差を補正 | **実機検証フェーズ**: 5〜10 機の実測ログ蓄積後に接続 |
+| **5. Sim-to-Real 校正ループ** | `tools/generate_printable_a4.py` で折った実機テスト結果から残差モデルを校正 | 物理ソルバー自体は軽量維持 | 実測の滞空時間・距離・旋回傾向で $C_{D0}$・紙剛性の系統誤差を補正 | **実機検証フェーズ**: 5〜10 機の実測ログ蓄積後に接続 |
 
 ---
 
@@ -93,7 +95,7 @@
    - `LightweightFlight6DoF.simulate_batch` に `inertias_kg_m2` オプション引数を追加（未指定時は従来の平板近似へ後方互換フォールバック）。
 2. **キール・ウィングレット幾何に基づく横・方向安定微係数（$C_{n\beta}, C_{Y\beta}, C_{l\beta}$）の物理導出**
    - `milcy/aero/vlm.py` で垂直寄りの面（$|n_y| < 0.25$、キールや高角度ウィングレット）を捨てずに垂直面積・重心からの前後腕長（$x_{\text{cg}} - x_{\text{panel}}$）・垂直尾翼ボリューム比を抽出し、`VLMPolar` に `cn_beta`, `cy_beta`, `cl_beta` を物理導出（`+Y` 上向き系で後方垂直面が大きいほど `cn_beta` がより負に強まる）。
-   - `flight_6dof.py` が固定定数ではなく `VLMPolar` の `cn_beta` / `cy_beta` / `cl_beta` を使用するように接続。
+   - `milcy/aero/flight_6dof.py` が固定定数ではなく `VLMPolar` の `cn_beta` / `cy_beta` / `cl_beta` を使用するように接続。
 3. **方向 2: モデル摂動ワーストケース（CVaR / Minimax）バッチ評価の導入**
    - `DeterministicFlightBenchmark` に `perturbation_weight`（デフォルト有効、`config/milcy_map_elites.yaml` で調整可能）を導入し、公称条件（6 m/s, 10 m/s）と同じ `simulate_batch` 呼び出し内で **物理モデル誤差・折り誤差摂動**（抗力増＋揚力傾斜/失速余裕低下＋微小初期ピッチ/ロール誤差）を同時評価。
    - 合成スコアを「公称スコアとワーストケース摂動スコアのブレンド」とし、単一モデルの近似チートを抑制。

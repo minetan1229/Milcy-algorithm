@@ -78,7 +78,7 @@ flowchart TD
 
 ### 2.1 Stage 1: MCTS 折り紙文法と幾何生成
 
-**実装モジュール**: `geometry.v3_origami` (`adapter.py`, `compiler.py`, `mcts.py`)  
+**実装モジュール**: `milcy/origami/` (`milcy/origami/adapter.py`, `milcy/origami/compiler.py`, `milcy/origami/mcts.py`, `milcy/origami/kernel_25d.py`)  
 **互換エイリアス**: `geometry.milcy_origami`, `v3.origami`
 
 #### 2.1.1 20工程パラメトリック折り紙文法
@@ -263,7 +263,7 @@ pip install numpy scipy pyyaml tqdm
 ### 3.2 最もシンプルな実行コマンド (ワンライナー)
 
 ```bash
-python -m optimization.cli --iterations 10 --seed 42 --output-dir output/milcy_test
+python -m milcy.cli --iterations 10 --seed 42 --output-dir output/milcy_test
 ```
 
 これだけで **10 イテレーションの完全パイプライン** が実行され、`output/milcy_test/` に成果物が生成されます。
@@ -274,7 +274,7 @@ python -m optimization.cli --iterations 10 --seed 42 --output-dir output/milcy_t
 
 ```bash
 # 設定ファイルを明示して 5 イテレーションのみ実行
-python -m optimization.cli \
+python -m milcy.cli \
   --config config/milcy_map_elites.yaml \
   --iterations 5 \
   --seed 123 \
@@ -330,41 +330,33 @@ python -m optimization.cli \
 
 ### 4.1 ファイル全体構造
 
+現行の `config/milcy_map_elites.yaml` は以下の 4 セクション構成です（実行回数やシードは `milcy/cli.py` の CLI 引数で指定します）。
+
 ```yaml
-# Configuration for milcy Algorithm (formerly v3) 3D MAP-Elites Autonomous Research Framework
-# Production deterministic configuration tuned for high-resolution illumination
-
-search:
-  seed: 42                    # 乱数シード (全ステージ共通の基準シード)
-  bootstrap_count: 8          # MCTS ブートストラップで生成する初期エリート数
-  mcts_iterations: 40         # MCTS 探索イテレーション数 (骨格品質向上のため増やせる)
-  map_elites_iterations: 100  # MAP-Elites 照明イテレーション数 (本探索の規模)
-  mutation_rate: 0.35         # パラメトリック変異率 (0.0-1.0)
-
-grid:
-  bins: [10, 10, 10]          # 3D グリッド分割数 (Wing Loading, Stability, Aspect Ratio)
-  wing_loading_range: [0.118, 0.128]   # 翼面荷重 [kg/m²] の探索範囲
-  stability_range: [0.70, 0.90]        # 静安定余裕 [0-1] の探索範囲
-  aspect_ratio_range: [0.215, 0.255]   # アスペクト比 [-] の探索範囲
+# Milcy-algorithm 3D MAP-Elites & VLM+6DoF configuration
+map_elites:
+  bins: [6, 6, 6]
+  wing_loading_range: [0.18, 0.34]
+  stability_range: [0.00, 0.50]
+  aspect_ratio_range: [0.75, 1.85]
 
 benchmark:
-  low_speed_mps: 6.0          # 低速評価点 [m/s]
-  mid_speed_mps: 10.0         # 中速評価点 [m/s]
-  duration_s: 6.0             # シミュレーション時間 [秒]
-  dt_max: 0.02                # 最大積分時間刻み [秒]
-  launch_height_m: 1.5        # 射出高度 [メートル]
+  duration_s: 6.0
+  dt: 0.002
+  perturbation_weight: 0.25
 
 trim:
-  enabled: true               # トリム最適化の有効/無効
-  max_iterations: 25          # Nelder-Mead 最大反復回数
-  elevon_bounds_deg: [-4.0, 8.0]      # エレボン角探索範囲 [度]
-  dihedral_bounds_deg: [0.0, 8.0]     # 上反角探索範囲 [度]
+  elevon_bounds: [-4.0, 8.0]
+  dihedral_bounds: [0.0, 8.0]
 
-evaluation:
-  dryden_duration_s: 6.0      # Dryden テスト時間 [秒]
-  top_k_export: 5             # エクスポートする上位エリート数
-  output_dir: "output/milcy"  # 出力ディレクトリ (CLI --output-dir で上書き可能)
+surrogate:
+  enabled: true
+  oversample: 3
+  ucb_kappa: 0.5
+  min_samples: 12
 ```
+
+また、OpenFOAM 粘性 CFD 校正パラメータの正本は `config/cfd_calibration.json` に配置されています。
 
 ### 4.2 各セクション詳細とチューニング指針
 
@@ -427,13 +419,13 @@ evaluation:
 ### 5.1 CLI コマンドライン引数
 
 ```bash
-python -m optimization.cli [OPTIONS]
+python -m milcy.cli [OPTIONS]
 ```
 
 | 引数 | 短縮形 | 型 | デフォルト | 説明 |
 |------|--------|-----|------------|------|
 | `--algorithm` / `--pipeline` | - | str | "milcy" | アルゴリズム識別子 (milcy/milkcy/v3/map_elites) |
-| `--config` | - | str | 自動検出 | 設定 YAML パス (未指定時: milcy_map_elites.yaml → v3_map_elites.yaml の順で探索) |
+| `--config` | - | str | 自動検出 | 設定 YAML パス (未指定時: デフォルトは `config/milcy_map_elites.yaml`) |
 | `--iterations` | - | int | 設定値 | MAP-Elites 照明イテレーション数 |
 | `--seed` | - | int | 設定値 | 乱数シード (None なら設定値) |
 | `--output-dir` | - | str | 設定値 | 成果物出力ディレクトリ |
@@ -445,7 +437,7 @@ python -m optimization.cli [OPTIONS]
 #### (A) デバッグ・開発用 (高速・少量)
 
 ```bash
-python -m optimization.cli \
+python -m milcy.cli \
   --iterations 20 \
   --seed 42 \
   --output-dir output/debug \
@@ -458,7 +450,7 @@ python -m optimization.cli \
 #### (B) 通常実験・論文用データ取得 (標準)
 
 ```bash
-python -m optimization.cli \
+python -m milcy.cli \
   --config config/milcy_map_elites.yaml \
   --iterations 200 \
   --seed 2024 \
@@ -474,7 +466,7 @@ python -m optimization.cli \
 
 ```bash
 # 設定ファイルで mcts_iterations=80, map_elites_iterations=2000 等にしておく
-python -m optimization.cli \
+python -m milcy.cli \
   --config config/milcy_map_elites.yaml \
   --iterations 2000 \
   --seed 42 \
@@ -556,8 +548,8 @@ for r in results_summary:
 
 ```python
 """ステージごとに分解して実行・介入する上級者向け例"""
-from geometry.v3_origami.adapter import OrigamiAdapter
-from geometry.v3_origami.mcts import MCTSOrigamiGenerator
+from milcy.origami.adapter import OrigamiAdapter
+from milcy.origami.mcts import MCTSOrigamiGenerator
 from optimization.map_elites.engine import MAPElitesEngine
 from optimization.map_elites.grid import MAPElitesGridArchive
 from optimization.trim.nelder_mead import NelderMeadTrimOptimizer
@@ -926,7 +918,7 @@ plt.savefig('trim_landscape.png')
 | **並列化** | 複数シードで独立実行し後で統合 | CPU コア数倍のスループット (コード変更不要) |
 | **ログ軽量化** | `progress_callback` を無効化 / JSONL 出力間引き | I/O ボトルネック解消 |
 
-**推奨「高速デバッグ」プロファイル** (`config/milcy_fast.yaml` として保存):
+**推奨「高速デバッグ」プロファイル** (任意のカスタム YAML として保存):
 
 ```yaml
 search:
@@ -959,7 +951,7 @@ evaluation:
 
 実行:
 ```bash
-python -m optimization.cli --config config/milcy_fast.yaml
+python -m milcy.cli --config config/milcy_map_elites.yaml --iterations 20 --trim-iterations 5
 ```
 
 ---
@@ -969,83 +961,69 @@ python -m optimization.cli --config config/milcy_fast.yaml
 ### 8.1 コアインターフェース・データ契約
 
 | ファイル | 主要定義 | 役割 |
-|----------|----------|------|
-| `core/interfaces.py` | `ParametricOrigamiConfig`, `AircraftCandidate`, `BehaviorDescriptor`, `AirframeGeometry`, `FlightBenchmarkResult`, `TrimResult`, `RobustnessReport`, `GeometricStaticScore`, `MilcyPipelineProtocol` | **全ステージ共通の型定義・プロトコル**。変更時は全モジュール影響確認必須 |
+| :--- | :--- | :--- |
+| `milcy/interfaces.py` | `ParametricOrigamiConfig`, `AircraftCandidate`, `BehaviorDescriptor`, `AirframeGeometry`, `EvaluationMetric`, `FlightBenchmarkResult`, `TrimResult`, `RobustnessReport`, 各 `Protocol` | **全ステージ共通の型定義・速度定数・抗チート評価式の単一正本** |
 
-### 8.2 Stage 1: 折り紙生成・幾何
-
-| ファイル | クラス/関数 | 役割 |
-|----------|-------------|------|
-| `geometry/v3_origami/adapter.py` | `OrigamiAdapter`, `validate_tier0`, `extract_airframe_geometry` | パラメトリック設定 → OrigamiGenome → 折り紙物理 → Tier 0 検証 |
-| `geometry/v3_origami/compiler.py` | `ParametricOrigamiCompiler`, `compile_steps` | 3フェーズ20ステップの `FoldStep` 列生成 |
-| `geometry/v3_origami/mcts.py` | `MCTSOrigamiGenerator`, `MCTSNode` | UCB1ベースMCTSで有効骨格探索 |
-| `geometry/origami_domain.py` | `CreasePattern`, `FoldedFace`, `OrigamiMesh`, `build_pattern_mesh`, `assign_layers`, `compile_creases`, `fold_genome` | **折り紙物理エンジン本体** (ヒンジツリー・層順序・メッシュ構築) |
-| `geometry/origami_genome.py` | `OrigamiGenome`, `FoldStep`, `fold_genome`, `evaluate_grip`, `mutate_genome`, `step_meshes` | ゲノム表現・グリップフィルタ・メッシュ抽出 |
-
-### 8.3 Stage 2: MAP-Elites 探索
+### 8.2 Stage 1: 折り紙生成・幾何 (`milcy/origami/`)
 
 | ファイル | クラス/関数 | 役割 |
-|----------|-------------|------|
-| `optimization/map_elites/engine.py` | `MAPElitesEngine`, `bootstrap_population`, `run_iterations` | 照明ループ統括・進捗コールバック |
-| `optimization/map_elites/grid.py` | `MAPElitesGridArchive`, `add_candidate`, `get_elites`, `coverage` | 3Dグリッド管理・ニッチ挿入・エリート取得 |
-| `optimization/map_elites/mutation.py` | `mutate_parametric_config` | パラメトリック変異 (Gaussian + clamp) |
-| `physics/benchmark/benchmark.py` | `DeterministicFlightBenchmark`, `evaluate_candidate` | 2点固定水平6DoFベンチマーク |
+| :--- | :--- | :--- |
+| `milcy/origami/compiler.py` | `ParametricOrigamiCompiler`, `compile_steps`, `validate_crease_pattern_physics` | パラメトリック折り手順コンパイル・川崎/前川定理・Gallivan 紙厚チェック |
+| `milcy/origami/kernel_25d.py` | `Sequential2DOrigamiKernel`, `compile_macro_origami` | 逐次 2.5D 折り畳みカーネル（反射行列・多角形クリッピング） |
+| `milcy/origami/adapter.py` | `OrigamiAdapter`, `validate_tier0`, `extract_airframe_geometry` | 設定 → 3D メッシュ変換・慣性テンソル算出・Tier 0 厳密自己貫通ゲート |
+| `milcy/origami/mcts.py` | `MCTSOrigamiGenerator`, `MCTSNode` | UCB1 ベース MCTS による初期有効骨格探索 |
+| `milcy/origami/domain.py` | `CreasePattern`, `FoldedFace`, `assign_layers`, `build_pattern_mesh` | 折り紙幾何エンジン本体（ヒンジツリー・層順序・3D メッシュ構築） |
+| `milcy/origami/genome.py` | `OrigamiGenome`, `FoldStep`, `fold_genome`, `evaluate_grip`, `step_meshes` | ゲノム表現・把持フィルタ・段階メッシュ生成 |
+| `milcy/origami/validation_fixes.py` | `cluster_signed_depth`, `area_weighted_centroid_3d`, `elastica_cantilever_tip` | 幾何・空力弾性ユーティリティ |
 
-### 8.4 Stage 3: トリム最適化
-
-| ファイル | クラス/関数 | 役割 |
-|----------|-------------|------|
-| `optimization/trim/nelder_mead.py` | `NelderMeadTrimOptimizer`, `optimize_trim` | 2変数Nelder-Meadシンプレックス最適化 |
-
-### 8.5 Stage 4: 頑健性評価・エクスポート
+### 8.3 Stage 2: 3D VLM・軽量 6DoF・MAP-Elites (`milcy/aero/`, `milcy/search/`)
 
 | ファイル | クラス/関数 | 役割 |
-|----------|-------------|------|
-| `optimization/eval/robustness.py` | `RobustnessEvaluator`, `evaluate_candidate`, `export_candidate_json/obj` | Dryden/Jitter/High-pitchテスト・OBJ/JSON出力 |
+| :--- | :--- | :--- |
+| `milcy/aero/backend.py` | `ComputeBackend`, `resolve_backend` | NumPy (CPU) / CuPy (CUDA GPU) バックエンド抽象化 |
+| `milcy/aero/vlm.py` | `VLMSolver`, `VLMPolar`, `extract_vlm_panels_from_faces` | 3D 折り紙メッシュ直接 VLM 空力ソルバー（CFD 校正適用） |
+| `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF`, `FlightSummary` | エネルギー受動・単位クォータニオン `(B, 13)` バッチ 6DoF RK4 積分器 |
+| `milcy/aero/benchmark.py` | `DeterministicFlightBenchmark` | 6 m/s・10 m/s 水平射出ベンチマーク・空力弾性・摂動ワーストケース評価 |
+| `milcy/search/engine.py` | `MAPElitesEngine` | 島モデル・Curiosity 選択・SAIL サロゲート統合 MAP-Elites ループ |
+| `milcy/search/grid.py` | `MAPElitesGridArchive` | 3D 行動空間アーカイブ管理・被覆率計測 |
+| `milcy/search/mutation.py` | `mutate_parametric_config`, `crossover_parametric_config` | パラメトリック変異・交叉 |
+| `milcy/search/surrogate.py` | `RBFSurrogateModel`, `extract_config_features` | 純 NumPy RBF/GP UCB 事前スクリーニング |
 
-### 8.6 エントリポイント・CLI
+### 8.4 Stage 3〜4: トリム最適化・頑健性評価・CFD (`milcy/trim/`, `milcy/eval/`, `milcy/cfd/`)
 
-| ファイル | 関数 | 役割 |
-|----------|------|------|
-| `optimization/cli.py` | `run_pipeline()`, `main()` | **メインパイプライン実行・CLI引数処理・設定読み込み** |
+| ファイル | クラス/関数 | 役割 |
+| :--- | :--- | :--- |
+| `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer`, `estimate_analytical_trim_elevon_deg` | 解析トリム初期解付き有界 Nelder-Mead 最適化 |
+| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復の 10 フライト一括評価 |
+| `milcy/cfd/stl_export.py` | `export_candidate_to_stl`, `export_faces_to_stl` | 水密薄肉 3D STL エクスポータ |
+| `milcy/cfd/openfoam_case.py` | `generate_openfoam_case`, `parse_openfoam_force_coeffs` | OpenFOAM `kOmegaSSTLM` ケース生成・空力係数パーサ |
+| `milcy/cfd/calibration.py` | `CFDCalibrationProfile`, `fit_parsimonious_cfd_calibration` | CFD-to-VLM 4 パラメータ校正・K-fold/ホールドアウト検証 |
 
-### 8.7 設定ファイル
-
-| ファイル | 用途 |
-|----------|------|
-| `config/milcy_map_elites.yaml` | **milcy 本番用設定** (デフォルト) |
-| `config/v3_map_elites.yaml` | 旧 v3 互換設定 (同一内容) |
-| `config/genetic_research.yaml` | 旧 GA 用設定 (参考用) |
-
-### 8.8 物理・飛行シミュレーション (下位層)
+### 8.5 エントリーポイント・設定・補助ツール・検証
 
 | ファイル | 役割 |
-|----------|------|
-| `physics/flight_sim.py` | 6DoF 飛行シミュレータ本体 (RK4積分・空力モデル) |
-| `physics/config_schema.py` | `AircraftConfig`, `EnvironmentConfig`, `LaunchConfig` (シミュレーション入力スキーマ) |
-| `physics/ga_config.py` | 旧 GA 用設定定数 (参照のみ) |
-
-### 8.9 テスト・検証スクリプト
-
-| ファイル | 用途 |
-|----------|------|
-| `tests/v3/test_v3_origami.py` | Stage 1 折り紙生成・Tier 0 の単体テスト |
-| `scripts/smoke_test.py` | 全パイプラインのスモークテスト (CI 用) |
-| `tools/run_v3_marathon.py` | 長時間自動実行スクリプト |
-
----
+| :--- | :--- |
+| `milcy/cli.py` | **メイン CLI エントリーポイント**（`python -m milcy.cli` / `milcy`） |
+| `config/milcy_map_elites.yaml` | MAP-Elites・ベンチマーク・トリム・サロゲート設定の正本 |
+| `config/cfd_calibration.json` | OpenFOAM 校正プロファイルの正本 |
+| `tools/view_milcy_elite.py` | Three.js 3D ビューア＆折り紙展開図 HTML 生成 |
+| `tools/generate_printable_a4.py` | 印刷用 A4 展開図・折り手順マニュアル生成 |
+| `tools/export_origami_stl.py` | STL・OpenFOAM ケース書き出し CLI |
+| `tools/calibrate_from_openfoam.py` | OpenFOAM 自動校正ランナー CLI |
+| `tools/verify_elites_with_cfd.py` | 上位エリートの CFD スポット監査 CLI |
+| `.agents/verify.py` / `.agents/code_index.py` | 単一検証ゲート・AST SQLite コード索引 |
 
 ## 付録: よく使うコマンド集
 
 ```bash
 # 1. 基本実行 (設定ファイル自動検出)
-python -m optimization.cli --iterations 100 --seed 42 --output-dir output/run1
+python -m milcy.cli --iterations 100 --seed 42 --output-dir output/run1
 
 # 2. 設定ファイル明示
-python -m optimization.cli --config config/milcy_map_elites.yaml --iterations 200
+python -m milcy.cli --config config/milcy_map_elites.yaml --iterations 200
 
 # 3. デバッグ用高速実行
-python -m optimization.cli --iterations 20 --trim-iter 5 --top-k 1 --output-dir output/debug
+python -m milcy.cli --iterations 20 --trim-iter 5 --top-k 1 --output-dir output/debug
 
 # 4. 既存出力ディレクトリで再開不可 (現状は未対応: 全ステージ再実行)
 
@@ -1071,9 +1049,9 @@ for f in glob.glob('output/milcy/elite_rank*.json'):
 "
 
 # 7. リンティング・型チェック (事前確認)
-python -m compileall geometry optimization core physics app.py scripts/smoke_test.py
+python .agents/run_checks.py && ruff check .
 ruff check .
-mypy geometry optimization core physics app.py scripts/smoke_test.py
+mypy milcy
 
 # 8. 単体テスト実行
 python -m pytest tests -q

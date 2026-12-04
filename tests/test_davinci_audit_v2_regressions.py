@@ -150,9 +150,9 @@ def test_openfoam_case_yplus_layers_and_roll_yaw_sign_convention(tmp_path: Path)
     )
     parsed = parse_openfoam_force_coeffs(dat)
     assert abs(parsed["cm_pitch"] - (-0.020)) < 1.0e-9
-    # Roll & yaw are negated from OpenFOAM (-X, -Y) to repo (+X, +Y) convention
+    # Roll is negated from OpenFOAM (-X dragDir) to repo (+X forward); yaw (+Y) is preserved
     assert abs(parsed["cm_roll"] - (-0.004)) < 1.0e-9
-    assert abs(parsed["cm_yaw"] - 0.003) < 1.0e-9
+    assert abs(parsed["cm_yaw"] - (-0.003)) < 1.0e-9
 
 
 def test_validate_crease_pattern_physics_replays_unilateral_folds() -> None:

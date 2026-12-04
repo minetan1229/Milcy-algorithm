@@ -547,3 +547,34 @@ def test_antigravity_hooks_work_without_pyyaml() -> None:
     assert parsed["allow"]["decision"] == "allow"
     assert parsed["deny"]["decision"] == "deny"
     assert parsed["stop"]["decision"] == ""
+
+
+def test_ci_workflow_parallel_test_and_matrix_schedule() -> None:
+    import yaml
+
+    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    data = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    on_cfg = data.get("on", data.get(True, {}))
+    assert "schedule" in on_cfg
+    assert "workflow_dispatch" in on_cfg
+    jobs = data["jobs"]
+    assert "needs" not in jobs["test"]
+    assert jobs["test"]["runs-on"] == "ubuntu-latest"
+    assert "test-matrix" in jobs
+    assert "github.event_name == 'schedule'" in jobs["test-matrix"]["if"]
+
+
+def test_code_index_map_and_deps() -> None:
+    agents_dir = str(REPO_ROOT / '.agents')
+    if agents_dir not in sys.path:
+        sys.path.insert(0, agents_dir)
+    import code_index
+
+    entries = code_index.module_map(REPO_ROOT)
+    paths = {p for p, _, _ in entries}
+    assert "milcy/cli.py" in paths
+    assert "tools/view_milcy_elite.py" in paths
+    rel, imps, rev = code_index.module_deps("milcy/aero/vlm.py", REPO_ROOT)
+    assert rel == "milcy/aero/vlm.py"
+    assert "milcy.aero.backend" in imps
+    assert "milcy/aero/benchmark.py" in rev

@@ -41,9 +41,11 @@ def estimate_analytical_trim_elevon_deg(
     cl_req = _clamp((max(mass_kg, 1.0e-4) * gravity) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
     alpha_trim_rad = (cl_req - cl0) / cl_alpha
     cm_at_trim = cm0 + cm_alpha * alpha_trim_rad
-    # Constant-CL trim gradient: dCm/d(delta_e)|_{CL=const} = Cm_de - (Cm_alpha / CL_alpha) * CL_de
-    cm_eff_de = cm_delta_e_per_deg - (cm_alpha / cl_alpha) * cl_delta_e_per_deg
-    delta_e = -cm_at_trim / max(cm_eff_de, 1.0e-4)
+    # Coupled control effectiveness accounting for CL_delta_e shift of alpha_trim
+    eff_cm_de = cm_delta_e_per_deg - (cm_alpha / cl_alpha) * cl_delta_e_per_deg
+    if eff_cm_de < 1.0e-4:
+        eff_cm_de = max(cm_delta_e_per_deg, 1.0e-4)
+    delta_e = -cm_at_trim / eff_cm_de
     return _clamp(current_elevon_deg + delta_e, elevon_bounds[0], elevon_bounds[1])
 
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+from milcy.origami.layout import compute_origami_layout_params
 
 Vec2 = Tuple[float, float]
 Mat3 = Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]
@@ -36,6 +37,9 @@ def _matvec3(m: Mat3, v: Tuple[float, float, float]) -> Tuple[float, float, floa
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
         m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
     )
+
+
+matvec3 = _matvec3
 
 
 def identity3() -> Mat3:
@@ -320,10 +324,7 @@ def compile_macro_origami(
     as the Single Source of Truth so human-printable folding instructions and 3D physics
     meshes share exact crease coordinates, angles, and fold counts (3..6).
     """
-    from milcy.origami.compiler import (
-        ParametricOrigamiCompiler,
-        compute_origami_layout_params,
-    )
+    from milcy.origami.compiler import ParametricOrigamiCompiler
 
     p = compute_origami_layout_params(config)
     elevon = 0.5 * (p.elevon_left + p.elevon_right)

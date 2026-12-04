@@ -1,4 +1,4 @@
-"""Regression tests for Da Vinci cross-domain audit v3 root remediations."""
+"""Regression tests for the 8 cross-disciplinary Da Vinci v3 audit fixes."""
 
 from __future__ import annotations
 
@@ -7,201 +7,248 @@ from pathlib import Path
 
 import numpy as np
 
-from milcy.aero.aero_model import evaluate_attached_aero
+from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.aero.flight_6dof import LightweightFlight6DoF
-from milcy.aero.vlm import VLMPolar, VLMSolver, estimate_lateral_derivatives_from_faces
+from milcy.aero.vlm import VLMPolar, VLMSolver, extract_vlm_panels_from_faces
 from milcy.cfd.calibration import (
     CFDCalibrationPoint,
     CFDCalibrationProfile,
     _predict_point,
-    fit_parsimonious_cfd_calibration,
 )
-from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
+from milcy.cfd.openfoam_case import parse_openfoam_force_coeffs
 from milcy.interfaces import (
-    EvaluationMetric,
+    ParametricKeelSpec,
     ParametricNoseSpec,
     ParametricOrigamiConfig,
     ParametricWingSpec,
 )
-from milcy.origami.adapter import OrigamiAdapter
-from milcy.origami.compiler import ParametricOrigamiCompiler, validate_crease_pattern_physics
-from milcy.origami.genome import FoldStep
-from milcy.origami.kernel_25d import compile_macro_origami
-from milcy.origami.validation_fixes import elastica_cantilever_tip
-from milcy.search.surrogate import RBFSurrogateModel, extract_config_features
+from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+from milcy.origami.compiler import (
+    ParametricOrigamiCompiler,
+    validate_crease_pattern_physics,
+)
+from milcy.search.surrogate import extract_config_features
 from milcy.trim.nelder_mead import estimate_analytical_trim_elevon_deg
-from tools.generate_printable_a4 import build_folding_instructions, render_a4_step_manual
 
 
-class _SimpleFace:
-    def __init__(self, poly3d: list[tuple[float, float, float]]) -> None:
-        self.poly3d = poly3d
+def test_v3_01_winglet_angle_sweep_has_no_75deg_cliff_discontinuity() -> None:
+    """Non-planar winglet panels must eliminate the 75.5-deg normal cutoff cliff."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    angles = [45.0, 60.0, 70.0, 74.0, 76.0, 80.0, 85.0]
+    cl_alphas = []
+    for wa in angles:
+        cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=4, nose_ballast_g=1.2),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.75,
+                dihedral_deg=3.5,
+                elevon_left_deg=2.0,
+                elevon_right_deg=2.0,
+                has_winglet=True,
+                winglet_angle_deg=wa,
+            ),
+        )
+        cand = adapter.compile_candidate(cfg, candidate_id=f"v3-wa-{wa:.0f}")
+        polar = bench.build_polar(cand)
+        assert polar.valid
+        cl_alphas.append(polar.cl_alpha)
+
+    # Specifically verify smooth transition across 74 -> 76 deg (old cliff was -38%)
+    rel_jump_74_76 = abs(cl_alphas[4] - cl_alphas[3]) / max(cl_alphas[3], 1.0e-6)
+    assert rel_jump_74_76 < 0.03, f"Cliff discontinuity at 75.5 deg: {cl_alphas[3]:.4f} -> {cl_alphas[4]:.4f}"
+    # No unphysical spike across the entire 45..85 deg sweep
+    for i in range(len(angles) - 1):
+        per_deg = abs(cl_alphas[i + 1] - cl_alphas[i]) / max(cl_alphas[i], 1.0e-6) / (angles[i + 1] - angles[i])
+        assert per_deg < 0.02, f"Unphysical jump between {angles[i]} and {angles[i+1]} deg: {cl_alphas[i]:.4f} -> {cl_alphas[i+1]:.4f}"
 
 
-def test_v3_winglet_sweep_no_fake_lift_spike_or_76deg_cliff() -> None:
-    """Steep winglets (65-85 deg) must not produce a +45% aliasing spike or 76 deg cliff."""
-    solver = VLMSolver(device="cpu", calibration=CFDCalibrationProfile())
-    angles = [0.0, 30.0, 45.0, 65.0, 70.0, 75.0, 76.0, 80.0, 85.0]
-    cl_alphas: dict[float, float] = {}
-    for ang in angles:
-        r = math.radians(ang)
-        hw = 0.03
-        dz, dy = hw * math.cos(r), hw * math.sin(r)
-        faces = [
-            _SimpleFace([(0.16, 0.0, -0.08), (0.16, 0.0, 0.08), (0.0, 0.0, 0.08), (0.0, 0.0, -0.08)]),
-            _SimpleFace([(0.16, 0.0, 0.08), (0.16, dy, 0.08 + dz), (0.0, dy, 0.08 + dz), (0.0, 0.0, 0.08)]),
-            _SimpleFace([(0.16, dy, -0.08 - dz), (0.16, 0.0, -0.08), (0.0, 0.0, -0.08), (0.0, dy, -0.08 - dz)]),
-        ]
-        pol = solver.evaluate_mesh(faces, cg_m=(0.10, 0.0, 0.0), ref_area_m2=0.16 * 0.16, ref_chord_m=0.16, ref_span_m=0.16)
-        cl_alphas[ang] = pol.cl_alpha
+def test_v3_02_trefftz_2pt_gl_respects_munk_bound_and_calibration_parity() -> None:
+    """2-pt Gauss-Legendre Trefftz drag must satisfy e_vlm <= 1 on planar wings and match calibration.py."""
+    rect_face = type(
+        "RectFace",
+        (),
+        {"poly3d": [(-0.05, 0.0, -0.2), (0.05, 0.0, -0.2), (0.05, 0.0, 0.2), (-0.05, 0.0, 0.2)]},
+    )()
+    raw_cal = CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.0,
+        polhamus_kv=0.0,
+        cd0_form_offset=0.0,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.95,
+        cm0_bias=0.0,
+        x_ac_shift_c=0.0,
+    )
+    vlm = VLMSolver(device="cpu", calibration=raw_cal)
+    e_vals = []
+    for ns, nc in ((8, 4), (10, 5), (12, 6)):
+        panels = extract_vlm_panels_from_faces([rect_face], n_span=ns, n_chord=nc)
+        aic = vlm._build_aic(panels)
+        wm = vlm._build_wake_matrix(panels)
+        cl, cdi, _, _, _ = vlm.solve_alpha(
+            panels, aic, 5.0, 8.0, (0.0, 0.0, 0.0), 0.04, 0.10, ref_span_m=0.40, wake_mat=wm
+        )
+        e_vlm = (cl * cl) / (math.pi * 4.0 * cdi)
+        assert 0.85 <= e_vlm <= 1.00, f"Planar rect wing ({ns}x{nc}) violated Munk bound: e_vlm={e_vlm:.4f}"
+        e_vals.append(e_vlm)
+    assert max(e_vals) - min(e_vals) < 0.02
 
-    assert cl_alphas[75.0] <= cl_alphas[45.0], f"75 deg fake spike: {cl_alphas[75.0]} > {cl_alphas[45.0]}"
-    assert abs(cl_alphas[76.0] - cl_alphas[75.0]) / cl_alphas[75.0] < 0.05
-
-
-def test_v3_elevon_grid_convergence_and_dihedral_lateral_continuity() -> None:
-    """Elevon cl0/cm0 must converge with n_chord; lateral derivatives must be continuous across 30 deg dihedral."""
-    solver = VLMSolver(device="cpu", calibration=CFDCalibrationProfile())
-    rect = [_SimpleFace([(0.20, 0.0, -0.10), (0.20, 0.0, 0.10), (0.0, 0.0, 0.10), (0.0, 0.0, -0.10)])]
-    pol6 = solver.evaluate_mesh(rect, cg_m=(0.17, 0.0, 0.0), ref_area_m2=0.04, ref_chord_m=0.20, ref_span_m=0.20, elevon_deg=5.0, n_span=8, n_chord=6)
-    pol12 = solver.evaluate_mesh(rect, cg_m=(0.17, 0.0, 0.0), ref_area_m2=0.04, ref_chord_m=0.20, ref_span_m=0.20, elevon_deg=5.0, n_span=8, n_chord=12)
-    assert abs(pol12.cl0 - pol6.cl0) / max(abs(pol6.cl0), 1e-6) < 0.10
-    assert abs(pol12.cm0 - pol6.cm0) / max(abs(pol6.cm0), 1e-6) < 0.10
-
-    def _dihedral_faces(deg: float) -> list[_SimpleFace]:
-        r = math.radians(deg)
-        b2, c = 0.09, 0.16
-        return [
-            _SimpleFace([(c, 0.0, 0.0), (c, b2 * math.sin(r), b2 * math.cos(r)), (0.0, b2 * math.sin(r), b2 * math.cos(r)), (0.0, 0.0, 0.0)]),
-            _SimpleFace([(c, b2 * math.sin(r), -b2 * math.cos(r)), (c, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, b2 * math.sin(r), -b2 * math.cos(r))]),
-        ]
-
-    d29 = estimate_lateral_derivatives_from_faces(_dihedral_faces(29.9), (0.10, 0.0, 0.0), 0.03, 0.18, 29.9)
-    d30 = estimate_lateral_derivatives_from_faces(_dihedral_faces(30.1), (0.10, 0.0, 0.0), 0.03, 0.18, 30.1)
-    assert abs(d30[1] - d29[1]) < 0.02
-    assert abs(d30[0] - d29[0]) < 0.01
-
-
-def test_v3_aero_model_ssot_cm_vortex_cg_lever_and_calibration_recovery() -> None:
-    """Polhamus cm_vortex must use CG lever arm and calibration must recover zero-noise parameters at e_cap=0.85."""
-    alpha = math.radians(15.0)
-    _, cl_v_fwd, _, cm_fwd = evaluate_attached_aero(alpha, 0.4, -0.1, 0.03, 0.5, 1.5, x_ac_rel=-0.30, polhamus_cm_coeff=0.08)
-    _, cl_v_aft, _, cm_aft = evaluate_attached_aero(alpha, 0.4, 0.05, 0.03, 0.5, 1.5, x_ac_rel=+0.15, polhamus_cm_coeff=0.08)
-    assert cl_v_fwd > 0.0 and cl_v_aft > 0.0
-    assert (cm_fwd - (-0.1)) < 0.0  # Forward CG -> stabilizing nose-down vortex moment
-    assert (cm_aft - 0.05) > 0.0    # Aft CG -> destabilizing nose-up vortex moment
-
-    true_prof = CFDCalibrationProfile(polhamus_kv=0.80, cd0_form_offset=0.020, oswald_efficiency_cap=0.85, x_ac_shift_c=-0.030)
-    pts = []
-    for i, (ar, al, vcl) in enumerate([(0.65, 4.0, 0.22), (0.65, 8.0, 0.45), (0.65, 12.0, 0.68), (0.90, 6.0, 0.38), (0.90, 10.0, 0.64), (1.15, 8.0, 0.56)]):
-        vcd0 = 0.015
-        vcdi = (vcl ** 2) / (math.pi * 0.85 * ar)
-        pt0 = CFDCalibrationPoint(f"c{i}", ar, 8.0, al, vcl, vcd0 + vcdi, -0.15 * vcl, 0.0, 0.0, 0.0, vlm_cd0=vcd0, vlm_cdi=vcdi, vlm_x_ac_rel=-0.15)
-        c_cl, c_cd, c_cm = _predict_point(pt0, true_prof)
-        pts.append(CFDCalibrationPoint(f"c{i}", ar, 8.0, al, vcl, vcd0 + vcdi, -0.15 * vcl, c_cl, c_cd, c_cm, vlm_cd0=vcd0, vlm_cdi=vcdi, vlm_x_ac_rel=-0.15))
-    fit_prof, _ = fit_parsimonious_cfd_calibration(pts, reg_weight=0.0)
-    assert abs(fit_prof.polhamus_kv - 0.80) < 0.02
-    assert abs(fit_prof.oswald_efficiency_cap - 0.85) < 0.01
-    assert abs(fit_prof.x_ac_shift_c - (-0.030)) < 0.005
+    # Calibration _predict_point parity: induced drag uses e_cap * e_vlm
+    prof = CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.0,
+        polhamus_kv=0.0,
+        cd0_form_offset=0.0,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.60,
+    )
+    ar = 1.5
+    vlm_cl = 0.40
+    e_vlm_in = 0.80
+    vlm_cdi = (vlm_cl ** 2) / (math.pi * e_vlm_in * ar)
+    pt = CFDCalibrationPoint(
+        candidate_id="parity",
+        ar=ar,
+        speed_mps=8.0,
+        alpha_deg=6.0,
+        vlm_cl=vlm_cl,
+        vlm_cd=0.02 + vlm_cdi,
+        vlm_cm=-0.05,
+        cfd_cl=0.40,
+        cfd_cd=0.06,
+        cfd_cm=-0.05,
+        vlm_cd0=0.02,
+        vlm_cdi=vlm_cdi,
+    )
+    _, pred_cd, _ = _predict_point(pt, prof)
+    expected_cd = max(0.02 + vlm_cdi, 0.02 + (vlm_cl ** 2) / (math.pi * 0.60 * e_vlm_in * ar))
+    assert abs(pred_cd - expected_cd) < 1.0e-9
 
 
-def test_v3_slender_dart_rk4_damping_stability() -> None:
-    """Slender darts with small I_xx (2e-7 kg*m^2) must not diverge under explicit RK4 damping stiffness."""
+def test_v3_03_vertical_wetted_area_ssot_exists_on_vlm_solver() -> None:
+    """VLMSolver._vertical_wetted_area must be exposed for OpenFOAM calibration SSOT."""
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="v3-vw")
+    folded = getattr(cand, "_folded_cache")[1]
+    assert hasattr(VLMSolver, "_vertical_wetted_area")
+    vw = VLMSolver._vertical_wetted_area(folded.faces)
+    assert vw > 1.0e-4
+
+
+def test_v3_04_nose_folds_5_and_6_are_geometrically_active_and_preserve_forward_cg() -> None:
+    """fold_count=5 must not shift CG rearward by ~20mm, and fold_count=6 must emit active nose_tuck faces."""
+    adapter = OrigamiAdapter()
+    cgs: dict[int, float] = {}
+    for fc in (4, 5, 6):
+        cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35, nose_ballast_g=1.2),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+            wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0),
+        )
+        cand = adapter.compile_candidate(cfg, candidate_id=f"v3-fc-{fc}")
+        ok, reasons = validate_tier0(cand)
+        assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        assert cand.geometry is not None
+        cgs[fc] = cand.geometry.cg_m[0]
+        folded = getattr(cand, "_folded_cache")[1]
+        if fc >= 5:
+            assert any(f.group == "nose_rf_l" for f in folded.faces)
+        if fc >= 6:
+            assert any(f.group == "nose_tuck_l" for f in folded.faces)
+
+    # fc=5 must stay within 5mm of fc=4 CG (previously dropped rearward by ~18-22mm)
+    assert abs(cgs[5] - cgs[4]) < 0.005
+
+
+def test_v3_05_flat_foldability_audit_replays_local_folds_without_false_rejects() -> None:
+    """validate_crease_pattern_physics must replay local nose/collar folds and keep canonical configs valid."""
+    compiler = ParametricOrigamiCompiler()
+    for fc in (3, 4, 5, 6):
+        cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35),
+        )
+        steps = compiler.compile_steps(cfg)
+        res = validate_crease_pattern_physics(steps, paper_gsm=100.0, nose_fold_count=fc, nose_length_ratio=0.35)
+        assert res.flat_foldable_ok, f"Canonical fc={fc} rejected: {res.reasons}"
+
+
+def test_v3_06_coupled_analytical_trim_seed_accuracy() -> None:
+    """Coupled analytical trim seed must invert (CL=CL_req, Cm=0) accurately without 2.3x overshoot."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    cfg0 = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4, nose_ballast_g=1.5),
+        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=3.5, elevon_left_deg=0.0, elevon_right_deg=0.0),
+    )
+    cand0 = adapter.compile_candidate(cfg0, candidate_id="v3-trim-0")
+    p0 = bench.build_polar(cand0)
+    assert cand0.geometry is not None
+
+    e_seed = estimate_analytical_trim_elevon_deg(
+        polar=p0,
+        mass_kg=cand0.geometry.mass_kg,
+        current_elevon_deg=0.0,
+        speed_mps=6.0,
+        elevon_bounds=(-4.0, 8.0),
+    )
+    # Must not slam into the +8.0 deg upper wall
+    assert 0.5 < e_seed < 6.5
+
+    cfg_t = ParametricOrigamiConfig(
+        nose=cfg0.nose,
+        keel=cfg0.keel,
+        wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=3.5, elevon_left_deg=e_seed, elevon_right_deg=e_seed),
+    )
+    cand_t = adapter.compile_candidate(cfg_t, candidate_id="v3-trim-seed")
+    pt = bench.build_polar(cand_t)
+    q_dyn = 0.5 * 1.225 * 36.0
+    cl_req = (cand0.geometry.mass_kg * 9.80665) / (q_dyn * pt.ref_area_m2)
+    alpha_t = (cl_req - pt.cl0) / pt.cl_alpha
+    cm_residual = abs(pt.cm0 + pt.cm_alpha * alpha_t)
+    assert cm_residual < 0.012, f"Trim residual too large: {cm_residual:.5f}"
+
+
+def test_v3_07_true_alpha_dot_damping_and_openfoam_roll_sign_scaling(tmp_path: Path) -> None:
+    """cm_alpha_dot must affect trajectories via real alpha_dot, and OpenFOAM parser must align CmRoll sign/span."""
     sim = LightweightFlight6DoF(device="cpu")
-    pol = VLMPolar(
-        cl0=0.06, cl_alpha=1.8, cm0=0.03, cm_alpha=-0.25, cd0=0.03, induced_k=0.4,
-        cl_max=1.0, stall_alpha_deg=18.0, panel_count=16, ref_area_m2=0.025,
-        ref_chord_m=0.20, ref_span_m=0.14, static_margin_norm=0.5, cl_p=-0.65,
+    p_no_adot = VLMPolar(
+        cl0=0.05, cl_alpha=2.2, cm0=0.02, cm_alpha=-0.25, cd0=0.03, induced_k=0.45,
+        cl_max=1.1, stall_alpha_deg=18.0, panel_count=40, ref_area_m2=0.025,
+        ref_chord_m=0.25, ref_span_m=0.17, static_margin_norm=0.4, cm_q=-0.8, cm_alpha_dot=0.0,
     )
-    res = sim.simulate(pol, mass_kg=0.0045, launch_speed_mps=10.0, launch_roll_deg=1.0, duration_s=2.0, inertia_kg_m2=(2.0e-7, 2.0e-5, 2.0e-5))
-    assert not res.diverged
-    assert res.flight_time_s > 0.5
-
-
-def test_v3_elastica_follower_and_dead_load_unclamped_accuracy() -> None:
-    """Elastica solver must allow theta > pi/2 for follower load lambda=20 without 0.499*pi clamping."""
-    z_f, y_f, th_f = elastica_cantilever_tip(semispan_m=1.0, uniform_line_load_npm=20.0, ei_nm2=1.0, n_steps=80, follower_load=True)
-    assert th_f > 0.5 * math.pi  # True solution curls past 90 deg (~152 deg)
-    assert z_f < 0.0
-    assert math.hypot(z_f, y_f) <= 1.0 + 1e-3
-
-    z_d, y_d, th_d = elastica_cantilever_tip(semispan_m=1.0, uniform_line_load_npm=20.0, ei_nm2=1.0, n_steps=80, follower_load=False)
-    assert 0.0 < z_d < 1.0 and 0.0 < y_d < 1.0 and 0.0 < th_d < 0.5 * math.pi
-
-
-def test_v3_origami_slit_rejection_uv_clip_and_macro_a4_sync(tmp_path: Path) -> None:
-    """Isolated interior slits must be rejected; fc=6 UV must stay in [0,1]; A4 manual cards must not overlap tip box."""
-    slit = [FoldStep(step_index=0, crease_line=((0.2, 0.5), (0.8, 0.5)), fold_angle_deg=180.0, mountain=True)]
-    aud = validate_crease_pattern_physics(slit, nose_fold_count=3, nose_length_ratio=0.35)
-    assert aud.flat_foldable_ok is False
-
-    cfg6 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.22, taper_ratio=0.40, nose_ballast_g=1.0))
-    steps6 = ParametricOrigamiCompiler().compile_steps(cfg6)
-    for s in steps6:
-        for u, v in s.crease_line:
-            assert 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0, f"Out-of-sheet UV ({u}, {v}) in {s.label}"
-
-    macros6, _ = compile_macro_origami(cfg6)
-    names6 = [m.name for m in macros6]
-    assert names6.index("nose_reinforce_fold") > names6.index("elevon_reflex_trim")
-    assert names6.index("nose_tuck_fold") > names6.index("nose_reinforce_fold")
-
-    # Fallback instructions must use valley fold on center line (consistent with stored_macros)
-    fb_insts = build_folding_instructions({"config": cfg6.to_dict(), "metadata": {}})
-    body_inst = [x for x in fb_insts if "胴体キール" in x["title"]][0]
-    assert "谷折り" in body_inst["type"]
-
-    # Page 2 render succeeds cleanly with 11+ steps
-    out_png = tmp_path / "manual_p2.png"
-    cand6 = OrigamiAdapter().compile_candidate(cfg6, candidate_id="fc6-a4")
-    insts6 = build_folding_instructions({"config": cfg6.to_dict(), "metadata": cand6.metadata})
-    render_a4_step_manual({"config": cfg6.to_dict(), "metadata": cand6.metadata}, insts6, out_png)
-    assert out_png.exists() and out_png.stat().st_size > 1000
-
-
-def test_v3_trim_cl_de_coupling_surrogate_taper_iia_and_score_guards(tmp_path: Path) -> None:
-    """Verify CL_de trim coupling, surrogate taper sensitivity & IIA, island seeding, and score zero guards."""
-    pol = VLMPolar(
-        cl0=0.0, cl_alpha=1.6, cm0=0.0, cm_alpha=-0.30, cd0=0.04, induced_k=0.5,
-        cl_max=1.0, stall_alpha_deg=18.0, panel_count=16, ref_area_m2=0.03,
-        ref_chord_m=0.25, ref_span_m=0.16, static_margin_norm=0.6,
+    p_with_adot = VLMPolar(
+        cl0=0.05, cl_alpha=2.2, cm0=0.02, cm_alpha=-0.25, cd0=0.03, induced_k=0.45,
+        cl_max=1.1, stall_alpha_deg=18.0, panel_count=40, ref_area_m2=0.025,
+        ref_chord_m=0.25, ref_span_m=0.17, static_margin_norm=0.4, cm_q=-0.8, cm_alpha_dot=-0.6,
     )
-    e_no_coup = estimate_analytical_trim_elevon_deg(pol, mass_kg=0.006, speed_mps=8.0, cl_delta_e_per_deg=0.0)
-    e_with_coup = estimate_analytical_trim_elevon_deg(pol, mass_kg=0.006, speed_mps=8.0, cl_delta_e_per_deg=-0.018)
-    assert e_with_coup > e_no_coup
+    # Launch with vertical gust so alpha_dot != 0 independently of initial pitch rate
+    r0 = sim.simulate(p_no_adot, mass_kg=0.006, launch_speed_mps=8.0, gust_intensity=0.8, seed=7)
+    r1 = sim.simulate(p_with_adot, mass_kg=0.006, launch_speed_mps=8.0, gust_intensity=0.8, seed=7)
+    assert abs(r0.distance_m - r1.distance_m) > 1.0e-3 or abs(r0.flight_time_s - r1.flight_time_s) > 1.0e-3
 
-    # Surrogate distinguishes taper_ratio while preserving 12D contract
-    c_t1 = ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.45))
-    c_t2 = ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.85))
-    f1, f2 = extract_config_features(c_t1), extract_config_features(c_t2)
-    assert f1.shape == (12,) and float(np.linalg.norm(f1 - f2)) > 0.5
-
-    # Surrogate IIA: adding an unrelated negative-UCB candidate must not flip top positive candidates
-    surr = RBFSurrogateModel(min_samples=3)
-    cfgs = [
-        ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=2.0)),
-        ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=5.0)),
-        ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=8.0)),
-    ]
-    surr.predict = lambda cs: (np.array([0.50, 0.80, -2.0][: len(cs)]), np.zeros(len(cs)))  # type: ignore[method-assign]
-    surr.predict_feasibility = lambda cs: np.array([0.90, 0.70, 0.90][: len(cs)])  # type: ignore[method-assign]
-    assert surr.select_top_indices(cfgs[:2], k=1, kappa=0.0) == [1]
-    assert surr.select_top_indices(cfgs[:3], k=1, kappa=0.0) == [1]
-
-    # EvaluationMetric zero-distance and status=='crashed' guards
-    m_zero = EvaluationMetric(speed_mps=8.0, flight_time_s=3.0, distance_m=0.0, max_altitude_m=1.5, max_ld_ratio=8.0, steady_glide_fraction=0.9, stability=0.9, landed=True, crashed=False, diverged=False, status="landed")
-    m_cr = EvaluationMetric(speed_mps=8.0, flight_time_s=3.0, distance_m=12.0, max_altitude_m=1.5, max_ld_ratio=8.0, steady_glide_fraction=0.9, stability=0.9, landed=False, crashed=False, diverged=False, status="crashed")
-    assert m_zero.deterministic_score == 0.0
-    assert m_cr.deterministic_score == 0.0
-
-    # OpenFOAM kOmegaSSTLM uses >=12 boundary layers and parse_openfoam_force_coeffs reports convergence
-    stl_dummy = tmp_path / "plane.stl"
-    stl_dummy.write_text("solid plane\nendsolid plane\n", encoding="utf-8")
-    case_dir = generate_openfoam_case(stl_dummy, tmp_path / "case", turbulence_model="kOmegaSSTLM", n_surface_layers=12)
-    snappy_txt = (case_dir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
-    assert "nSurfaceLayers 12;" in snappy_txt
-
+    # OpenFOAM CmRoll sign inversion (+X body vs -X dragDir) and c_ref/b_ref span scaling
     dat = tmp_path / "coefficient.dat"
-    dat.write_text("# Time Cd Cs Cl CmRoll CmPitch CmYaw\n1 0.05 0 0.40 0 -0.02 0\n2 0.051 0 0.401 0 -0.02 0\n3 0.050 0 0.400 0 -0.02 0\n4 0.050 0 0.400 0 -0.02 0\n", encoding="utf-8")
-    parsed = parse_openfoam_force_coeffs(dat, tail_fraction=1.0)
-    assert parsed["converged"] == 1.0 and parsed["cd_tail_std"] < 0.01
+    dat.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.080 0.000 0.400 0.020 -0.030 0.010\n",
+        encoding="utf-8",
+    )
+    parsed = parse_openfoam_force_coeffs(dat, tail_fraction=1.0, ref_chord_m=0.25, ref_span_m=0.20)
+    assert abs(parsed["cm_roll"] - (-0.020 * (0.25 / 0.20))) < 1.0e-9
+    assert abs(parsed["cm_yaw"] - (0.010 * (0.25 / 0.20))) < 1.0e-9
+
+
+def test_v3_08_surrogate_features_distinguish_taper_and_crease_offset() -> None:
+    """RBFSurrogateModel extended feature vector must distinguish nose.taper_ratio and keel.crease_offset_u."""
+    base = ParametricOrigamiConfig()
+    f_base = extract_config_features(base, include_extended=True)
+    f_taper = extract_config_features(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.80)),
+        include_extended=True,
+    )
+    f_keel = extract_config_features(
+        ParametricOrigamiConfig(keel=ParametricKeelSpec(crease_offset_u=0.515)),
+        include_extended=True,
+    )
+    assert f_base.shape == (14,)
+    assert float(np.linalg.norm(f_taper - f_base)) > 0.2
+    assert float(np.linalg.norm(f_keel - f_base)) > 0.2

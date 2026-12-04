@@ -402,12 +402,6 @@ class LightweightFlight6DoF:
             yaw_hat = q * b_ref / (2.0 * safe_speed)
             pitch_hat = r * c_ref / (2.0 * safe_speed)
 
-            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
-            cl_r_term = -0.25 * cl * yaw_hat
-            cn_p_term = 0.125 * cl * p_hat
-            cm = cm_static + (cm_q_arr + 0.5 * cm_adot_arr) * pitch_hat
-            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
-            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
             cy = cy_beta * beta
 
             # Strictly orthogonal 3D wind-axis force triad:
@@ -438,6 +432,22 @@ class LightweightFlight6DoF:
             fbx = -drag_n * vhx + lift_n * lx + side_n * sy_x
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
             fbz = -drag_n * vhz + side_n * sy_z
+
+            # Exact body-frame alpha_dot = (-vx * dv_by + vy * dv_bx) / (vx^2 + vy^2) for unsteady downwash lag
+            abx = fbx / m - r10 * self.g
+            aby = fby / m - r11 * self.g
+            dv_bx = abx + r * vy - q * vz
+            dv_by = aby + p * vz - r * vx
+            vxy_sq = xp.maximum(vx * vx + vy * vy, 0.25)
+            alpha_dot = xp.where(moving, xp.clip((-vx * dv_by + vy * dv_bx) / vxy_sq, -25.0, 25.0), 0.0)
+            alpha_dot_hat = alpha_dot * c_ref / (2.0 * safe_speed)
+
+            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
+            cl_r_term = -0.25 * cl * yaw_hat
+            cn_p_term = 0.125 * cl * p_hat
+            cm = cm_static + cm_q_arr * pitch_hat + cm_adot_arr * alpha_dot_hat
+            c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
+            c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
 
             # f_world = R @ f_body
             fwx = r00 * fbx + r01 * fby + r02 * fbz

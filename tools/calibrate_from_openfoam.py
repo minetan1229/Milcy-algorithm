@@ -32,7 +32,8 @@ from milcy.cfd.calibration import (
     save_calibration_profile,
 )
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
-from milcy.cfd.stl_export import export_candidate_to_stl, folded_nose_thickness_m
+from milcy.cfd.stl_export import export_candidate_to_stl
+from milcy.origami.compiler import folded_nose_thickness_m
 from milcy.interfaces import (
     ParametricKeelSpec,
     ParametricNoseSpec,

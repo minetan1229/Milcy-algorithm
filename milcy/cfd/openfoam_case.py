@@ -659,6 +659,9 @@ checkMesh -allGeometry -allTopology
 def parse_openfoam_force_coeffs(
     coeff_dat_path: Path,
     tail_fraction: float = 0.25,
+    ref_chord_m: Optional[float] = None,
+    ref_span_m: Optional[float] = None,
+    body_frame_signs: bool = True,
 ) -> Dict[str, float]:
     """Parse OpenFOAM `forceCoeffs` `coefficient.dat` and average converged tail samples."""
     path = Path(coeff_dat_path)
@@ -714,20 +717,24 @@ def parse_openfoam_force_coeffs(
     n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
     tail = rows[-n_tail:]
     inv = 1.0 / float(len(tail))
-    # OpenFOAM forceCoeffs projects CmRoll onto dragDir (-X) and CmYaw onto pitchAxis x rollAxis (-Y);
-    # negate roll and yaw to match the repository (+X forward, +Y up, +Z right) coordinate convention.
     cd_mean = sum(r[0] for r in tail) * inv
     cl_mean = sum(r[1] for r in tail) * inv
     cm_pitch_mean = sum(r[2] for r in tail) * inv
     cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
     converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
+    roll_sign = -1.0 if body_frame_signs else 1.0
+    lat_scale = (
+        float(ref_chord_m) / max(float(ref_span_m), 1.0e-6)
+        if (ref_chord_m is not None and ref_span_m is not None and float(ref_span_m) > 1.0e-6)
+        else 1.0
+    )
     return {
         "cd": cd_mean,
         "cl": cl_mean,
         "cm_pitch": cm_pitch_mean,
-        "cm_roll": -sum(r[3] for r in tail) * inv,
-        "cm_yaw": -sum(r[4] for r in tail) * inv,
+        "cm_roll": roll_sign * lat_scale * (sum(r[3] for r in tail) * inv),
+        "cm_yaw": lat_scale * (sum(r[4] for r in tail) * inv),
         "samples": float(len(tail)),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,

@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python .agents/antigravity_hooks.py session-start",
+        "command": "python antigravity_hooks.py session-start",
         "timeout": 30
       }
     ]
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .agents/antigravity_hooks.py pre-tool-use",
+            "command": "python antigravity_hooks.py pre-tool-use",
             "timeout": 15
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .agents/antigravity_hooks.py pre-tool-use",
+            "command": "python antigravity_hooks.py pre-tool-use",
             "timeout": 15
           }
         ]
@@ -40,7 +40,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python .agents/antigravity_hooks.py stop",
+        "command": "python antigravity_hooks.py stop",
         "timeout": 120
       }
     ]
