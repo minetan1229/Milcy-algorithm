@@ -20,7 +20,7 @@ from milcy.interfaces import (
     AirframeGeometry,
     ParametricOrigamiConfig,
 )
-from milcy.origami.domain import FoldedFace, Vec3
+from milcy.origami.domain import FoldedFace, _dot3, _project_polygon, _sub3, Vec3
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
@@ -313,6 +313,125 @@ def _compute_mesh_inertia_diag(
     return diag
 
 
+_TIER0_LAYER_ALPHA: float = 0.30
+
+
+def detect_hinge_layer_penetrations(
+    pattern: Any,
+    faces: Sequence[FoldedFace],
+    layers: Any,
+) -> List[Dict[str, Any]]:
+    """O(|E_links| * F_coplanar) topological hinge-layer penetration check (Justin / Bern-Hayes).
+
+    For each flat-fold hinge link between coplanar faces (A, B) with layer indices
+    L(A) and L(B), verifies that no third coplanar face C with min(L(A), L(B)) < L(C) < max(L(A), L(B))
+    contains the hinge midpoint strictly in its projected 2D interior.
+    """
+    if pattern is None or layers is None or not faces:
+        return []
+    pfaces = list(pattern.faces) if hasattr(pattern, "faces") else []
+    if not pfaces:
+        return []
+    fmap = {f.fid: f for f in faces}
+    l_index: Dict[int, int] = getattr(layers, "index", {})
+    l_ref: Dict[int, Tuple[float, float, float]] = getattr(layers, "reference", {})
+
+    # Pre-cache projected 2D polygons and AABBs per (fid, ref) on demand
+    proj_cache: Dict[Tuple[int, Tuple[float, float, float]], Tuple[List[Tuple[float, float]], float, float, float, float]] = {}
+
+    def _get_proj(face: FoldedFace, ref: Tuple[float, float, float]) -> Tuple[List[Tuple[float, float]], float, float, float, float]:
+        key = (face.fid, ref)
+        cached = proj_cache.get(key)
+        if cached is not None:
+            return cached
+        poly2 = _project_polygon(face.poly3d, ref)
+        xs = [p[0] for p in poly2]
+        ys = [p[1] for p in poly2]
+        res = (poly2, min(xs), max(xs), min(ys), max(ys))
+        proj_cache[key] = res
+        return res
+
+    hits: List[Dict[str, Any]] = []
+    seen_edges: set[Tuple[int, int, str]] = set()
+    for pf in pfaces:
+        fa = fmap.get(pf.fid)
+        if fa is None or not fa.poly3d or not pf.poly3d:
+            continue
+        la_idx = l_index.get(fa.fid)
+        ref_a = l_ref.get(fa.fid)
+        if la_idx is None or ref_a is None:
+            continue
+        dy = fa.poly3d[0][1] - pf.poly3d[0][1]
+        for lk in getattr(pf, "links", ()):
+            nb_fid = int(getattr(lk, "neighbour_fid", -1))
+            fb = fmap.get(nb_fid)
+            if fb is None:
+                continue
+            edge_key = (min(fa.fid, fb.fid), max(fa.fid, fb.fid), str(getattr(lk, "key", "")))
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
+            if abs(_dot3(fa.normal, fb.normal)) < 0.99:
+                continue
+            lb_idx = l_index.get(fb.fid)
+            if lb_idx is None:
+                continue
+            lo_l, hi_l = (la_idx, lb_idx) if la_idx < lb_idx else (lb_idx, la_idx)
+            if hi_l - lo_l <= 1:
+                continue
+            a_pt, b_pt = lk.a, lk.b
+            if math.sqrt((b_pt[0] - a_pt[0]) ** 2 + (b_pt[1] - a_pt[1]) ** 2 + (b_pt[2] - a_pt[2]) ** 2) <= 5.0e-4:
+                continue
+            smid = (
+                0.5 * (a_pt[0] + b_pt[0]),
+                0.5 * (a_pt[1] + b_pt[1]) + dy,
+                0.5 * (a_pt[2] + b_pt[2]),
+            )
+            p_mid = _project_polygon([smid], ref_a)[0]
+            mx, my = p_mid[0], p_mid[1]
+            for fc in faces:
+                if fc.fid == fa.fid or fc.fid == fb.fid:
+                    continue
+                lc_idx = l_index.get(fc.fid)
+                if lc_idx is None or not (lo_l < lc_idx < hi_l):
+                    continue
+                if abs(_dot3(fc.normal, ref_a)) < 0.99:
+                    continue
+                if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), ref_a)) > 2.0e-3:
+                    continue
+                poly_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
+                if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
+                    continue
+                inside = False
+                on_edge = False
+                m_c = len(poly_c)
+                for k in range(m_c):
+                    ax, ay = poly_c[k]
+                    bx, by = poly_c[(k + 1) % m_c]
+                    ex, ey = bx - ax, by - ay
+                    l2 = ex * ex + ey * ey
+                    if l2 > 1.0e-18:
+                        t = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
+                        if math.hypot(mx - (ax + t * ex), my - (ay + t * ey)) < 1.0e-4:
+                            on_edge = True
+                            break
+                    if (ay > my) != (by > my) and mx < ax + (my - ay) * (bx - ax) / (by - ay):
+                        inside = not inside
+                if inside and not on_edge:
+                    hits.append(
+                        {
+                            "face_a": int(fa.fid),
+                            "face_b": int(fb.fid),
+                            "pierced_face": int(fc.fid),
+                            "group_a": fa.group,
+                            "group_b": fb.group,
+                            "pierced_group": fc.group,
+                            "type": "hinge_layer_penetration",
+                        }
+                    )
+    return hits
+
+
 _ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
 
 
@@ -340,7 +459,7 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
         fi, fj = faces[i], faces[j]
         gi, gj = str(getattr(fi, "group", "")), str(getattr(fj, "group", ""))
         is_dir = (min(fid_i, fid_j), max(fid_i, fid_j)) in direct
-        if allow_elevon_slit and not is_dir and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
+        if allow_elevon_slit and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
             continue
         ri, ti, rj, tj, thresh = fi.rot, fi.trans, fj.rot, fj.trans, (direct_link_max_gap_m if is_dir else max_gap_m)
         for a0x, a0z, _, _, dx, dz, la in face_edges[i]:
@@ -421,10 +540,14 @@ def extract_airframe_geometry(
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
-            sep_polys = separated_polygons(geometry_obj, alpha=0.30)
+            sep_polys = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
-            penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
+            hinge_hits = detect_hinge_layer_penetrations(geometry_obj.pattern, faces, layers_info)
+            if hinge_hits:
+                strict_hits = list(strict_hits) + hinge_hits
+                fold_valid = False
+            penetrations_count = len(strict_hits)
             if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
                 fold_valid = False
             if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
@@ -617,7 +740,7 @@ def validate_tier0(
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
                     adj = adjacent_panel_pairs(genome.pattern)
-                    sep = separated_polygons(genome)
+                    sep = separated_polygons(genome, alpha=_TIER0_LAYER_ALPHA)
                     hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
                 else:
                     hits = detect_penetrations(genome.faces)
@@ -636,7 +759,17 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                report = evaluate_grip(geometry_obj)
+                adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
+                sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
+                hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
+                hits_t0.extend(
+                    detect_hinge_layer_penetrations(
+                        geometry_obj.pattern,
+                        geometry_obj.faces,
+                        getattr(geometry_obj, "layers", None),
+                    )
+                )
+                report = evaluate_grip(geometry_obj, penetrations=hits_t0)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
                 p_count: Optional[int] = None
