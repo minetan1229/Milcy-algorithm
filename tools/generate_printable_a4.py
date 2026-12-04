@@ -297,15 +297,7 @@ def render_a4_printable_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            # Keep elevon fingertip-curl guide strictly inboard of winglet to avoid non-developable 90-deg crease crossing
-            wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-            wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
+            # Draw exact SSOT elevon crease line compiled by ParametricOrigamiCompiler
             color = "#059669"  # Green = gentle fingertip curl (no sharp crease)
             ls = (0, (2, 2))
             lw = 1.8
@@ -459,8 +451,6 @@ def render_a4_max_fullsize_sheet(
     badge_map = _build_dynamic_badge_map(genome.steps)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
-    wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-    wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
@@ -473,12 +463,6 @@ def render_a4_max_fullsize_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
             color = "#059669"
             ls = (0, (2, 2))
             lw = 2.0

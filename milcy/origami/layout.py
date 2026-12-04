@@ -61,8 +61,7 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)
     wing_u = _clamp(0.30 + 0.18 * span_ratio, 0.30, 0.48)
-    crease_offset = _clamp(float(keel_cfg.crease_offset_u), 0.4, 0.6)
-    wing_u = _clamp(wing_u + (crease_offset - 0.5) * 0.05, 0.30, 0.48)
+    wing_u = _clamp(wing_u + (keel_offset_u - 0.5) * 0.05, 0.30, min(0.48, keel_offset_u - 0.015))
     dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
     elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
     elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
@@ -81,14 +80,14 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
     eff_nose_v = _clamp(0.71 - 0.08 * nose_len - 0.04 * (taper - 0.65), 0.6465, 0.72)
 
-    crease_l = corner_crease(eff_nose_v)
-    crease_r = mirror_crease(crease_l)
-    collar_l = collar_crease(crease_l[0], crease_l[1])
-    collar_r = mirror_crease(collar_l)
+    crease_l = corner_crease(eff_nose_v, center_u=keel_offset_u)
+    crease_r = mirror_crease(crease_l, center_u=keel_offset_u)
+    collar_l = collar_crease(crease_l[0], crease_l[1], center_u=keel_offset_u)
+    collar_r = mirror_crease(collar_l, center_u=keel_offset_u)
 
     # Parallel wing fold (wing_l_nose == wing_u) eliminates built-in nose-up stall incidence
-    wing_l_nose = _clamp(wing_u, 0.30, 0.48)
-    wing_r_nose = 1.0 - wing_l_nose
+    wing_l_nose = _clamp(wing_u, 0.30, min(0.48, keel_offset_u - 0.015))
+    wing_r_nose = _clamp(2.0 * keel_offset_u - wing_l_nose, keel_offset_u + 0.015, 0.70)
     elevon_v = 0.16
 
     col_du = collar_l[1][0] - collar_l[0][0]

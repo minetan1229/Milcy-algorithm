@@ -659,7 +659,12 @@ def _compile_pattern(
                 # close the crease with a rolled fold.
                 child.links.append(CreaseLink(crease.key, shared[0], shared[1], parent.fid))
                 parent.links.append(CreaseLink(crease.key, shared[0], shared[1], child.fid))
+        # Prune/remap dangling CreaseLinks whose neighbour_fid was split into newer faces
         faces = produced
+        valid_fids = {f.fid for f in faces}
+        for f in faces:
+            if f.links:
+                f.links = [lk for lk in f.links if lk.neighbour_fid in valid_fids]
 
     return CreasePattern(key=key, label=label, faces=faces, nodes=nodes, creases=creases)
 
@@ -930,6 +935,12 @@ def assign_layers(
             continue
         lead = max(members, key=lambda i: faces[i].area_m2)
         ref = faces[lead].normal
+        if abs(ref[2]) > 0.85:
+            z_vals = [faces[i].centroid3d[2] for i in members]
+            if max(z_vals) < -1.0e-5 and ref[2] > 0.0:
+                ref = _scale3(ref, -1.0)
+            elif min(z_vals) > 1.0e-5 and ref[2] < 0.0:
+                ref = _scale3(ref, -1.0)
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
@@ -1632,8 +1643,11 @@ def _build_face_skin(
                 else:
                     top_pts, bottom_pts = minus, plus
                 for j in range(len(top_pts)):
-                    if skin.top and _same_point3(
-                        builder.positions[skin.top[-1]], top_pts[j], 1e-9
+                    if (
+                        skin.top
+                        and _same_point3(builder.positions[skin.top[-1]], top_pts[j], 1e-9)
+                        and skin.bottom
+                        and _same_point3(builder.positions[skin.bottom[-1]], bottom_pts[j], 1e-9)
                     ):
                         continue
                     skin.top.append(
@@ -1649,10 +1663,6 @@ def _build_face_skin(
                             face.fid,
                         )
                     )
-                    if skin.bottom and _same_point3(
-                        builder.positions[skin.bottom[-1]], bottom_pts[j], 1e-9
-                    ):
-                        continue
                     skin.bottom.append(
                         builder.vertex(
                             bottom_pts[j],
@@ -1870,39 +1880,46 @@ def _perpendicular_bisector_3d(
     return mid, (dz / norm, -dx / norm)
 
 
-def _corner_crease(nose_v: float) -> Tuple[Vec2, Vec2]:
-    """Crease that folds the upper corner onto the centre line.
+def _corner_crease(nose_v: float, center_u: float = 0.5) -> Tuple[Vec2, Vec2]:
+    """Crease that folds the upper corner onto the keel centre line ``u = center_u``.
 
-    The crease is the perpendicular bisector of the corner and its landing
-    point, computed in the *real* geometry of the sheet, so the corner lands
-    exactly on the centre line even though the sheet is not square.
+    The crease is the perpendicular bisector of the symmetric inscribed corner
+    ``(center_u - half_u, 1.0)`` and its landing point ``(center_u, nose_v)``,
+    computed in the physical metric of the sheet so both halves meet at the exact
+    same apex on ``u = center_u`` with zero Kawasaki error.
     """
-    corner = _uv_to_sheet_plane((0.0, 1.0))
-    target = _uv_to_sheet_plane((0.5, nose_v))
+    cu = max(0.05, min(0.95, float(center_u)))
+    half_u = min(cu, 1.0 - cu)
+    center_z = (cu - 0.5) * SHEET_WIDTH_M
+    corner = _uv_to_sheet_plane((cu - half_u, 1.0))
+    target = _uv_to_sheet_plane((cu, nose_v))
     mid, direction = _perpendicular_bisector_3d(corner, target)
-    clipped = _clip_line_to_rect(mid, direction, max_z=0.0)
+    clipped = _clip_line_to_rect(mid, direction, max_z=center_z)
     if clipped is None:
-        return ((0.0, 0.5), (0.5, 1.0))
+        return ((0.0, 0.5), (cu, 1.0))
     return (_sheet_plane_to_uv(clipped[0]), _sheet_plane_to_uv(clipped[1]))
 
 
-def _mirror_crease(crease: Tuple[Vec2, Vec2]) -> Tuple[Vec2, Vec2]:
-    """Mirror a crease across the vertical centre line of the sheet."""
-    return (
-        (1.0 - crease[1][0], crease[1][1]),
-        (1.0 - crease[0][0], crease[0][1]),
-    )
+def _mirror_crease(crease: Tuple[Vec2, Vec2], center_u: float = 0.5) -> Tuple[Vec2, Vec2]:
+    """Mirror a crease across the vertical keel line ``u = center_u``."""
+    two_c = 2.0 * float(center_u)
+    p0 = (two_c - crease[1][0], crease[1][1])
+    p1 = (two_c - crease[0][0], crease[0][1])
+    if 0.0 <= p0[0] <= 1.0 and 0.0 <= p1[0] <= 1.0 and 0.0 <= p0[1] <= 1.0 and 0.0 <= p1[1] <= 1.0:
+        return (p0, p1)
+    from milcy.origami.kernel_25d import clip_uv_segment
+    return clip_uv_segment(p0, p1)
 
 
-def _collar_crease(corner_p0: Vec2, corner_p1: Vec2) -> Tuple[Vec2, Vec2]:
-    """Crease that folds the slanted edge of the nose onto the centre line.
+def _collar_crease(corner_p0: Vec2, corner_p1: Vec2, center_u: float = 0.5) -> Tuple[Vec2, Vec2]:
+    """Crease that folds the slanted edge of the nose onto the keel line ``u = center_u``.
 
     Computes the exact angle bisector between the rearward ray along the
     corner crease and the rearward centreline (-x) passing through their
-    intersection on z=0, then clips to the left half-sheet (z <= 0). This
-    guarantees the reflected nose edge lands on z=0 without protruding past
-    the A4 nose edge or crossing the centreline.
+    intersection on ``z = center_z``, then clips to the left half-sheet.
     """
+    cu = max(0.05, min(0.95, float(center_u)))
+    center_z = (cu - 0.5) * SHEET_WIDTH_M
     a = _uv_to_sheet_plane(corner_p0)
     b = _uv_to_sheet_plane(corner_p1)
     if a[0] >= b[0]:
@@ -1912,19 +1929,19 @@ def _collar_crease(corner_p0: Vec2, corner_p1: Vec2) -> Tuple[Vec2, Vec2]:
     dx = lo[0] - hi[0]
     dz = lo[1] - hi[1]
     if abs(dz) > 1e-12:
-        t_c = -hi[1] / dz
-        apex = (hi[0] + t_c * dx, 0.0)
+        t_c = (center_z - hi[1]) / dz
+        apex = (hi[0] + t_c * dx, center_z)
     else:
-        apex = (0.5 * SHEET_LENGTH_M, 0.0)
+        apex = (0.5 * SHEET_LENGTH_M, center_z)
     norm = math.hypot(dx, dz)
     edge_dir = (dx / norm, dz / norm) if norm > 1e-12 else (-1.0, 0.0)
     centre_dir = (-1.0, 0.0)
     bisector = (edge_dir[0] + centre_dir[0], edge_dir[1] + centre_dir[1])
     bnorm = math.hypot(*bisector)
     bisector = (bisector[0] / bnorm, bisector[1] / bnorm) if bnorm > 1e-12 else (-1.0, 0.0)
-    clipped = _clip_line_to_rect(apex, bisector, max_z=0.0)
+    clipped = _clip_line_to_rect(apex, bisector, max_z=center_z)
     if clipped is None:
-        return ((0.0, 0.0), (0.5, 1.0))
+        return ((0.0, 0.0), (cu, 1.0))
     p0 = _sheet_plane_to_uv(clipped[0])
     p1 = _sheet_plane_to_uv(clipped[1])
     return (p0, p1) if p0[1] <= p1[1] else (p1, p0)
@@ -1995,13 +2012,16 @@ def apply_aeroelastic(
         elastic = mesh.elastic_weights[index]
         chord = mesh.twist_weights[index]
         normal = mesh.normals[index]
+        # Orient normal consistently upward (+Y) so top & bottom skins twist together without thickness inflation
+        n_sign = -1.0 if normal[1] < 0.0 else 1.0
+        nx, ny, nz = normal[0] * n_sign, normal[1] * n_sign, normal[2] * n_sign
         offset = elastic * elastic * bend * 0.25
         lateral = elastic * chord * twist
         positions.append(
             (
-                point[0] + normal[0] * lateral,
-                point[1] + normal[1] * lateral + offset,
-                point[2] + normal[2] * lateral,
+                point[0] + nx * lateral,
+                point[1] + ny * lateral + offset,
+                point[2] + nz * lateral,
             )
         )
     mesh.positions = positions

@@ -57,9 +57,45 @@ def validate_flat_foldable_vertex(
     if abs(even_sum - math.pi) > tol_rad or abs(odd_sum - math.pi) > tol_rad:
         errors.append(f"Kawasaki violation: even sum={math.degrees(even_sum):.2f}, odd sum={math.degrees(odd_sum):.2f}, expected 180 each")
 
-    mv_diff = abs(sum(1 if a > 0 else -1 for a in assignments))
+    if any(a not in (-1, 1) for a in assignments):
+        errors.append("Invalid crease assignment: every crease must be +1 (Mountain) or -1 (Valley)")
+        return False, errors
+
+    mv_diff = abs(sum(int(a) for a in assignments))
     if mv_diff != 2:
         errors.append(f"Maekawa violation: |M - V|={mv_diff} != 2")
+
+    # Justin / Hull Big-Little-Big iterative crimp reduction (necessary & sufficient for single-vertex flat-foldability)
+    if not errors:
+        rem_a = [float(x) for x in sector_angles_rad]
+        rem_s = [int(a) for a in assignments]
+        while len(rem_a) > 2:
+            m_len = len(rem_a)
+            crimped = False
+            for idx in range(m_len):
+                prev_i = (idx - 1) % m_len
+                next_i = (idx + 1) % m_len
+                if rem_a[idx] <= rem_a[prev_i] + tol_rad and rem_a[idx] <= rem_a[next_i] + tol_rad:
+                    if rem_s[idx] != rem_s[next_i]:
+                        merged_ang = rem_a[prev_i] - rem_a[idx] + rem_a[next_i]
+                        # Remove sector idx and its two bounding creases (idx, next_i), merging prev_i & next_i
+                        if prev_i < idx < next_i:
+                            new_a = rem_a[:prev_i] + [merged_ang] + rem_a[next_i + 1 :]
+                            new_s = rem_s[:idx] + rem_s[next_i + 1 :]
+                        elif idx == 0:
+                            # prev_i = m_len - 1, next_i = 1
+                            new_a = [merged_ang] + rem_a[2 : m_len - 1]
+                            new_s = rem_s[2:]
+                        else:
+                            # idx == m_len - 1, prev_i = m_len - 2, next_i = 0
+                            new_a = rem_a[1:prev_i] + [merged_ang]
+                            new_s = rem_s[1:idx]
+                        rem_a, rem_s = new_a, new_s
+                        crimped = True
+                        break
+            if not crimped:
+                errors.append("Big-Little-Big violation: local minimum sector bounded by same-sign creases causes self-intersection")
+                break
 
     return len(errors) == 0, errors
 

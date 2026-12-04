@@ -589,7 +589,10 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                report = evaluate_grip(geometry_obj)
+                adj_v = adjacent_panel_pairs(geometry_obj.pattern)
+                sep_v = separated_polygons(geometry_obj, alpha=0.30)
+                hits_v = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_v, polygons=sep_v)
+                report = evaluate_grip(geometry_obj, penetrations=hits_v)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
                 p_count: Optional[int] = None
