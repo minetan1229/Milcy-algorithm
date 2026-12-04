@@ -73,3 +73,17 @@ def test_iss102_bilateral_25d_replay_canonical_configs_pass_fast() -> None:
         dv = st.crease_line[1][1] - st.crease_line[0][1]
         cuts = sum(1 for poly in k.polygons if k.clip_polygon(poly, st.crease_line[0], (du, dv))[2] is not None)
         assert cuts >= 1, f"{label} missed all polygons in bilateral 2.5D replay"
+
+
+def test_iss102_rejects_vertex_connected_internal_deadend_creases() -> None:
+    """PR #55 review fix: creases attached to a valid vertex that terminate inside the sheet must be rejected."""
+    valid_4 = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0, mountain=True, label="v"),
+        FoldStep(step_index=1, crease_line=((0.0, 0.5), (0.5, 0.5)), fold_angle_deg=180.0, mountain=True, label="h_l"),
+        FoldStep(step_index=2, crease_line=((0.5, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=False, label="h_r"),
+    ]
+    diag_tr = FoldStep(step_index=3, crease_line=((0.5, 0.5), (0.7, 0.7)), fold_angle_deg=180.0, mountain=True, label="diag_tr")
+    diag_bl = FoldStep(step_index=4, crease_line=((0.5, 0.5), (0.3, 0.3)), fold_angle_deg=180.0, mountain=False, label="diag_bl")
+    res = validate_crease_pattern_physics(valid_4 + [diag_tr, diag_bl], paper_gsm=100.0, nose_fold_count=3, nose_length_ratio=0.4)
+    assert res.flat_foldable_ok is False
+    assert res.maekawa_violations >= 2

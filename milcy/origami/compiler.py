@@ -334,16 +334,20 @@ def validate_crease_pattern_physics(
     # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
     # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
     vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
-    # Unconditionally catch disconnected isolated slits and degree-1 dead-end creases (even when other vertices exist)
+    # Unconditionally catch isolated slits and degree-1 interior dead-end endpoints
     bmargin = 1.0e-4
+    def _is_in(pt: Tuple[float, float]) -> bool:
+        return bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin
+
+    has_boundary_crease = any((not _is_in(p0)) or (not _is_in(p1)) for p0, p1, _ in finite_uv_segments)
+    base_anchors = [anc for anc, _ in vertex_clusters]
     for p0, p1, sense_i in finite_uv_segments:
-        p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc, _ in vertex_clusters)
-        p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc, _ in vertex_clusters)
-        if not p0_hit and not p1_hit:
-            for ep, other in ((p0, p1), (p1, p0)):
-                if bmargin < ep[0] < SHEET_WIDTH_M - bmargin and bmargin < ep[1] < SHEET_LENGTH_M - bmargin:
-                    ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
-                    vertex_clusters.append((ep, [(ang, sense_i)]))
+        p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
+        p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
+        for ep, other, hit in ((p0, p1, p0_hit), (p1, p0, p1_hit)):
+            if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
+                ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
+                vertex_clusters.append((ep, [(ang, sense_i)]))
     if len(uv_segments) > len(raw_uv_segments):
         vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
 
