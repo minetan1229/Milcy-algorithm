@@ -922,7 +922,8 @@ def fold_genome(
     creases = genome_to_creases(genome)
     pattern = compile_creases(creases, genome.sheet, alpha, genome.key, genome.label)
     faces = _fold_faces(pattern)
-    # Normalize ventral-keel vertical datum so wing root sits at y=0 and ventral keel hangs at y <= 0
+    # Normalize ventral-keel vertical datum on folded.faces only (pattern.faces keeps raw fold
+    # transforms for uncut-continuity inverse mapping) so wing root sits at y=0 and keel at y <= 0
     body_ys = [pt[1] for f in faces if f.group in ("body_l", "body_r") for pt in f.poly3d]
     wing_ys = [pt[1] for f in faces if f.group in ("wing_l", "wing_r") for pt in f.poly3d]
     if body_ys and wing_ys:
@@ -931,7 +932,7 @@ def fold_genome(
         if y_body_min >= -1.0e-5 and y_wing_root > 1.0e-4:
             from dataclasses import replace as _dc_replace
 
-            y_datum = max(pt[1] for f in faces for pt in f.poly3d)
+            y_datum = y_wing_root
             faces = [
                 _dc_replace(
                     f,
