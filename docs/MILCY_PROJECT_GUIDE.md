@@ -19,7 +19,7 @@
 | **多様性の扱い** | 適応度関数へのペナルティ項やニッチングで事後的に確保 | **行動記述子 (Behavior Descriptor) グリッド** に明示的に配置・管理 |
 | **解の価値** | 「最良の 1 個」のみが価値を持つ | **1,000 個のニッチそれぞれの最良解** がすべて価値を持つ |
 
-milcy では**「翼面荷重 (Wing Loading)」「静安定余裕 (Static Stability Margin)」「アスペクト比 (Aspect Ratio)」**の 3 次元行動空間を **10×10×10 = 1,000 ニッチ** のグリッドで離散化し、各ニッチに**「そのニッチで最高性能の機体」**を保存します。これにより、設計者は「長距離滑空向け」「安定性重視」「高機動」など、**目的に応じた多様な機体設計図を一度の探索で入手**できます。
+milcy では**「翼面荷重 (Wing Loading)」「静安定余裕 (Static Stability Margin)」「アスペクト比 (Aspect Ratio)」**の 3 次元行動空間を **6×6×6 = 216 ニッチ**（`config/milcy_map_elites.yaml` 既定）のグリッドで離散化し、各ニッチに**「そのニッチで最高性能の機体」**を保存します。これにより、設計者は「長距離滑空向け」「安定性重視」「高機動」など、**目的に応じた多様な機体設計図を一度の探索で入手**できます。
 
 ### 1.2 パイプライン全体像
 
@@ -115,7 +115,7 @@ Tier 0 を通過した個体のみが `AircraftCandidate` として Stage 2 へ�
 
 ### 2.2 Stage 2: 3D MAP-Elites グリッドと 6DoF ベンチマーク
 
-**実装モジュール**: `optimization.map_elites` (`engine.py`, `grid.py`, `mutation.py`)
+**実装モジュール**: `milcy/search/` (`engine.py`, `grid.py`, `mutation.py`, `surrogate.py`)
 
 #### 2.2.1 行動記述子 (Behavior Descriptor) と 3D グリッド
 
@@ -151,7 +151,7 @@ class BehaviorDescriptor:
 | 風速 | 0.0 m/s | 環境ノイズの排除 |
 | 評価速度 | 6.0 m/s (低速), 10.0 m/s (中速) | 低速安定性と高速効率の両面評価 |
 | シミュレーション時間 | 6.0 s | 十分な滑空・着地観測 |
-| 積分時間刻み | ≤ 0.02 s | 数値安定性 |
+| 積分時間刻み | ≤ 0.002 s | 数値安定性（適応サブステップ付き RK4） |
 
 **評価指標 (EvaluationMetric)**: 各速度で以下を計測
 
@@ -188,7 +188,7 @@ Score = T_air × sqrt(max_ld_ratio) × steady_glide_fraction × stability
 
 ### 2.3 Stage 3: Nelder-Mead による連続トリム最適化
 
-**実装モジュール**: `optimization.trim.nelder_mead` (`NelderMeadTrimOptimizer`)
+**実装モジュール**: `milcy/trim/nelder_mead.py` (`NelderMeadTrimOptimizer`)
 
 Stage 2 で発見された離散的エリートは、折り紙骨格 (Phase 1-2) は固定されたまま、**連続パラメータのみ**を局所最適化します。
 
@@ -210,7 +210,7 @@ Stage 2 で発見された離散的エリートは、折り紙骨格 (Phase 1-2)
 
 ### 2.4 Stage 4: Dryden 乱流下でのロバストネス検証とエクスポート
 
-**実装モジュール**: `optimization.eval.robustness` (`RobustnessEvaluator`)
+**実装モジュール**: `milcy/eval/robustness.py` (`RobustnessEvaluator`)
 
 実環境を模倣した 3 種類のストレステストを実施し、総合頑健性スコアを算出します。
 
@@ -393,7 +393,7 @@ surrogate:
 | `low_speed_mps` | 6.0 | これより低いとスタール判定が増え、スコアが 0 埋めになるリスク |
 | `mid_speed_mps` | 10.0 | 高速すぎると構造破壊・発散が増える。8〜12 程度が安全 |
 | `duration_s` | 6.0 | 短すくと着地前で打ち切り。長すくと計算コスト↑。5〜8 秒推奨 |
-| `dt_max` | 0.02 | 固定ステップ RK4 等の上限。小さいほど精密・遅い |
+| `dt` | 0.002 | 6DoF RK4 ステップ上限（`dt <= 0.002 s`）。小さいほど精密・遅い |
 
 #### `trim` セクション
 
@@ -994,7 +994,7 @@ python -m milcy.cli --config config/milcy_map_elites.yaml --iterations 20 --trim
 | ファイル | クラス/関数 | 役割 |
 | :--- | :--- | :--- |
 | `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer`, `estimate_analytical_trim_elevon_deg` | 解析トリム初期解付き有界 Nelder-Mead 最適化 |
-| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復の 10 フライト一括評価 |
+| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復・折り非対称・CG ずれ・複合外乱の 16 フライト一括評価 |
 | `milcy/cfd/stl_export.py` | `export_candidate_to_stl`, `export_faces_to_stl` | 水密薄肉 3D STL エクスポータ |
 | `milcy/cfd/openfoam_case.py` | `generate_openfoam_case`, `parse_openfoam_force_coeffs` | OpenFOAM `kOmegaSSTLM` ケース生成・空力係数パーサ |
 | `milcy/cfd/calibration.py` | `CFDCalibrationProfile`, `fit_parsimonious_cfd_calibration` | CFD-to-VLM 4 パラメータ校正・K-fold/ホールドアウト検証 |

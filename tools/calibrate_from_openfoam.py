@@ -132,6 +132,23 @@ def run_openfoam_calibration(
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
 
+        # Compute raw VLM CG-relative aerodynamic center (cm_slope / cl_slope) for exact 6DoF parity
+        import numpy as np
+
+        probe_alphas = (-2.0, 2.0, 6.0, 10.0)
+        probe_cls: List[float] = []
+        probe_cms: List[float] = []
+        for a_p in probe_alphas:
+            pcl_p, _, pcm_p, _, _ = raw_vlm.solve_alpha(
+                panels, aic, a_p, 8.0, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+            )
+            probe_cls.append(pcl_p)
+            probe_cms.append(pcm_p)
+        probe_rad = np.radians(probe_alphas)
+        cl_slope_raw = float(np.polyfit(probe_rad, probe_cls, 1)[0])
+        cm_slope_raw = float(np.polyfit(probe_rad, probe_cms, 1)[0])
+        vlm_x_ac_rel = cm_slope_raw / cl_slope_raw if abs(cl_slope_raw) > 1.0e-6 else 0.0
+
         for speed_mps, alpha_deg in sweeps:
             case_dir = cand_dir / f"u{speed_mps:.0f}_a{alpha_deg:+.0f}"
             generate_openfoam_case(
@@ -153,7 +170,13 @@ def run_openfoam_calibration(
             subprocess.run(["simpleFoam"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
-            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
+            cfd = parse_openfoam_force_coeffs(
+                coeff_path,
+                tail_fraction=0.25,
+                ref_chord_m=c_ref,
+                ref_span_m=b_ref,
+                alpha_deg=alpha_deg,
+            )
 
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
@@ -186,6 +209,7 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 vlm_cd0=v_cd0_raw,
                 vlm_cdi=v_cdi,
+                vlm_x_ac_rel=vlm_x_ac_rel,
             )
             points.append(pt)
             case_logs.append(
