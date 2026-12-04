@@ -2121,20 +2121,17 @@ def _perpendicular_bisector_3d(
     return mid, (dz / norm, -dx / norm)
 
 
-def _corner_crease(nose_v: float) -> Tuple[Vec2, Vec2]:
-    """Crease that folds the upper corner onto the centre line.
-
-    The crease is the perpendicular bisector of the corner and its landing
-    point, computed in the *real* geometry of the sheet, so the corner lands
-    exactly on the centre line even though the sheet is not square.
-    """
-    corner = _uv_to_sheet_plane((0.0, 1.0))
-    target = _uv_to_sheet_plane((0.5, nose_v))
+def _corner_crease(nose_v: float, center_u: float = 0.5, right: bool = False) -> Tuple[Vec2, Vec2]:
+    """Crease that folds the upper corner onto the centre line at ``center_u``."""
+    corner = _uv_to_sheet_plane((1.0 if right else 0.0, 1.0))
+    target = _uv_to_sheet_plane((center_u, nose_v))
+    center_z = _uv_to_sheet_plane((center_u, 0.5))[1]
     mid, direction = _perpendicular_bisector_3d(corner, target)
-    clipped = _clip_line_to_rect(mid, direction, max_z=0.0)
+    clipped = _clip_line_to_rect(mid, direction, min_z=center_z) if right else _clip_line_to_rect(mid, direction, max_z=center_z)
     if clipped is None:
-        return ((0.0, 0.5), (0.5, 1.0))
-    return (_sheet_plane_to_uv(clipped[0]), _sheet_plane_to_uv(clipped[1]))
+        return ((center_u, 1.0), (1.0, 0.5)) if right else ((0.0, 0.5), (center_u, 1.0))
+    p0, p1 = _sheet_plane_to_uv(clipped[0]), _sheet_plane_to_uv(clipped[1])
+    return ((p0, p1) if p0[1] >= p1[1] else (p1, p0)) if right else ((p0, p1) if p0[1] <= p1[1] else (p1, p0))
 
 
 def _mirror_crease(crease: Tuple[Vec2, Vec2]) -> Tuple[Vec2, Vec2]:
@@ -2145,40 +2142,23 @@ def _mirror_crease(crease: Tuple[Vec2, Vec2]) -> Tuple[Vec2, Vec2]:
     )
 
 
-def _collar_crease(corner_p0: Vec2, corner_p1: Vec2) -> Tuple[Vec2, Vec2]:
-    """Crease that folds the slanted edge of the nose onto the centre line.
-
-    Computes the exact angle bisector between the rearward ray along the
-    corner crease and the rearward centreline (-x) passing through their
-    intersection on z=0, then clips to the left half-sheet (z <= 0). This
-    guarantees the reflected nose edge lands on z=0 without protruding past
-    the A4 nose edge or crossing the centreline.
-    """
-    a = _uv_to_sheet_plane(corner_p0)
-    b = _uv_to_sheet_plane(corner_p1)
-    if a[0] >= b[0]:
-        hi, lo = a, b
-    else:
-        hi, lo = b, a
-    dx = lo[0] - hi[0]
-    dz = lo[1] - hi[1]
-    if abs(dz) > 1e-12:
-        t_c = -hi[1] / dz
-        apex = (hi[0] + t_c * dx, 0.0)
-    else:
-        apex = (0.5 * SHEET_LENGTH_M, 0.0)
+def _collar_crease(corner_p0: Vec2, corner_p1: Vec2, center_u: float = 0.5, right: bool = False) -> Tuple[Vec2, Vec2]:
+    """Crease that folds the slanted edge of the nose onto the centre line at ``center_u``."""
+    center_z = _uv_to_sheet_plane((center_u, 0.5))[1]
+    a, b = _uv_to_sheet_plane(corner_p0), _uv_to_sheet_plane(corner_p1)
+    hi, lo = (a, b) if a[0] >= b[0] else (b, a)
+    dx, dz = lo[0] - hi[0], lo[1] - hi[1]
+    apex = (hi[0] + ((center_z - hi[1]) / dz) * dx, center_z) if abs(dz) > 1e-12 else (0.5 * SHEET_LENGTH_M, center_z)
     norm = math.hypot(dx, dz)
     edge_dir = (dx / norm, dz / norm) if norm > 1e-12 else (-1.0, 0.0)
-    centre_dir = (-1.0, 0.0)
-    bisector = (edge_dir[0] + centre_dir[0], edge_dir[1] + centre_dir[1])
+    bisector = (edge_dir[0] - 1.0, edge_dir[1])
     bnorm = math.hypot(*bisector)
     bisector = (bisector[0] / bnorm, bisector[1] / bnorm) if bnorm > 1e-12 else (-1.0, 0.0)
-    clipped = _clip_line_to_rect(apex, bisector, max_z=0.0)
+    clipped = _clip_line_to_rect(apex, bisector, min_z=center_z) if right else _clip_line_to_rect(apex, bisector, max_z=center_z)
     if clipped is None:
-        return ((0.0, 0.0), (0.5, 1.0))
-    p0 = _sheet_plane_to_uv(clipped[0])
-    p1 = _sheet_plane_to_uv(clipped[1])
-    return (p0, p1) if p0[1] <= p1[1] else (p1, p0)
+        return ((center_u, 1.0), (1.0, 0.0)) if right else ((0.0, 0.0), (center_u, 1.0))
+    p0, p1 = _sheet_plane_to_uv(clipped[0]), _sheet_plane_to_uv(clipped[1])
+    return ((p0, p1) if p0[1] >= p1[1] else (p1, p0)) if right else ((p0, p1) if p0[1] <= p1[1] else (p1, p0))
 
 
 def mesh_payload(mesh: OrigamiMesh) -> Dict[str, Any]:
