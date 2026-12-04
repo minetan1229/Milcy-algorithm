@@ -526,31 +526,31 @@ class ParametricOrigamiCompiler:
                     set_group="winglet_r",
                 ),
             ])
+        el_u_out = min(p.wing_u - 0.03, max(p.elevon_u_outer, p.winglet_u + 0.025)) if has_winglet_eff else p.elevon_u_outer
         wing_creases.extend([
             Crease(
                 key="elevon_l",
-                p0=(p.elevon_u_outer, p.elevon_v),
+                p0=(el_u_out, p.elevon_v),
                 p1=(p.wing_u - 0.005, p.elevon_v),
                 angle_deg=abs(p.elevon_left),
                 side=-1,
                 up=p.elevon_left >= 0,
                 level=0,
-                groups=("wing_l", "winglet_l") if has_winglet_eff else ("wing_l",),
+                groups=("wing_l",),
                 set_group="elevon_l",
             ),
             Crease(
                 key="elevon_r",
                 p0=(1.0 - p.wing_u + 0.005, p.elevon_v),
-                p1=(1.0 - p.elevon_u_outer, p.elevon_v),
+                p1=(1.0 - el_u_out, p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,
                 up=p.elevon_right >= 0,
                 level=0,
-                groups=("wing_r", "winglet_r") if has_winglet_eff else ("wing_r",),
+                groups=("wing_r",),
                 set_group="elevon_r",
             ),
         ])
-        creases.extend(wing_creases)
 
         if p.fold_count >= 5:
             # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
@@ -563,8 +563,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            rf_p0 = _clip_uv_point(matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2])
+            c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
+            b5 = (p.keel_offset_u - 0.01, min(p.tip_v - 0.03, p.tip_v2 + 0.20))
+            rf_p0 = _clip_uv_point(matvec3(m_col, (b5[0], b5[1], 1.0))[:2])
+            rf_p1 = _clip_uv_point(matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
             rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
             creases.extend([
                 Crease(
@@ -572,7 +574,7 @@ class ParametricOrigamiCompiler:
                     p0=rf_p0,
                     p1=rf_p1,
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=True,
                     level=4,
                     groups=("collar_l",),
@@ -583,7 +585,7 @@ class ParametricOrigamiCompiler:
                     p0=rf_r0,
                     p1=rf_r1,
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=False,
                     level=4,
                     groups=("collar_r",),
@@ -602,8 +604,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2])
+            c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
+            b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
+            tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
+            tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
             tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
             creases.extend([
                 Crease(
@@ -611,7 +615,7 @@ class ParametricOrigamiCompiler:
                     p0=tk_p0,
                     p1=tk_p1,
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=True,
                     level=5,
                     groups=("flap_l",),
@@ -622,7 +626,7 @@ class ParametricOrigamiCompiler:
                     p0=tk_r0,
                     p1=tk_r1,
                     angle_deg=180.0,
-                    side=1,
+                    side=-1,
                     up=False,
                     level=5,
                     groups=("flap_r",),
@@ -630,6 +634,7 @@ class ParametricOrigamiCompiler:
                 ),
             ])
 
+        creases.extend(wing_creases)
         g = genome_from_creases(creases, key="v3_origami")
         steps = list(g.steps)
         if len(steps) > MAX_FOLD_STEPS:

@@ -313,6 +313,51 @@ def _compute_mesh_inertia_diag(
     return diag
 
 
+_ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
+
+
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+    """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
+    faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
+    if len(faces) < 2:
+        return True, 0.0, []
+    by_id = {f.fid: idx for idx, f in enumerate(faces)}
+    adj_pairs = list(adjacency) if adjacency is not None else adjacent_panel_pairs(pattern)
+    direct = {(min(f.fid, lk.neighbour_fid), max(f.fid, lk.neighbour_fid)) for f in faces for lk in getattr(f, "links", ()) if lk.neighbour_fid >= 0}
+    face_edges: List[List[Tuple[float, float, float, float, float, float, float]]] = []
+    for f in faces:
+        poly, r, t = getattr(f, "poly3d", ()), getattr(f, "rot", None), getattr(f, "trans", None)
+        if len(poly) < 2 or r is None or t is None:
+            face_edges.append([])
+            continue
+        pts = [(r[0][0]*(p[0]-t[0])+r[1][0]*(p[1]-t[1])+r[2][0]*(p[2]-t[2]), r[0][2]*(p[0]-t[0])+r[1][2]*(p[1]-t[1])+r[2][2]*(p[2]-t[2])) for p in poly]
+        face_edges.append([(pts[k][0], pts[k][1], pts[(k+1)%len(pts)][0], pts[(k+1)%len(pts)][1], (pts[(k+1)%len(pts)][0]-pts[k][0])/la, (pts[(k+1)%len(pts)][1]-pts[k][1])/la, la) for k in range(len(pts)) if (la := math.hypot(pts[(k+1)%len(pts)][0]-pts[k][0], pts[(k+1)%len(pts)][1]-pts[k][1])) > 1.0e-6])
+    worst_gap, viols = 0.0, []
+    for fid_i, fid_j in adj_pairs:
+        i, j = by_id.get(fid_i), by_id.get(fid_j)
+        if i is None or j is None:
+            continue
+        fi, fj = faces[i], faces[j]
+        gi, gj = str(getattr(fi, "group", "")), str(getattr(fj, "group", ""))
+        is_dir = (min(fid_i, fid_j), max(fid_i, fid_j)) in direct
+        if allow_elevon_slit and not is_dir and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
+            continue
+        ri, ti, rj, tj, thresh = fi.rot, fi.trans, fj.rot, fj.trans, (direct_link_max_gap_m if is_dir else max_gap_m)
+        for a0x, a0z, _, _, dx, dz, la in face_edges[i]:
+            for b0x, b0z, b1x, b1z, _, _, _ in face_edges[j]:
+                if abs(dx*(b0z-a0z)-dz*(b0x-a0x)) > 1.0e-5 or abs(dx*(b1z-a0z)-dz*(b1x-a0x)) > 1.0e-5:
+                    continue
+                t0, t1 = dx*(b0x-a0x)+dz*(b0z-a0z), dx*(b1x-a0x)+dz*(b1z-a0z)
+                lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
+                if hi - lo <= 5.0e-4:
+                    continue
+                pm = max(math.sqrt(sum(((ri[c][0]*(a0x+s*dx)+ri[c][2]*(a0z+s*dz)+ti[c])-(rj[c][0]*(a0x+s*dx)+rj[c][2]*(a0z+s*dz)+tj[c]))**2 for c in (0, 1, 2))) for s in (lo, hi))
+                worst_gap = max(worst_gap, pm)
+                if pm > thresh:
+                    viols.append((gi, gj, (hi - lo) * 1000.0, pm * 1000.0))
+    return (len(viols) == 0), worst_gap, viols
+
+
 def extract_airframe_geometry(
     geometry_obj: Any,
     step_count: int = 20,
@@ -381,6 +426,8 @@ def extract_airframe_geometry(
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
             if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
+                fold_valid = False
+            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)

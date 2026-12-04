@@ -25,23 +25,25 @@ def test_compiler_keeps_wingspan_within_a4_width_at_large_nose_length_ratio() ->
 
 
 def test_elevon_crease_includes_winglet_group_to_prevent_tip_tear() -> None:
-    """Elevon fold must include winglet group when winglet is present so wingtip does not tear."""
+    """Elevon fold must stay inboard of active winglet and exclude winglet group (ISS-101)."""
     compiler = ParametricOrigamiCompiler()
     cfg = ParametricOrigamiConfig(
         wing=ParametricWingSpec(has_winglet=True, elevon_left_deg=6.0, elevon_right_deg=6.0),
     )
     steps = compiler.compile_steps(cfg)
-    has_active_winglet = any(s.label == "winglet_l" for s in steps)
+    wl_l = next((s for s in steps if s.label == "winglet_l"), None)
+    wl_r = next((s for s in steps if s.label == "winglet_r"), None)
     elev_steps = [s for s in steps if s.label in ("elevon_l", "elevon_r")]
     assert len(elev_steps) == 2
     for s in elev_steps:
-        if has_active_winglet:
-            if s.label == "elevon_l":
-                assert "winglet_l" in s.group
-            else:
-                assert "winglet_r" in s.group
+        if s.label == "elevon_l":
+            assert s.group == ("wing_l",)
+            if wl_l is not None:
+                assert s.crease_line[0][0] > wl_l.crease_line[0][0]
         else:
-            assert s.group == ("wing_l",) if s.label == "elevon_l" else s.group == ("wing_r",)
+            assert s.group == ("wing_r",)
+            if wl_r is not None:
+                assert s.crease_line[1][0] < wl_r.crease_line[0][0]
 
 
 def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
