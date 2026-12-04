@@ -45,7 +45,7 @@ def evaluate_attached_aero(
     x_ac_rel: Any,
     polhamus_cm_coeff: Any = 0.08,
     cl_max: Optional[Any] = None,
-    xp: Any = np,
+    xp: Any = np, sin_alpha: Optional[Any] = None, cos_alpha: Optional[Any] = None,
 ) -> Tuple[Any, Any, Any, Any]:
     """Evaluate attached-flow (CL, CL_vortex, CD, Cm) with exact VLM/6DoF/CFD parity.
 
@@ -66,8 +66,7 @@ def evaluate_attached_aero(
     Returns:
         Tuple of (cl_att, cl_vortex, cd_att, cm_att).
     """
-    sa = xp.sin(alpha)
-    ca = xp.cos(alpha)
+    sa, ca = (xp.sin(alpha) if sin_alpha is None else sin_alpha), (xp.cos(alpha) if cos_alpha is None else cos_alpha)
     sign_a = xp.where(alpha >= 0.0, 1.0, -1.0)
     cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * sign_a
 
@@ -85,3 +84,11 @@ def evaluate_attached_aero(
     cm_vortex = (x_ac_rel + polhamus_cm_coeff) * cl_vortex
     cm_att = cm_lin + cm_vortex
     return cl_att, cl_vortex, cd_att, cm_att
+def evaluate_attached_aero_scalar(alpha: float, cl_lin: float, cm_lin: float, cd0: float, induced_k: float, polhamus_kv: float, x_ac_rel: float, polhamus_cm_coeff: float = 0.08, cl_max: Optional[float] = None, sa: Optional[float] = None, ca: Optional[float] = None) -> Tuple[float, float, float, float]:
+    """NaN-preserving scalar SSOT mirror of evaluate_attached_aero for CPU 6DoF fastpath."""
+    s_a, c_a = (math.sin(alpha) if sa is None else sa), (math.cos(alpha) if ca is None else ca)
+    cl_lin_eff, cl_v_raw = ((float("nan") if math.isnan(cl_max) else (-cl_max if cl_lin < -cl_max else (cl_max if cl_lin > cl_max else cl_lin))) if cl_max is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
+    cl_sum = cl_lin_eff + cl_v_raw
+    cl_att = (-cl_max if cl_sum < -cl_max else (cl_max if cl_sum > cl_max else cl_sum)) if cl_max is not None else cl_sum
+    cl_v = cl_att - cl_lin_eff
+    return cl_att, cl_v, cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + abs(cl_v * math.tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))), cm_lin + (x_ac_rel + polhamus_cm_coeff) * cl_v
