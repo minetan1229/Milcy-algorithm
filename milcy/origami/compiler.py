@@ -31,7 +31,6 @@ from milcy.origami.domain import (
     RESIDUAL_CREASE_DEG,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
-    mirror_crease,
     Crease,
 )
 from milcy.origami.layout import OrigamiLayoutParams as OrigamiLayoutParams, compute_origami_layout_params as compute_origami_layout_params
@@ -509,7 +508,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="wing_r",
-                p0=(1.0 - p.wing_u, 0.0),
+                p0=(p.wing_r_nose, 0.0),
                 p1=(p.wing_r_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=-1,
@@ -560,7 +559,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="elevon_r",
-                p0=(1.0 - p.wing_u + 0.005, p.elevon_v),
+                p0=(p.wing_r_nose + 0.005, p.elevon_v),
                 p1=(1.0 - el_u_out, p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,
@@ -586,7 +585,16 @@ class ParametricOrigamiCompiler:
             b5 = (p.keel_offset_u - 0.01, min(p.tip_v - 0.03, p.tip_v2 + 0.20))
             rf_p0 = _clip_uv_point(matvec3(m_col, (b5[0], b5[1], 1.0))[:2])
             rf_p1 = _clip_uv_point(matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
-            rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
+            m_col_r = make_reflection_matrix(
+                p.collar_r[0],
+                (p.collar_r[1][0] - p.collar_r[0][0], p.collar_r[1][1] - p.collar_r[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
+            b5_r = (p.keel_offset_u + 0.01, b5[1])
+            rf_r1 = _clip_uv_point(matvec3(m_col_r, (b5_r[0], b5_r[1], 1.0))[:2])
+            rf_r0 = _clip_uv_point(matvec3(m_col_r, (b5_r[0] - 0.02 * cr_du, b5_r[1] - 0.02 * cr_dv, 1.0))[:2])
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
@@ -627,7 +635,16 @@ class ParametricOrigamiCompiler:
             b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
             tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
             tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
-            tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
+            m_crn_r = make_reflection_matrix(
+                p.crease_r[0],
+                (p.crease_r[1][0] - p.crease_r[0][0], p.crease_r[1][1] - p.crease_r[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
+            b6_r = (p.keel_offset_u + 0.02, b6[1])
+            tk_r1 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2])
+            tk_r0 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2])
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
