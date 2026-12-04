@@ -160,19 +160,24 @@ def validate_crease_pattern_physics(
 
     flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 170.0]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
         p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
         p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
-        raw_uv_segments.append((p0, p1, 1 if s.mountain else -1))
+        seg = (p0, p1, 1 if s.mountain else -1)
+        raw_uv_segments.append(seg)
+        if not s.group and s.set_group_pair is None:
+            finite_uv_segments.append(seg)
     uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
     # (e.g. left-only corner/collar folds) do not cut unrelated opposite-side layers.
     try:
-        from milcy.origami.kernel_25d import Sequential2DOrigamiKernel
+        from milcy.origami.kernel_25d import FoldedPolygon2D, Sequential2DOrigamiKernel, _matmul3, _matvec3, identity3, make_reflection_matrix
 
         kernel = Sequential2DOrigamiKernel()
+        id3 = identity3()
         for s in flat_steps:
             u0, v0 = float(s.crease_line[0][0]), float(s.crease_line[0][1])
             u1, v1 = float(s.crease_line[1][0]), float(s.crease_line[1][1])
@@ -183,9 +188,9 @@ def validate_crease_pattern_physics(
             step_sense = 1 if s.mountain else -1
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
-            # Check only layers that were already flipped (face_up=False) and whose cut overlaps this finite segment
+            # Check all reflected layers (including even-bounce face_up=True layers) whose cut overlaps this segment
             for poly in list(kernel.polygons):
-                if poly.face_up:
+                if poly.uv_affine_inv == id3:
                     continue
                 _, _, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                 if cut_seg is None:
@@ -209,7 +214,7 @@ def validate_crease_pattern_physics(
                 if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
                     continue
                 # On a flipped layer (face_up=False), mountain/valley sense reverses in flat UV space
-                eff_sense = -step_sense
+                eff_sense = step_sense if poly.face_up else -step_sense
                 raw_p0 = (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M)
                 raw_p1 = (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M)
                 if (
@@ -217,10 +222,21 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
-            # Advance 2.5D kernel for polygons overlapping this finite crease segment
-            from milcy.origami.kernel_25d import FoldedPolygon2D, _matmul3, _matvec3, make_reflection_matrix
-
-            if seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
+            # Advance 2.5D kernel: symmetric crease-and-open folds (set_group_pair) split in place
+            # so subsequent left/right bilateral nose folds do not miss the left half.
+            if s.set_group_pair is not None:
+                split_polys: List[FoldedPolygon2D] = []
+                for poly in kernel.polygons:
+                    stay_v, move_v, _ = kernel.clip_polygon(poly, (u0, v0), (du, dv))
+                    if move_v is not None:
+                        split_polys.append(FoldedPolygon2D(kernel.next_fid, move_v, poly.z_index, poly.face_up, poly.uv_affine_inv, s.set_group_pair[0]))
+                        kernel.next_fid += 1
+                    if stay_v is not None:
+                        split_polys.append(FoldedPolygon2D(kernel.next_fid, stay_v, poly.z_index, poly.face_up, poly.uv_affine_inv, s.set_group_pair[1]))
+                        kernel.next_fid += 1
+                if split_polys:
+                    kernel.polygons = split_polys
+            elif seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
                 kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
             else:
                 refl = make_reflection_matrix((u0, v0), (du, dv), kernel.sheet_width_m, kernel.sheet_length_m)
@@ -254,9 +270,9 @@ def validate_crease_pattern_physics(
                         refl_v = [_matvec3(refl, (vx, vy, 1.0))[:2] for vx, vy in move_v]
                         refl_v.reverse()
                         moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), poly.group))
-                moved_local.sort(key=lambda item: -item[0] if bool(s.mountain) else item[0])
+                moved_local.sort(key=lambda item: item[0] if bool(s.mountain) else -item[0])
                 for rank, (_, verts, f_up, aff, grp) in enumerate(moved_local):
-                    nz = (max_z + 1 + rank) if bool(s.mountain) else (min_z - 1 - rank)
+                    nz = (min_z - 1 - rank) if bool(s.mountain) else (max_z + 1 + rank)
                     next_polys.append(
                         FoldedPolygon2D(
                             fid=kernel.next_fid,
@@ -313,22 +329,21 @@ def validate_crease_pattern_physics(
                     ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
                     if not any(abs(((ang - a + 180.0) % 360.0) - 180.0) < 0.5 for a, _ in rays):
                         rays.append((ang, sense))
-        # Catch isolated interior slits when no flat-fold vertices exist at all
-        # (a crease with both endpoints strictly inside the sheet and zero intersections
-        # cannot be flat-folded on an uncut sheet).
-        if not clusters:
-            bmargin = 1.0e-4
-            for p0, p1, sense_i in segs:
-                p0_in = bmargin < p0[0] < SHEET_WIDTH_M - bmargin and bmargin < p0[1] < SHEET_LENGTH_M - bmargin
-                p1_in = bmargin < p1[0] < SHEET_WIDTH_M - bmargin and bmargin < p1[1] < SHEET_LENGTH_M - bmargin
-                if p0_in and p1_in:
-                    ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0])) % 360.0
-                    clusters.append((p0, [(ang, sense_i)]))
         return clusters
 
     # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
     # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
     vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
+    # Unconditionally catch disconnected isolated slits and degree-1 dead-end creases (even when other vertices exist)
+    bmargin = 1.0e-4
+    for p0, p1, sense_i in finite_uv_segments:
+        p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc, _ in vertex_clusters)
+        p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc, _ in vertex_clusters)
+        if not p0_hit and not p1_hit:
+            for ep, other in ((p0, p1), (p1, p0)):
+                if bmargin < ep[0] < SHEET_WIDTH_M - bmargin and bmargin < ep[1] < SHEET_LENGTH_M - bmargin:
+                    ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
+                    vertex_clusters.append((ep, [(ang, sense_i)]))
     if len(uv_segments) > len(raw_uv_segments):
         vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
 
