@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -167,6 +167,17 @@ def quaternion_rates_from_body_omega(
     dqy = 0.5 * (qw * q - qx * r + qz * p)
     dqz = 0.5 * (qw * r + qx * q - qy * p)
     return dqw, dqx, dqy, dqz
+
+
+def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
+    """Compute RK4 sub-step counts matching CPU scalar path without NaN/inf int64 casts."""
+    finite_mid = xp.where(xp.isfinite(lam_dt), xp.clip(lam_dt, 0.0, 192.0), 3.0)
+    n_mid = xp.minimum(128, xp.maximum(2, xp.ceil(finite_mid / 1.5).astype(xp.int64)))
+    return xp.where(
+        lam_dt <= 1.5,
+        1,
+        xp.where(lam_dt >= 192.0, 128, xp.where(xp.isnan(lam_dt), 2, n_mid)),
+    )
 
 
 class LightweightFlight6DoF:
@@ -545,11 +556,7 @@ class LightweightFlight6DoF:
             lam_damp = xp.maximum(xp.maximum(lam_p, lam_q), lam_r)
             lam_max = xp.where(active, xp.maximum(lam_damp, xp.maximum(wn_pitch, wn_yaw)), 0.0)
             lam_dt = lam_max * dt
-            n_sub_arr = xp.where(
-                lam_dt <= 1.5,
-                1,
-                xp.minimum(128, xp.maximum(2, xp.ceil(lam_dt / 1.5).astype(xp.int64))),
-            )
+            n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
             max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
             sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
 
