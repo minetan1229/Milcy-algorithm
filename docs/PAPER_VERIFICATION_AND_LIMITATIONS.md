@@ -67,14 +67,15 @@ python tools/run_paper_benchmarks.py \
 - `2.0 mm`（旧設定）: $C_D = 0.04279, C_L = 0.14906, C_m = -0.01038$（鈍頭バイアスにより $C_D$ が +37% 過大評価）
 
 ### 5.3 5 機体 15 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
-- 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後:
-  - $C_L$ RMSE: `0.0109` → **`0.0069`**（5-fold CV: `0.0069`）
-  - $C_D$ RMSE: `0.0170` → **`0.0048`**（5-fold CV: `0.0052`）
-  - $C_m$ RMSE: `0.0035` → **`0.0025`**（5-fold CV: `0.0028`）
-  - $L/D$ Spearman $\rho$: `0.879` → **`0.932`**（5-fold CV: `0.932`）
-  - $C_m$ 符号一致率: `86.7%` → **`100.0%`**（未見機体ホールドアウト: `100.0%`, $C_D$ RMSE `0.0045`）
-- 同定パラメータ: `polhamus_kv = 1.135`、`cd0_form_offset = 0.0111`、`oswald_efficiency_cap = 0.597`、`x_ac_shift_c = +0.0140`。
+- 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。現行 HEAD VLM（`ISS-201`/`ISS-203`/`ISS-303` 反映済）に対し、既存 15 件の OpenFOAM CFD 観測値を用いたオフライン再フィッティング（`tools/calibrate_from_openfoam.py --refit-from-report`）による暫定パリティ同期を実施（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
+- 校正前（Raw HEAD VLM）→ 校正後（現行コード完全再現値）:
+  - $C_L$ RMSE: `0.0135` → **`0.0074`**（5-fold CV: `0.0074`）
+  - $C_D$ RMSE: `0.0167` → **`0.0044`**（5-fold CV: `0.0048`）
+  - $C_m$ RMSE: `0.0047` → **`0.0048`**（5-fold CV: `0.0053`。旧校正ファイルの `0.0053` からは改善したが、Raw VLM の `0.0047` に対しては +0.0001 と僅かに悪化しており、低 $Re$ 遷移域の $C_m$ 格子依存性および 4 パラメータ同時最適化の限界を反映）
+  - $L/D$ Spearman $\rho$: `0.896` → **`0.957`**（5-fold CV: `0.943`）
+  - $C_m$ 符号一致率: `80.0%` → **`80.0%`**
+  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE `0.0118`, $C_D$ RMSE `0.0044`, $C_m$ RMSE `0.0022`, $C_m$ 符号一致率 `100.0%`, $L/D$ Spearman $\rho = 0.500$
+- 同定パラメータ: `polhamus_kv = 1.145`、`cd0_form_offset = 0.0107`、`oswald_efficiency_cap = 0.599`、`x_ac_shift_c = -0.0008`。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
 - 5 シード（42–46）、24 反復での基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
