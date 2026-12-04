@@ -1,4 +1,85 @@
 {
+  "provenance": {
+    "git_commit": "492c557bd68ffedb58d7ef27eda9cef82c157523",
+    "python_version": "3.11.2",
+    "numpy_version": "2.1.3",
+    "timestamp_utc": "2026-12-04T22:45:50.118799+00:00",
+    "command": "tools/calibrate_from_openfoam.py --refit-from-report docs/data/openfoam_calibration_report.json --output-report docs/data/openfoam_calibration_report.json",
+    "openfoam_version": "OpenFOAM v1912",
+    "openfoam_recalculated_airframes": [
+      "cal_wide_wing_ballast15",
+      "cal_heavy_nose_6fold"
+    ],
+    "openfoam_recalculated_cases": [
+      {
+        "candidate_id": "cal_wide_wing_ballast15",
+        "speed_mps": 6.0,
+        "alpha_deg": 4.0,
+        "yplus_avg": 3.768,
+        "yplus_max": 25.753,
+        "cells": 358671
+      },
+      {
+        "candidate_id": "cal_wide_wing_ballast15",
+        "speed_mps": 8.0,
+        "alpha_deg": 8.0,
+        "yplus_avg": 4.839,
+        "yplus_max": 30.64,
+        "cells": 358671
+      },
+      {
+        "candidate_id": "cal_wide_wing_ballast15",
+        "speed_mps": 10.0,
+        "alpha_deg": 2.0,
+        "yplus_avg": 5.28,
+        "yplus_max": 33.443,
+        "cells": 358671
+      },
+      {
+        "candidate_id": "cal_heavy_nose_6fold",
+        "speed_mps": 6.0,
+        "alpha_deg": 4.0,
+        "yplus_avg": 3.54,
+        "yplus_max": 24.648,
+        "cells": 346641
+      },
+      {
+        "candidate_id": "cal_heavy_nose_6fold",
+        "speed_mps": 8.0,
+        "alpha_deg": 8.0,
+        "yplus_avg": 4.557,
+        "yplus_max": 28.59,
+        "cells": 346641
+      },
+      {
+        "candidate_id": "cal_heavy_nose_6fold",
+        "speed_mps": 10.0,
+        "alpha_deg": 4.0,
+        "yplus_avg": 5.216,
+        "yplus_max": 31.841,
+        "cells": 346641
+      }
+    ]
+  },
+  "ar_domain": {
+    "portrait_a4_reachable_ar_range": [
+      0.632,
+      1.21
+    ],
+    "uncovered_low_ar_range": [
+      0.63,
+      0.99
+    ],
+    "next_recalibration_target_ar_range": [
+      0.65,
+      1.21
+    ],
+    "naming_note": "cal_glider_high_ar (wingspan_ratio=0.88, winglet_angle_deg=55 deg) has measured AR ~ 0.995 < cal_dart_narrow_no_winglet (AR ~ 1.181) because 55 deg upward winglets reduce horizontal projected span; legacy ID is retained for offline report parity.",
+    "measured_suite_ar_range": [
+      0.94,
+      1.181
+    ]
+  },
   "total_cfd_cases": 15,
   "skipped_unconverged_count": 0,
   "skipped_unconverged": [],
@@ -62,14 +143,14 @@
       "alpha_deg": 4.0,
       "vlm_x_ac_rel": -0.06852,
       "vlm_cl": 0.03902,
-      "cfd_cl": 0.0407,
+      "cfd_cl": 0.0347,
       "vlm_cd": 0.009479,
-      "cfd_cd": 0.0199,
+      "cfd_cd": 0.0226,
       "vlm_cm": 0.018421,
-      "cfd_cm": 0.0159,
+      "cfd_cm": 0.0142,
       "converged": true,
-      "cd_tail_std": 0.0,
-      "cl_tail_std": 9e-05
+      "cd_tail_std": 7e-05,
+      "cl_tail_std": 6e-05
     },
     {
       "candidate_id": "cal_wide_wing_ballast15",
@@ -78,14 +159,14 @@
       "alpha_deg": 8.0,
       "vlm_x_ac_rel": -0.06852,
       "vlm_cl": 0.150076,
-      "cfd_cl": 0.1689,
+      "cfd_cl": 0.1559,
       "vlm_cd": 0.01497,
-      "cfd_cd": 0.0395,
+      "cfd_cd": 0.0386,
       "vlm_cm": 0.010438,
-      "cfd_cm": 0.0039,
+      "cfd_cm": 0.0089,
       "converged": true,
-      "cd_tail_std": 1e-05,
-      "cl_tail_std": 4e-05
+      "cd_tail_std": 5e-05,
+      "cl_tail_std": 0.00022
     },
     {
       "candidate_id": "cal_wide_wing_ballast15",
@@ -94,14 +175,14 @@
       "alpha_deg": 2.0,
       "vlm_x_ac_rel": -0.06852,
       "vlm_cl": -0.016289,
-      "cfd_cl": -0.0219,
+      "cfd_cl": -0.021,
       "vlm_cd": 0.007028,
-      "cfd_cd": 0.0143,
+      "cfd_cd": 0.0189,
       "vlm_cm": 0.022117,
-      "cfd_cm": 0.0229,
+      "cfd_cm": 0.0173,
       "converged": true,
-      "cd_tail_std": 1e-05,
-      "cl_tail_std": 0.00019
+      "cd_tail_std": 7e-05,
+      "cl_tail_std": 0.00013
     },
     {
       "candidate_id": "cal_dart_narrow_no_winglet",
@@ -206,14 +287,14 @@
       "alpha_deg": 4.0,
       "vlm_x_ac_rel": -0.08607,
       "vlm_cl": 0.082643,
-      "cfd_cl": 0.0888,
+      "cfd_cl": 0.0846,
       "vlm_cd": 0.011643,
-      "cfd_cd": 0.0242,
+      "cfd_cd": 0.0257,
       "vlm_cm": 0.000479,
-      "cfd_cm": -0.0047,
+      "cfd_cm": -0.0031,
       "converged": true,
-      "cd_tail_std": 1e-05,
-      "cl_tail_std": 0.00011
+      "cd_tail_std": 3e-05,
+      "cl_tail_std": 0.00023
     },
     {
       "candidate_id": "cal_heavy_nose_6fold",
@@ -222,14 +303,14 @@
       "alpha_deg": 8.0,
       "vlm_x_ac_rel": -0.08607,
       "vlm_cl": 0.191253,
-      "cfd_cl": 0.2163,
+      "cfd_cl": 0.2061,
       "vlm_cd": 0.020072,
-      "cfd_cd": 0.0468,
+      "cfd_cd": 0.0455,
       "vlm_cm": -0.009123,
-      "cfd_cm": -0.0205,
+      "cfd_cm": -0.011,
       "converged": true,
-      "cd_tail_std": 6e-05,
-      "cl_tail_std": 0.00015
+      "cd_tail_std": 5e-05,
+      "cl_tail_std": 0.00036
     },
     {
       "candidate_id": "cal_heavy_nose_6fold",
@@ -238,42 +319,42 @@
       "alpha_deg": 4.0,
       "vlm_x_ac_rel": -0.08607,
       "vlm_cl": 0.082643,
-      "cfd_cl": 0.087,
+      "cfd_cl": 0.0856,
       "vlm_cd": 0.00953,
-      "cfd_cd": 0.0221,
+      "cfd_cd": 0.0241,
       "vlm_cm": 0.000479,
-      "cfd_cm": -0.0037,
+      "cfd_cm": -0.0038,
       "converged": true,
-      "cd_tail_std": 5e-05,
-      "cl_tail_std": 0.00012
+      "cd_tail_std": 3e-05,
+      "cl_tail_std": 0.0001
     }
   ],
   "before_raw_vlm": {
     "count": 15.0,
-    "cl_rmse": 0.013513278183787315,
-    "cd_rmse": 0.01665984877152568,
-    "cm_rmse": 0.00471462481643228,
-    "ld_spearman_rho": 0.8964285714285715,
+    "cl_rmse": 0.011471756540378481,
+    "cd_rmse": 0.016795037275797068,
+    "cm_rmse": 0.0035403001040421505,
+    "ld_spearman_rho": 0.9,
     "cm_sign_agreement": 0.8
   },
   "after_cfd_fitted": {
     "count": 15.0,
-    "cl_rmse": 0.0073962632152549035,
-    "cd_rmse": 0.004443152836030143,
-    "cm_rmse": 0.004784785696122409,
-    "ld_spearman_rho": 0.9571428571428572,
+    "cl_rmse": 0.0074361710917377625,
+    "cd_rmse": 0.003915786718121731,
+    "cm_rmse": 0.0034857792764088043,
+    "ld_spearman_rho": 0.95,
     "cm_sign_agreement": 0.8,
     "active_bound_count": 0.0,
-    "cv_cl_rmse": 0.007435301768493495,
-    "cv_cd_rmse": 0.004795474784127635,
-    "cv_cm_rmse": 0.0053438593296766795,
-    "cv_ld_spearman_rho": 0.9428571428571428
+    "cv_cl_rmse": 0.007467940589728534,
+    "cv_cd_rmse": 0.0041973059860968935,
+    "cv_cm_rmse": 0.0037634787667349826,
+    "cv_ld_spearman_rho": 0.9357142857142857
   },
   "leave_one_airframe_out_holdout": {
     "count": 3.0,
-    "cl_rmse": 0.011765539716440758,
-    "cd_rmse": 0.004420935196260813,
-    "cm_rmse": 0.0022007624790054453,
+    "cl_rmse": 0.011909449123585698,
+    "cd_rmse": 0.0047499294214588435,
+    "cm_rmse": 0.0020688145743151683,
     "ld_spearman_rho": 0.4999999999999999,
     "cm_sign_agreement": 1.0
   },
@@ -281,15 +362,15 @@
     "version": "1.3-openfoam-4param-map",
     "source": "openfoam_parsimonious_map_fit",
     "low_ar_cl_alpha_blend": 0.0,
-    "polhamus_kv": 1.1450965827373716,
-    "cd0_form_offset": 0.010749698209557871,
+    "polhamus_kv": 1.1262610623345184,
+    "cd0_form_offset": 0.011375911228811668,
     "cd0_layer_drag": 0.0,
     "cd0_re_ref": 120000.0,
     "cd0_re_exp": 0.35,
-    "oswald_efficiency_cap": 0.5989523889092622,
+    "oswald_efficiency_cap": 0.6065568486212338,
     "cl0_bias": 0.0,
     "cm0_bias": 0.0,
-    "x_ac_shift_c": -0.0007538691492946165,
+    "x_ac_shift_c": 0.004845323267615225,
     "stall_alpha_offset_deg": 0.0,
     "cm_q_base": -0.95,
     "cl_p_base": -0.5,

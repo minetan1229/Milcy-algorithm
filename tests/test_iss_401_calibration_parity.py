@@ -116,3 +116,23 @@ def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> Non
     reported = report["after_cfd_fitted"]
     for k in ("cl_rmse", "cd_rmse", "cm_rmse", "cm_sign_agreement", "ld_spearman_rho"):
         assert math.isclose(float(eval_metrics[k]), float(reported[k]), rel_tol=0.0, abs_tol=1.0e-5), f"Metric {k} mismatch"
+
+
+def test_iss_504_live_openfoam_recalibration_provenance() -> None:
+    """Verify ISS-504 live OpenFOAM v1912 recalibration provenance for the 2 fc>=5 airframes (6 cases)."""
+    report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
+    prov = report["provenance"]
+    assert prov.get("openfoam_version") == "OpenFOAM v1912"
+    assert set(prov.get("openfoam_recalculated_airframes", [])) == {
+        "cal_wide_wing_ballast15",
+        "cal_heavy_nose_6fold",
+    }
+    recalc_cases = prov.get("openfoam_recalculated_cases", [])
+    assert len(recalc_cases) == 6
+    assert {str(c["candidate_id"]) for c in recalc_cases} == {
+        "cal_wide_wing_ballast15",
+        "cal_heavy_nose_6fold",
+    }
+    for c in recalc_cases:
+        assert float(c["yplus_avg"]) > 0.0
+        assert int(c["cells"]) > 100_000
