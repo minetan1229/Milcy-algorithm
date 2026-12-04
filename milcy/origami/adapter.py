@@ -179,13 +179,19 @@ def detect_strict_self_intersections(
                 )
                 if n_dot > 0.99:
                     edge_eps = max(float(tolerance), 1.0e-5)
-                    # Parallel layers separated by > edge_eps along normal cannot have segments within edge_eps
-                    plane_sep = abs(
-                        (pi[0][0] - pj[0][0]) * fi.normal[0]
-                        + (pi[0][1] - pj[0][1]) * fi.normal[1]
-                        + (pi[0][2] - pj[0][2]) * fi.normal[2]
-                    )
-                    if plane_sep > edge_eps + 1.0e-5:
+                    # Reject only when all vertices of pj lie strictly on one side of pi's plane
+                    nx_i, ny_i, nz_i = fi.normal
+                    p0x, p0y, p0z = pi[0]
+                    sep_thresh = edge_eps + 1.0e-5
+                    d_min = math.inf
+                    d_max = -math.inf
+                    for qx, qy, qz in pj:
+                        dk = (qx - p0x) * nx_i + (qy - p0y) * ny_i + (qz - p0z) * nz_i
+                        if dk < d_min:
+                            d_min = dk
+                        if dk > d_max:
+                            d_max = dk
+                    if d_min > sep_thresh or d_max < -sep_thresh:
                         continue
                     from milcy.origami.genome import segments_cross
 

@@ -126,7 +126,7 @@ def test_iss302_aabb_broadphase_zero_false_negatives_on_piercing_and_crossings()
     # Coplanar '+' edge-crossing pair (no vertex inside other polygon)
     f_bar1 = FoldedFace(
         fid=3,
-        poly3d=[(-0.03, 0.0, -0.005), (0.03, 0.0, -0.005), (0.03, 0.0, 0.005), (-0.03, 0.0, 0.005)],
+        poly3d=[(-0.03, 0.0, -0.003), (0.03, 0.0, -0.003), (0.03, 0.0, 0.003), (-0.03, 0.0, 0.003)],
         normal=n_y,
         front=n_y,
         level=0,
@@ -190,3 +190,61 @@ def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs()
         assert abs(area_opt - area_ref) <= 1.0e-15, f"cfg {idx}: scanline mismatch {area_opt} vs {area_ref}"
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert elapsed_ms < 2000.0, f"compile_candidate suite unexpectedly slow: {elapsed_ms:.1f} ms"
+
+
+def test_iss302_slightly_tilted_plus_edge_crossing_not_rejected_by_plane_sep() -> None:
+    """A 0.16-deg tilted '+' edge crossing (n_dot > 0.99, pj[0].y ~ +0.10mm) must be detected."""
+    tilt_rad = math.radians(0.16)
+    ny_t, nz_t = math.cos(tilt_rad), -math.sin(tilt_rad)
+    n_y = (0.0, 1.0, 0.0)
+    n_tilt = (0.0, ny_t, nz_t)
+    dy_end = 0.036 * math.tan(tilt_rad)  # ~0.1005 mm (> 0.02 mm, < 0.15 mm stack_clear)
+
+    f_flat = FoldedFace(
+        fid=1,
+        poly3d=[(-0.03, 0.0, -0.003), (0.03, 0.0, -0.003), (0.03, 0.0, 0.003), (-0.03, 0.0, 0.003)],
+        normal=n_y,
+        front=n_y,
+        level=0,
+        group="a",
+        role="a",
+        parent=None,
+        centroid3d=(0.0, 0.0, 0.0),
+        area_m2=6.0e-4,
+    )
+    # Place pj[0] at the elevated +0.10mm end so single-vertex plane_sep would falsely reject
+    f_tilted = FoldedFace(
+        fid=2,
+        poly3d=[
+            (-0.005, dy_end, 0.036),
+            (0.005, dy_end, 0.036),
+            (0.005, -dy_end, -0.036),
+            (-0.005, -dy_end, -0.036),
+        ],
+        normal=n_tilt,
+        front=n_tilt,
+        level=1,
+        group="b",
+        role="b",
+        parent=None,
+        centroid3d=(0.0, 0.0, 0.0),
+        area_m2=7.2e-4,
+    )
+    hits = detect_strict_self_intersections([f_flat, f_tilted])
+    assert len(hits) == 1
+    assert hits[0]["type"] == "edge_piercing_face"
+
+    # When all vertices of pj lie strictly above pi's plane (+0.5 mm), no crossing exists
+    f_separated = FoldedFace(
+        fid=3,
+        poly3d=[(x, y + 5.0e-4, z) for x, y, z in f_tilted.poly3d],
+        normal=n_tilt,
+        front=n_tilt,
+        level=2,
+        group="c",
+        role="c",
+        parent=None,
+        centroid3d=(0.0, 5.0e-4, 0.0),
+        area_m2=7.2e-4,
+    )
+    assert detect_strict_self_intersections([f_flat, f_separated]) == []
