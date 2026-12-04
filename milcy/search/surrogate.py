@@ -104,7 +104,7 @@ class RBFSurrogateModel:
             # Retain top-25% elites plus most recent 75% to avoid FIFO forgetting of high-performing regions
             n_elite = max(1, self.max_samples // 4)
             ys_arr = np.asarray(self._ys, dtype=np.float64)
-            elite_idxs = set(int(i) for i in np.argsort(-ys_arr)[:n_elite])
+            elite_idxs = set(int(i) for i in np.argsort(-ys_arr, kind="stable")[:n_elite])
             keep_idxs = sorted(elite_idxs)
             for i in range(len(self._ys) - 1, -1, -1):
                 if len(keep_idxs) >= self.max_samples:
@@ -158,12 +158,17 @@ class RBFSurrogateModel:
             return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
 
         Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
-        K_star = self._kernel(Xq, self._X_fit)  # (n, N)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        Xq_safe = np.where(np.isfinite(Xq), Xq, 0.0)
+        K_star = self._kernel(Xq_safe, self._X_fit)  # (n, N)
         mu_norm = K_star @ self._alpha
         v = np.linalg.solve(self._L, K_star.T)  # (N, n)
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
         mu = self._y_mean + self._y_std * mu_norm
         std = self._y_std * np.sqrt(var_norm)
+        if not np.all(finite_mask):
+            mu = np.where(finite_mask, mu, 0.0)
+            std = np.where(finite_mask, std, 0.0)
         return mu, std
 
     def predict_feasibility(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
@@ -174,15 +179,20 @@ class RBFSurrogateModel:
         if not self._feas_xs:
             return np.ones(n, dtype=np.float64)
         Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        Xq_safe = np.where(np.isfinite(Xq), Xq, 0.0)
         Xf = np.stack(self._feas_xs, axis=0)
         yf = np.asarray(self._feas_ys, dtype=np.float64)
-        W = self._kernel(Xq, Xf)  # (n, M)
+        W = self._kernel(Xq_safe, Xf)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
         alpha0, beta0 = 0.4, 0.2
         num = alpha0 + W @ yf
         den = (alpha0 + beta0) + np.sum(W, axis=1)
-        return np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        p_feas = np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        if not np.all(finite_mask):
+            p_feas = np.where(finite_mask, p_feas, 0.0)
+        return p_feas
 
     def select_top_indices(
         self,
@@ -201,6 +211,8 @@ class RBFSurrogateModel:
         p_feas = self.predict_feasibility(configs)
         # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
         ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
-        acq = p_feas * ucb_pos
-        order = np.argsort(-acq)
+        Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        acq = np.where(finite_mask, p_feas * ucb_pos, -np.inf)
+        order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]

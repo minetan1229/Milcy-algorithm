@@ -63,9 +63,9 @@ def run_pipeline(
         raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
         bins = (raw_bins[0], raw_bins[1], raw_bins[2])
     if grid_ranges is None:
-        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.18, 0.34])]
-        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.50])]
-        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.75, 1.85])]
+        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.20, 0.34])]
+        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.85])]
+        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.90, 1.30])]
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (wl_raw[0], wl_raw[1]),
             (st_raw[0], st_raw[1]),
@@ -114,14 +114,12 @@ def run_pipeline(
     for cand in shortlist:
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             cand.benchmark = benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
-    valid_shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
-    if valid_shortlist:
-        shortlist = valid_shortlist
+    shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
     shortlist.sort(
         key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0,
         reverse=True,
     )
-    elites = shortlist[:top_k]
+    elites = shortlist[: max(0, int(top_k))]
     elevon_bounds = tuple(float(x) for x in trim_cfg.get("elevon_bounds", [-4.0, 8.0]))
     dihedral_bounds = tuple(float(x) for x in trim_cfg.get("dihedral_bounds", [0.0, 8.0]))
     trimmer = NelderMeadTrimOptimizer(
@@ -171,6 +169,8 @@ def run_pipeline(
 
     summary = {
         "seed": seed,
+        "batch_size": batch_size,
+        "use_surrogate": engine.use_surrogate,
         "backend": benchmark.sim.backend.name,
         "iterations": iterations,
         "archive_elites": len(archive.get_elites()),

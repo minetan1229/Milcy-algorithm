@@ -662,13 +662,19 @@ def parse_openfoam_force_coeffs(
     ref_chord_m: Optional[float] = None,
     ref_span_m: Optional[float] = None,
     body_frame_signs: bool = True,
+    alpha_deg: float = 0.0,
 ) -> Dict[str, float]:
-    """Parse OpenFOAM `forceCoeffs` `coefficient.dat` and average converged tail samples."""
+    """Parse OpenFOAM `forceCoeffs` `coefficient.dat` and average converged tail samples.
+
+    Uses trapezoidal time-weighted averaging when timestamps are strictly increasing and
+    non-uniform (e.g. adaptive-dt URANS `pimpleFoam`), and rotates OpenFOAM wind-axis
+    `CmRoll`/`CmYaw` back into the body frame when `body_frame_signs=True`.
+    """
     path = Path(coeff_dat_path)
     if not path.exists():
         raise FileNotFoundError(f"OpenFOAM coefficient.dat not found: {path}")
 
-    rows: List[Tuple[float, float, float, float, float]] = []
+    rows: List[Tuple[float, float, float, float, float, float]] = []
     col_map: Dict[str, int] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -688,6 +694,7 @@ def parse_openfoam_force_coeffs(
             continue
         if not all(math.isfinite(x) for x in vals):
             continue
+        t_val = vals[0]
         if col_map and "cd" in col_map and "cl" in col_map:
             cd_i = col_map["cd"]
             cl_i = col_map["cl"]
@@ -696,6 +703,7 @@ def parse_openfoam_force_coeffs(
             cm_y_i = col_map.get("cmyaw", -1)
             if max(cd_i, cl_i) < len(vals):
                 rows.append((
+                    t_val,
                     vals[cd_i],
                     vals[cl_i],
                     vals[cm_p_i] if 0 <= cm_p_i < len(vals) else 0.0,
@@ -705,25 +713,54 @@ def parse_openfoam_force_coeffs(
         elif len(vals) >= 10:
             # Standard OpenFOAM v8+ 13-col layout fallback when header is absent:
             # Time Cd Cs Cl CmRoll CmPitch CmYaw ...
-            rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
+            rows.append((t_val, vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 7:
-            rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
+            rows.append((t_val, vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 5:
-            rows.append((vals[2], vals[3], vals[1], 0.0, 0.0))
+            rows.append((t_val, vals[2], vals[3], vals[1], 0.0, 0.0))
 
     if not rows:
         raise ValueError(f"No valid numeric rows found in {path}")
 
     n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
     tail = rows[-n_tail:]
-    inv = 1.0 / float(len(tail))
-    cd_mean = sum(r[0] for r in tail) * inv
-    cl_mean = sum(r[1] for r in tail) * inv
-    cm_pitch_mean = sum(r[2] for r in tail) * inv
-    cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
-    cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
-    converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
-    roll_sign = -1.0 if body_frame_signs else 1.0
+    n_t = len(tail)
+    weights: List[float] = [1.0 / float(n_t)] * n_t
+    if n_t >= 2:
+        dts = [tail[i + 1][0] - tail[i][0] for i in range(n_t - 1)]
+        if all(dt > 0.0 for dt in dts):
+            dt_min = min(dts)
+            dt_max = max(dts)
+            if dt_max > dt_min * 1.01:
+                total_t = tail[-1][0] - tail[0][0]
+                if total_t > 0.0:
+                    w_raw = [0.0] * n_t
+                    w_raw[0] = 0.5 * dts[0]
+                    for i in range(1, n_t - 1):
+                        w_raw[i] = 0.5 * (dts[i - 1] + dts[i])
+                    w_raw[-1] = 0.5 * dts[-1]
+                    weights = [w / total_t for w in w_raw]
+
+    cd_mean = sum(w * r[1] for w, r in zip(weights, tail))
+    cl_mean = sum(w * r[2] for w, r in zip(weights, tail))
+    cm_pitch_mean = sum(w * r[3] for w, r in zip(weights, tail))
+    cm_r_raw = sum(w * r[4] for w, r in zip(weights, tail))
+    cm_y_raw = sum(w * r[5] for w, r in zip(weights, tail))
+    cd_std = math.sqrt(sum(w * (r[1] - cd_mean) ** 2 for w, r in zip(weights, tail)))
+    cl_std = math.sqrt(sum(w * (r[2] - cl_mean) ** 2 for w, r in zip(weights, tail)))
+    converged = 1.0 if (n_t >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
+
+    if body_frame_signs:
+        # OpenFOAM forceCoeffs projects CmRoll onto dragDir=(-cos a, sin a, 0) and CmYaw onto liftDir=(sin a, cos a, 0).
+        # Invert that rotation to recover body-axis (+X roll, +Y yaw) moment coefficients.
+        ca = math.cos(math.radians(float(alpha_deg)))
+        sa = math.sin(math.radians(float(alpha_deg)))
+        cm_roll_body = -cm_r_raw * ca + cm_y_raw * sa
+        cm_yaw_body = cm_r_raw * sa + cm_y_raw * ca
+    else:
+        cm_roll_body = cm_r_raw
+        cm_yaw_body = cm_y_raw
+
     lat_scale = (
         float(ref_chord_m) / max(float(ref_span_m), 1.0e-6)
         if (ref_chord_m is not None and ref_span_m is not None and float(ref_span_m) > 1.0e-6)
@@ -733,9 +770,9 @@ def parse_openfoam_force_coeffs(
         "cd": cd_mean,
         "cl": cl_mean,
         "cm_pitch": cm_pitch_mean,
-        "cm_roll": roll_sign * lat_scale * (sum(r[3] for r in tail) * inv),
-        "cm_yaw": lat_scale * (sum(r[4] for r in tail) * inv),
-        "samples": float(len(tail)),
+        "cm_roll": lat_scale * cm_roll_body,
+        "cm_yaw": lat_scale * cm_yaw_body,
+        "samples": float(n_t),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,
         "converged": converged,

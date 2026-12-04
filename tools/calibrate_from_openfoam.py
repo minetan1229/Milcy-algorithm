@@ -132,6 +132,22 @@ def run_openfoam_calibration(
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
 
+        # Match VLMSolver.evaluate_mesh 4-point linear regression for uncalibrated aerodynamic center
+        import numpy as np
+
+        alphas_ref = [-2.0, 2.0, 6.0, 10.0]
+        cls_ref: List[float] = []
+        cms_ref: List[float] = []
+        for a_ref in alphas_ref:
+            cl_r, _, cm_r, _, _ = raw_vlm.solve_alpha(
+                panels, aic, a_ref, 8.0, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+            )
+            cls_ref.append(cl_r)
+            cms_ref.append(cm_r)
+        cl_sl_raw, _ = np.polyfit(np.radians(alphas_ref), cls_ref, 1)
+        cm_sl_raw, _ = np.polyfit(np.radians(alphas_ref), cms_ref, 1)
+        vlm_x_ac_rel = float(cm_sl_raw / max(float(cl_sl_raw), 0.2))
+
         for speed_mps, alpha_deg in sweeps:
             case_dir = cand_dir / f"u{speed_mps:.0f}_a{alpha_deg:+.0f}"
             generate_openfoam_case(
@@ -186,8 +202,11 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 vlm_cd0=v_cd0_raw,
                 vlm_cdi=v_cdi,
+                vlm_x_ac_rel=vlm_x_ac_rel,
             )
-            points.append(pt)
+            is_conv = float(cfd.get("converged", 0.0)) >= 0.5
+            if is_conv:
+                points.append(pt)
             case_logs.append(
                 {
                     "candidate_id": cid,
@@ -200,6 +219,10 @@ def run_openfoam_calibration(
                     "cfd_cd": round(cfd["cd"], 4),
                     "vlm_cm": round(v_cm, 4),
                     "cfd_cm": round(cfd["cm_pitch"], 4),
+                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 4),
+                    "converged": is_conv,
+                    "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 6),
+                    "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 6),
                 }
             )
 
@@ -233,7 +256,7 @@ def run_openfoam_calibration(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run live OpenFOAM 3D viscous CFD calibration suite")
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_cal")
-    parser.add_argument("--end-time", type=int, default=120)
+    parser.add_argument("--end-time", type=int, default=400)
     parser.add_argument("--no-write-config", action="store_true")
     args = parser.parse_args()
     rep = run_openfoam_calibration(

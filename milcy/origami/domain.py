@@ -1623,7 +1623,8 @@ def _build_face_skin(
             key = (min(face.fid, link.neighbour_fid), max(face.fid, link.neighbour_fid))
             samples = roll_samples.get(key)
             if samples is not None:
-                reversed_order = _dot3(_sub3(a, samples[0].parent_point), _sub3(b, a)) < 0.0
+                roll_dir = _sub3(samples[-1].parent_point, samples[0].parent_point)
+                reversed_order = _dot3(roll_dir, _sub3(b, a)) < 0.0
                 ordered = list(reversed(samples)) if reversed_order else list(samples)
                 plus = [s.plus for s in ordered]
                 minus = [s.minus for s in ordered]

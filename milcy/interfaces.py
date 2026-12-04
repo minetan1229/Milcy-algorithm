@@ -158,7 +158,7 @@ class BehaviorDescriptor:
 
     Dimensions:
       1. Wing loading (N/m^2 or kg/m^2)
-      2. Static stability margin or pitch restoring derivative metric
+      2. Normalized static stability margin: clip(SM / 0.30, 0.0, 1.0)
       3. Aspect ratio (b^2 / S)
     """
 
