@@ -538,21 +538,27 @@ class LightweightFlight6DoF:
             lam_q = q_eff_v * (c_ref * c_ref) * xp.abs(cm_q_arr) * xp.abs(I_inv[:, 2, 2])
             lam_r = q_eff_v * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])
             lam_max = xp.where(active, xp.maximum(xp.maximum(lam_p, lam_q), lam_r), 0.0)
-            max_lam_dt = float(self.backend.to_numpy(xp.max(lam_max))) * dt
-            n_sub = 1 if max_lam_dt <= 1.5 else min(16, max(2, int(math.ceil(max_lam_dt / 1.5))))
-            sub_dt = dt / float(n_sub)
+            lam_dt = lam_max * dt
+            n_sub_arr = xp.where(
+                lam_dt <= 1.5,
+                1,
+                xp.minimum(16, xp.maximum(2, xp.ceil(lam_dt / 1.5).astype(xp.int64))),
+            )
+            max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
+            sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
 
             y_cur = y
             k1, ld1, alpha1, vx1 = deriv_batch(y_cur, wind_now, roll_gust)
-            for sub_idx in range(n_sub):
+            for sub_idx in range(max_n_sub):
                 if sub_idx > 0:
                     k1, _, _, _ = deriv_batch(y_cur, wind_now, roll_gust)
-                k2, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt * k1, wind_now, roll_gust)
-                k3, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt * k2, wind_now, roll_gust)
-                k4, _, _, _ = deriv_batch(y_cur + sub_dt * k3, wind_now, roll_gust)
-                y_cur = y_cur + (sub_dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-                q_n = xp.maximum(xp.sqrt(xp.sum(y_cur[:, 6:10] ** 2, axis=1, keepdims=True)), 1.0e-12)
-                y_cur[:, 6:10] = y_cur[:, 6:10] / q_n
+                k2, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt_col * k1, wind_now, roll_gust)
+                k3, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt_col * k2, wind_now, roll_gust)
+                k4, _, _, _ = deriv_batch(y_cur + sub_dt_col * k3, wind_now, roll_gust)
+                y_step = y_cur + (sub_dt_col / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+                q_n = xp.maximum(xp.sqrt(xp.sum(y_step[:, 6:10] ** 2, axis=1, keepdims=True)), 1.0e-12)
+                y_step[:, 6:10] = y_step[:, 6:10] / q_n
+                y_cur = y_step if sub_idx == 0 else xp.where((n_sub_arr > sub_idx)[:, None], y_step, y_cur)
             y_next = y_cur
 
             v_norm = xp.sqrt(xp.sum(y_next[:, 3:6] ** 2, axis=1))
