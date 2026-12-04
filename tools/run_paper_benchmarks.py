@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import random
+import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -145,6 +148,26 @@ def _run_variant(
     }
 
 
+def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
+    """Capture reproducibility provenance metadata for benchmark JSON outputs."""
+    try:
+        git_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except Exception:
+        git_commit = "unknown"
+    return {
+        "git_commit": git_commit,
+        "python_version": platform.python_version(),
+        "numpy_version": str(np.__version__),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "command": command if command is not None else " ".join(sys.argv),
+    }
+
+
 def _summarize_values(vals: Sequence[float]) -> Dict[str, float]:
     arr = np.asarray(vals, dtype=float)
     q25, q50, q75 = np.percentile(arr, [25, 50, 75]) if arr.size > 0 else (0.0, 0.0, 0.0)
@@ -218,6 +241,7 @@ def run_paper_benchmarks(
         summary[v] = entry
 
     report: Dict[str, Any] = {
+        "provenance": _build_provenance(),
         "seeds": [int(s) for s in seeds],
         "iterations": int(iterations),
         "bootstrap_count": int(bootstrap_count),
