@@ -104,7 +104,7 @@ class RBFSurrogateModel:
             # Retain top-25% elites plus most recent 75% to avoid FIFO forgetting of high-performing regions
             n_elite = max(1, self.max_samples // 4)
             ys_arr = np.asarray(self._ys, dtype=np.float64)
-            elite_idxs = set(int(i) for i in np.argsort(-ys_arr)[:n_elite])
+            elite_idxs = set(int(i) for i in np.argsort(-ys_arr, kind="stable")[:n_elite])
             keep_idxs = sorted(elite_idxs)
             for i in range(len(self._ys) - 1, -1, -1):
                 if len(keep_idxs) >= self.max_samples:
@@ -202,5 +202,5 @@ class RBFSurrogateModel:
         # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
         ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
         acq = p_feas * ucb_pos
-        order = np.argsort(-acq)
+        order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]

@@ -8,8 +8,10 @@ Navigation Guide:
 
 from __future__ import annotations
 
+from dataclasses import asdict
+import hashlib
+import json
 import math
-import uuid
 import numpy as np
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -804,6 +806,28 @@ def validate_tier0(
     return (len(reasons) == 0), reasons
 
 
+def _normalize_for_hash(obj: Any) -> Any:
+    """Normalize -0.0 to 0.0 recursively for deterministic JSON serialization."""
+    if isinstance(obj, float):
+        return 0.0 if obj == 0.0 else obj
+    if isinstance(obj, dict):
+        return {k: _normalize_for_hash(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_normalize_for_hash(v) for v in obj]
+    return obj
+
+
+def _deterministic_candidate_id(config: ParametricOrigamiConfig) -> str:
+    """Compute a deterministic SHA-256 candidate ID from a ParametricOrigamiConfig."""
+    payload = json.dumps(
+        _normalize_for_hash(asdict(config)),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+    return f"v3-cand-{digest}"
+
+
 class OrigamiAdapter:
     """Bridges parametric configs to OrigamiGenome and strictly audited folded geometry."""
 
@@ -819,7 +843,7 @@ class OrigamiAdapter:
         **kwargs: Any,
     ) -> AircraftCandidate:
         """Compile a parametric config into a strictly validated AircraftCandidate."""
-        cid = candidate_id or f"v3-cand-{uuid.uuid4().hex[:8]}"
+        cid = candidate_id or _deterministic_candidate_id(config)
         steps = self.compiler.compile_steps(config)
         step_count = len(steps)
         genome = OrigamiGenome(
