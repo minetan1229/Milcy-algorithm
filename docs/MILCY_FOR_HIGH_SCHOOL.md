@@ -529,5 +529,5 @@ python -m optimization.cli --iterations 50 --top-k 3 --output-dir output/my_firs
 ---
 
 *作成: 2026-11-22 | 対象: 高校生・中高生・理系好き一般 | 正本: `docs/MILCY_FOR_HIGH_SCHOOL.md`*
-*関連技術文書: `docs/MILCY_PROJECT_GUIDE.md`、`docs/SPECIFICATION.md`、`config/milcy_map_elites.yaml`*
-*プロジェクトリポジトリ: `optimization/`、`geometry/`、`physics/`、`v3/`*
+*関連技術文書: `docs/MILCY_PROJECT_GUIDE.md`、`docs/ARCHITECTURE_AND_ROADMAP.md`、`config/milcy_map_elites.yaml`*
+*プロジェクトリポジトリ: `milcy/`、`tools/`、`config/`*

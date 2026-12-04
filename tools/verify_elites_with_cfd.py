@@ -16,24 +16,13 @@ from typing import Any, Dict, List
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
 from milcy.cfd.stl_export import export_candidate_to_stl
 from milcy.interfaces import (
-    ParametricKeelSpec,
-    ParametricNoseSpec,
     ParametricOrigamiConfig,
-    ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter
 
 
 def _build_cfg(cfg_d: Dict[str, Any]) -> ParametricOrigamiConfig:
-    nose_d = dict(cfg_d.get("nose", {}))
-    if "fold_angles_deg" in nose_d and isinstance(nose_d["fold_angles_deg"], list):
-        nose_d["fold_angles_deg"] = tuple(nose_d["fold_angles_deg"])
-    return ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose_d),
-        keel=ParametricKeelSpec(**cfg_d.get("keel", {})),
-        wing=ParametricWingSpec(**cfg_d.get("wing", {})),
-        paper_gsm=float(cfg_d.get("paper_gsm", 100.0)),
-    )
+    return ParametricOrigamiConfig.from_dict(cfg_d)
 
 
 def prepare_and_audit_elites(

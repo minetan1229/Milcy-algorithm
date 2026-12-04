@@ -1,4 +1,10 @@
-"""Deterministic 6-DoF horizontal flight benchmark powered by 3D Mesh VLM (CPU/GPU batch)."""
+"""Deterministic 6-DoF horizontal flight benchmark powered by 3D Mesh VLM (CPU/GPU batch).
+Navigation Guide:
+  - Entry point: DeterministicFlightBenchmark.evaluate_batch() / evaluate_candidate() / evaluate_high_fidelity()
+  - Stage 2 flow: 3D folded faces -> VLMSolver polar (+ aeroelastic flex) -> LightweightFlight6DoF.simulate_batch()
+    -> EvaluationMetric.deterministic_score (with perturbation worst-case blending)
+  - Called by: milcy/search/engine.py, milcy/trim/nelder_mead.py, milcy/eval/robustness.py, milcy/cli.py
+"""
 
 from __future__ import annotations
 
@@ -16,10 +22,10 @@ from milcy.interfaces import (
     EvaluationMetric,
     FlightBenchmarkResult,
 )
-from milcy.cfd.stl_export import folded_nose_thickness_m
-from milcy.origami.compiler import paper_thickness_m
+from milcy.origami.compiler import folded_nose_thickness_m, paper_thickness_m
+from milcy.origami.layout import compute_origami_layout_params
 from milcy.origami.genome import fold_genome
-from milcy.origami.validation_fixes import elastica_cantilever_tip, orthotropic_spanwise_modulus
+from milcy.aero.aeroelastic import elastica_cantilever_tip, orthotropic_spanwise_modulus
 
 
 def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMetric:
@@ -167,7 +173,6 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-        from milcy.origami.compiler import compute_origami_layout_params
 
         geom_key = (
             compute_origami_layout_params(candidate.config),
@@ -248,7 +253,6 @@ class DeterministicFlightBenchmark:
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
         # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
-        from milcy.origami.compiler import compute_origami_layout_params
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
