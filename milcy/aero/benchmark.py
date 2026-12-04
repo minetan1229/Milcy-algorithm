@@ -252,12 +252,13 @@ class DeterministicFlightBenchmark:
         t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
-        # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
+        # Winglet flange + multi-ply folded leading-edge root stiffening (continuous sin^2(angle) scaling)
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
+        wl_rad = math.radians(abs(float(getattr(getattr(candidate.config, "wing", None), "winglet_angle_deg", 0.0))))
+        wl_stiff = 1.0 + (0.35 * (math.sin(wl_rad) ** 2) if has_winglet else 0.0)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
-        # Multi-ply folded leading-edge root stiffening + winglet flange stiffening
-        k_struct = (1.35 if has_winglet else 1.0) * (1.0 + 0.35 * max(0, fold_count - 2))
+        k_struct = wl_stiff * (1.0 + 0.35 * max(0, fold_count - 2))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Realistic launch-transient aerodynamic load (capped at 3.5g); elliptic/triangular
         # spanwise lift distribution produces ~0.45x the tip deflection of a uniform load.
