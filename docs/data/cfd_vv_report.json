@@ -1,0 +1,186 @@
+{
+  "airframe": "cal_balanced_ballast12",
+  "turbulence_model": "kOmegaSSTLM",
+  "gci_summary": {
+    "r21": 1.1508,
+    "r32": 1.5181,
+    "cl": {
+      "coarse": 0.14292,
+      "medium": 0.13685,
+      "fine": 0.1345,
+      "rel_diff_med_fine_pct": 1.74,
+      "gci_fine_pct": 6.72
+    },
+    "cd": {
+      "coarse": 0.02828,
+      "medium": 0.03123,
+      "fine": 0.03102,
+      "rel_diff_med_fine_pct": 0.65,
+      "gci_fine_pct": 2.52
+    },
+    "cm_pitch": {
+      "coarse": -0.00735,
+      "medium": -0.00476,
+      "fine": -0.00373,
+      "rel_diff_med_fine_pct": 27.81,
+      "gci_fine_pct": 107.15
+    }
+  },
+  "thickness_sensitivity_u8_a6": {
+    "0.4mm": {
+      "cd": 0.02952,
+      "cl": 0.13953,
+      "cm_pitch": -0.00401
+    },
+    "0.8mm": {
+      "cd": 0.03123,
+      "cl": 0.13685,
+      "cm_pitch": -0.00476
+    },
+    "2.0mm": {
+      "cd": 0.04275,
+      "cl": 0.14913,
+      "cm_pitch": -0.01035
+    }
+  },
+  "cases": {
+    "grid_coarse": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        32,
+        22,
+        22
+      ],
+      "surf_levels": [
+        4,
+        5
+      ],
+      "n_layers": 8,
+      "cells": 91934,
+      "yplus_min": 0.303,
+      "yplus_max": 36.485,
+      "yplus_avg": 13.179,
+      "cd": 0.02827580957,
+      "cl": 0.1429192373,
+      "cm_pitch": -0.00734807869,
+      "cm_roll": 1.1305045279999998e-05,
+      "cm_yaw": -0.00017081898149999997,
+      "samples": 100.0,
+      "cd_tail_std": 5.7655746461184e-08,
+      "cl_tail_std": 4.429443644515623e-07,
+      "converged": 1.0
+    },
+    "grid_medium": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        48,
+        32,
+        32
+      ],
+      "surf_levels": [
+        5,
+        6
+      ],
+      "n_layers": 12,
+      "cells": 321619,
+      "yplus_min": 0.134,
+      "yplus_max": 28.779,
+      "yplus_avg": 4.837,
+      "cd": 0.03122526030612245,
+      "cl": 0.13685075571428573,
+      "cm_pitch": -0.004761491244897959,
+      "cm_roll": -9.337767346938775e-06,
+      "cm_yaw": 6.05110160408163e-06,
+      "samples": 49.0,
+      "cd_tail_std": 1.9350539749271377e-06,
+      "cl_tail_std": 2.5127283975788524e-05,
+      "converged": 1.0
+    },
+    "grid_fine": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        56,
+        38,
+        38
+      ],
+      "surf_levels": [
+        5,
+        6
+      ],
+      "n_layers": 14,
+      "cells": 490209,
+      "yplus_min": 0.106,
+      "yplus_max": 26.816,
+      "yplus_avg": 3.841,
+      "cd": 0.031022389039999987,
+      "cl": 0.13450465370000006,
+      "cm_pitch": -0.003725441318999999,
+      "cm_roll": 1.0517069185e-05,
+      "cm_yaw": -3.8004701219999984e-05,
+      "samples": 100.0,
+      "cd_tail_std": 1.8002143034649728e-06,
+      "cl_tail_std": 2.4050208841297105e-05,
+      "converged": 1.0
+    },
+    "thick_0.4mm": {
+      "thickness_m": 0.0004,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "cells": 318778,
+      "yplus_min": 0.197,
+      "yplus_max": 29.184,
+      "yplus_avg": 4.511,
+      "cd": 0.029520559570000004,
+      "cl": 0.13953364279999994,
+      "cm_pitch": -0.004007970796000001,
+      "cm_roll": -8.687797998000006e-06,
+      "cm_yaw": -0.00012073403999999998,
+      "samples": 100.0,
+      "cd_tail_std": 4.1458169864453925e-06,
+      "cl_tail_std": 2.311074326282041e-05,
+      "converged": 1.0
+    },
+    "thick_2.0mm": {
+      "thickness_m": 0.002,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "cells": 355279,
+      "yplus_min": 0.122,
+      "yplus_max": 28.54,
+      "yplus_avg": 4.576,
+      "cd": 0.04275011994,
+      "cl": 0.14912574120000002,
+      "cm_pitch": -0.010352821040000001,
+      "cm_roll": 1.1157170998999995e-06,
+      "cm_yaw": 6.191909668000001e-05,
+      "samples": 100.0,
+      "cd_tail_std": 1.4254843470778805e-05,
+      "cl_tail_std": 0.00014236135840374706,
+      "converged": 1.0
+    },
+    "a12_steady": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "cells": 321619,
+      "yplus_min": 0.186,
+      "yplus_max": 29.642,
+      "yplus_avg": 5.1,
+      "cd": 0.08565133239285712,
+      "cl": 0.34539303696428575,
+      "cm_pitch": -0.0292196980892857,
+      "cm_roll": -1.2984077026785713e-06,
+      "cm_yaw": 5.472287117857143e-06,
+      "samples": 56.0,
+      "cd_tail_std": 1.2359719566972747e-05,
+      "cl_tail_std": 5.4684901217263685e-05,
+      "converged": 1.0
+    }
+  }
+}

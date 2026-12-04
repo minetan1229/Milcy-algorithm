@@ -212,3 +212,22 @@ def test_paper_benchmarks_multi_seed_ablation_smoke(tmp_path: Path) -> None:
     assert (tmp_path / "bench_out" / "paper_benchmarks.md").exists()
     assert "ref_balanced_glider" in rep["reference_hand_designs"]
     assert "mannwhitney_p_vs_full_best" in rep["summary"]["random_search"]
+
+
+def test_recalibrated_cfd_profile_and_vv_artifacts_are_valid() -> None:
+    """Recalibrated config/cfd_calibration.json must be free of 2mm blunt bias and kv bound-hit."""
+    import json
+
+    repo_root = Path(__file__).resolve().parent.parent
+    prof = load_calibration_profile()
+    assert 0.5 < prof.polhamus_kv < 2.4
+    assert 0.002 < prof.cd0_form_offset < 0.020
+
+    vv_path = repo_root / "docs" / "data" / "cfd_vv_report.json"
+    cal_path = repo_root / "docs" / "data" / "openfoam_calibration_report.json"
+    assert vv_path.exists() and cal_path.exists()
+    cal_rep = json.loads(cal_path.read_text(encoding="utf-8"))
+    assert cal_rep["total_cfd_cases"] == 15
+    assert cal_rep["skipped_unconverged_count"] == 0
+    assert cal_rep["after_cfd_fitted"]["cd_rmse"] < 0.005
+    assert cal_rep["after_cfd_fitted"]["cm_sign_agreement"] == 1.0

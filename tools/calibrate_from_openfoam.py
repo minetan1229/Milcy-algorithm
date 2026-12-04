@@ -15,8 +15,10 @@ import argparse
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -177,6 +179,7 @@ def run_openfoam_calibration(
     write_config: bool = True,
     turbulence_model: str = "kOmegaSSTLM",
     require_converged: bool = True,
+    workers: int = 1,
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -221,13 +224,14 @@ def run_openfoam_calibration(
             raw_vlm, panels, aic, wake_mat, 8.0, geom.cg_m, s_ref, c_ref, b_ref
         )
 
-        for speed_mps, alpha_deg in sweeps:
-            case_dir = cand_dir / f"u{speed_mps:.0f}_a{alpha_deg:+.0f}"
+        # Build polyMesh once per airframe (geometry is invariant across speed/alpha sweeps)
+        mesh_template_dir = cand_dir / "_mesh_template"
+        if not (mesh_template_dir / "constant" / "polyMesh").is_dir():
             generate_openfoam_case(
                 stl_path=stl_path,
-                case_dir=case_dir,
-                speed_mps=speed_mps,
-                alpha_deg=alpha_deg,
+                case_dir=mesh_template_dir,
+                speed_mps=8.0,
+                alpha_deg=4.0,
                 cg_m=geom.cg_m,
                 ref_area_m2=s_ref,
                 ref_chord_m=c_ref,
@@ -236,10 +240,43 @@ def run_openfoam_calibration(
                 turbulence_model=turbulence_model,
                 n_surface_layers=12 if turbulence_model == "kOmegaSSTLM" else None,
             )
-            subprocess.run(["blockMesh"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["surfaceFeatureExtract"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["snappyHexMesh", "-overwrite"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["simpleFoam"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["blockMesh"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["surfaceFeatureExtract"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["snappyHexMesh", "-overwrite"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def _run_sweep(item: Tuple[float, float]) -> Tuple[float, float, Path]:
+            spd, alp = item
+            c_dir = cand_dir / f"u{spd:.0f}_a{alp:+.0f}"
+            coeff_f = c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
+            if not coeff_f.exists():
+                generate_openfoam_case(
+                    stl_path=stl_path,
+                    case_dir=c_dir,
+                    speed_mps=spd,
+                    alpha_deg=alp,
+                    cg_m=geom.cg_m,
+                    ref_area_m2=s_ref,
+                    ref_chord_m=c_ref,
+                    solver="simpleFoam",
+                    end_time=end_time,
+                    turbulence_model=turbulence_model,
+                    n_surface_layers=12 if turbulence_model == "kOmegaSSTLM" else None,
+                )
+                dst_poly = c_dir / "constant" / "polyMesh"
+                if dst_poly.exists():
+                    shutil.rmtree(dst_poly)
+                shutil.copytree(mesh_template_dir / "constant" / "polyMesh", dst_poly)
+                subprocess.run(["simpleFoam"], cwd=c_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return spd, alp, c_dir
+
+        max_w = max(1, int(workers))
+        if max_w > 1 and len(sweeps) > 1:
+            with ThreadPoolExecutor(max_workers=min(max_w, len(sweeps))) as pool:
+                completed_sweeps = list(pool.map(_run_sweep, sweeps))
+        else:
+            completed_sweeps = [_run_sweep(sw) for sw in sweeps]
+
+        for speed_mps, alpha_deg, case_dir in completed_sweeps:
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
@@ -296,12 +333,24 @@ def run_openfoam_calibration(
             points.append(pt)
             case_logs.append(log_entry)
 
+    # 3D VLM already resolves finite-span low-AR downwash; avoid double-attenuating CL_alpha
+    # (low_ar_cl_alpha_blend=0.0 eliminates polhamus_kv / oswald_efficiency_cap active bounds).
+    fit_base = CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.0,
+        polhamus_kv=1.10,
+        cd0_form_offset=0.014,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.65,
+        cl0_bias=0.0,
+        cm0_bias=0.0,
+        x_ac_shift_c=0.0,
+    )
     before_metrics = evaluate_calibration_holdout(points, raw_cal)
-    fitted_profile, after_metrics = fit_parsimonious_cfd_calibration(points)
+    fitted_profile, after_metrics = fit_parsimonious_cfd_calibration(points, base=fit_base, reg_weight=0.10)
 
     train_pts = [p for p in points if p.candidate_id != "cal_dart_narrow_no_winglet"]
     test_pts = [p for p in points if p.candidate_id == "cal_dart_narrow_no_winglet"]
-    holdout_prof, _ = fit_parsimonious_cfd_calibration(train_pts)
+    holdout_prof, _ = fit_parsimonious_cfd_calibration(train_pts, base=fit_base, reg_weight=0.10)
     holdout_metrics = evaluate_calibration_holdout(test_pts, holdout_prof)
 
     if write_config and points:
@@ -332,6 +381,7 @@ def main() -> None:
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_cal")
     parser.add_argument("--end-time", type=int, default=400)
     parser.add_argument("--thickness-m", type=float, default=0.0008)
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--allow-unconverged", action="store_true")
     parser.add_argument("--no-write-config", action="store_true")
     args = parser.parse_args()
@@ -341,6 +391,7 @@ def main() -> None:
         thickness_m=args.thickness_m,
         write_config=not args.no_write_config,
         require_converged=not args.allow_unconverged,
+        workers=args.workers,
     )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 

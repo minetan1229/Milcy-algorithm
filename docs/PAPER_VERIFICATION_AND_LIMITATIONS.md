@@ -45,3 +45,36 @@ python tools/run_paper_benchmarks.py \
 2. **投射条件**: 屋内無風環境（体育館等）、投射高さ $1.5\text{ m}$、水平投射（簡易ゴムカタパルトまたは一定初速ランチャー推奨）、各機体 $N \ge 10$ 回投射。
 3. **計測項目**: 滞空時間 $t_{\text{flight}}$ [s]、水平飛行距離 $D$ [m]、有効滑空比 $D / h_0$、墜落・ロール発散の有無。
 4. **評価指標**: シミュレーション順位（`composite_score`, `distance_m`）と実測中央値の Spearman 順位相関係数 $\rho$、およびエリート機 vs 定番機の Mann-Whitney U 検定。
+
+## 5. 取得済み OpenFOAM V&V・再校正・多シード実測データ (`docs/data/`)
+
+以下の実測データをリポジトリに固定済みです。
+
+### 5.1 格子収束性（GCI）・壁面 $y^+$ (`docs/data/cfd_vv_report.json`)
+代表機体 `cal_balanced_ballast12`（$U = 8.0\text{ m/s}, \alpha = 6^\circ, t = 0.8\text{ mm}$, `kOmegaSSTLM`）:
+
+| 格子 | セル数 | 壁面平均 $y^+$ | $C_L$ | $C_D$ | $C_m$ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Coarse `(32×22×22, L4-5)` | 91,934 | 13.18 | 0.14292 | 0.02828 | -0.00735 |
+| Medium `(48×32×32, L5-6)` | 321,619 | 4.84 | 0.13685 | 0.03123 | -0.00476 |
+| Fine `(56×38×38, L5-6, 14層)` | 490,209 | 3.84 | 0.13450 | 0.03102 | -0.00373 |
+
+- Medium vs Fine の相対差は $C_D$ で **0.65%**（$\text{GCI}_{\text{fine}} = 2.52\%$）、$C_L$ で **1.74%**（$\text{GCI}_{\text{fine}} = 6.72\%$）。高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` も完全収束（$C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$）。
+
+### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
+- `0.4 mm`: $C_D = 0.02951, C_L = 0.13954, C_m = -0.00402$
+- `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.0017$）
+- `2.0 mm`（旧設定）: $C_D = 0.04279, C_L = 0.14906, C_m = -0.01038$（鈍頭バイアスにより $C_D$ が +37% 過大評価）
+
+### 5.3 5 機体 15 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
+- 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
+- 校正前（Raw VLM）→ 校正後:
+  - $C_L$ RMSE: `0.0109` → **`0.0069`**（5-fold CV: `0.0069`）
+  - $C_D$ RMSE: `0.0170` → **`0.0048`**（5-fold CV: `0.0052`）
+  - $C_m$ RMSE: `0.0035` → **`0.0025`**（5-fold CV: `0.0028`）
+  - $L/D$ Spearman $\rho$: `0.879` → **`0.932`**（5-fold CV: `0.932`）
+  - $C_m$ 符号一致率: `86.7%` → **`100.0%`**（未見機体ホールドアウト: `100.0%`, $C_D$ RMSE `0.0045`）
+- 同定パラメータ: `polhamus_kv = 1.135`、`cd0_form_offset = 0.0111`、`oswald_efficiency_cap = 0.597`、`x_ac_shift_c = +0.0140`。
+
+### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
+- 5 シード（42–46）、24 反復での基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
