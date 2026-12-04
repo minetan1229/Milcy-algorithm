@@ -92,3 +92,45 @@ def test_iss301_scalar_fastpath_strict_equivalence_across_all_regimes() -> None:
     solo_0 = sim_sc.simulate(p_norm, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.4, dt=0.002)
     assert abs(solo_0.distance_m - res_sc[0].distance_m) == 0.0
     assert abs(solo_0.max_ld_ratio - res_sc[0].max_ld_ratio) == 0.0
+
+
+def test_iss301_cl_max_nan_and_pure_sideslip_fallback_parity() -> None:
+    """PR #53 review fixes: cl_max=NaN must diverge identically and vxy<=1e-6 must match (< 1e-12)."""
+    nan_clmax = evaluate_attached_aero_scalar(0.1, 0.35, -0.02, 0.03, 0.35, 1.5, -0.11, 0.08, float("nan"))
+    assert all(math.isnan(x) for x in nan_clmax)
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss301-rev")
+    assert cand.geometry is not None
+    p_norm = bench.build_polar(cand, speed_mps=8.0)
+    p_nan_clmax = VLMPolar(
+        cl0=0.05, cl_alpha=3.0, cm0=0.02, cm_alpha=-0.30, cd0=0.03, induced_k=0.35,
+        cl_max=float("nan"), stall_alpha_deg=15.0, panel_count=32, ref_area_m2=0.03,
+        ref_chord_m=0.20, ref_span_m=0.20, static_margin_norm=0.5,
+    )
+    m0, in0 = cand.geometry.mass_kg, cand.geometry.inertia_kg_m2
+    assert in0 is not None
+
+    sim_sc = LightweightFlight6DoF(device="cpu")
+    sim_sc._SCALAR_FASTPATH_MAX_BATCH = 64
+    sim_vec = LightweightFlight6DoF(device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+
+    # Case A: cl_max=NaN must diverge identically in both paths
+    sc_nan = sim_sc.simulate(p_nan_clmax, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.2, dt=0.002)
+    vc_nan = sim_vec.simulate(p_nan_clmax, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.2, dt=0.002)
+    assert sc_nan.diverged is True and vc_nan.diverged is True
+    assert sc_nan.status == vc_nan.status == "diverged"
+    assert sc_nan.distance_m == vc_nan.distance_m == 0.0
+
+    # Case B: Pure sideslip (vxy <= 1e-6 at launch: v_body=(0,0,4))
+    kw_ss = dict(
+        polars=[p_norm], masses_kg=[m0], launch_speeds_mps=[5.0],
+        winds_mps=[(5.0, 0.0, -4.0)], inertias_kg_m2=[in0], duration_s=0.5, dt=0.002,
+    )
+    sc_ss = sim_sc.simulate_batch(**kw_ss)[0]  # type: ignore[arg-type]
+    vc_ss = sim_vec.simulate_batch(**kw_ss)[0]  # type: ignore[arg-type]
+    assert sc_ss.status == vc_ss.status
+    for fld in ("flight_time_s", "distance_m", "max_altitude_m", "max_ld_ratio", "steady_glide_fraction", "stability", "max_abs_roll_deg", "ground_skim_fraction"):
+        assert abs(getattr(sc_ss, fld) - getattr(vc_ss, fld)) < 1.0e-12

@@ -87,7 +87,7 @@ def evaluate_attached_aero(
 def evaluate_attached_aero_scalar(alpha: float, cl_lin: float, cm_lin: float, cd0: float, induced_k: float, polhamus_kv: float, x_ac_rel: float, polhamus_cm_coeff: float = 0.08, cl_max: Optional[float] = None, sa: Optional[float] = None, ca: Optional[float] = None) -> Tuple[float, float, float, float]:
     """NaN-preserving scalar SSOT mirror of evaluate_attached_aero for CPU 6DoF fastpath."""
     s_a, c_a = (math.sin(alpha) if sa is None else sa), (math.cos(alpha) if ca is None else ca)
-    cl_lin_eff, cl_v_raw = ((-cl_max if cl_lin < -cl_max else (cl_max if cl_lin > cl_max else cl_lin)) if cl_max is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
+    cl_lin_eff, cl_v_raw = ((float("nan") if math.isnan(cl_max) else (-cl_max if cl_lin < -cl_max else (cl_max if cl_lin > cl_max else cl_lin))) if cl_max is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
     cl_sum = cl_lin_eff + cl_v_raw
     cl_att = (-cl_max if cl_sum < -cl_max else (cl_max if cl_sum > cl_max else cl_sum)) if cl_max is not None else cl_sum
     cl_v = cl_att - cl_lin_eff
