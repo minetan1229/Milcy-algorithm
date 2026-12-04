@@ -4,7 +4,7 @@
 
 ## 1. 意図的設計トレードオフと Limitations & Scope
 
-論文本文の Methodology / Limitations 節では、以下の多忠実度設計を明示的に記述してください。
+論文本文の Methodology / Limitations 節では、以下の多忠実度設計および既知の幾何・CFD 制約を明示的に記述してください。
 
 1. **多忠実度空力分離（3D VLM + OpenFOAM 4パラメータ校正）**
    - Stage 2 の 3D VLM（`milcy/aero/vlm.py`）は機体軸 `-X` 固定の後流（body-axis trailing wake）と Trefftz 面誘導抗力を用いて高速評価し、低アスペクト比・低レイノルズ数（$Re \approx 10^4\text{--}10^5$）の粘性・前縁剥離渦効果は `milcy/aero/aero_model.py`（SSOT）と `config/cfd_calibration.json` により補正します。
@@ -15,6 +15,12 @@
 3. **評価ステージ分離とサロゲート利用**
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（CVaR/Minimax 的ゲート）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
    - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
+4. **剛体折り紙表現におけるエレボン・トリムスリット近似（`ISS-102` 隔離トレードオフ）**
+   - 無尾翼紙飛行機の縦トリム（$C_{m_0} > 0$）を実現する後縁指先カールを、`milcy/origami/compiler.py` および `adapter.py` では剛体パネル回転（`allow_elevon_slit=True`）で近似しています。これにより後縁エレボン端（$L_e = 47.52\text{ mm}$）に剛体ポリゴン上の微小スリット（$\delta_e = 2.0^\circ$ で `1.66 mm`）が生じますが、実機ではハサミを用いず指先の弾性反りで折る意図的近似であることを明記してください。
+5. **CFD 用 STL の重畳閉角柱エンベロープ（`ISS-105 Part B` 隔離トレードオフ）**
+   - `milcy/cfd/stl_export.py` は `snappyHexMesh` の外部流体レイキャスト向けに各折紙面を独立した薄肉閉角柱として押し出し重畳させる意図的設計（`fold_count=4` で 35 独立シェル・166 重畳ペア）であり、単一水密 CSG 多様体ではありません。この非多様体トポロジーが境界層プリズム層生成の制約（Fine 格子でも $y^+_{\max} = 26.82$、$C_m$ の格子依存性 `27.81%`）の一因になり得る点を Limitations として明記し、単一 CSG 多様体化＋$y^+ \le 1$ 細分化を次期 CFD 課題として位置づけてください。
+6. **縦向き A4 非切断折り紙文法の到達可能アスペクト比領域（`ISS-404` 隔離トレードオフ）**
+   - 縦向き A4 用紙（$W/H = 210/297 = 0.707$）を切断せずキール・ノーズを折る現行パラメトリック文法（`ParametricOrigamiConfig`）の到達可能アスペクト比は **`[0.632, 1.210]`** に幾何学的に上限拘束されます。`AR > 1.25` の高アスペクト比グライダー探索には横向き A4 文法等の v2 文法拡張が必要です。
 
 ## 2. CFD 数値検証（Verification）チェックリスト
 
@@ -23,8 +29,8 @@ OpenFOAM 校正（`tools/calibrate_from_openfoam.py`）およびエリート機�
 - **SSOT パリティ**: `tools/calibrate_from_openfoam.py` は各機体の `vlm_x_ac_rel`（$\mathrm{d}C_m/\mathrm{d}C_L$）を算出し、`CFDCalibrationPoint` へ渡すことで 6DoF と同一の `cm_vortex` 腕長を使用します。
 - **収束ゲート**: `parse_openfoam_force_coeffs` の `converged == 1.0`（末尾 25% 区間の標準偏差 $\sigma_{C_D} < 0.015$, $\sigma_{C_L} < 0.03$）を満たすケースのみ校正に採用します。
 - **薄肉 STL と厚み感度**: 既定 STL 厚みは `0.0008 m`（`0.8 mm`）。論文では `0.4 mm / 0.8 mm / 2.0 mm` 等の厚み感度解析を付録へ記載してください。
-- **格子収束性（GCI）と $y^+$**: `kOmegaSSTLM` 遷移モデル使用時は `checkMesh` 品質・壁面 $y^+ \lesssim 1$・粗/中/密 3 格子の GCI、および高迎え角（$\alpha \ge 12^\circ$）での `simpleFoam` vs `pimpleFoam` 比較を提示してください。
-- **パラメータ識別性**: `fit_parsimonious_cfd_calibration` が返す `active_bound_count == 0` であること、および全機体グループ交差検証（`cv_cl_rmse`, `cv_cd_rmse`, `cv_cm_rmse`, `cv_ld_spearman_rho`）を報告してください。
+- **格子収束性（GCI）と $y^+$ の正直開示**: `kOmegaSSTLM`（Langtry-Menter $\gamma\text{-}\tilde{Re}_{\theta t}$）遷移モデルの理想要件は壁面 $y^+ \lesssim 1$ ですが、現行の `snappyHexMesh` 実装（Section 5.1）では Fine 格子でも **`yplus_avg = 3.84`, `yplus_max = 26.82`（未達：バッファ層〜壁関数域）** であるため、理想要件を満たしていない事実と $C_m$ 予測不確実性への影響を隠さず記載してください。また、粗/中/密 3 格子の全係数（$C_L, C_D, C_m$）と格子比 $r_{21}$、および高迎え角（$\alpha \ge 12^\circ$）での `simpleFoam` vs `pimpleFoam` 比較を提示してください。
+- **パラメータ識別性**: `fit_parsimonious_cfd_calibration` が返す `active_bound_count == 0` であること、および全機体グループ交差検証（`cv_cl_rmse`, `cv_cd_rmse`, `cv_cm_rmse`, `cv_ld_spearman_rho`）と未見機体ホールドアウト全 5 指標を報告してください。
 
 ## 3. 多シード比較・アブレーション実験の再現
 
@@ -53,18 +59,25 @@ python tools/run_paper_benchmarks.py \
 ### 5.1 格子収束性（GCI）・壁面 $y^+$ (`docs/data/cfd_vv_report.json`)
 代表機体 `cal_balanced_ballast12`（$U = 8.0\text{ m/s}, \alpha = 6^\circ, t = 0.8\text{ mm}$, `kOmegaSSTLM`）:
 
-| 格子 | セル数 | 壁面平均 $y^+$ | $C_L$ | $C_D$ | $C_m$ |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Coarse `(32×22×22, L4-5)` | 91,934 | 13.18 | 0.14292 | 0.02828 | -0.00735 |
-| Medium `(48×32×32, L5-6)` | 321,619 | 4.84 | 0.13685 | 0.03123 | -0.00476 |
-| Fine `(56×38×38, L5-6, 14層)` | 490,209 | 3.84 | 0.13450 | 0.03102 | -0.00373 |
+| 格子 | セル数 | 壁面平均 $y^+$ | 壁面最大 $y^+$ | $C_L$ | $C_D$ | $C_m$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Coarse `(32×22×22, L4-5)` | 91,934 | 13.18 | 36.49 | 0.14292 | 0.02828 | -0.00735 |
+| Medium `(48×32×32, L5-6)` | 321,619 | 4.84 | 28.78 | 0.13685 | 0.03123 | -0.00476 |
+| Fine `(56×38×38, L5-6, 14層)` | 490,209 | 3.84 | 26.82 | 0.13450 | 0.03102 | -0.00373 |
 
-- Medium vs Fine の相対差は $C_D$ で **0.65%**（$\text{GCI}_{\text{fine}} = 2.52\%$）、$C_L$ で **1.74%**（$\text{GCI}_{\text{fine}} = 6.72\%$）。高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` も完全収束（$C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$）。
+- **Medium vs Fine の全 3 係数相対差および形式次数仮定 GCI（$p = 2.0, F_s = 1.25$）**:
+  - $C_D$: 相対差 **0.65%**（$\text{GCI}_{\text{fine}}$ = `2.52%`、ただし振動収束 $R = (f_2 - f_1)/(f_3 - f_2) = -0.0688 < 0$）
+  - $C_L$: 相対差 **1.74%**（$\text{GCI}_{\text{fine}}$ = `6.72%`）
+  - $C_m$: 相対差 **27.81%**（$\text{GCI}_{\text{fine}}$ = `107.15%`、**未収束水準**）
+- **ASME V&V 20-2009 / Roache GCI 手順上の制約（Limitations）**:
+  - 細・中格子比 $r_{21} = 1.1508$ は ASME V&V 20 推奨下限（$r \ge 1.3$）を下回っています。記載した `gci_fine_pct` は観測収束次数 $p_{\text{obs}}$ ではなく仮定形式次数 $p = 2.0$・安全率 $F_s = 1.25$ による便宜的近似であり、$C_D$ は振動収束（$R = -0.0688 < 0$）、$C_L$/$C_m$ は $r_{21} = 1.1508$ の小ささから Celik (2008) 方程式に正の $p_{\text{obs}}$ 解を持ちません。
+  - Fine 格子でも **`yplus_avg = 3.84`, `yplus_max = 26.82`** であり、`kOmegaSSTLM` 遷移モデルの理想要件 $y^+ \lesssim 1$ を満たしていません（バッファ層〜壁関数域）。低 $Re_c \sim 1.3 \times 10^5$ の層流剥離泡・遷移領域における $y^+$ 未達（および重畳 STL トポロジーによるプリズム層制約）が $C_m$ の大きな格子依存性（`27.81%`）の主要因であるため、最終投稿前には $r_{21} \ge 1.3$・$y^+ \le 1$ への境界層プリズム細分化が必要です。
+- 高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` は収束（$C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$, `yplus_avg = 5.10`, `yplus_max = 29.64`）。なお非定常 `pimpleFoam` との比較検証は未取得であり、高迎え角剥離域の非定常検証は次期 CFD 課題とします。
 
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
-- `0.4 mm`: $C_D = 0.02951, C_L = 0.13954, C_m = -0.00402$
+- `0.4 mm`: $C_D = 0.02952, C_L = 0.13953, C_m = -0.00401$
 - `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.0017$）
-- `2.0 mm`（旧設定）: $C_D = 0.04279, C_L = 0.14906, C_m = -0.01038$（鈍頭バイアスにより $C_D$ が +37% 過大評価）
+- `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +37% 過大評価）
 
 ### 5.3 5 機体 15 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。現行 HEAD VLM（`ISS-201`/`ISS-203`/`ISS-303` 反映済）に対し、既存 15 件の OpenFOAM CFD 観測値を用いたオフライン再フィッティング（`tools/calibrate_from_openfoam.py --refit-from-report`）による暫定パリティ同期を実施（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
