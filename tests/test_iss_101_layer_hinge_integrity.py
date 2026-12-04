@@ -109,7 +109,7 @@ def test_iss101_synthetic_hinge_piercing_detected_and_rejected() -> None:
     corrupted_idx = dict(folded.layers.index)
     nose_tips_r = [f.fid for f in folded.faces if f.group == "nose_tip_r"]
     assert nose_tips_r
-    corrupted_idx[nose_tips_r[0]] = -10
+    corrupted_idx[nose_tips_r[0]] = max(corrupted_idx.values()) + 5
     corrupted_layers = replace(folded.layers, index=corrupted_idx)
     corrupted_geom_obj = SimpleNamespace(
         faces=folded.faces,

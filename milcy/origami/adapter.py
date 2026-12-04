@@ -91,6 +91,23 @@ def detect_strict_self_intersections(
         tolerance=tolerance,
         polygons=polygons,
     )
+    if hits and polygons is not None:
+        from milcy.origami.genome import _panels_intersect
+
+        fmap_hit = {int(f.fid): f for f in faces}
+        filtered_hits: List[Dict[str, Any]] = []
+        for h in hits:
+            fa_h = fmap_hit.get(int(h["face_a"]))
+            fb_h = fmap_hit.get(int(h["face_b"]))
+            if (
+                fa_h is not None
+                and fb_h is not None
+                and abs(_dot3(fa_h.normal, fb_h.normal)) < 0.995
+                and not _panels_intersect(fa_h, fb_h, fa_h.poly3d, fb_h.poly3d, tolerance)
+            ):
+                continue
+            filtered_hits.append(h)
+        hits = filtered_hits
     seen_pairs = {
         (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
         for h in hits
@@ -204,6 +221,29 @@ def detect_strict_self_intersections(
                                 break
                         if pierced:
                             break
+                    # Exclude artificial V-keel inward layer-separation collisions when unseparated poly3d do not cross
+                    if pierced and polygons is not None:
+                        raw_pj = fj.poly3d
+                        raw_cross = any(
+                            segments_cross(
+                                raw_pi[ki],
+                                raw_pi[(ki + 1) % len(raw_pi)],
+                                raw_pj[kj],
+                                raw_pj[(kj + 1) % len(raw_pj)],
+                                edge_eps,
+                            )
+                            for ki in range(len(raw_pi))
+                            for kj in range(len(raw_pj))
+                        )
+                        if not raw_cross:
+                            raw_cross = any(
+                                _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
+                                for k in range(len(raw_pi))
+                            ) or any(
+                                _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
+                                for k in range(len(raw_pj))
+                            )
+                        pierced = raw_cross
 
             if pierced:
                 seen_pairs.add(pair_key)
@@ -446,7 +486,7 @@ def detect_hinge_layer_penetrations(
             if edge_key in seen_edges:
                 continue
             seen_edges.add(edge_key)
-            if abs(_dot3(fa.normal, fb.normal)) < 0.99:
+            if abs(_dot3(fa.normal, fb.normal)) < 0.9999:
                 continue
             lb_idx = l_index.get(fb.fid)
             if lb_idx is None:
@@ -470,9 +510,9 @@ def detect_hinge_layer_penetrations(
                 lc_idx = l_index.get(fc.fid)
                 if lc_idx is None or not (lo_l < lc_idx < hi_l):
                     continue
-                if abs(_dot3(fc.normal, ref_a)) < 0.99:
+                if abs(_dot3(fc.normal, fa.normal)) < 0.9999:
                     continue
-                if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), ref_a)) > 2.0e-3:
+                if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
                     continue
                 poly_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
                 if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
