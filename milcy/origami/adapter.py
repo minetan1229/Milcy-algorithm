@@ -101,20 +101,54 @@ def detect_strict_self_intersections(
     }
 
     count = len(faces)
-    for i in range(count):
-        fi = faces[i]
-        pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
-        if len(pi) < 3:
+    polys: List[Sequence[Tuple[float, float, float]]] = [
+        (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
+    ]
+    eps_box = max(float(tolerance), 1.6e-3)
+    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
+    for idx, pts in enumerate(polys):
+        if len(pts) < 3:
             continue
-        raw_pi = list(fi.poly3d)
+        x0 = x1 = pts[0][0]
+        y0 = y1 = pts[0][1]
+        z0 = z1 = pts[0][2]
+        for k in range(1, len(pts)):
+            px, py, pz = pts[k]
+            if px < x0:
+                x0 = px
+            elif px > x1:
+                x1 = px
+            if py < y0:
+                y0 = py
+            elif py > y1:
+                y1 = py
+            if pz < z0:
+                z0 = pz
+            elif pz > z1:
+                z1 = pz
+        aabbs[idx] = (x0 - eps_box, x1 + eps_box, y0 - eps_box, y1 + eps_box, z0 - eps_box, z1 + eps_box)
+
+    for i in range(count):
+        bi = aabbs[i]
+        if bi is None:
+            continue
+        fi = faces[i]
+        pi = polys[i]
+        raw_pi = fi.poly3d
+        ix0, ix1, iy0, iy1, iz0, iz1 = bi
+        fid_i = fi.fid
         for j in range(i + 1, count):
+            bj = aabbs[j]
+            if bj is None:
+                continue
+            if ix1 < bj[0] or bj[1] < ix0 or iy1 < bj[2] or bj[3] < iy0 or iz1 < bj[4] or bj[5] < iz0:
+                continue
             fj = faces[j]
-            pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
+            fid_j = fj.fid
+            pair_key = (fid_i, fid_j) if fid_i < fid_j else (fid_j, fid_i)
             if pair_key in adjacent or pair_key in seen_pairs:
                 continue
-            pj = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else list(fj.poly3d)
-            if len(pj) < 3:
-                continue
+            pj = polys[j]
 
             pierced = False
             for k in range(len(pi)):
@@ -144,10 +178,24 @@ def detect_strict_self_intersections(
                     + fi.normal[2] * fj.normal[2]
                 )
                 if n_dot > 0.99:
+                    edge_eps = max(float(tolerance), 1.0e-5)
+                    # Reject only when all vertices of pj lie strictly on one side of pi's plane
+                    nx_i, ny_i, nz_i = fi.normal
+                    p0x, p0y, p0z = pi[0]
+                    sep_thresh = edge_eps + 1.0e-5
+                    d_min = math.inf
+                    d_max = -math.inf
+                    for qx, qy, qz in pj:
+                        dk = (qx - p0x) * nx_i + (qy - p0y) * ny_i + (qz - p0z) * nz_i
+                        if dk < d_min:
+                            d_min = dk
+                        if dk > d_max:
+                            d_max = dk
+                    if d_min > sep_thresh or d_max < -sep_thresh:
+                        continue
                     from milcy.origami.genome import segments_cross
 
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
-                    edge_eps = max(float(tolerance), 1.0e-5)
                     for ki in range(len(pi)):
                         a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
                         for kj in range(len(pj)):
@@ -178,23 +226,44 @@ def _compute_true_silhouette_area_m2(
     """Compute non-overlapping horizontal (x-z) silhouette planform area via scanline."""
     if not faces:
         return 0.0
-    xs: List[float] = []
-    zs: List[float] = []
-    polys: List[List[Tuple[float, float]]] = []
+    min_x = math.inf
+    max_x = -math.inf
+    min_z = math.inf
+    max_z = -math.inf
+    # Precompute z-bounds and non-horizontal edges per polygon; keep exact mul/div order for bit parity.
+    poly_edges: List[Tuple[float, float, List[Tuple[float, float, float, float]]]] = []
     for face in faces:
-        if len(face.poly3d) < 3:
+        poly3 = face.poly3d
+        m = len(poly3)
+        if m < 3:
             continue
-        p2 = [(float(pt[0]), float(pt[2])) for pt in face.poly3d]
-        polys.append(p2)
+        p2 = [(float(pt[0]), float(pt[2])) for pt in poly3]
+        pz0 = pz1 = p2[0][1]
         for px, pz in p2:
-            xs.append(px)
-            zs.append(pz)
+            if px < min_x:
+                min_x = px
+            if px > max_x:
+                max_x = px
+            if pz < pz0:
+                pz0 = pz
+            elif pz > pz1:
+                pz1 = pz
+        if pz0 < min_z:
+            min_z = pz0
+        if pz1 > max_z:
+            max_z = pz1
+        edges: List[Tuple[float, float, float, float]] = []
+        for k in range(m):
+            ax, az = p2[k]
+            bx, bz = p2[(k + 1) % m]
+            if az != bz:
+                edges.append((ax, az, bx, bz))
+        if edges:
+            poly_edges.append((pz0, pz1, edges))
 
-    if not polys:
+    if not poly_edges:
         return 0.0
 
-    min_x, max_x = min(xs), max(xs)
-    min_z, max_z = min(zs), max(zs)
     nx = max(1, min(400, int(math.ceil((max_x - min_x) / cell_m))))
     nz = max(1, min(400, int(math.ceil((max_z - min_z) / cell_m))))
     dx = max((max_x - min_x) / nx, 1.0e-6)
@@ -204,12 +273,11 @@ def _compute_true_silhouette_area_m2(
     for row in range(nz):
         z_line = min_z + (row + 0.5) * dz
         intervals: List[Tuple[float, float]] = []
-        for poly in polys:
+        for pz0, pz1, edges in poly_edges:
+            if z_line < pz0 or z_line >= pz1:
+                continue
             crossings: List[float] = []
-            m = len(poly)
-            for k in range(m):
-                ax, az = poly[k]
-                bx, bz = poly[(k + 1) % m]
+            for ax, az, bx, bz in edges:
                 if (az <= z_line < bz) or (bz <= z_line < az):
                     t = (z_line - az) / (bz - az)
                     crossings.append(ax + t * (bx - ax))
@@ -262,7 +330,12 @@ def _compute_mesh_inertia_tensor(
         for k in range(1, len(arr) - 1):
             v1 = arr[k] - cg
             v2 = arr[k + 1] - cg
-            area = 0.5 * float(np.linalg.norm(np.cross(v1 - v0, v2 - v0)))
+            e1x, e1y, e1z = float(v1[0] - v0[0]), float(v1[1] - v0[1]), float(v1[2] - v0[2])
+            e2x, e2y, e2z = float(v2[0] - v0[0]), float(v2[1] - v0[1]), float(v2[2] - v0[2])
+            cx_a = e1y * e2z - e1z * e2y
+            cy_a = e1z * e2x - e1x * e2z
+            cz_a = e1x * e2y - e1y * e2x
+            area = 0.5 * math.sqrt(cx_a * cx_a + cy_a * cy_a + cz_a * cz_a)
             if area <= 1.0e-12:
                 continue
             # Exact second moments of a uniform triangle about cg
@@ -556,6 +629,10 @@ def extract_airframe_geometry(
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
+                try:
+                    setattr(geometry_obj, "_tier0_grip_report_cache", report)
+                except Exception:
+                    pass
                 keel_height = float(report.grip_height_m)
                 keel_length = float(report.grip_length_m)
                 keel_layers = int(report.grip_layers)
@@ -761,17 +838,21 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
-                sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
-                hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
-                hits_t0.extend(
-                    detect_hinge_layer_penetrations(
-                        geometry_obj.pattern,
-                        geometry_obj.faces,
-                        getattr(geometry_obj, "layers", None),
+                cached_rep = getattr(geometry_obj, "_tier0_grip_report_cache", None)
+                if cached_rep is not None:
+                    report = cached_rep
+                else:
+                    adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
+                    sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
+                    hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
+                    hits_t0.extend(
+                        detect_hinge_layer_penetrations(
+                            geometry_obj.pattern,
+                            geometry_obj.faces,
+                            getattr(geometry_obj, "layers", None),
+                        )
                     )
-                )
-                report = evaluate_grip(geometry_obj, penetrations=hits_t0)
+                    report = evaluate_grip(geometry_obj, penetrations=hits_t0)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
                 p_count: Optional[int] = None
