@@ -51,6 +51,48 @@ def identity3() -> Mat3:
     )
 
 
+def clip_uv_segment(p0: Vec2, p1: Vec2) -> Tuple[Vec2, Vec2]:
+    """Clip segment (p0, p1) to [0, 1]^2 using Liang-Barsky while preserving exact line direction."""
+    x0, y0 = float(p0[0]), float(p0[1])
+    dx = float(p1[0]) - x0
+    dy = float(p1[1]) - y0
+
+    def _lb(t_lo: float, t_hi: float) -> Optional[Tuple[float, float]]:
+        for p_val, q_val in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+            if abs(p_val) <= 1.0e-15:
+                if q_val < 0.0:
+                    return None
+            else:
+                t = q_val / p_val
+                if p_val < 0.0:
+                    if t > t_hi:
+                        return None
+                    if t > t_lo:
+                        t_lo = t
+                else:
+                    if t < t_lo:
+                        return None
+                    if t < t_hi:
+                        t_hi = t
+        if t_lo > t_hi:
+            return None
+        return t_lo, t_hi
+
+    res = _lb(0.0, 1.0)
+    if res is None or (res[1] - res[0]) <= 1.0e-9:
+        res = _lb(-1.0e6, 1.0e6)
+    if res is not None and (res[1] - res[0]) > 1.0e-9:
+        ta, tb = res
+        return (
+            (max(0.0, min(1.0, x0 + ta * dx)), max(0.0, min(1.0, y0 + ta * dy))),
+            (max(0.0, min(1.0, x0 + tb * dx)), max(0.0, min(1.0, y0 + tb * dy))),
+        )
+    return (
+        (max(0.0, min(1.0, x0)), max(0.0, min(1.0, y0))),
+        (max(0.0, min(1.0, float(p1[0]))), max(0.0, min(1.0, float(p1[1])))),
+    )
+
+
 def make_reflection_matrix(
     p0: Vec2,
     d: Vec2,
@@ -443,15 +485,16 @@ def compile_macro_origami(
             SHEET_WIDTH_M,
             SHEET_LENGTH_M,
         )
-        rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
-        rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
+        rf_raw0 = _matvec3(m_col, (p.keel_offset_u - 0.04, p.tip_v2, 1.0))[:2]
+        rf_raw1 = _matvec3(m_col, (p.keel_offset_u - 0.01, p.tip_v2, 1.0))[:2]
+        rf_c0, rf_c1 = clip_uv_segment(rf_raw0, rf_raw1)
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="nose_reinforce_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=(max(0.0, min(1.0, rf_p0[0])), max(0.0, min(1.0, rf_p0[1]))),
-                line_p1=(max(0.0, min(1.0, rf_p1[0])), max(0.0, min(1.0, rf_p1[1]))),
+                line_p0=rf_c0,
+                line_p1=rf_c1,
                 angle_deg=180.0,
                 mountain=True,
                 desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
@@ -465,15 +508,16 @@ def compile_macro_origami(
             SHEET_WIDTH_M,
             SHEET_LENGTH_M,
         )
-        tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
-        tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
+        tk_raw0 = _matvec3(m_crn, (p.keel_offset_u - 0.04, p.tip_v3, 1.0))[:2]
+        tk_raw1 = _matvec3(m_crn, (p.keel_offset_u - 0.01, p.tip_v3, 1.0))[:2]
+        tk_c0, tk_c1 = clip_uv_segment(tk_raw0, tk_raw1)
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="nose_tuck_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=(max(0.0, min(1.0, tk_p0[0])), max(0.0, min(1.0, tk_p0[1]))),
-                line_p1=(max(0.0, min(1.0, tk_p1[0])), max(0.0, min(1.0, tk_p1[1]))),
+                line_p0=tk_c0,
+                line_p1=tk_c1,
                 angle_deg=180.0,
                 mountain=True,
                 desc="機首内側タック折り（6段目・最大前方質量集中）",

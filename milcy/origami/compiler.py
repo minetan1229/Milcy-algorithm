@@ -109,8 +109,37 @@ def check_vertex_kawasaki_maekawa(
     odd_sum = sum(float(sector_angles_deg[i]) for i in range(1, n, 2))
     kawasaki_err = max(abs(even_sum - 180.0), abs(odd_sum - 180.0))
     kawasaki_ok = kawasaki_err <= angle_tol_deg
-    mv_diff = abs(sum(1 if s > 0 else -1 for s in fold_senses))
+    if any(s not in (-1, 1) for s in fold_senses):
+        return kawasaki_ok, False, kawasaki_err
+    mv_diff = abs(sum(int(s) for s in fold_senses))
     maekawa_ok = mv_diff == 2
+    if kawasaki_ok and maekawa_ok:
+        rem_a = [float(a) for a in sector_angles_deg]
+        rem_s = [int(s) for s in fold_senses]
+        while len(rem_a) > 2:
+            m_len = len(rem_a)
+            crimped = False
+            for idx in range(m_len):
+                prev_i = (idx - 1) % m_len
+                next_i = (idx + 1) % m_len
+                if rem_a[idx] <= rem_a[prev_i] + angle_tol_deg and rem_a[idx] <= rem_a[next_i] + angle_tol_deg:
+                    if rem_s[idx] != rem_s[next_i]:
+                        merged_ang = rem_a[prev_i] - rem_a[idx] + rem_a[next_i]
+                        if prev_i < idx < next_i:
+                            new_a = rem_a[:prev_i] + [merged_ang] + rem_a[next_i + 1 :]
+                            new_s = rem_s[:idx] + rem_s[next_i + 1 :]
+                        elif idx == 0:
+                            new_a = [merged_ang] + rem_a[2 : m_len - 1]
+                            new_s = rem_s[2:]
+                        else:
+                            new_a = rem_a[1:prev_i] + [merged_ang]
+                            new_s = rem_s[1:idx]
+                        rem_a, rem_s = new_a, new_s
+                        crimped = True
+                        break
+            if not crimped:
+                maekawa_ok = False
+                break
     return kawasaki_ok, maekawa_ok, kawasaki_err
 
 
@@ -490,7 +519,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="wing_r",
-                p0=(1.0 - p.wing_u, 0.0),
+                p0=(p.wing_r_nose, 0.0),
                 p1=(p.wing_r_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=-1,
@@ -516,8 +545,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="winglet_r",
-                    p0=(1.0 - p.winglet_u, 0.0),
-                    p1=(1.0 - p.winglet_u, p.winglet_v_top),
+                    p0=(min(0.98, 2.0 * p.keel_offset_u - p.winglet_u), 0.0),
+                    p1=(min(0.98, 2.0 * p.keel_offset_u - p.winglet_u), p.winglet_v_top),
                     angle_deg=p.winglet_angle,
                     side=-1,
                     up=True,
@@ -540,8 +569,8 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="elevon_r",
-                p0=(1.0 - p.wing_u + 0.005, p.elevon_v),
-                p1=(1.0 - p.elevon_u_outer, p.elevon_v),
+                p0=(p.wing_r_nose + 0.005, p.elevon_v),
+                p1=(min(1.0, 2.0 * p.keel_offset_u - p.elevon_u_outer), p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,
                 up=p.elevon_right >= 0,
@@ -555,7 +584,7 @@ class ParametricOrigamiCompiler:
         if p.fold_count >= 5:
             # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
             # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
-            from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
+            from milcy.origami.kernel_25d import clip_uv_segment, make_reflection_matrix, matvec3
 
             m_col = make_reflection_matrix(
                 p.collar_l[0],
@@ -563,9 +592,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            rf_p0 = _clip_uv_point(matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2])
-            rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
+            rf_raw0 = matvec3(m_col, (p.keel_offset_u - 0.04, p.tip_v2, 1.0))[:2]
+            rf_raw1 = matvec3(m_col, (p.keel_offset_u - 0.01, p.tip_v2, 1.0))[:2]
+            rf_p0, rf_p1 = clip_uv_segment(rf_raw0, rf_raw1)
+            rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1), center_u=p.keel_offset_u)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
@@ -594,7 +624,7 @@ class ParametricOrigamiCompiler:
         if p.fold_count >= 6:
             # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
             # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
-            from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
+            from milcy.origami.kernel_25d import clip_uv_segment, make_reflection_matrix, matvec3
 
             m_crn = make_reflection_matrix(
                 p.crease_l[0],
@@ -602,9 +632,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2])
-            tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
+            tk_raw0 = matvec3(m_crn, (p.keel_offset_u - 0.04, p.tip_v3, 1.0))[:2]
+            tk_raw1 = matvec3(m_crn, (p.keel_offset_u - 0.01, p.tip_v3, 1.0))[:2]
+            tk_p0, tk_p1 = clip_uv_segment(tk_raw0, tk_raw1)
+            tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1), center_u=p.keel_offset_u)
             creases.extend([
                 Crease(
                     key="nose_tuck_l",

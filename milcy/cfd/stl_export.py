@@ -54,6 +54,11 @@ def _polygon_to_shell_triangles(
         return []
     normal = normal / n_mag
 
+    # Canonicalize cyclic vertex start symmetrically in |z| so mirrored L/R polygons triangulate identically
+    start_idx = max(range(m), key=lambda i: (round(float(pts[i, 0]), 6), round(abs(float(pts[i, 2])), 6), round(float(pts[i, 1]), 6)))
+    if start_idx != 0:
+        pts = np.roll(pts, -start_idx, axis=0)
+
     half_t = 0.5 * max(float(thickness_m), 1.0e-5)
     top = pts + half_t * normal[None, :]
     bot = pts - half_t * normal[None, :]
@@ -164,6 +169,23 @@ def export_faces_to_stl(
         if bkey == (0, 0, 20, 0):
             clusters = [[(e[0], e[1], e[2]) for e in raw_entries]]
         else:
+            # Project coplanar bucket onto its 2D tangent plane (e1, e2) so axis-aligned
+            # coplanar faces (e.g. horizontal wings y=const) are clustered properly.
+            n_ref_b = raw_entries[0][1]
+            helper_b = (
+                np.array([0.0, 0.0, 1.0], dtype=float)
+                if abs(float(n_ref_b[2])) < 0.9
+                else np.array([1.0, 0.0, 0.0], dtype=float)
+            )
+            e1_b = np.cross(n_ref_b, helper_b)
+            e1_b = e1_b / max(float(np.linalg.norm(e1_b)), 1.0e-12)
+            e2_b = np.cross(n_ref_b, e1_b)
+            proj_bounds = []
+            for pts_e, _, _, _, _ in raw_entries:
+                u_c = pts_e @ e1_b
+                v_c = pts_e @ e2_b
+                proj_bounds.append((float(np.min(u_c)), float(np.max(u_c)), float(np.min(v_c)), float(np.max(v_c))))
+
             visited = [False] * len(raw_entries)
             clusters = []
             for i in range(len(raw_entries)):
@@ -174,16 +196,24 @@ def export_faces_to_stl(
                 queue = [i]
                 while queue:
                     cur = queue.pop()
-                    cmin, cmax = raw_entries[cur][3], raw_entries[cur][4]
+                    cu0, cu1, cv0, cv1 = proj_bounds[cur]
                     for j in range(len(raw_entries)):
                         if visited[j]:
                             continue
-                        omin, omax = raw_entries[j][3], raw_entries[j][4]
-                        if np.all(cmin <= omax - 1.0e-4) and np.all(cmax >= omin + 1.0e-4):
+                        ou0, ou1, ov0, ov1 = proj_bounds[j]
+                        if cu0 <= ou1 - 1.0e-4 and cu1 >= ou0 + 1.0e-4 and cv0 <= ov1 - 1.0e-4 and cv1 >= ov0 + 1.0e-4:
                             visited[j] = True
                             comp_idxs.append(j)
                             queue.append(j)
-                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in sorted(comp_idxs)])
+                def _sym_sort_key(k: int) -> Tuple[float, float, float, float]:
+                    pts_k = raw_entries[k][0]
+                    c_k = np.mean(pts_k, axis=0)
+                    area_k = float(np.sum(np.linalg.norm(
+                        np.cross(pts_k[1:-1] - pts_k[0], pts_k[2:] - pts_k[0]), axis=1
+                    ))) if len(pts_k) >= 3 else 0.0
+                    return (round(float(c_k[1]), 6), round(area_k, 8), round(float(c_k[0]), 6), round(abs(float(c_k[2])), 6))
+
+                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in sorted(comp_idxs, key=_sym_sort_key)])
 
         for entries in clusters:
             n_stack = len(entries)
