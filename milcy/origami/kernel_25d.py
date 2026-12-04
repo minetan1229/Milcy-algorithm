@@ -324,7 +324,7 @@ def compile_macro_origami(
     as the Single Source of Truth so human-printable folding instructions and 3D physics
     meshes share exact crease coordinates, angles, and fold counts (3..6).
     """
-    from milcy.origami.compiler import ParametricOrigamiCompiler
+    from milcy.origami.compiler import ParametricOrigamiCompiler, _clip_uv_segment
 
     p = compute_origami_layout_params(config)
     elevon = 0.5 * (p.elevon_left + p.elevon_right)
@@ -443,15 +443,17 @@ def compile_macro_origami(
             SHEET_WIDTH_M,
             SHEET_LENGTH_M,
         )
-        rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
-        rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
+        rf_p0, rf_p1 = _clip_uv_segment(
+            _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2],
+            _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2],
+        )
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="nose_reinforce_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=(max(0.0, min(1.0, rf_p0[0])), max(0.0, min(1.0, rf_p0[1]))),
-                line_p1=(max(0.0, min(1.0, rf_p1[0])), max(0.0, min(1.0, rf_p1[1]))),
+                line_p0=rf_p0,
+                line_p1=rf_p1,
                 angle_deg=180.0,
                 mountain=True,
                 desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
@@ -465,15 +467,17 @@ def compile_macro_origami(
             SHEET_WIDTH_M,
             SHEET_LENGTH_M,
         )
-        tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
-        tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
+        tk_p0, tk_p1 = _clip_uv_segment(
+            _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2],
+            _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2],
+        )
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="nose_tuck_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=(max(0.0, min(1.0, tk_p0[0])), max(0.0, min(1.0, tk_p0[1]))),
-                line_p1=(max(0.0, min(1.0, tk_p1[0])), max(0.0, min(1.0, tk_p1[1]))),
+                line_p0=tk_p0,
+                line_p1=tk_p1,
                 angle_deg=180.0,
                 mountain=True,
                 desc="機首内側タック折り（6段目・最大前方質量集中）",

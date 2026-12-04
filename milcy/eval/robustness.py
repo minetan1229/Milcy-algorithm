@@ -82,7 +82,7 @@ class RobustnessEvaluator:
             candidate, polar, speed_mps=10.0
         )
         cl_beta_flex = (
-            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+            max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar.cl_beta is not None
             else None
         )

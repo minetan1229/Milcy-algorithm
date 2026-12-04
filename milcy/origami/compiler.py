@@ -47,6 +47,40 @@ def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
 
 
+def _clip_uv_segment(
+    p0: Tuple[float, float], p1: Tuple[float, float]
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip line segment (p0, p1) to [0, 1]^2 along its exact direction (Liang-Barsky)."""
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx, dy = x1 - x0, y1 - y0
+    if abs(dx) < 1.0e-12 and abs(dy) < 1.0e-12:
+        c = _clip_uv_point((x0, y0))
+        return c, c
+    t0, t1 = 0.0, 1.0
+    for p_val, q_val in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+        if abs(p_val) < 1.0e-12:
+            if q_val < 0.0:
+                return _clip_uv_point((x0, y0)), _clip_uv_point((x1, y1))
+        else:
+            r = q_val / p_val
+            if p_val < 0.0:
+                if r > t1:
+                    return _clip_uv_point((x0, y0)), _clip_uv_point((x1, y1))
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return _clip_uv_point((x0, y0)), _clip_uv_point((x1, y1))
+                if r < t1:
+                    t1 = r
+    q0 = (x0 + t0 * dx, y0 + t0 * dy)
+    q1 = (x0 + t1 * dx, y0 + t1 * dy)
+    if math.hypot(q1[0] - q0[0], q1[1] - q0[1]) < 1.0e-6:
+        return _clip_uv_point((x0, y0)), _clip_uv_point((x1, y1))
+    return q0, q1
+
+
 def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
@@ -563,8 +597,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            rf_p0 = _clip_uv_point(matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2])
+            rf_p0, rf_p1 = _clip_uv_segment(
+                matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2],
+                matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2],
+            )
             rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
             creases.extend([
                 Crease(
@@ -602,8 +638,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2])
+            tk_p0, tk_p1 = _clip_uv_segment(
+                matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2],
+                matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2],
+            )
             tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
             creases.extend([
                 Crease(

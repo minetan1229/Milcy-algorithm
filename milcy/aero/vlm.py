@@ -491,7 +491,13 @@ def extract_vlm_panels_from_faces(
         s_len = s_hi - s_lo
         if s_len < 3.0e-3:
             continue
-        origin = 0.5 * (np.min(w_pts, axis=0) + np.max(w_pts, axis=0))
+        w_centers = np.stack([np.mean(t, axis=0) for t, _ in wtris], axis=0)
+        w_area_sum = float(np.sum(w_areas))
+        origin = (
+            np.sum(w_centers * w_areas[:, None], axis=0) / w_area_sum
+            if w_area_sum > 1.0e-12
+            else 0.5 * (np.min(w_pts, axis=0) + np.max(w_pts, axis=0))
+        )
         p_a_base = origin + (s_lo - float(np.dot(origin, s_hat))) * s_hat
         p_b_base = origin + (s_hi - float(np.dot(origin, s_hat))) * s_hat
 
