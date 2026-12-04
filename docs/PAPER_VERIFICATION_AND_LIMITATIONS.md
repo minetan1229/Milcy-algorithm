@@ -80,15 +80,24 @@ python tools/run_paper_benchmarks.py \
 - `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +37% 過大評価）
 
 ### 5.3 5 機体 15 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
-- 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。現行 HEAD VLM（`ISS-201`/`ISS-203`/`ISS-303` 反映済）に対し、既存 15 件の OpenFOAM CFD 観測値を用いたオフライン再フィッティング（`tools/calibrate_from_openfoam.py --refit-from-report`）による暫定パリティ同期を実施（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
-- 校正前（Raw HEAD VLM）→ 校正後（現行コード完全再現値）:
-  - $C_L$ RMSE: `0.0135` → **`0.0074`**（5-fold CV: `0.0074`）
-  - $C_D$ RMSE: `0.0167` → **`0.0044`**（5-fold CV: `0.0048`）
-  - $C_m$ RMSE: `0.0047` → **`0.0048`**（5-fold CV: `0.0053`。旧校正ファイルの `0.0053` からは改善したが、Raw VLM の `0.0047` に対しては +0.0001 と僅かに悪化しており、低 $Re$ 遷移域の $C_m$ 格子依存性および 4 パラメータ同時最適化の限界を反映）
-  - $L/D$ Spearman $\rho$: `0.896` → **`0.957`**（5-fold CV: `0.943`）
+- 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。`ISS-104` で幾何（`fc >= 5` 折り線・AR）が変化した 2 機体（`cal_wide_wing_ballast15`, `cal_heavy_nose_6fold`、計 6 ケース）について **OpenFOAM v1912 実計算（`simpleFoam`, `kOmegaSSTLM`, `end_time = 250`）による生 CFD 再計算を完了済み（`ISS-504`）** であり、最新 15 ケースの真値と現行 HEAD VLM（`ISS-201`/`ISS-203`/`ISS-303` 反映済）を完全同期している（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
+- 校正前（Raw HEAD VLM）→ 校正後（`ISS-504` OpenFOAM v1912 再計算後・全 15 ケース最新値）:
+  - $C_L$ RMSE: `0.0115` → **`0.0074`**（5-fold LOO-CV: `0.0075`）
+  - $C_D$ RMSE: `0.0168` → **`0.0039`**（5-fold LOO-CV: `0.0042`；再計算前 `0.0044` から `-11.9%` 改善）
+  - $C_m$ RMSE: `0.0035` → **`0.0035`**（5-fold LOO-CV: `0.0038`；再計算前 `0.0048` / LOO-CV `0.0053` から `-27.1%` / `-29.6%` 大幅改善）
+  - $L/D$ Spearman $\rho$: `0.900` → **`0.950`**（5-fold LOO-CV: `0.936`）
   - $C_m$ 符号一致率: `80.0%` → **`80.0%`**
-  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE `0.0118`, $C_D$ RMSE `0.0044`, $C_m$ RMSE `0.0022`, $C_m$ 符号一致率 `100.0%`, $L/D$ Spearman $\rho = 0.500$
-- 同定パラメータ: `polhamus_kv = 1.145`、`cd0_form_offset = 0.0107`、`oswald_efficiency_cap = 0.599`、`x_ac_shift_c = -0.0008`。
+  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0119`**（旧 `0.0118`）, $C_D$ RMSE **`0.0048`**（旧 `0.0044`）, $C_m$ RMSE **`0.0021`**（旧 `0.0022`）, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
+- 同定パラメータ: `polhamus_kv = 1.126`、`cd0_form_offset = 0.0114`、`oswald_efficiency_cap = 0.607`、`x_ac_shift_c = +0.0048`（`active_bound_count = 0`）。
+- **残存する CFD・実験上の Limitations**: `ISS-104` 幾何変化機体の生 CFD 再計算は完了済みであり、最終投稿に向けた残存課題は (1) 境界層プリズム細分化による $y^+ \le 1$ 達成、(2) ASME V&V 20 推奨格子比 $r_{21} \ge 1.3$ での 3 格子 GCI 再検証、(3) 高迎え角 $\alpha \ge 12^\circ$ における非定常 `pimpleFoam` 比較、(4) 未カバー低 AR 帯 `[0.65, 0.94]` への追加 CFD 拡張、および (5) A4 実機 Sim-to-Real 飛行検証の 5 点に限定される。
 
-### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-- 5 シード（42–46）、24 反復での基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
+### 5.4 多シード基準ベンチマーク（10 シード × 60 反復本実験: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
+- 10 シード（`42..51`）・60 反復（実物理評価予算 `~61` 回/シード、アーカイブ AR レンジ `[0.62, 1.25]`）の本実験結果を `docs/data/paper_benchmarks.json` / `.md` に固定済み（全 3 参照手設計ベースライン `ref_classic_dart`: `0.4720` / `ref_balanced_glider`: `0.9439` / `ref_wide_glider`: `0.4267` はいずれも `valid = 1` で通過）。
+- **主要統計サマリ（対 `full_milcy`、Holm-Bonferroni 補正済み $p_{\text{Holm}}$・Cliff's $\delta$・Vargha-Delaney $\hat{A}_{12}$）**:
+  - `full_milcy`: Best `1.219 ± 0.115` | QD `12.828 ± 2.274` | Stage-4 `0.759 ± 0.029` | Coverage `0.081` | Phys Evals `61.1` | Wall `6.97 s`
+  - `no_surrogate`: Best `1.181 ± 0.069` ($p_{\text{Holm}} = 1.0000, \delta = +0.140, \hat{A}_{12} = 0.570$) | QD `11.792 ± 2.002` ($p_{\text{Holm}} = 0.7693, \delta = +0.240, \hat{A}_{12} = 0.620$) | Stage-4 `0.783 ± 0.029` ($p_{\text{Holm}} = 0.0903, \delta = -0.540, \hat{A}_{12} = 0.230$) | Phys Evals `60.5` | Wall `9.48 s`
+  - `no_perturbation`: Best `1.218 ± 0.112` ($p_{\text{Holm}} = 1.0000, \delta = +0.050, \hat{A}_{12} = 0.525$) | QD `13.356 ± 2.121` ($p_{\text{Holm}} = 0.7693, \delta = -0.130, \hat{A}_{12} = 0.435$) | Stage-4 `0.758 ± 0.027` ($p_{\text{Holm}} = 0.9396, \delta = +0.030, \hat{A}_{12} = 0.515$) | Phys Evals `60.7` | Wall `3.45 s`
+  - `random_search`（一様ランダム・同一物理評価予算 `61.1` 回）: Best `1.270 ± 0.112` ($p_{\text{Holm}} = 1.0000, \delta = -0.240, \hat{A}_{12} = 0.380$) | QD `16.360 ± 1.512` ($p_{\text{Holm}} = 0.0085, \delta = -0.800, \hat{A}_{12} = 0.100$) | Stage-4 `0.658 ± 0.128` (**$p_{\text{Holm}} = 0.0030, \delta = +0.880, \hat{A}_{12} = 0.940$**) | Coverage `0.162` | Wall `5.77 s`
+- **正直な解釈と Limitations（選択的報告の禁止）**:
+  - **優位性が統計的に確認された点**: 全探索バリアントは手設計参照 3 機体（最大 `0.9439`）を大きく上回り、特に `full_milcy` は同一評価予算の `random_search` に対して **Stage-4 外乱・折り誤差頑健性で統計的に有意な優位（`0.759` vs `0.658`, $p_{\text{Holm}} = 0.0030$, $\delta = +0.880$, $\hat{A}_{12} = 0.940$、標準偏差も約 1/4.4）** を示した。
+  - **有意差が出なかったアブレーション・低予算域の限界**: 60 反復（約 61 評価）という小予算域では、(1) `random_search` の方が空間一様散布によりアーカイブ被覆率・QD Score で有意に高い（$p_{\text{Holm}} = 0.0085$）一方、Best Score には有意差なし（$p_{\text{Holm}} = 1.0000$）；(2) `no_surrogate` に対して `full_milcy` は Best/QD 平均と実行時間（`6.97 s` vs `9.48 s`）で改善傾向を示すものの Holm 補正後は統計的有意差なし；(3) `no_perturbation` とは Best/QD/Stage-4 いずれも有意差なし（`p_Holm >= 0.769`、実行時間は `no_perturbation` が約 2 倍高速）。アブレーション効果の分離には、より大規模な評価予算（例: 300〜1,000 評価）または摂動重み感度解析が必要であることを Limitations として明記してください。
