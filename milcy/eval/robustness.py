@@ -92,9 +92,10 @@ class RobustnessEvaluator:
             cl_beta=cl_beta_flex,
             cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
         )
-        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch)
-        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0010)
-        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)
+        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch;
+        # +X fwd / +Y up / +Z right frame: adverse yaw has the same sign as roll moment)
+        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)
+        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0010)
         # Physics-scaled CG shift perturbations (+/- 4mm clip/fold shift):
         #   dCm_alpha = (dx_cg / c_ref) * CL_alpha,  dCm0 = (dx_cg / c_ref) * CL0
         dx_cg_m = 0.004
