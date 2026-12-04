@@ -62,31 +62,43 @@ jobs:
       - name: Static Type Check (Mypy)
         run: mypy milcy
 
-  test:
+  test-fast:
+    name: Test (ubuntu-latest - Python 3.11)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install package, dev, and tools dependencies
+        run: uv pip install --system -e ".[dev,tools]"
+
+      - name: Run pytest suite
+        run: pytest -v --timeout=120
+
+  test-matrix:
     name: Test (${{ matrix.os }} - Python ${{ matrix.python-version }})
+    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest ]
-        python-version: [ "3.11" ]
         include:
           - os: ubuntu-latest
             python-version: "3.10"
-            full_matrix_only: true
           - os: ubuntu-latest
             python-version: "3.12"
-            full_matrix_only: true
           - os: windows-latest
             python-version: "3.10"
-            full_matrix_only: true
           - os: windows-latest
             python-version: "3.11"
-            full_matrix_only: true
           - os: windows-latest
             python-version: "3.12"
-            full_matrix_only: true
-    if: ${{ !matrix.full_matrix_only || github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
