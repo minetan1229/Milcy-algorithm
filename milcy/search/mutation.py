@@ -39,7 +39,7 @@ def mutate_parametric_config(
 
     new_nose_len = nose.nose_length_ratio
     if r.random() < mutation_rate:
-        new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.42)
+        new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.55)
 
     mutated_nose = ParametricNoseSpec(
         fold_count=new_fold_count,
@@ -139,7 +139,7 @@ def crossover_parametric_config(
     nose = ParametricNoseSpec(
         fold_count=na.fold_count if r.random() < 0.5 else nb.fold_count,
         taper_ratio=_clamp(w * na.taper_ratio + (1.0 - w) * nb.taper_ratio, 0.45, 0.85),
-        nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.42),
+        nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.55),
         nose_ballast_g=_clamp(
             w * float(getattr(na, "nose_ballast_g", 0.0)) + (1.0 - w) * float(getattr(nb, "nose_ballast_g", 0.0)),
             0.0,

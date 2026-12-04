@@ -149,23 +149,43 @@ def elastica_cantilever_tip(
             thetas[i] = th
         return th, thetas
 
-    lo_th, hi_th = 0.0, 0.5 * math.pi - 1.0e-9
-    f_lo, _ = _shoot_dead(lo_th)
-    f_hi, _ = _shoot_dead(hi_th)
-    thetas_sol = np.zeros(n + 1, dtype=np.float64)
-    if f_lo * f_hi <= 0.0:
-        for _ in range(52):
+    def _eval_fundamental(th_tip: float) -> Tuple[float, np.ndarray]:
+        th0, thetas = _shoot_dead(th_tip)
+        min_th = float(np.min(thetas))
+        # Reject higher-order self-looping modes where theta(s) dips negative along the span
+        if min_th < -1.0e-9:
+            return -1.0 - abs(min_th), thetas
+        return th0, thetas
+
+    # Scan from tip angle near pi/2 downward on a log-spaced grid in (pi/2 - th_tip)
+    # to bracket the monotonic fundamental branch even at extreme loads (lambda >= 160).
+    half_pi = 0.5 * math.pi
+    deltas = np.concatenate((np.geomspace(1.0e-12, 0.25, 48), np.linspace(0.26, half_pi, 32)))
+    grid_th = [max(0.0, half_pi - float(d)) for d in deltas]
+    grid_th.append(0.0)
+    # Evaluate from th_tip near pi/2 (f > 0) downward until first non-positive residual
+    hi_th = grid_th[0]
+    f_hi, thetas_sol = _eval_fundamental(hi_th)
+    lo_th = hi_th
+    bracketed = False
+    for cand_th in grid_th[1:]:
+        f_cand, th_cand = _eval_fundamental(cand_th)
+        if f_hi >= 0.0 and f_cand <= 0.0:
+            lo_th = cand_th
+            bracketed = True
+            break
+        hi_th, f_hi, thetas_sol = cand_th, f_cand, th_cand
+
+    if bracketed:
+        for _ in range(60):
             mid_th = 0.5 * (lo_th + hi_th)
-            f_mid, thetas_sol = _shoot_dead(mid_th)
-            if abs(f_mid) < 1.0e-10 or (hi_th - lo_th) < 1.0e-10:
+            f_mid, thetas_sol = _eval_fundamental(mid_th)
+            if abs(f_mid) < 1.0e-10 or (hi_th - lo_th) < 1.0e-12:
                 break
-            if f_lo * f_mid <= 0.0:
+            if f_mid > 0.0:
                 hi_th = mid_th
             else:
                 lo_th = mid_th
-                f_lo = f_mid
-    else:
-        _, thetas_sol = _shoot_dead(hi_th)
     theta = sign_w * thetas_sol
     th_mid = 0.5 * (theta[:-1] + theta[1:])
     z_tip = float(np.sum(np.cos(th_mid) * ds))

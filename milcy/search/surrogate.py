@@ -32,7 +32,11 @@ def extract_config_features(
     feats = [
         (float(nose.fold_count) - 3.0) / 2.0,
         float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
-        (float(nose.nose_length_ratio) + 0.5 * (float(getattr(nose, "taper_ratio", 0.65)) - 0.65) - 0.22) / 0.20,
+        (
+            (float(nose.nose_length_ratio) - 0.22) / 0.33
+            if include_extended
+            else (float(nose.nose_length_ratio) + 0.5 * (float(getattr(nose, "taper_ratio", 0.65)) - 0.65) - 0.22) / 0.33
+        ),
         float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
         (float(keel.keel_depth_ratio) - 0.06) / 0.08,
         (float(wing.wingspan_ratio) - 0.55) / 0.33,
@@ -91,12 +95,13 @@ class RBFSurrogateModel:
         feat = extract_config_features(cfg, include_extended=True)
         if not np.all(np.isfinite(feat)):
             return
+        eff_feasible = bool(feasible) and bool(np.isfinite(score))
         self._feas_xs.append(feat)
-        self._feas_ys.append(1.0 if feasible else 0.0)
+        self._feas_ys.append(1.0 if eff_feasible else 0.0)
         if len(self._feas_ys) > self.max_samples:
             self._feas_xs = self._feas_xs[-self.max_samples :]
             self._feas_ys = self._feas_ys[-self.max_samples :]
-        if not feasible or not np.isfinite(score):
+        if not eff_feasible:
             return
         self._xs.append(feat)
         self._ys.append(float(score))
@@ -104,7 +109,7 @@ class RBFSurrogateModel:
             # Retain top-25% elites plus most recent 75% to avoid FIFO forgetting of high-performing regions
             n_elite = max(1, self.max_samples // 4)
             ys_arr = np.asarray(self._ys, dtype=np.float64)
-            elite_idxs = set(int(i) for i in np.argsort(-ys_arr)[:n_elite])
+            elite_idxs = set(int(i) for i in np.argsort(-ys_arr, kind="stable")[:n_elite])
             keep_idxs = sorted(elite_idxs)
             for i in range(len(self._ys) - 1, -1, -1):
                 if len(keep_idxs) >= self.max_samples:
@@ -158,12 +163,14 @@ class RBFSurrogateModel:
             return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
 
         Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
-        K_star = self._kernel(Xq, self._X_fit)  # (n, N)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
+        K_star = self._kernel(Xq_safe, self._X_fit)  # (n, N)
         mu_norm = K_star @ self._alpha
         v = np.linalg.solve(self._L, K_star.T)  # (N, n)
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
-        mu = self._y_mean + self._y_std * mu_norm
-        std = self._y_std * np.sqrt(var_norm)
+        mu = np.where(finite_mask, self._y_mean + self._y_std * mu_norm, 0.0)
+        std = np.where(finite_mask, self._y_std * np.sqrt(var_norm), 0.0)
         return mu, std
 
     def predict_feasibility(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
@@ -174,15 +181,18 @@ class RBFSurrogateModel:
         if not self._feas_xs:
             return np.ones(n, dtype=np.float64)
         Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
         Xf = np.stack(self._feas_xs, axis=0)
         yf = np.asarray(self._feas_ys, dtype=np.float64)
-        W = self._kernel(Xq, Xf)  # (n, M)
+        W = self._kernel(Xq_safe, Xf)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
         alpha0, beta0 = 0.4, 0.2
         num = alpha0 + W @ yf
         den = (alpha0 + beta0) + np.sum(W, axis=1)
-        return np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        probs = np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        return np.where(finite_mask, probs, 0.0)
 
     def select_top_indices(
         self,
@@ -202,5 +212,5 @@ class RBFSurrogateModel:
         # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
         ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
         acq = p_feas * ucb_pos
-        order = np.argsort(-acq)
+        order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]

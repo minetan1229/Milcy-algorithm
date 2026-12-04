@@ -84,9 +84,10 @@ class MAPElitesGridArchive:
             return False
         if not math.isfinite(bench.composite_score) or bench.composite_score <= 1.0e-6:
             return False
-        if bench.low_speed.crashed or bench.low_speed.diverged:
+        bad_statuses = ("crashed", "failed", "diverged", "error")
+        if bench.low_speed.crashed or bench.low_speed.diverged or bench.low_speed.status in bad_statuses:
             return False
-        if bench.mid_speed.crashed or bench.mid_speed.diverged:
+        if bench.mid_speed.crashed or bench.mid_speed.diverged or bench.mid_speed.status in bad_statuses:
             return False
         if candidate.metadata.get("tier0_valid") is not True:
             return False
@@ -233,6 +234,7 @@ class MAPElitesGridArchive:
         for bin_idx in to_remove:
             del self.cells[bin_idx]
             self.curiosity.pop(bin_idx, None)
+            self._cell_peak_score.pop(bin_idx, None)
         return len(to_remove)
 
     def coverage(self) -> float:
