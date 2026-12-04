@@ -583,6 +583,24 @@ def extract_vlm_panels_from_faces(
     return panels
 
 
+def _compute_damping_moment_arms_sq(
+    panels: Sequence[VLMPanel],
+    cg_m: Tuple[float, float, float],
+) -> Tuple[float, float]:
+    """Return normal-projected pitch (x_arm_sq) and roll (z_arm_sq) quadratic moment arms."""
+    cg_x, cg_y, cg_z = float(cg_m[0]), float(cg_m[1]), float(cg_m[2])
+    x_arm_sq = 0.0
+    z_arm_sq = 0.0
+    for panel in panels:
+        rx = float(panel.collocation[0]) - cg_x
+        ry = float(panel.collocation[1]) - cg_y
+        rz = float(panel.collocation[2]) - cg_z
+        nx, ny, nz = float(panel.normal[0]), float(panel.normal[1]), float(panel.normal[2])
+        x_arm_sq += panel.area * ((-ry * nx + rx * ny) ** 2)
+        z_arm_sq += panel.area * ((-rz * ny + ry * nz) ** 2)
+    return x_arm_sq, z_arm_sq
+
+
 class VLMSolver:
     """Vectorized 3D Horseshoe VLM solver supporting NumPy (CPU) and CuPy (CUDA GPU)."""
 
@@ -952,11 +970,8 @@ class VLMSolver:
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
-        # Geometry-scaled dynamic damping derivatives (quadratic moment-arm strip theory)
-        cg_x_val = float(cg_m[0])
-        cg_z_val = float(cg_m[2])
-        x_arm_sq = sum(p.area * ((float(p.collocation[0]) - cg_x_val) ** 2) for p in panels)
-        z_arm_sq = sum(p.area * ((float(p.collocation[2]) - cg_z_val) ** 2) for p in panels)
+        # Geometry-scaled dynamic damping derivatives (3D normal-projected strip theory)
+        x_arm_sq, z_arm_sq = _compute_damping_moment_arms_sq(panels, cg_m)
         cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
         cm_q_geom = float(np.clip(cm_q_strip * (abs(cal.cm_q_base) / 0.95) - 0.05, -1.5, -0.08))
         cm_alpha_dot_geom = float(np.clip(0.35 * cm_q_geom, -0.50, -0.04))
