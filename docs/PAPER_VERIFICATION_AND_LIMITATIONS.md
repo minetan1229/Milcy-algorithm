@@ -90,5 +90,13 @@ python tools/run_paper_benchmarks.py \
   - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE `0.0118`, $C_D$ RMSE `0.0044`, $C_m$ RMSE `0.0022`, $C_m$ 符号一致率 `100.0%`, $L/D$ Spearman $\rho = 0.500$
 - 同定パラメータ: `polhamus_kv = 1.145`、`cd0_form_offset = 0.0107`、`oswald_efficiency_cap = 0.599`、`x_ac_shift_c = -0.0008`。
 
-### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-- 5 シード（42–46）、24 反復での基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
+### 5.4 多シード基準ベンチマーク（10 シード × 60 反復本実験: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
+- 10 シード（`42..51`）・60 反復（実物理評価予算 `~61` 回/シード、アーカイブ AR レンジ `[0.62, 1.25]`）の本実験結果を `docs/data/paper_benchmarks.json` / `.md` に固定済み（全 3 参照手設計ベースライン `ref_classic_dart`: `0.4720` / `ref_balanced_glider`: `0.9439` / `ref_wide_glider`: `0.4267` はいずれも `valid = 1` で通過）。
+- **主要統計サマリ（対 `full_milcy`、Holm-Bonferroni 補正済み $p_{	ext{Holm}}$・Cliff's $\delta$・Vargha-Delaney $\hat{A}_{12}$）**:
+  - `full_milcy`: Best `1.219 ± 0.115` | QD `12.828 ± 2.274` | Stage-4 `0.759 ± 0.029` | Coverage `0.081` | Phys Evals `61.1` | Wall `6.97 s`
+  - `no_surrogate`: Best `1.181 ± 0.069` ($p_{	ext{Holm}} = 1.0000, \delta = +0.140, \hat{A}_{12} = 0.570$) | QD `11.792 ± 2.002` ($p_{	ext{Holm}} = 0.7693, \delta = +0.240, \hat{A}_{12} = 0.620$) | Stage-4 `0.783 ± 0.029` ($p_{	ext{Holm}} = 0.0903, \delta = -0.540, \hat{A}_{12} = 0.230$) | Phys Evals `60.5` | Wall `9.48 s`
+  - `no_perturbation`: Best `1.218 ± 0.112` ($p_{	ext{Holm}} = 1.0000, \delta = +0.050, \hat{A}_{12} = 0.525$) | QD `13.356 ± 2.121` ($p_{	ext{Holm}} = 0.7693, \delta = -0.130, \hat{A}_{12} = 0.435$) | Stage-4 `0.758 ± 0.027` ($p_{	ext{Holm}} = 0.9396, \delta = +0.030, \hat{A}_{12} = 0.515$) | Phys Evals `60.7` | Wall `3.45 s`
+  - `random_search`（一様ランダム・同一物理評価予算 `61.1` 回）: Best `1.270 ± 0.112` ($p_{	ext{Holm}} = 1.0000, \delta = -0.240, \hat{A}_{12} = 0.380$) | QD `16.360 ± 1.512` ($p_{	ext{Holm}} = 0.0085, \delta = -0.800, \hat{A}_{12} = 0.100$) | Stage-4 `0.658 ± 0.128` (**$p_{	ext{Holm}} = 0.0030, \delta = +0.880, \hat{A}_{12} = 0.940$**) | Coverage `0.162` | Wall `5.77 s`
+- **正直な解釈と Limitations（選択的報告の禁止）**:
+  - **優位性が統計的に確認された点**: 全探索バリアントは手設計参照 3 機体（最大 `0.9439`）を大きく上回り、特に `full_milcy` は同一評価予算の `random_search` に対して **Stage-4 外乱・折り誤差頑健性で統計的に有意な優位（`0.759` vs `0.658`, $p_{	ext{Holm}} = 0.0030$, $\delta = +0.880$, $\hat{A}_{12} = 0.940$、標準偏差も約 1/4.4）** を示した。
+  - **有意差が出なかったアブレーション・低予算域の限界**: 60 反復（約 61 評価）という小予算域では、(1) `random_search` の方が空間一様散布によりアーカイブ被覆率・QD Score で有意に高い（$p_{	ext{Holm}} = 0.0085$）一方、Best Score には有意差なし（$p_{	ext{Holm}} = 1.0000$）；(2) `no_surrogate` に対して `full_milcy` は Best/QD 平均と実行時間（`6.97 s` vs `9.48 s`）で改善傾向を示すものの Holm 補正後は統計的有意差なし；(3) `no_perturbation` とは Best/QD/Stage-4 いずれも有意差なし（`p_Holm >= 0.769`、実行時間は `no_perturbation` が約 2 倍高速）。アブレーション効果の分離には、より大規模な評価予算（例: 300〜1,000 評価）または摂動重み感度解析が必要であることを Limitations として明記してください。
