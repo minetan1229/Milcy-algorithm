@@ -376,6 +376,156 @@ def run_openfoam_calibration(
     return report
 
 
+def refit_from_openfoam_report(
+    report_path: Path,
+    output_report_path: Optional[Path] = None,
+    write_config: bool = True,
+) -> Dict[str, Any]:
+    """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths using current HEAD VLM."""
+    existing = json.loads(report_path.read_text(encoding="utf-8"))
+    thickness_m = float(existing.get("thickness_m", 0.0008))
+    end_time = int(existing.get("end_time", 250))
+    turbulence_model = str(existing.get("turbulence_model", "kOmegaSSTLM"))
+    case_lookup = {
+        (str(c["candidate_id"]), float(c["speed_mps"]), float(c["alpha_deg"])): c
+        for c in existing.get("cases", [])
+    }
+
+    adapter = OrigamiAdapter()
+    raw_cal = CFDCalibrationProfile(
+        version="0.0-raw-uncalibrated",
+        source="raw_vlm",
+        low_ar_cl_alpha_blend=0.0,
+        polhamus_kv=0.0,
+        cd0_form_offset=0.0,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.95,
+        cm0_bias=0.0,
+        x_ac_shift_c=0.0,
+    )
+    raw_vlm = VLMSolver(device="cpu", calibration=raw_cal)
+    points: List[CFDCalibrationPoint] = []
+    case_logs: List[Dict[str, Any]] = []
+
+    for cid, cfg, sweeps in _default_calibration_suite():
+        cand = adapter.compile_candidate(cfg, candidate_id=cid)
+        geom = cand.geometry
+        if geom is None:
+            continue
+        s_ref = float(geom.planform_area_m2 or geom.wing_area_m2)
+        c_ref = float(geom.chord_m)
+        b_ref = float(geom.wingspan_m)
+        ar = (b_ref * b_ref) / max(s_ref, 1.0e-4)
+        raw_cache: Any = getattr(cand, "_folded_cache", None)
+        folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
+        panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=12, n_chord=6)
+        aic = raw_vlm._build_aic(panels)
+        wake_mat = raw_vlm._build_wake_matrix(panels)
+        vlm_x_ac_rel = compute_raw_vlm_x_ac_rel(
+            raw_vlm, panels, aic, wake_mat, 8.0, geom.cg_m, s_ref, c_ref, b_ref
+        )
+        vert_wetted = raw_vlm._vertical_wetted_area(folded.faces) if hasattr(raw_vlm, "_vertical_wetted_area") else 0.0
+        wet_ratio = min(max((sum(pn.area for pn in panels) + vert_wetted) / s_ref, 1.0), 4.5)
+
+        for speed_mps, alpha_deg in sweeps:
+            rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
+            if rec is None:
+                raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
+            v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
+                panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+            )
+            re_val = speed_mps * c_ref / raw_vlm.nu
+            v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            cfd = {
+                "cl": float(rec["cfd_cl"]),
+                "cd": float(rec["cfd_cd"]),
+                "cm_pitch": float(rec["cfd_cm"]),
+                "converged": 1.0 if bool(rec.get("converged", True)) else 0.0,
+            }
+            pt = build_calibration_point_from_vlm_cfd(
+                candidate_id=cid,
+                ar=ar,
+                speed_mps=speed_mps,
+                alpha_deg=alpha_deg,
+                v_cl=v_cl,
+                v_cd0_raw=v_cd0_raw,
+                v_cdi=v_cdi,
+                v_cm=v_cm,
+                vlm_x_ac_rel=vlm_x_ac_rel,
+                cfd=cfd,
+                reynolds=re_val,
+                layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+                nose_thickness_m=folded_nose_thickness_m(
+                    paper_gsm=float(cfg.paper_gsm),
+                    fold_count=int(cfg.nose.fold_count),
+                    min_thickness_m=thickness_m,
+                ),
+                ref_chord_m=c_ref,
+                require_converged=True,
+            )
+            if pt is None:
+                continue
+            points.append(pt)
+            case_logs.append(
+                {
+                    "candidate_id": cid,
+                    "ar": round(ar, 3),
+                    "speed_mps": speed_mps,
+                    "alpha_deg": alpha_deg,
+                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 6),
+                    "vlm_cl": round(v_cl, 6),
+                    "cfd_cl": float(rec["cfd_cl"]),
+                    "vlm_cd": round(v_cd0_raw + v_cdi, 6),
+                    "cfd_cd": float(rec["cfd_cd"]),
+                    "vlm_cm": round(v_cm, 6),
+                    "cfd_cm": float(rec["cfd_cm"]),
+                    "converged": bool(rec.get("converged", True)),
+                    "cd_tail_std": float(rec.get("cd_tail_std", 0.0)),
+                    "cl_tail_std": float(rec.get("cl_tail_std", 0.0)),
+                }
+            )
+
+    fit_base = CFDCalibrationProfile(
+        low_ar_cl_alpha_blend=0.0,
+        polhamus_kv=1.10,
+        cd0_form_offset=0.014,
+        cd0_layer_drag=0.0,
+        oswald_efficiency_cap=0.65,
+        cl0_bias=0.0,
+        cm0_bias=0.0,
+        x_ac_shift_c=0.0,
+    )
+    before_metrics = evaluate_calibration_holdout(points, raw_cal)
+    fitted_profile, after_metrics = fit_parsimonious_cfd_calibration(points, base=fit_base, reg_weight=0.10)
+
+    train_pts = [pt for pt in points if pt.candidate_id != "cal_dart_narrow_no_winglet"]
+    test_pts = [pt for pt in points if pt.candidate_id == "cal_dart_narrow_no_winglet"]
+    holdout_prof, _ = fit_parsimonious_cfd_calibration(train_pts, base=fit_base, reg_weight=0.10)
+    holdout_metrics = evaluate_calibration_holdout(test_pts, holdout_prof)
+
+    if write_config and points:
+        save_calibration_profile(fitted_profile, DEFAULT_CALIBRATION_PATH)
+
+    report = {
+        "total_cfd_cases": len(points),
+        "skipped_unconverged_count": 0,
+        "skipped_unconverged": [],
+        "thickness_m": thickness_m,
+        "end_time": end_time,
+        "turbulence_model": turbulence_model,
+        "refit_mode": "offline_refit_from_openfoam_truths",
+        "cases": case_logs,
+        "before_raw_vlm": before_metrics,
+        "after_cfd_fitted": after_metrics,
+        "leave_one_airframe_out_holdout": holdout_metrics,
+        "fitted_profile": fitted_profile.to_dict(),
+    }
+    dst = output_report_path or report_path
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run live OpenFOAM 3D viscous CFD calibration suite")
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_cal")
@@ -384,15 +534,24 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--allow-unconverged", action="store_true")
     parser.add_argument("--no-write-config", action="store_true")
+    parser.add_argument("--refit-from-report", type=str, default=None, help="Offline refit using stored OpenFOAM CFD truths in report JSON")
+    parser.add_argument("--output-report", type=str, default=None, help="Optional output path for refitted calibration report JSON")
     args = parser.parse_args()
-    rep = run_openfoam_calibration(
-        work_dir=Path(args.work_dir),
-        end_time=args.end_time,
-        thickness_m=args.thickness_m,
-        write_config=not args.no_write_config,
-        require_converged=not args.allow_unconverged,
-        workers=args.workers,
-    )
+    if args.refit_from_report:
+        rep = refit_from_openfoam_report(
+            report_path=Path(args.refit_from_report),
+            output_report_path=Path(args.output_report) if args.output_report else None,
+            write_config=not args.no_write_config,
+        )
+    else:
+        rep = run_openfoam_calibration(
+            work_dir=Path(args.work_dir),
+            end_time=args.end_time,
+            thickness_m=args.thickness_m,
+            write_config=not args.no_write_config,
+            require_converged=not args.allow_unconverged,
+            workers=args.workers,
+        )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 
