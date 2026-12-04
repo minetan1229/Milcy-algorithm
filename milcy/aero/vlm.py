@@ -330,14 +330,61 @@ def extract_vlm_panels_from_faces(
         return float(hit_xs[-1]), float(hit_xs[0])  # (x_le, x_te)
 
     z_span = z_max - z_min
+    dz_nom = z_span / float(n_span)
+    eps_z_nom = max(1.0e-3 * z_span, 0.10 * dz_nom)
+
+    def _bracket_chord(z_val: float, base: Optional[Tuple[float, float]]) -> Optional[Tuple[float, float]]:
+        cands = [c for c in (base, _probe_chord_at_z(z_val - eps_z_nom), _probe_chord_at_z(z_val + eps_z_nom)) if c is not None]
+        return (max(c[0] for c in cands), min(c[1] for c in cands)) if cands else base
+
+    mid_chords: List[Optional[Tuple[float, float]]] = []
+    for j in range(n_span):
+        zm_j = 0.5 * (float(z_edges[j]) + float(z_edges[j + 1]))
+        mc = _probe_chord_at_z(zm_j)
+        if mc is None or (mc[0] - mc[1]) < 8.0e-3 or abs(zm_j) < 0.25 * dz_nom:
+            mc = _bracket_chord(zm_j, mc)
+        mid_chords.append(mc)
+    for j in range(1, n_span - 1):
+        adj_mc = [c[0] - c[1] for c in (mid_chords[j - 1], mid_chords[j + 1]) if c is not None]
+        mc = mid_chords[j]
+        if adj_mc and ((mc[0] - mc[1]) if mc is not None else 0.0) < 0.25 * max(adj_mc):
+            mid_chords[j] = _bracket_chord(0.5 * (float(z_edges[j]) + float(z_edges[j + 1])), mc)
+
     edge_chords: List[Optional[Tuple[float, float]]] = []
+    edge_bracketed: List[bool] = []
     for j_e in range(n_span + 1):
         z_probe = float(z_edges[j_e])
         if j_e == 0:
             z_probe = z_min + 1.0e-3 * z_span
         elif j_e == n_span:
             z_probe = z_max - 1.0e-3 * z_span
-        edge_chords.append(_probe_chord_at_z(z_probe))
+        ec = _probe_chord_at_z(z_probe)
+        bracketed = False
+        if 0 < j_e < n_span:
+            adj_c = [c for c in (mid_chords[j_e - 1], mid_chords[j_e]) if c is not None]
+            min_ec = max(4.0e-3, 0.25 * max((c[0] - c[1] for c in adj_c), default=0.0))
+            if ec is None or (ec[0] - ec[1]) < min_ec:
+                ec = _bracket_chord(z_probe, ec)
+                bracketed = ec is not None
+                if (ec is None or (ec[0] - ec[1]) < min_ec) and adj_c:
+                    ec = (max(c[0] for c in adj_c), min(c[1] for c in adj_c))
+                    bracketed = True
+        edge_chords.append(ec)
+        edge_bracketed.append(bracketed)
+
+    def _sample_edge_y(x_qc: float, z_s: float, j_edge: int, norm_v: np.ndarray, y_fb: float) -> float:
+        if not edge_bracketed[j_edge]:
+            sp = sample_surface(x_qc, z_s)
+            if sp is not None and float(np.dot(sp[1], norm_v)) >= 0.85:
+                return float(sp[0])
+            if not (0 < j_edge < n_span and sp is None):
+                return y_fb
+        hits = [
+            float(sp[0])
+            for sp in (sample_surface(x_qc, z_s - eps_z_nom), sample_surface(x_qc, z_s + eps_z_nom))
+            if sp is not None and float(np.dot(sp[1], norm_v)) >= 0.85
+        ]
+        return sum(hits) / float(len(hits)) if hits else y_fb
 
     panels: List[VLMPanel] = []
     for j in range(n_span):
@@ -346,14 +393,7 @@ def extract_vlm_panels_from_faces(
         zm = 0.5 * (za + zb)
         dz = zb - za
 
-        mid_chord = _probe_chord_at_z(zm)
-        eps_z = max(1.0e-3 * z_span, 0.10 * dz)
-        if mid_chord is None or (mid_chord[0] - mid_chord[1]) < 8.0e-3 or abs(zm) < 0.25 * dz:
-            c_neg = _probe_chord_at_z(zm - eps_z)
-            c_pos = _probe_chord_at_z(zm + eps_z)
-            candidates = [c for c in (mid_chord, c_neg, c_pos) if c is not None]
-            if candidates:
-                mid_chord = (max(c[0] for c in candidates), min(c[1] for c in candidates))
+        mid_chord = mid_chords[j]
         if mid_chord is None:
             continue
         x_le_m, x_te_m = mid_chord
@@ -366,9 +406,9 @@ def extract_vlm_panels_from_faces(
         ec_b = edge_chords[j + 1]
         x_le_a, x_te_a = ec_a if ec_a is not None else (x_le_m, x_te_m)
         x_le_b, x_te_b = ec_b if ec_b is not None else (x_le_m, x_te_m)
-        if (x_le_a - x_te_a) < 4.0e-3:
+        if j == 0 and (x_le_a - x_te_a) < 4.0e-3:
             x_le_a, x_te_a = x_le_m, x_te_m
-        if (x_le_b - x_te_b) < 4.0e-3:
+        if j == n_span - 1 and (x_le_b - x_te_b) < 4.0e-3:
             x_le_b, x_te_b = x_le_m, x_te_m
 
         x_edges_a = np.linspace(x_le_a, x_te_a, n_chord + 1)
@@ -413,21 +453,11 @@ def extract_vlm_panels_from_faces(
 
             # Sample shared spanwise vertices only when normal matches the strip plane
             # so steep folds/winglets cannot lift bound_a/bound_b away from collocation.
-            sa_pt = sample_surface(x_qc_a, za_sample)
-            sb_pt = sample_surface(x_qc_b, zb_sample)
             ny_safe = max(abs(float(normal[1])), 0.50)
             dy_dz = -float(normal[2]) / ny_safe
             dy_dx = -float(normal[0]) / ny_safe
-            ya = (
-                float(sa_pt[0])
-                if (sa_pt is not None and float(np.dot(sa_pt[1], normal)) >= 0.85)
-                else (yc + dy_dx * (x_qc_a - x_tc) + dy_dz * (za - zm))
-            )
-            yb = (
-                float(sb_pt[0])
-                if (sb_pt is not None and float(np.dot(sb_pt[1], normal)) >= 0.85)
-                else (yc + dy_dx * (x_qc_b - x_tc) + dy_dz * (zb - zm))
-            )
+            ya = _sample_edge_y(x_qc_a, za_sample, j, normal, yc + dy_dx * (x_qc_a - x_tc) + dy_dz * (za - zm))
+            yb = _sample_edge_y(x_qc_b, zb_sample, j + 1, normal, yc + dy_dx * (x_qc_b - x_tc) + dy_dz * (zb - zm))
 
             # True surface strip area dc * dz / |n_y| computed before elevon normal deflection
             area = dc * dz / ny_safe
