@@ -76,7 +76,7 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
     cand = adapter.compile_candidate(
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=1.2),
-            wing=ParametricWingSpec(wingspan_ratio=0.76, dihedral_deg=4.5, elevon_left_deg=4.0, elevon_right_deg=4.0),
+            wing=ParametricWingSpec(wingspan_ratio=0.76, dihedral_deg=6.5, elevon_left_deg=1.2, elevon_right_deg=1.2),
         ),
         candidate_id="rob-cal-01",
     )

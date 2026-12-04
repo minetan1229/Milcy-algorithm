@@ -327,11 +327,13 @@ class DeterministicFlightBenchmark:
                 if polar.cl_beta is not None
                 else None
             )
+            foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
             polar_mid_flex = replace(
                 polar,
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
                 cl_beta=cl_beta_flex,
                 cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
+                induced_k=polar.induced_k / foreshorten_eff,
                 ref_speed_mps=self.MID_SPEED_MPS,
             )
             batch_indices.append(idx)
@@ -523,11 +525,13 @@ class DeterministicFlightBenchmark:
             if polar_mid.cl_beta is not None
             else None
         )
+        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
         polar_mid_flex = replace(
             polar_mid,
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_hf_flex,
             cd0=polar_mid.cd0 + 0.004 * min(tip_ratio, 0.5),
+            induced_k=polar_mid.induced_k / foreshorten_eff,
         )
         polars = [polar_low, polar_mid_flex]
         speeds = [self.LOW_SPEED_MPS, self.MID_SPEED_MPS]
