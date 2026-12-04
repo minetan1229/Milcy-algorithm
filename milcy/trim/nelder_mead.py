@@ -255,8 +255,8 @@ class NelderMeadTrimOptimizer:
         if self.high_fidelity:
             prev_lat = str(candidate.metadata.get("vlm_polar", {}).get("high_fidelity_lattice", ""))
             same_fidelity = prev_lat == f"{self.n_span}x{self.n_chord}"
-        simplex_best_score = max(0.0, -(simplex[0][0]))
-        initial_score = max(orig_score, simplex_best_score) if same_fidelity else simplex_best_score
+        p0_score = max(0.0, -(simplex[0][0]))
+        initial_score = orig_score if same_fidelity else p0_score
 
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed (with CL_delta_e coupling)
         e_analytical = e0
@@ -423,7 +423,10 @@ class NelderMeadTrimOptimizer:
         clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
 
         applied = False
-        if final_tier0_valid and final_score > initial_score:
+        should_apply = final_tier0_valid and (
+            (final_score > orig_score) if same_fidelity else (final_score >= initial_score)
+        )
+        if should_apply:
             applied = True
             candidate.config = final_cand.config
             candidate.geometry = final_cand.geometry
@@ -451,7 +454,7 @@ class NelderMeadTrimOptimizer:
                 candidate.config.wing.elevon_left_deg + candidate.config.wing.elevon_right_deg
             )
             reported_dihedral = float(candidate.config.wing.dihedral_deg)
-            reported_score = orig_score
+            reported_score = orig_score if same_fidelity else initial_score
         else:
             reported_elevon = clamped_best_elevon
             reported_dihedral = clamped_best_dihedral

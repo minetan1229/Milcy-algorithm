@@ -1,9 +1,9 @@
 """3D MAP-Elites grid archive for behavior-space illumination.
 
 Behavior Descriptors (3D):
-  1. Wing loading (kg/m^2): [0.10, 0.45] (realistic range for folded A4 paper planes)
-  2. Static stability margin: [0.10, 0.90] (geometric static stability spectrum)
-  3. Aspect ratio: [0.30, 2.20] (folded aircraft aspect ratio spectrum)
+  1. Wing loading (kg/m^2): [0.20, 0.34] (realistic range for folded A4 100gsm paper planes)
+  2. Normalized static stability margin (clip(SM / 0.30, 0, 1)): [0.00, 0.85]
+  3. Aspect ratio: [0.90, 1.30] (folded A4 aircraft aspect ratio spectrum)
 """
 from __future__ import annotations
 
@@ -27,9 +27,9 @@ class MAPElitesGridArchive:
         self,
         bins: Tuple[int, int, int] = (6, 6, 6),
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
-            (0.18, 0.34),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
-            (0.00, 0.50),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
-            (0.75, 1.85),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
+            (0.20, 0.34),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
+            (0.00, 0.85),  # Normalized static stability clip(SM/0.30, 0, 1) matching config/milcy_map_elites.yaml
+            (0.90, 1.30),  # Folded A4 aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
         ),
         min_improvement_eps: float = 1.0e-4,
         reject_out_of_bounds: bool = False,
@@ -233,6 +233,7 @@ class MAPElitesGridArchive:
         for bin_idx in to_remove:
             del self.cells[bin_idx]
             self.curiosity.pop(bin_idx, None)
+            self._cell_peak_score.pop(bin_idx, None)
         return len(to_remove)
 
     def coverage(self) -> float:

@@ -54,6 +54,18 @@ def _polygon_to_shell_triangles(
         return []
     normal = normal / n_mag
 
+    # Canonicalize cyclic start vertex under Z-mirror symmetry so left/right wings triangulate identically
+    start_idx = min(
+        range(m),
+        key=lambda i: (
+            round(float(pts[i, 0]), 5),
+            round(float(pts[i, 1]), 5),
+            round(abs(float(pts[i, 2])), 5),
+        ),
+    )
+    if start_idx != 0:
+        pts = np.roll(pts, -start_idx, axis=0)
+
     half_t = 0.5 * max(float(thickness_m), 1.0e-5)
     top = pts + half_t * normal[None, :]
     bot = pts - half_t * normal[None, :]
@@ -164,6 +176,12 @@ def export_faces_to_stl(
         if bkey == (0, 0, 20, 0):
             clusters = [[(e[0], e[1], e[2]) for e in raw_entries]]
         else:
+            dom_ax = int(np.argmax(np.abs(raw_entries[0][1])))
+            inplane_axes = [ax for ax in range(3) if ax != dom_ax]
+            side_signs = [
+                -1 if float(np.mean(e[0][:, 2])) < -1.0e-4 else (1 if float(np.mean(e[0][:, 2])) > 1.0e-4 else 0)
+                for e in raw_entries
+            ]
             visited = [False] * len(raw_entries)
             clusters = []
             for i in range(len(raw_entries)):
@@ -175,15 +193,31 @@ def export_faces_to_stl(
                 while queue:
                     cur = queue.pop()
                     cmin, cmax = raw_entries[cur][3], raw_entries[cur][4]
+                    csign = side_signs[cur]
                     for j in range(len(raw_entries)):
                         if visited[j]:
                             continue
+                        if csign * side_signs[j] < 0:
+                            continue
                         omin, omax = raw_entries[j][3], raw_entries[j][4]
-                        if np.all(cmin <= omax - 1.0e-4) and np.all(cmax >= omin + 1.0e-4):
+                        if all(
+                            cmin[ax] <= omax[ax] - 1.0e-4 and cmax[ax] >= omin[ax] + 1.0e-4
+                            for ax in inplane_axes
+                        ):
                             visited[j] = True
                             comp_idxs.append(j)
                             queue.append(j)
-                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in sorted(comp_idxs)])
+                comp_sorted = sorted(
+                    comp_idxs,
+                    key=lambda k: (
+                        round(float(np.mean(raw_entries[k][0][:, 0])), 4),
+                        round(abs(float(np.mean(raw_entries[k][0][:, 2]))), 4),
+                        round(float(np.max(raw_entries[k][0][:, 0]) - np.min(raw_entries[k][0][:, 0])), 4),
+                        round(float(np.max(raw_entries[k][0][:, 2]) - np.min(raw_entries[k][0][:, 2])), 4),
+                        len(raw_entries[k][0]),
+                    ),
+                )
+                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in comp_sorted])
 
         for entries in clusters:
             n_stack = len(entries)

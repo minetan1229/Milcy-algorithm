@@ -43,6 +43,51 @@ from milcy.origami.genome import (
 PAPER_BULK_DENSITY_KGM3: float = 800.0
 
 
+def _clip_uv_segment_to_unit_square(
+    p0: Tuple[float, float], p1: Tuple[float, float]
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip line segment (p0, p1) to [0, 1]^2 while preserving its exact direction vector."""
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p_val, q_val in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+        if abs(p_val) < 1.0e-15:
+            if q_val < 0.0:
+                return _clip_uv_point(p0), _clip_uv_point(p1)
+        else:
+            r = q_val / p_val
+            if p_val < 0.0:
+                if r > t1:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if r < t1:
+                    t1 = r
+    if t1 - t0 <= 1.0e-9:
+        # Extend along the same line if the original short segment straddled outside [0, 1]^2
+        t_lo, t_hi = -1.0e6, 1.0e6
+        for p_val, q_val in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+            if abs(p_val) < 1.0e-15:
+                if q_val < 0.0:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+            else:
+                r = q_val / p_val
+                if p_val < 0.0:
+                    t_lo = max(t_lo, r)
+                else:
+                    t_hi = min(t_hi, r)
+        if t_hi - t_lo <= 1.0e-9:
+            return _clip_uv_point(p0), _clip_uv_point(p1)
+        t0, t1 = t_lo, t_hi
+    c0 = (max(0.0, min(1.0, x0 + t0 * dx)), max(0.0, min(1.0, y0 + t0 * dy)))
+    c1 = (max(0.0, min(1.0, x0 + t1 * dx)), max(0.0, min(1.0, y0 + t1 * dy)))
+    return c0, c1
+
+
 def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
 
@@ -164,11 +209,11 @@ def validate_crease_pattern_physics(
         p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
         p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
         raw_uv_segments.append((p0, p1, 1 if s.mountain else -1))
-    uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
+    flipped_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
-    # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
-    # (e.g. left-only corner/collar folds) do not cut unrelated opposite-side layers.
+    # Place flipped-layer segments (reversed M/V sense) ahead of raw_uv_segments so their true flat-UV
+    # sense takes precedence over unflipped raw segments at shared rays.
     try:
         from milcy.origami.kernel_25d import Sequential2DOrigamiKernel
 
@@ -183,7 +228,7 @@ def validate_crease_pattern_physics(
             step_sense = 1 if s.mountain else -1
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
-            # Check only layers that were already flipped (face_up=False) and whose cut overlaps this finite segment
+            # Check layers that were already flipped (face_up=False) and whose cut overlaps this finite segment
             for poly in list(kernel.polygons):
                 if poly.face_up:
                     continue
@@ -216,7 +261,7 @@ def validate_crease_pattern_physics(
                     min(math.hypot(mp0[0] - raw_p0[0], mp0[1] - raw_p0[1]), math.hypot(mp0[0] - raw_p1[0], mp0[1] - raw_p1[1])) > 2.0e-3
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
-                    uv_segments.append((mp0, mp1, eff_sense))
+                    flipped_uv_segments.append((mp0, mp1, eff_sense))
             # Advance 2.5D kernel for polygons overlapping this finite crease segment
             from milcy.origami.kernel_25d import FoldedPolygon2D, _matmul3, _matvec3, make_reflection_matrix
 
@@ -326,11 +371,14 @@ def validate_crease_pattern_physics(
                     clusters.append((p0, [(ang, sense_i)]))
         return clusters
 
-    # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
-    # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
-    vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
+    # Flipped-layer segments take precedence over unflipped raw segments at shared rays,
+    # and static odd-degree T-junctions in raw_uv_segments are still rejected.
+    uv_segments = list(flipped_uv_segments) + list(raw_uv_segments)
+    vertex_clusters = _collect_vertex_clusters(uv_segments)
+    if flipped_uv_segments:
+        for anchor, raw_rays in _collect_vertex_clusters(raw_uv_segments):
+            if len(raw_rays) == 1 or (len(raw_rays) >= 3 and len(raw_rays) % 2 == 1):
+                vertex_clusters.append((anchor, raw_rays))
 
     max_kawasaki_err = 0.0
     maekawa_violations = 0
@@ -563,8 +611,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            rf_p0 = _clip_uv_point(matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2])
+            rf_p0, rf_p1 = _clip_uv_segment_to_unit_square(
+                matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2],
+                matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2],
+            )
             rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
             creases.extend([
                 Crease(
@@ -602,8 +652,10 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2])
+            tk_p0, tk_p1 = _clip_uv_segment_to_unit_square(
+                matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2],
+                matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2],
+            )
             tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
             creases.extend([
                 Crease(

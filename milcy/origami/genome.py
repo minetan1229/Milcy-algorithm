@@ -931,7 +931,7 @@ def fold_genome(
         if y_body_min >= -1.0e-5 and y_wing_root > 1.0e-4:
             from dataclasses import replace as _dc_replace
 
-            y_datum = max(pt[1] for f in faces for pt in f.poly3d)
+            y_datum = y_wing_root
             faces = [
                 _dc_replace(
                     f,

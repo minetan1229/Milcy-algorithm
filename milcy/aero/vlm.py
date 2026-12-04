@@ -684,9 +684,12 @@ class VLMSolver:
         wake_mat: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, float, float, float]:
         """Solve panel circulations at a single alpha with freestream-aligned wake and mutual bound induction."""
+        speed_eff = float(speed_mps)
+        if not math.isfinite(speed_eff) or speed_eff <= 0.0:
+            raise ValueError(f"speed_mps must be finite and strictly positive, got {speed_mps!r}")
         alpha = math.radians(float(alpha_deg))
         wake_dir = (-1.0, 0.0, 0.0)
-        v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
+        v_inf = np.array([-speed_eff * math.cos(alpha), speed_eff * math.sin(alpha), 0.0], dtype=float)
 
         aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
         norms = np.stack([p.normal for p in panels], axis=0)
@@ -714,7 +717,7 @@ class VLMSolver:
         lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
         drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
 
-        q_dyn = 0.5 * self.rho * speed_mps * speed_mps
+        q_dyn = 0.5 * self.rho * speed_eff * speed_eff
         s_ref = max(float(ref_area_m2), 1e-4)
         c_ref = max(float(ref_chord_m), 1e-3)
         span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)

@@ -570,10 +570,10 @@ def validate_tier0(
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
                     adj = adjacent_panel_pairs(genome.pattern)
-                    sep = separated_polygons(genome)
-                    hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
+                    sep = separated_polygons(genome, alpha=0.30)
+                    hits = detect_strict_self_intersections(genome.faces, adjacency=adj, polygons=sep)
                 else:
-                    hits = detect_penetrations(genome.faces)
+                    hits = detect_strict_self_intersections(genome.faces)
                 if len(hits) > 0:
                     reasons.append(
                         f"Mesh self-penetration detected: {len(hits)} face pairs intersect"
@@ -589,7 +589,12 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                report = evaluate_grip(geometry_obj)
+                adj_g = adjacent_panel_pairs(geometry_obj.pattern)
+                sep_g = separated_polygons(geometry_obj, alpha=0.30)
+                strict_hits_g = detect_strict_self_intersections(
+                    geometry_obj.faces, adjacency=adj_g, polygons=sep_g
+                )
+                report = evaluate_grip(geometry_obj, penetrations=strict_hits_g)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
                 p_count: Optional[int] = None
@@ -617,9 +622,23 @@ def validate_tier0(
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
-    # Post-ballast CG must remain physically inside the A4 nose envelope
+    # Post-ballast CG must remain physically inside the A4 nose envelope and reachable from keel grip
     if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
         reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
+    else:
+        cached_fold_cg = getattr(candidate, "_folded_cache", None)
+        if isinstance(cached_fold_cg, tuple) and len(cached_fold_cg) == 2 and cached_fold_cg[0] == candidate.config:
+            try:
+                grip_rep_cg = evaluate_grip(cached_fold_cg[1], penetrations=[])
+                gx_lo, gx_hi = grip_rep_cg.grip_x_range_m
+                cg_tol = float(active_thresh.cg_tolerance_m)
+                if gx_hi > gx_lo and (float(geom.cg_m[0]) < gx_lo - cg_tol or float(geom.cg_m[0]) > gx_hi + cg_tol):
+                    reasons.append(
+                        f"Post-ballast CG x={geom.cg_m[0]:.4f} m outside keel grip range "
+                        f"[{gx_lo - cg_tol:.4f}, {gx_hi + cg_tol:.4f}] m"
+                    )
+            except Exception:
+                pass
 
     return (len(reasons) == 0), reasons
 
