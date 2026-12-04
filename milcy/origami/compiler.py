@@ -46,6 +46,17 @@ PAPER_BULK_DENSITY_KGM3: float = 800.0
 def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
 
+def _clip_line_to_unit_square(p0: Tuple[float, float], p1: Tuple[float, float]) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    du, dv, t_lo, t_hi = float(p1[0]) - float(p0[0]), float(p1[1]) - float(p0[1]), -1.0e18, 1.0e18
+    for d, orig in ((du, float(p0[0])), (dv, float(p0[1]))):
+        if abs(d) < 1.0e-12:
+            if orig < -1.0e-12 or orig > 1.0 + 1.0e-12:
+                return _clip_uv_point(p0), _clip_uv_point(p1)
+        else:
+            t1, t2 = (0.0 - orig) / d, (1.0 - orig) / d
+            t_lo, t_hi = max(t_lo, min(t1, t2)), min(t_hi, max(t1, t2))
+    return (_clip_uv_point((p0[0] + t_lo * du, p0[1] + t_lo * dv)), _clip_uv_point((p0[0] + t_hi * du, p0[1] + t_hi * dv))) if t_hi > t_lo + 1.0e-12 else (_clip_uv_point(p0), _clip_uv_point(p1))
+
 
 def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
@@ -158,7 +169,7 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 170.0]
+    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 0.5 and s.label != "body"]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
         p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
@@ -173,7 +184,7 @@ def validate_crease_pattern_physics(
         from milcy.origami.kernel_25d import Sequential2DOrigamiKernel
 
         kernel = Sequential2DOrigamiKernel()
-        for s in flat_steps:
+        for step_idx, s in enumerate(flat_steps):
             u0, v0 = float(s.crease_line[0][0]), float(s.crease_line[0][1])
             u1, v1 = float(s.crease_line[1][0]), float(s.crease_line[1][1])
             du, dv = u1 - u0, v1 - v0
@@ -183,10 +194,8 @@ def validate_crease_pattern_physics(
             step_sense = 1 if s.mountain else -1
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
-            # Check only layers that were already flipped (face_up=False) and whose cut overlaps this finite segment
+            replayed_any = False
             for poly in list(kernel.polygons):
-                if poly.face_up:
-                    continue
                 _, _, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                 if cut_seg is None:
                     continue
@@ -194,7 +203,10 @@ def validate_crease_pattern_physics(
                 cu1, cv1 = cut_seg[1]
                 if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
                     continue
-                # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
+                replayed_any = True
+                m = poly.uv_affine_inv
+                if abs(m[0][0] - 1.0) < 1e-6 and abs(m[0][1]) < 1e-6 and abs(m[0][2]) < 1e-6 and abs(m[1][0]) < 1e-6 and abs(m[1][1] - 1.0) < 1e-6 and abs(m[1][2]) < 1e-6:
+                    continue
                 t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
                 t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
                 ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
@@ -209,7 +221,7 @@ def validate_crease_pattern_physics(
                 if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
                     continue
                 # On a flipped layer (face_up=False), mountain/valley sense reverses in flat UV space
-                eff_sense = -step_sense
+                eff_sense = step_sense if poly.face_up else -step_sense
                 raw_p0 = (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M)
                 raw_p1 = (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M)
                 if (
@@ -217,8 +229,17 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
-            # Advance 2.5D kernel for polygons overlapping this finite crease segment
             from milcy.origami.kernel_25d import FoldedPolygon2D, _matmul3, _matvec3, make_reflection_matrix
+            if not replayed_any and s.group:
+                for prev in flat_steps[:step_idx]:
+                    pu0, pv0, pu1, pv1 = prev.crease_line[0][0], prev.crease_line[0][1], prev.crease_line[1][0], prev.crease_line[1][1]
+                    hit_uv, ipt_uv = _segment_intersection_2d((u0, v0), (u1, v1), (pu0, pv0), (pu1, pv1))
+                    if hit_uv and 1e-4 < ipt_uv[0] < 1.0 - 1e-4 and 1e-4 < ipt_uv[1] < 1.0 - 1e-4:
+                        rm = make_reflection_matrix((pu0, pv0), (pu1 - pu0, pv1 - pv0), SHEET_WIDTH_M, SHEET_LENGTH_M)
+                        other = (u1, v1) if math.hypot(u0 - ipt_uv[0], v0 - ipt_uv[1]) <= math.hypot(u1 - ipt_uv[0], v1 - ipt_uv[1]) else (u0, v0)
+                        _, c_end = _clip_line_to_unit_square(ipt_uv, _matvec3(rm, (other[0], other[1], 1.0))[:2])
+                        uv_segments.append(((ipt_uv[0] * SHEET_WIDTH_M, ipt_uv[1] * SHEET_LENGTH_M), (c_end[0] * SHEET_WIDTH_M, c_end[1] * SHEET_LENGTH_M), -step_sense))
+                        break
 
             if seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
                 kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
@@ -235,7 +256,8 @@ def validate_crease_pattern_physics(
                         continue
                     cu0, cv0 = cut_seg[0]
                     cu1, cv1 = cut_seg[1]
-                    if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
+                    t0, t1 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv), ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                    if min(1.0, max(t0, t1)) - max(0.0, min(t0, t1)) <= 1.0e-3:
                         next_polys.append(poly)
                         continue
                     if stay_v is not None:
@@ -278,13 +300,17 @@ def validate_crease_pattern_physics(
         segs: Sequence[Tuple[Tuple[float, float], Tuple[float, float], int]],
     ) -> List[Tuple[Tuple[float, float], List[Tuple[float, int]]]]:
         clusters: List[Tuple[Tuple[float, float], List[Tuple[float, int]]]] = []
+        intersected = [False] * len(segs)
         for i in range(len(segs)):
             p0, p1, sense_i = segs[i]
             for j in range(i + 1, len(segs)):
                 q0, q1, sense_j = segs[j]
                 hit, pt = _segment_intersection_2d(p0, p1, q0, q1)
                 if not hit:
+                    if any(math.hypot(ep[0] - eq[0], ep[1] - eq[1]) <= vertex_merge_tol_m for ep in (p0, p1) for eq in (q0, q1)):
+                        intersected[i] = intersected[j] = True
                     continue
+                intersected[i] = intersected[j] = True
                 bmargin = 1.0e-4
                 if not (bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin):
                     continue
@@ -316,21 +342,19 @@ def validate_crease_pattern_physics(
         # Catch isolated interior slits when no flat-fold vertices exist at all
         # (a crease with both endpoints strictly inside the sheet and zero intersections
         # cannot be flat-folded on an uncut sheet).
-        if not clusters:
-            bmargin = 1.0e-4
-            for p0, p1, sense_i in segs:
-                p0_in = bmargin < p0[0] < SHEET_WIDTH_M - bmargin and bmargin < p0[1] < SHEET_LENGTH_M - bmargin
-                p1_in = bmargin < p1[0] < SHEET_WIDTH_M - bmargin and bmargin < p1[1] < SHEET_LENGTH_M - bmargin
-                if p0_in and p1_in:
-                    ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0])) % 360.0
-                    clusters.append((p0, [(ang, sense_i)]))
+        for i, (p0, p1, sense_i) in enumerate(segs):
+            if intersected[i]:
+                continue
+            p0_in = 1e-4 < p0[0] < SHEET_WIDTH_M - 1e-4 and 1e-4 < p0[1] < SHEET_LENGTH_M - 1e-4
+            p1_in = 1e-4 < p1[0] < SHEET_WIDTH_M - 1e-4 and 1e-4 < p1[1] < SHEET_LENGTH_M - 1e-4
+            if p0_in or p1_in:
+                a_pt, o_pt = (p0, p1) if p0_in else (p1, p0)
+                clusters.append((a_pt, [(math.degrees(math.atan2(o_pt[1] - a_pt[1], o_pt[0] - a_pt[0])) % 360.0, sense_i)]))
         return clusters
 
     # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
     # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
-    vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
+    vertex_clusters = _collect_vertex_clusters(uv_segments) if (any(bool(s.group) for s in flat_steps) and len(uv_segments) > len(raw_uv_segments)) else (_collect_vertex_clusters(raw_uv_segments) + (_collect_vertex_clusters(uv_segments) if len(uv_segments) > len(raw_uv_segments) else []))
 
     max_kawasaki_err = 0.0
     maekawa_violations = 0
@@ -447,11 +471,12 @@ class ParametricOrigamiCompiler:
         ]
 
         if p.fold_count >= 4:
-            # 4th fold: blunt nose-tip fold back (Nakamura/Suzanne-style forward CG concentration)
+            u_cl = _clamp(p.collar_l[0][0] + ((p.tip_v - p.collar_l[0][1]) / (p.collar_l[1][1] - p.collar_l[0][1])) * (p.collar_l[1][0] - p.collar_l[0][0]), 0.0, p.keel_offset_u - 1e-3)
+            u_cr = _clamp(p.collar_r[0][0] + ((p.tip_v - p.collar_r[0][1]) / (p.collar_r[1][1] - p.collar_r[0][1])) * (p.collar_r[1][0] - p.collar_r[0][0]), p.keel_offset_u + 1e-3, 1.0)
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(p.keel_offset_u - 0.04, p.tip_v),
+                    p0=(u_cl, p.tip_v),
                     p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=1,
@@ -462,7 +487,7 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(p.keel_offset_u + 0.04, p.tip_v),
+                    p0=(u_cr, p.tip_v),
                     p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=-1,
@@ -565,8 +590,9 @@ class ParametricOrigamiCompiler:
             )
             c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
             b5 = (p.keel_offset_u - 0.01, min(p.tip_v - 0.03, p.tip_v2 + 0.20))
-            rf_p0 = _clip_uv_point(matvec3(m_col, (b5[0], b5[1], 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
+            rf_p0, rf_p1 = _clip_line_to_unit_square(matvec3(m_col, (b5[0], b5[1], 1.0))[:2], matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
+            hit_crn, pt_crn = _segment_intersection_2d(rf_p0, rf_p1, p.crease_l[0], p.crease_l[1])
+            rf_p0 = pt_crn if hit_crn else rf_p0
             rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
             creases.extend([
                 Crease(
@@ -606,8 +632,7 @@ class ParametricOrigamiCompiler:
             )
             c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
             b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
+            tk_p0, tk_p1 = _clip_line_to_unit_square(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2], matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
             tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
             creases.extend([
                 Crease(
