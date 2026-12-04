@@ -772,3 +772,77 @@ def test_assign_layers_reports_cycle_and_tier0_rejects_cyclic_stack() -> None:
     ok, reasons = validate_tier0(cand)
     assert ok is False
     assert any("invalid" in r.lower() for r in reasons)
+
+
+def test_robustness_penalizes_aeroelastic_buckling_thin_paper() -> None:
+    """Stage 4 robustness must apply aeroelastic stiffness_factor so buckled thin paper loses to rigid 100gsm."""
+    from dataclasses import replace
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.eval.robustness import RobustnessEvaluator
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=5.0, dt=0.002)
+    evaluator = RobustnessEvaluator(benchmark=bench, n_span=8, n_chord=4)
+
+    base = ParametricOrigamiConfig()
+    cand_thin = adapter.compile_candidate(replace(base, paper_gsm=40.0), candidate_id="thin_40gsm")
+    cand_norm = adapter.compile_candidate(replace(base, paper_gsm=100.0), candidate_id="norm_100gsm")
+
+    rep_thin = evaluator.evaluate(cand_thin, seed=42)
+    rep_norm = evaluator.evaluate(cand_norm, seed=42)
+
+    assert rep_thin.details["stiffness_factor"] < 0.3
+    assert rep_norm.details["stiffness_factor"] > 0.8
+    assert rep_thin.overall_robustness_score < rep_norm.overall_robustness_score
+
+
+def test_behavior_descriptor_preserves_nan_stability_and_archive_rejects() -> None:
+    """NaN stability must not silently clamp to 1.0 and must be rejected by MAPElitesGridArchive."""
+    import math
+    from milcy.interfaces import AircraftCandidate, AirframeGeometry, EvaluationMetric, FlightBenchmarkResult
+    from milcy.search.grid import MAPElitesGridArchive
+
+    geom = AirframeGeometry(
+        mass_kg=0.006,
+        wing_area_m2=0.025,
+        wingspan_m=0.16,
+        chord_m=0.18,
+        aspect_ratio=1.024,
+        cg_m=(0.05, 0.0, 0.0),
+        keel_height_m=0.015,
+        keel_length_m=0.20,
+        keel_layers=4,
+        step_count=18,
+        planform_area_m2=0.025,
+        planform_aspect_ratio=1.024,
+    )
+    desc = geom.compute_behavior_descriptor(stability=float("nan"))
+    assert math.isnan(desc.static_stability)
+    assert desc.is_finite() is False
+
+    metric = EvaluationMetric(
+        speed_mps=6.0,
+        flight_time_s=2.0,
+        max_ld_ratio=4.0,
+        steady_glide_fraction=0.8,
+        stability=0.8,
+        distance_m=10.0,
+        max_altitude_m=1.6,
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+    )
+    cand = AircraftCandidate(
+        candidate_id="nan-stab-cand",
+        config=ParametricOrigamiConfig(),
+        step_count=18,
+        geometry=geom,
+        descriptor=None,
+        benchmark=FlightBenchmarkResult(low_speed=metric, mid_speed=metric, composite_score=1.5, valid=True),
+        metadata={"vlm_polar": {"static_margin_norm": float("nan")}},
+    )
+    archive = MAPElitesGridArchive()
+    assert archive.add_candidate(cand) is False
+    assert len(archive.get_elites()) == 0

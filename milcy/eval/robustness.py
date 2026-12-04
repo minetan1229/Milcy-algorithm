@@ -203,7 +203,7 @@ class RobustnessEvaluator:
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
-        ) * stab_gate
+        ) * stab_gate * stiff_factor
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),
