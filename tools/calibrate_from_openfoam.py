@@ -128,6 +128,19 @@ def run_openfoam_calibration(
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
         from milcy.aero.vlm import extract_vlm_panels_from_faces
 
+        raw_pol = raw_vlm.evaluate_mesh(
+            faces=folded.faces,
+            cg_m=geom.cg_m,
+            ref_area_m2=s_ref,
+            ref_chord_m=c_ref,
+            ref_span_m=b_ref,
+            speed_mps=8.0,
+            elevon_deg=0.0,
+            dihedral_deg=float(cfg.wing.dihedral_deg),
+            n_span=12,
+            n_chord=6,
+        )
+        vlm_x_ac_rel = raw_pol.cm_alpha / max(raw_pol.cl_alpha, 0.2)
         panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=12, n_chord=6)
         aic = raw_vlm._build_aic(panels)
         wake_mat = raw_vlm._build_wake_matrix(panels)
@@ -153,7 +166,9 @@ def run_openfoam_calibration(
             subprocess.run(["simpleFoam"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
-            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
+            cfd = parse_openfoam_force_coeffs(
+                coeff_path, tail_fraction=0.25, ref_chord_m=c_ref, ref_span_m=b_ref
+            )
 
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
@@ -186,6 +201,7 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 vlm_cd0=v_cd0_raw,
                 vlm_cdi=v_cdi,
+                vlm_x_ac_rel=vlm_x_ac_rel,
             )
             points.append(pt)
             case_logs.append(

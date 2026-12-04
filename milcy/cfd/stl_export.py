@@ -40,6 +40,13 @@ def _polygon_to_shell_triangles(
     pts = np.asarray(poly3d, dtype=float)
     if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < 3:
         return []
+    # Rotate vertex ring to a z-mirror-invariant starting vertex so fan triangulation is left-right symmetric
+    start_idx = min(
+        range(len(pts)),
+        key=lambda i: (round(float(pts[i, 0]), 6), round(abs(float(pts[i, 2])), 6), round(float(pts[i, 1]), 6)),
+    )
+    if start_idx != 0:
+        pts = np.roll(pts, -start_idx, axis=0)
     # Compute robust polygon normal via Newell's method
     normal = np.zeros(3, dtype=float)
     m = len(pts)
@@ -164,6 +171,22 @@ def export_faces_to_stl(
         if bkey == (0, 0, 20, 0):
             clusters = [[(e[0], e[1], e[2]) for e in raw_entries]]
         else:
+            # Project each coplanar polygon onto an orthonormal 2D tangent basis (u_hat, v_hat)
+            # perpendicular to the bucket normal so axis-aligned sheets (e.g. dihedral=0) cluster properly.
+            n_ref = np.asarray(raw_entries[0][1], dtype=np.float64)
+            n_norm = float(np.linalg.norm(n_ref))
+            n_ref = n_ref / n_norm if n_norm > 1.0e-12 else np.array([0.0, 1.0, 0.0])
+            ref_ax = np.array([1.0, 0.0, 0.0]) if abs(float(n_ref[0])) < 0.9 else np.array([0.0, 1.0, 0.0])
+            u_hat = np.cross(n_ref, ref_ax)
+            u_hat = u_hat / max(float(np.linalg.norm(u_hat)), 1.0e-12)
+            v_hat = np.cross(n_ref, u_hat)
+            uv_bounds = []
+            for e in raw_entries:
+                pts_e = e[0]
+                us = pts_e @ u_hat
+                vs = pts_e @ v_hat
+                uv_bounds.append((float(np.min(us)), float(np.max(us)), float(np.min(vs)), float(np.max(vs))))
+
             visited = [False] * len(raw_entries)
             clusters = []
             for i in range(len(raw_entries)):
@@ -174,16 +197,28 @@ def export_faces_to_stl(
                 queue = [i]
                 while queue:
                     cur = queue.pop()
-                    cmin, cmax = raw_entries[cur][3], raw_entries[cur][4]
+                    cu_min, cu_max, cv_min, cv_max = uv_bounds[cur]
                     for j in range(len(raw_entries)):
                         if visited[j]:
                             continue
-                        omin, omax = raw_entries[j][3], raw_entries[j][4]
-                        if np.all(cmin <= omax - 1.0e-4) and np.all(cmax >= omin + 1.0e-4):
+                        ou_min, ou_max, ov_min, ov_max = uv_bounds[j]
+                        if (
+                            cu_min <= ou_max - 1.0e-4
+                            and cu_max >= ou_min + 1.0e-4
+                            and cv_min <= ov_max - 1.0e-4
+                            and cv_max >= ov_min + 1.0e-4
+                        ):
                             visited[j] = True
                             comp_idxs.append(j)
                             queue.append(j)
-                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in sorted(comp_idxs)])
+                def _sym_sort_key(idx_k: int) -> tuple[float, float, float]:
+                    pts_k = raw_entries[idx_k][0]
+                    # Strictly z-mirror-invariant geometric key (x, |z|, area) so left/right wings get identical offsets
+                    c_k = np.mean(pts_k, axis=0)
+                    v1 = pts_k[1:] - pts_k[0]
+                    area_k = 0.5 * float(np.sum(np.linalg.norm(np.cross(v1[:-1], v1[1:]), axis=1))) if len(pts_k) >= 3 else 0.0
+                    return (round(float(c_k[0]), 5), round(abs(float(c_k[2])), 5), round(area_k, 7))
+                clusters.append([(raw_entries[k][0], raw_entries[k][1], raw_entries[k][2]) for k in sorted(comp_idxs, key=_sym_sort_key)])
 
         for entries in clusters:
             n_stack = len(entries)
@@ -207,9 +242,18 @@ def export_faces_to_stl(
                         pts_shifted = pts_k + shift * n_canon[None, :]
                         all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=face_t))
             else:
+                n_ref_b = entries[0][1]
+                bucket_mid_d = float(
+                    np.mean([float(np.dot(n_ref_b, np.mean(e[0], axis=0))) for e in raw_entries])
+                )
                 for idx, (pts_k, n_canon, _) in enumerate(entries):
-                    offset = (idx - 0.5 * (n_stack - 1)) * layer_sep if n_stack > 1 else 0.0
-                    pts_shifted = pts_k + offset * n_canon[None, :] if offset != 0.0 else pts_k
+                    if n_stack > 1:
+                        cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
+                        offset = (idx - 0.5 * (n_stack - 1)) * layer_sep
+                        shift = (bucket_mid_d - cur_d) + offset
+                        pts_shifted = pts_k + shift * n_canon[None, :]
+                    else:
+                        pts_shifted = pts_k
                     all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=base_t))
 
     if not all_tris:

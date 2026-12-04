@@ -68,7 +68,15 @@ def prepare_and_audit_elites(
                         solver=solver,
                         turbulence_model="kOmegaSSTLM",
                     )
-                parsed = parse_openfoam_force_coeffs(coeff_file) if coeff_file.exists() else None
+                parsed = (
+                    parse_openfoam_force_coeffs(
+                        coeff_file,
+                        ref_chord_m=cand.geometry.chord_m,
+                        ref_span_m=cand.geometry.wingspan_m,
+                    )
+                    if coeff_file.exists()
+                    else None
+                )
                 cases.append(
                     {
                         "speed_mps": u,
