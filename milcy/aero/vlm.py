@@ -252,8 +252,6 @@ def extract_vlm_panels_from_faces(
         arr = np.asarray(poly, dtype=float)
         if arr.ndim != 2 or arr.shape[1] != 3:
             continue
-        grp = str(getattr(f, "group", ""))
-        is_winglet_grp = grp.startswith("winglet")
         v0 = arr[0]
         for k in range(1, len(arr) - 1):
             tri = np.vstack([v0, arr[k], arr[k + 1]])
@@ -265,8 +263,10 @@ def extract_vlm_panels_from_faces(
             if normal[1] < 0.0:
                 normal = -normal
             z_tri_mean = float(np.mean(tri[:, 2]))
+            # Single geometric criterion (|n_z| > 0.42): low-angle winglets stay unified in lifting_tris
+            # so co-planar winglet/tip faces never split into duplicate overlapping vortex sheets (ISS-201).
             is_steep_tip = abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42
-            if is_winglet_grp or is_steep_tip:
+            if is_steep_tip:
                 side_key = "left" if z_tri_mean < 0.0 else "right"
                 # Ensure outward/upward consistent normal for non-planar winglet panels
                 if abs(normal[1]) < 1.0e-3:
