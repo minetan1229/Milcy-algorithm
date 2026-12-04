@@ -231,3 +231,45 @@ def test_parametric_origami_config_from_dict_roundtrip() -> None:
     restored = ParametricOrigamiConfig.from_dict(payload)
     assert restored == orig
     assert isinstance(restored.nose.fold_angles_deg, tuple)
+def test_compute_behavior_descriptor_rejects_non_finite_inputs() -> None:
+    """Non-finite stability or wing_area_m2 must propagate NaN so BehaviorDescriptor.is_finite() rejects them."""
+    import math
+    from dataclasses import replace as dc_replace
+    from milcy.interfaces import EvaluationMetric, FlightBenchmarkResult
+    from milcy.search.grid import MAPElitesGridArchive
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="nan-bd-01")
+    assert cand.geometry is not None
+
+    for bad_stab in (float("nan"), float("inf"), float("-inf")):
+        desc = cand.geometry.compute_behavior_descriptor(stability=bad_stab, use_planform=False)
+        assert not math.isfinite(desc.static_stability)
+        assert not desc.is_finite()
+
+    nan_area_geom = dc_replace(cand.geometry, wing_area_m2=float("nan"))
+    desc_nan_area = nan_area_geom.compute_behavior_descriptor(stability=0.4, use_planform=False)
+    assert not math.isfinite(desc_nan_area.wing_loading_kg_m2)
+    assert not desc_nan_area.is_finite()
+
+    metric = EvaluationMetric(
+        speed_mps=8.0,
+        flight_time_s=2.0,
+        max_ld_ratio=6.0,
+        steady_glide_fraction=0.8,
+        stability=0.7,
+        distance_m=12.0,
+        max_altitude_m=1.5,
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+    )
+    cand.benchmark = FlightBenchmarkResult(low_speed=metric, mid_speed=metric, composite_score=2.0, valid=True)
+    cand.descriptor = None
+    cand.metadata["tier0_valid"] = True
+    cand.metadata["vlm_polar"] = {"static_margin_norm": float("nan")}
+
+    archive = MAPElitesGridArchive()
+    assert archive.add_candidate(cand) is False
+    assert len(archive.get_elites()) == 0
