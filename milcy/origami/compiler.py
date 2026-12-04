@@ -31,7 +31,6 @@ from milcy.origami.domain import (
     RESIDUAL_CREASE_DEG,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
-    mirror_crease,
     Crease,
 )
 from milcy.origami.layout import OrigamiLayoutParams as OrigamiLayoutParams, compute_origami_layout_params as compute_origami_layout_params
@@ -45,6 +44,35 @@ PAPER_BULK_DENSITY_KGM3: float = 800.0
 
 def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
+
+
+def _clip_uv_line_preserve_dir(
+    p0: Tuple[float, float], p1: Tuple[float, float]
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip a UV line segment to [0, 1]^2 along its exact line direction (no angle distortion)."""
+    du = p1[0] - p0[0]
+    dv = p1[1] - p0[1]
+    t_min, t_max = -1.0e9, 1.0e9
+    for coord, delta in ((p0[0], du), (p0[1], dv)):
+        if abs(delta) < 1.0e-12:
+            if coord < 0.0 or coord > 1.0:
+                return _clip_uv_point(p0), _clip_uv_point(p1)
+        else:
+            t0 = (0.0 - coord) / delta
+            t1 = (1.0 - coord) / delta
+            lo, hi = (t0, t1) if t0 <= t1 else (t1, t0)
+            t_min = max(t_min, lo)
+            t_max = min(t_max, hi)
+    if t_min > t_max:
+        return _clip_uv_point(p0), _clip_uv_point(p1)
+    ta = max(t_min, min(t_max, 0.0))
+    tb = max(t_min, min(t_max, 1.0))
+    if abs(tb - ta) < 1.0e-6:
+        ta, tb = t_min, t_max
+    return (
+        (p0[0] + ta * du, p0[1] + ta * dv),
+        (p0[0] + tb * du, p0[1] + tb * dv),
+    )
 
 
 def _clamp(v: float, low: float, high: float) -> float:
@@ -183,9 +211,23 @@ def validate_crease_pattern_physics(
             step_sense = 1 if s.mountain else -1
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
-            # Check only layers that were already flipped (face_up=False) and whose cut overlaps this finite segment
+            # Determine unilateral half-sheet side ('l' or 'r') from s.group so left/right folds never cross-cut
+            step_side: str | None = None
+            if s.group:
+                if all(g.endswith("_l") for g in s.group):
+                    step_side = "l"
+                elif all(g.endswith("_r") for g in s.group):
+                    step_side = "r"
+            # Check all transformed layers (non-identity uv_affine_inv), including double-flipped face_up=True layers
             for poly in list(kernel.polygons):
-                if poly.face_up:
+                if step_side is not None and poly.group in ("l", "r") and poly.group != step_side:
+                    continue
+                inv = poly.uv_affine_inv
+                is_identity = (
+                    abs(inv[0][0] - 1.0) < 1e-6 and abs(inv[0][1]) < 1e-6 and abs(inv[0][2]) < 1e-6
+                    and abs(inv[1][0]) < 1e-6 and abs(inv[1][1] - 1.0) < 1e-6 and abs(inv[1][2]) < 1e-6
+                )
+                if is_identity:
                     continue
                 _, _, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                 if cut_seg is None:
@@ -209,7 +251,7 @@ def validate_crease_pattern_physics(
                 if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
                     continue
                 # On a flipped layer (face_up=False), mountain/valley sense reverses in flat UV space
-                eff_sense = -step_sense
+                eff_sense = step_sense if poly.face_up else -step_sense
                 raw_p0 = (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M)
                 raw_p1 = (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M)
                 if (
@@ -220,8 +262,25 @@ def validate_crease_pattern_physics(
             # Advance 2.5D kernel for polygons overlapping this finite crease segment
             from milcy.origami.kernel_25d import FoldedPolygon2D, _matmul3, _matvec3, make_reflection_matrix
 
-            if seg_u_lo <= 0.05 and seg_u_hi >= 0.95 or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
+            if (seg_u_lo <= 0.05 and seg_u_hi >= 0.95) or (abs(u0 - u1) < 1e-4 and seg_v_lo <= 0.05 and seg_v_hi >= 0.95):
                 kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
+                if s.set_group_pair is not None and len(s.set_group_pair) == 2:
+                    tagged: List[FoldedPolygon2D] = []
+                    for p in kernel.polygons:
+                        cx = sum(v[0] for v in p.vertices) / max(1, len(p.vertices))
+                        cy = sum(v[1] for v in p.vertices) / max(1, len(p.vertices))
+                        uv_c = p.to_uv((cx, cy))
+                        tagged.append(
+                            FoldedPolygon2D(
+                                fid=p.fid,
+                                vertices=p.vertices,
+                                z_index=p.z_index,
+                                face_up=p.face_up,
+                                uv_affine_inv=p.uv_affine_inv,
+                                group="l" if uv_c[0] <= u0 else "r",
+                            )
+                        )
+                    kernel.polygons = tagged
             else:
                 refl = make_reflection_matrix((u0, v0), (du, dv), kernel.sheet_width_m, kernel.sheet_length_m)
                 max_z = max((p.z_index for p in kernel.polygons), default=0)
@@ -229,6 +288,9 @@ def validate_crease_pattern_physics(
                 next_polys: List[FoldedPolygon2D] = []
                 moved_local = []
                 for poly in kernel.polygons:
+                    if step_side is not None and poly.group in ("l", "r") and poly.group != step_side:
+                        next_polys.append(poly)
+                        continue
                     stay_v, move_v, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                     if cut_seg is None:
                         next_polys.append(poly)
@@ -490,7 +552,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="wing_r",
-                p0=(1.0 - p.wing_u, 0.0),
+                p0=(p.wing_r_nose, 0.0),
                 p1=(p.wing_r_nose, 1.0),
                 angle_deg=p.wing_angle,
                 side=-1,
@@ -501,31 +563,8 @@ class ParametricOrigamiCompiler:
             ),
         ]
         has_winglet_eff = p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06)
-        if has_winglet_eff:
-            wing_creases.extend([
-                Crease(
-                    key="winglet_l",
-                    p0=(p.winglet_u, 0.0),
-                    p1=(p.winglet_u, p.winglet_v_top),
-                    angle_deg=p.winglet_angle,
-                    side=1,
-                    up=True,
-                    level=0,
-                    groups=("wing_l",),
-                    set_group="winglet_l",
-                ),
-                Crease(
-                    key="winglet_r",
-                    p0=(1.0 - p.winglet_u, 0.0),
-                    p1=(1.0 - p.winglet_u, p.winglet_v_top),
-                    angle_deg=p.winglet_angle,
-                    side=-1,
-                    up=True,
-                    level=0,
-                    groups=("wing_r",),
-                    set_group="winglet_r",
-                ),
-            ])
+        # Fold elevons before winglets so winglets fold only the forward main wing (v > elevon_v)
+        # and are never rigidly cut/penetrated by elevon deflection.
         wing_creases.extend([
             Crease(
                 key="elevon_l",
@@ -540,7 +579,7 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="elevon_r",
-                p0=(1.0 - p.wing_u + 0.005, p.elevon_v),
+                p0=(p.wing_r_nose + 0.005, p.elevon_v),
                 p1=(1.0 - p.elevon_u_outer, p.elevon_v),
                 angle_deg=abs(p.elevon_right),
                 side=-1,
@@ -550,6 +589,31 @@ class ParametricOrigamiCompiler:
                 set_group="elevon_r",
             ),
         ])
+        if has_winglet_eff:
+            wing_creases.extend([
+                Crease(
+                    key="winglet_l",
+                    p0=(p.winglet_u, p.elevon_v),
+                    p1=(p.winglet_u, p.winglet_v_top),
+                    angle_deg=p.winglet_angle,
+                    side=1,
+                    up=True,
+                    level=0,
+                    groups=("wing_l",),
+                    set_group="winglet_l",
+                ),
+                Crease(
+                    key="winglet_r",
+                    p0=(1.0 - p.winglet_u, p.elevon_v),
+                    p1=(1.0 - p.winglet_u, p.winglet_v_top),
+                    angle_deg=p.winglet_angle,
+                    side=-1,
+                    up=True,
+                    level=0,
+                    groups=("wing_r",),
+                    set_group="winglet_r",
+                ),
+            ])
         creases.extend(wing_creases)
 
         if p.fold_count >= 5:
@@ -563,9 +627,18 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            rf_p0 = _clip_uv_point(matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2])
-            rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
+            rf_raw0 = matvec3(m_col, (p.keel_offset_u - 0.04, p.tip_v2, 1.0))[:2]
+            rf_raw1 = matvec3(m_col, (p.keel_offset_u - 0.01, p.tip_v2, 1.0))[:2]
+            rf_p0, rf_p1 = _clip_uv_line_preserve_dir(rf_raw0, rf_raw1)
+            m_col_r = make_reflection_matrix(
+                p.collar_r[0],
+                (p.collar_r[1][0] - p.collar_r[0][0], p.collar_r[1][1] - p.collar_r[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            rf_r_raw0 = matvec3(m_col_r, (p.keel_offset_u + 0.01, p.tip_v2, 1.0))[:2]
+            rf_r_raw1 = matvec3(m_col_r, (p.keel_offset_u + 0.04, p.tip_v2, 1.0))[:2]
+            rf_r0, rf_r1 = _clip_uv_line_preserve_dir(rf_r_raw0, rf_r_raw1)
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
@@ -602,9 +675,18 @@ class ParametricOrigamiCompiler:
                 SHEET_WIDTH_M,
                 SHEET_LENGTH_M,
             )
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2])
-            tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
+            tk_raw0 = matvec3(m_crn, (p.keel_offset_u - 0.04, p.tip_v3, 1.0))[:2]
+            tk_raw1 = matvec3(m_crn, (p.keel_offset_u - 0.01, p.tip_v3, 1.0))[:2]
+            tk_p0, tk_p1 = _clip_uv_line_preserve_dir(tk_raw0, tk_raw1)
+            m_crn_r = make_reflection_matrix(
+                p.crease_r[0],
+                (p.crease_r[1][0] - p.crease_r[0][0], p.crease_r[1][1] - p.crease_r[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            tk_r_raw0 = matvec3(m_crn_r, (p.keel_offset_u + 0.01, p.tip_v3, 1.0))[:2]
+            tk_r_raw1 = matvec3(m_crn_r, (p.keel_offset_u + 0.04, p.tip_v3, 1.0))[:2]
+            tk_r0, tk_r1 = _clip_uv_line_preserve_dir(tk_r_raw0, tk_r_raw1)
             creases.extend([
                 Crease(
                     key="nose_tuck_l",

@@ -76,6 +76,65 @@ def _segment_pierces_polygon_3d(
     return point_in_polygon3d(hit_pt, polygon, normal, eps)
 
 
+def _polygons_x_cross_3d(
+    pa: Sequence[Vec3],
+    na: Vec3,
+    pb: Sequence[Vec3],
+    nb: Vec3,
+    eps: float = 1.0e-6,
+) -> bool:
+    """Return True if two non-coplanar planar polygons strictly X-cross in 3D (Moller interval test)."""
+    if len(pa) < 3 or len(pb) < 3:
+        return False
+    dx = na[1] * nb[2] - na[2] * nb[1]
+    dy = na[2] * nb[0] - na[0] * nb[2]
+    dz = na[0] * nb[1] - na[1] * nb[0]
+    d_norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if d_norm <= 1.0e-4:
+        return False
+    inv_d = 1.0 / d_norm
+    ux, uy, uz = dx * inv_d, dy * inv_d, dz * inv_d
+
+    # Non-coplanar X-crossing: even shallow dihedral (6 deg) produces ~0.13mm normal distance
+    stack_clear = max(eps, 0.05e-3)
+
+    def _plane_interval(poly: Sequence[Vec3], plane_pt: Vec3, plane_n: Vec3) -> Optional[Tuple[float, float]]:
+        dists = [
+            plane_n[0] * (v[0] - plane_pt[0])
+            + plane_n[1] * (v[1] - plane_pt[1])
+            + plane_n[2] * (v[2] - plane_pt[2])
+            for v in poly
+        ]
+        if max(dists) <= stack_clear or min(dists) >= -stack_clear:
+            return None
+        ts: List[float] = []
+        n = len(poly)
+        for k in range(n):
+            v0, v1 = poly[k], poly[(k + 1) % n]
+            d0, d1 = dists[k], dists[(k + 1) % n]
+            if abs(d0) <= eps:
+                ts.append(ux * v0[0] + uy * v0[1] + uz * v0[2])
+            if (d0 > eps and d1 < -eps) or (d0 < -eps and d1 > eps):
+                s = d0 / (d0 - d1)
+                ix = v0[0] + s * (v1[0] - v0[0])
+                iy = v0[1] + s * (v1[1] - v0[1])
+                iz = v0[2] + s * (v1[2] - v0[2])
+                ts.append(ux * ix + uy * iy + uz * iz)
+        if len(ts) < 2:
+            return None
+        return (min(ts), max(ts))
+
+    int_a = _plane_interval(pa, pb[0], nb)
+    if int_a is None:
+        return False
+    int_b = _plane_interval(pb, pa[0], na)
+    if int_b is None:
+        return False
+    ov_lo = max(int_a[0], int_b[0])
+    ov_hi = min(int_a[1], int_b[1])
+    return (ov_hi - ov_lo) > max(1.0e-4, 10.0 * eps)
+
+
 def detect_strict_self_intersections(
     faces: Sequence[FoldedFace],
     adjacency: Optional[Iterable[Tuple[int, int]]] = None,
@@ -124,15 +183,25 @@ def detect_strict_self_intersections(
                     if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
                         pierced = True
                         break
+            if not pierced and _polygons_x_cross_3d(pi, fi.normal, pj, fj.normal, tolerance):
+                pierced = True
             # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
             if pierced and polygons is not None:
                 raw_pj = list(fj.poly3d)
-                raw_pierced = any(
-                    _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
-                    for k in range(len(raw_pi))
-                ) or any(
-                    _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
-                    for k in range(len(raw_pj))
+                raw_pierced = (
+                    any(
+                        _segment_pierces_polygon_3d(
+                            raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance
+                        )
+                        for k in range(len(raw_pi))
+                    )
+                    or any(
+                        _segment_pierces_polygon_3d(
+                            raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance
+                        )
+                        for k in range(len(raw_pj))
+                    )
+                    or _polygons_x_cross_3d(raw_pi, fi.normal, raw_pj, fj.normal, tolerance)
                 )
                 pierced = raw_pierced
             if not pierced:

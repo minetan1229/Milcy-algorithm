@@ -1870,39 +1870,55 @@ def _perpendicular_bisector_3d(
     return mid, (dz / norm, -dx / norm)
 
 
-def _corner_crease(nose_v: float) -> Tuple[Vec2, Vec2]:
-    """Crease that folds the upper corner onto the centre line.
+def _corner_crease(nose_v: float, center_u: float = 0.5, right: bool = False) -> Tuple[Vec2, Vec2]:
+    """Crease that folds the upper corner onto the centre line (u = center_u).
 
     The crease is the perpendicular bisector of the corner and its landing
     point, computed in the *real* geometry of the sheet, so the corner lands
     exactly on the centre line even though the sheet is not square.
     """
-    corner = _uv_to_sheet_plane((0.0, 1.0))
-    target = _uv_to_sheet_plane((0.5, nose_v))
+    z_center = (center_u - 0.5) * SHEET_WIDTH_M
+    corner = _uv_to_sheet_plane((1.0 if right else 0.0, 1.0))
+    target = _uv_to_sheet_plane((center_u, nose_v))
     mid, direction = _perpendicular_bisector_3d(corner, target)
-    clipped = _clip_line_to_rect(mid, direction, max_z=0.0)
+    clipped = (
+        _clip_line_to_rect(mid, direction, min_z=z_center)
+        if right
+        else _clip_line_to_rect(mid, direction, max_z=z_center)
+    )
     if clipped is None:
-        return ((0.0, 0.5), (0.5, 1.0))
-    return (_sheet_plane_to_uv(clipped[0]), _sheet_plane_to_uv(clipped[1]))
+        return ((center_u, 1.0), (1.0, 0.5)) if right else ((0.0, 0.5), (center_u, 1.0))
+    p0 = _sheet_plane_to_uv(clipped[0])
+    p1 = _sheet_plane_to_uv(clipped[1])
+    if right:
+        # Match _mirror_crease orientation: higher v first, lower v second
+        return (p1, p0) if p0[1] <= p1[1] else (p0, p1)
+    return (p0, p1)
 
 
-def _mirror_crease(crease: Tuple[Vec2, Vec2]) -> Tuple[Vec2, Vec2]:
-    """Mirror a crease across the vertical centre line of the sheet."""
+def _mirror_crease(crease: Tuple[Vec2, Vec2], center_u: float = 0.5) -> Tuple[Vec2, Vec2]:
+    """Mirror a crease across the vertical centre line u = center_u of the sheet."""
+    two_c = 2.0 * center_u
     return (
-        (1.0 - crease[1][0], crease[1][1]),
-        (1.0 - crease[0][0], crease[0][1]),
+        (two_c - crease[1][0], crease[1][1]),
+        (two_c - crease[0][0], crease[0][1]),
     )
 
 
-def _collar_crease(corner_p0: Vec2, corner_p1: Vec2) -> Tuple[Vec2, Vec2]:
-    """Crease that folds the slanted edge of the nose onto the centre line.
+def _collar_crease(
+    corner_p0: Vec2,
+    corner_p1: Vec2,
+    center_u: float = 0.5,
+    right: bool = False,
+) -> Tuple[Vec2, Vec2]:
+    """Crease that folds the slanted edge of the nose onto the centre line u = center_u.
 
     Computes the exact angle bisector between the rearward ray along the
     corner crease and the rearward centreline (-x) passing through their
-    intersection on z=0, then clips to the left half-sheet (z <= 0). This
-    guarantees the reflected nose edge lands on z=0 without protruding past
-    the A4 nose edge or crossing the centreline.
+    intersection on z=z_center, then clips to the left (z <= z_center) or
+    right (z >= z_center) half-sheet.
     """
+    z_center = (center_u - 0.5) * SHEET_WIDTH_M
     a = _uv_to_sheet_plane(corner_p0)
     b = _uv_to_sheet_plane(corner_p1)
     if a[0] >= b[0]:
@@ -1912,21 +1928,27 @@ def _collar_crease(corner_p0: Vec2, corner_p1: Vec2) -> Tuple[Vec2, Vec2]:
     dx = lo[0] - hi[0]
     dz = lo[1] - hi[1]
     if abs(dz) > 1e-12:
-        t_c = -hi[1] / dz
-        apex = (hi[0] + t_c * dx, 0.0)
+        t_c = (z_center - hi[1]) / dz
+        apex = (hi[0] + t_c * dx, z_center)
     else:
-        apex = (0.5 * SHEET_LENGTH_M, 0.0)
+        apex = (0.5 * SHEET_LENGTH_M, z_center)
     norm = math.hypot(dx, dz)
     edge_dir = (dx / norm, dz / norm) if norm > 1e-12 else (-1.0, 0.0)
     centre_dir = (-1.0, 0.0)
     bisector = (edge_dir[0] + centre_dir[0], edge_dir[1] + centre_dir[1])
     bnorm = math.hypot(*bisector)
     bisector = (bisector[0] / bnorm, bisector[1] / bnorm) if bnorm > 1e-12 else (-1.0, 0.0)
-    clipped = _clip_line_to_rect(apex, bisector, max_z=0.0)
+    clipped = (
+        _clip_line_to_rect(apex, bisector, min_z=z_center)
+        if right
+        else _clip_line_to_rect(apex, bisector, max_z=z_center)
+    )
     if clipped is None:
-        return ((0.0, 0.0), (0.5, 1.0))
+        return ((center_u, 1.0), (1.0, 0.0)) if right else ((0.0, 0.0), (center_u, 1.0))
     p0 = _sheet_plane_to_uv(clipped[0])
     p1 = _sheet_plane_to_uv(clipped[1])
+    if right:
+        return (p1, p0) if p0[1] <= p1[1] else (p0, p1)
     return (p0, p1) if p0[1] <= p1[1] else (p1, p0)
 
 
