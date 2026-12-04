@@ -497,13 +497,17 @@ def detect_hinge_layer_penetrations(
             a_pt, b_pt = lk.a, lk.b
             if math.sqrt((b_pt[0] - a_pt[0]) ** 2 + (b_pt[1] - a_pt[1]) ** 2 + (b_pt[2] - a_pt[2]) ** 2) <= 5.0e-4:
                 continue
-            smid = (
-                0.5 * (a_pt[0] + b_pt[0]),
-                0.5 * (a_pt[1] + b_pt[1]) + dy,
-                0.5 * (a_pt[2] + b_pt[2]),
-            )
-            p_mid = _project_polygon([smid], ref_a)[0]
-            mx, my = p_mid[0], p_mid[1]
+            # Sample 3 interior points t in {0.2, 0.5, 0.8} along the hinge segment so
+            # asymmetric near-endpoint piercings missed by midpoint-only checks are caught.
+            s_pts = [
+                (
+                    a_pt[0] + frac * (b_pt[0] - a_pt[0]),
+                    a_pt[1] + frac * (b_pt[1] - a_pt[1]) + dy,
+                    a_pt[2] + frac * (b_pt[2] - a_pt[2]),
+                )
+                for frac in (0.2, 0.5, 0.8)
+            ]
+            p_samples = _project_polygon(s_pts, ref_a)
             for fc in faces:
                 if fc.fid == fa.fid or fc.fid == fb.fid:
                     continue
@@ -515,24 +519,29 @@ def detect_hinge_layer_penetrations(
                 if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
                     continue
                 poly_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
-                if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
-                    continue
-                inside = False
-                on_edge = False
                 m_c = len(poly_c)
-                for k in range(m_c):
-                    ax, ay = poly_c[k]
-                    bx, by = poly_c[(k + 1) % m_c]
-                    ex, ey = bx - ax, by - ay
-                    l2 = ex * ex + ey * ey
-                    if l2 > 1.0e-18:
-                        t = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
-                        if math.hypot(mx - (ax + t * ex), my - (ay + t * ey)) < 1.0e-4:
-                            on_edge = True
-                            break
-                    if (ay > my) != (by > my) and mx < ax + (my - ay) * (bx - ax) / (by - ay):
-                        inside = not inside
-                if inside and not on_edge:
+                pierced_c = False
+                for mx, my in p_samples:
+                    if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
+                        continue
+                    inside = False
+                    on_edge = False
+                    for k in range(m_c):
+                        ax, ay = poly_c[k]
+                        bx, by = poly_c[(k + 1) % m_c]
+                        ex, ey = bx - ax, by - ay
+                        l2 = ex * ex + ey * ey
+                        if l2 > 1.0e-18:
+                            t = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
+                            if math.hypot(mx - (ax + t * ex), my - (ay + t * ey)) < 1.0e-4:
+                                on_edge = True
+                                break
+                        if (ay > my) != (by > my) and mx < ax + (my - ay) * (bx - ax) / (by - ay):
+                            inside = not inside
+                    if inside and not on_edge:
+                        pierced_c = True
+                        break
+                if pierced_c:
                     hits.append(
                         {
                             "face_a": int(fa.fid),
