@@ -5,144 +5,68 @@ on:
     branches: [ "main", "mission/*", "fix/*", "refactor/*" ]
   pull_request:
     branches: [ "main" ]
-  schedule:
-    - cron: "0 18 * * *" # Daily full-matrix check (03:00 JST)
-  workflow_dispatch:
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  fast-checks:
-    name: Guardrails & Ruff
+  lint-and-typecheck:
+    name: Lint & Static Type Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: "pip"
 
-      - name: Install ruff & pyyaml
+      - name: Install package and lint/typecheck dependencies
         run: |
-          uv venv
-          uv pip install ruff pyyaml
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,tools]"
 
       - name: Agent Guardrail Checks
-        run: uv run python .agents/run_checks.py
+        run: python .agents/run_checks.py
 
       - name: Syntax & Style Lint (Ruff)
-        run: uv run ruff check .
-
-  typecheck:
-    name: Static Type Check (Mypy)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.11"
-          enable-cache: true
-
-      - name: Cache mypy
-        uses: actions/cache@v4
-        with:
-          path: .mypy_cache
-          key: mypy-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'milcy/**/*.py') }}
-          restore-keys: |
-            mypy-${{ runner.os }}-
-
-      - name: Install package and typecheck dependencies
-        run: |
-          uv venv
-          uv pip install -e ".[dev,tools]"
+        run: ruff check .
 
       - name: Static Type Check (Mypy)
-        run: uv run mypy milcy
+        run: mypy milcy
 
-  test-fast:
-    name: Test (ubuntu-latest - Python 3.11)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.11"
-          enable-cache: true
-
-      - name: Install package, dev, and tools dependencies
-        run: |
-          uv venv
-          uv pip install -e ".[dev,tools]"
-
-      - name: Run pytest suite
-        run: uv run pytest -v --timeout=120
-
-  test-matrix:
+  test:
     name: Test (${{ matrix.os }} - Python ${{ matrix.python-version }})
-    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: lint-and-typecheck
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            python-version: "3.10"
-          - os: ubuntu-latest
-            python-version: "3.12"
-          - os: windows-latest
-            python-version: "3.10"
-          - os: windows-latest
-            python-version: "3.11"
-          - os: windows-latest
-            python-version: "3.12"
+        os: [ ubuntu-latest, windows-latest ]
+        python-version: [ "3.10", "3.11", "3.12" ]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-          enable-cache: true
+          cache: "pip"
 
       - name: Install package, dev, and tools dependencies
         run: |
-          uv venv
-          uv pip install -e ".[dev,tools]"
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,tools]"
 
       - name: Run pytest suite
-        run: uv run pytest -v --timeout=120
-
-  smoke-test:
-    name: CLI Smoke Test
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.11"
-          enable-cache: true
-
-      - name: Install package, dev, and tools dependencies
-        run: |
-          uv venv
-          uv pip install -e ".[dev,tools]"
+        run: pytest -v --timeout=120
 
       - name: CLI smoke test
         run: |
           SMOKE_DIR="${RUNNER_TEMP:-/tmp}/milcy_ci_smoke"
-          uv run python -m milcy.cli --iterations 4 --seed 42 --top-k 2 --trim-iterations 3 --bootstrap-count 2 --mcts-iterations 6 --output-dir "$SMOKE_DIR"
-          SMOKE_DIR="$SMOKE_DIR" uv run python -c "import json, os, pathlib; d = json.loads((pathlib.Path(os.environ['SMOKE_DIR']) / 'summary.json').read_text(encoding='utf-8')); assert d['top_results'], 'empty top_results'; assert d['top_results'][0]['vlm_polar']['cm_alpha'] < 0.0, d['top_results'][0]['vlm_polar']"
+          python -m milcy.cli --iterations 4 --seed 42 --top-k 2 --trim-iterations 3 --bootstrap-count 2 --mcts-iterations 6 --output-dir "$SMOKE_DIR"
+          SMOKE_DIR="$SMOKE_DIR" python -c "import json, os, pathlib; d = json.loads((pathlib.Path(os.environ['SMOKE_DIR']) / 'summary.json').read_text(encoding='utf-8')); assert d['top_results'], 'empty top_results'; assert d['top_results'][0]['vlm_polar']['cm_alpha'] < 0.0, d['top_results'][0]['vlm_polar']"
