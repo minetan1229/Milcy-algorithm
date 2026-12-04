@@ -25,11 +25,11 @@ def estimate_analytical_trim_elevon_deg(
     speed_mps: float = 8.0,
     elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
     cm_delta_e_per_deg: float = 0.0080,
-    cl_delta_e_per_deg: float = -0.0190,
+    cl_delta_e_per_deg: float = -0.0180,
     rho: float = 1.225,
     gravity: float = 9.80665,
 ) -> float:
-    """Analytically invert coupled (CL=CL_req, Cm=0) linear trim equations to seed elevon trim."""
+    """Analytically invert Cm(alpha_trim) = 0 at steady-glide CL with CL_delta_e coupling."""
     s_ref = max(float(getattr(polar, "ref_area_m2", 0.02)), 1.0e-4)
     cl_alpha = max(float(getattr(polar, "cl_alpha", 2.0)), 0.3)
     cl0 = float(getattr(polar, "cl0", 0.0))
@@ -146,8 +146,9 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        # Include smooth out-of-bounds barrier_penalty in simplex cost to prevent boundary collapse
-        cost = -score + barrier_penalty
+        # Returned coordinates are already projected onto the feasible box, so store pure
+        # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -248,9 +249,16 @@ class NelderMeadTrimOptimizer:
             else 0.0
         )
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
-        initial_score = max(orig_score, max(0.0, -(simplex[0][0])))
+        # Only compare against orig_score when incoming benchmark matches current lattice fidelity
+        # so Stage 2 (10x5) -> Stage 2.5 (12x6) improvements are never silently discarded.
+        same_fidelity = True
+        if self.high_fidelity:
+            prev_lat = str(candidate.metadata.get("vlm_polar", {}).get("high_fidelity_lattice", ""))
+            same_fidelity = prev_lat == f"{self.n_span}x{self.n_chord}"
+        simplex_best_score = max(0.0, -(simplex[0][0]))
+        initial_score = max(orig_score, simplex_best_score) if same_fidelity else simplex_best_score
 
-        # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed
+        # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed (with CL_delta_e coupling)
         e_analytical = e0
         if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
             try:
@@ -260,26 +268,29 @@ class NelderMeadTrimOptimizer:
                     else self.benchmark.build_polar(candidate, speed_mps=8.0)
                 )
                 if polar.valid:
-                    cm_de_eff = 0.0080
-                    cl_de_eff = -0.0190
+                    # Estimate airframe-specific dCm0/d(elevon_deg) and dCL0/d(elevon_deg) from initial simplex
+                    cm_de = 0.0080
+                    cl_de = -0.0180
                     if len(simplex) >= 2:
-                        p0_m = simplex[0][2].metadata.get("vlm_polar") if isinstance(simplex[0][2].metadata, dict) else None
-                        p1_m = simplex[1][2].metadata.get("vlm_polar") if isinstance(simplex[1][2].metadata, dict) else None
-                        de_s = float(simplex[1][1][0]) - float(simplex[0][1][0])
-                        if isinstance(p0_m, dict) and isinstance(p1_m, dict) and abs(de_s) > 0.1 and "cm0" in p0_m and "cm0" in p1_m:
-                            fd_cm = (float(p1_m["cm0"]) - float(p0_m["cm0"])) / de_s
-                            fd_cl = (float(p1_m["cl0"]) - float(p0_m["cl0"])) / de_s
-                            if fd_cm > 1.0e-3:
-                                cm_de_eff = fd_cm
-                                cl_de_eff = fd_cl
+                        e_a, e_b = simplex[0][1][0], simplex[1][1][0]
+                        p_a = simplex[0][2].metadata.get("vlm_polar", {})
+                        p_b = simplex[1][2].metadata.get("vlm_polar", {})
+                        if abs(e_b - e_a) > 0.1 and "cm0" in p_a and "cm0" in p_b:
+                            slope_est = (float(p_b["cm0"]) - float(p_a["cm0"])) / (e_b - e_a)
+                            if math.isfinite(slope_est) and slope_est > 1.0e-3:
+                                cm_de = _clamp(slope_est, 0.002, 0.025)
+                        if abs(e_b - e_a) > 0.1 and "cl0" in p_a and "cl0" in p_b:
+                            cl_est = (float(p_b["cl0"]) - float(p_a["cl0"])) / (e_b - e_a)
+                            if math.isfinite(cl_est) and cl_est < -1.0e-3:
+                                cl_de = _clamp(cl_est, -0.060, -0.002)
                     e_analytical = estimate_analytical_trim_elevon_deg(
                         polar=polar,
                         mass_kg=candidate.geometry.mass_kg,
                         current_elevon_deg=e0,
                         speed_mps=8.0,
                         elevon_bounds=self.elevon_bounds,
-                        cm_delta_e_per_deg=cm_de_eff,
-                        cl_delta_e_per_deg=cl_de_eff,
+                        cm_delta_e_per_deg=cm_de,
+                        cl_delta_e_per_deg=cl_de,
                     )
             except Exception:
                 e_analytical = e0

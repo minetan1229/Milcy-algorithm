@@ -86,7 +86,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
 
 def run_openfoam_calibration(
     work_dir: Path,
-    end_time: int = 120,
+    end_time: int = 400,
     thickness_m: float = 0.002,
     write_config: bool = True,
     turbulence_model: str = "kOmegaSSTLM",
@@ -145,6 +145,7 @@ def run_openfoam_calibration(
                 solver="simpleFoam",
                 end_time=end_time,
                 turbulence_model=turbulence_model,
+                n_surface_layers=12 if turbulence_model == "kOmegaSSTLM" else None,
             )
             subprocess.run(["blockMesh"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["surfaceFeatureExtract"], cwd=case_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

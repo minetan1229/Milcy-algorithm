@@ -10,6 +10,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from milcy.aero.aero_model import (
+    evaluate_attached_aero,
+    induced_k_effective,
+    low_ar_cl_scale,
+    polhamus_kv_effective,
+)
+
 DEFAULT_CALIBRATION_PATH = Path(__file__).resolve().parent.parent.parent / "config" / "cfd_calibration.json"
 
 
@@ -70,6 +77,7 @@ class CFDCalibrationPoint:
     ref_chord_m: float = 0.25
     vlm_cd0: Optional[float] = None
     vlm_cdi: Optional[float] = None
+    vlm_x_ac_rel: Optional[float] = None
 
 
 def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
@@ -92,24 +100,15 @@ def save_calibration_profile(profile: CFDCalibrationProfile, path: Optional[Path
 
 
 def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tuple[float, float, float]:
-    """Apply calibration profile to a raw VLM point for fitting and holdout evaluation."""
+    """Apply calibration profile to a raw VLM point via shared aero_model SSOT."""
     a_rad = math.radians(pt.alpha_deg)
     ar = max(pt.ar, 0.2)
-    # Low-AR viscous lift-slope scaling + Polhamus nonlinear vortex lift
-    ratio = 1.0 / (1.0 + 0.34 / (1.0 + (ar / 0.85) ** 2))
-    cl_scale = (1.0 - prof.low_ar_cl_alpha_blend) + prof.low_ar_cl_alpha_blend * ratio
-    kv_eff = prof.polhamus_kv * max(0.0, 1.0 - ar / 3.0)
-    cl_vortex = kv_eff * (math.sin(a_rad) ** 2) * math.cos(a_rad) * (1.0 if a_rad >= 0.0 else -1.0)
-    pred_cl = pt.vlm_cl * cl_scale + cl_vortex + prof.cl0_bias
+    cl_scale = low_ar_cl_scale(ar, prof.low_ar_cl_alpha_blend)
+    kv_eff = polhamus_kv_effective(ar, prof.polhamus_kv)
 
-    # Re-dependent viscous drag + nose bluntness + Oswald efficiency cap + Polhamus vortex drag
-    # Matches vlm.py and flight_6dof.py forward physics identically
     re_ratio = max(prof.cd0_re_ref / max(pt.reynolds, 5.0e3), 0.25) ** prof.cd0_re_exp
     cd0_thick = 0.20 * max(0.0, (float(pt.nose_thickness_m) - 0.0020) / max(float(pt.ref_chord_m), 1.0e-3))
     cd0_add = max(0.0, prof.cd0_form_offset * re_ratio + prof.cd0_layer_drag * max(0, pt.layer_count - 2) + cd0_thick)
-    e_cap = max(0.45, min(0.95, prof.oswald_efficiency_cap))
-    cl_lin = pt.vlm_cl * cl_scale + prof.cl0_bias
-    cd_vortex = abs(cl_vortex * math.tan(max(-1.2, min(1.2, a_rad))))
     if pt.vlm_cd0 is not None:
         cd0_base = max(float(pt.vlm_cd0), 0.0)
         vlm_cdi_est = max(pt.vlm_cd - cd0_base, 0.0)
@@ -125,16 +124,27 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
         else:
             e_vlm = 0.85
     else:
-        # Avoid double-counting non-elliptic VLM induced drag into cd0_base
         cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * 0.78 * ar), 0.0)
         e_vlm = 0.85
-    # Match vlm.py forward induced_k = 1 / (pi * e_cap * min(e_vlm, 1.15) * ar) identically
-    k_eff = 1.0 / (math.pi * e_cap * min(e_vlm, 1.15) * ar)
-    pred_cd = max(pt.vlm_cd + cd0_add, cd0_base + cd0_add + k_eff * (cl_lin ** 2)) + cd_vortex
 
-    # Pitch moment shift including Polhamus leading-edge vortex pitch coupling (exact parity with flight_6dof.py)
-    pred_cm = pt.vlm_cm * cl_scale + prof.cm0_bias + prof.x_ac_shift_c * pred_cl + 0.08 * cl_vortex
-    return pred_cl, pred_cd, pred_cm
+    k_eff = induced_k_effective(ar, prof.oswald_efficiency_cap, e_vlm)
+    cl_lin = pt.vlm_cl * cl_scale + prof.cl0_bias
+    cm_lin = pt.vlm_cm * cl_scale + prof.cm0_bias + prof.x_ac_shift_c * cl_lin
+    x_ac_rel = (float(pt.vlm_x_ac_rel) if pt.vlm_x_ac_rel is not None else 0.0) + prof.x_ac_shift_c
+
+    pred_cl, _, pred_cd, pred_cm = evaluate_attached_aero(
+        alpha=a_rad,
+        cl_lin=cl_lin,
+        cm_lin=cm_lin,
+        cd0=cd0_base + cd0_add,
+        induced_k=k_eff,
+        polhamus_kv=kv_eff,
+        x_ac_rel=x_ac_rel,
+        polhamus_cm_coeff=0.08,
+        cl_max=None,
+        xp=np,
+    )
+    return float(pred_cl), float(pred_cd), float(pred_cm)
 
 
 def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:

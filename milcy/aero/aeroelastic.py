@@ -91,54 +91,83 @@ def elastica_cantilever_tip(
         return L, 0.0, 0.0
 
     ds = L / n
-    # Solve the true nonlinear inextensible elastica BVP:
-    #   d(theta)/ds = M(s) / EI,  dM/ds = -w * (L - s) * cos(theta(s))
-    #   (equivalently M(s) = integral_s^L w * (z(xi) - z(s)) dxi)
-    #   theta(0) = 0, M(L) = 0, dz/ds = cos(theta), dy/ds = sin(theta)
-    # via under-relaxed fixed-point iteration on theta(s).
-    theta = np.zeros(n + 1, dtype=np.float64)
-    z = np.linspace(0.0, L, n + 1, dtype=np.float64)
-    y = np.zeros(n + 1, dtype=np.float64)
-    max_theta = math.pi * 0.499
+    sign_w = 1.0 if w >= 0.0 else -1.0
+    w_abs = abs(w)
 
-    for _ in range(60):
-        z_mid = 0.5 * (z[:-1] + z[1:])
-        if follower_load:
-            # Normal follower aerodynamic lift f_n(xi) = w * (-sin(theta(xi)), cos(theta(xi)))
-            # Exact moment M(s_i) = sum_{j>=i} [(z_j - z_i) * w*cos(th_j) + (y_j - y_i) * w*sin(th_j)] * ds
-            y_mid = 0.5 * (y[:-1] + y[1:])
-            th_m = 0.5 * (theta[:-1] + theta[1:])
-            fy = w * ds * np.cos(th_m)
-            fz = -w * ds * np.sin(th_m)
-            fy_tail = np.cumsum(fy[::-1])[::-1]
-            fz_tail = np.cumsum(fz[::-1])[::-1]
-            z_fy_tail = np.cumsum((z_mid * fy)[::-1])[::-1]
-            y_fz_tail = np.cumsum((y_mid * fz)[::-1])[::-1]
-            moment = (z_fy_tail - z[:-1] * fy_tail) - (y_fz_tail - y[:-1] * fz_tail)
-        else:
-            # Dead vertical load: M(s_i) = sum_{j>=i} w * (z_mid_j - z_i) * ds
-            load_tail = w * ds * np.arange(n, 0, -1, dtype=np.float64)
-            z_load_tail = np.cumsum((w * ds * z_mid)[::-1])[::-1]
-            moment = z_load_tail - z[:-1] * load_tail
-        moment_end = np.append(moment, 0.0)
-        kappa_mid = 0.5 * (moment_end[:-1] + moment_end[1:]) / ei
+    if follower_load:
+        # Cosserat/elastica exact 1-pass backward IVP for normal follower load:
+        #   dN/ds = kappa * Q,  dQ/ds = -kappa * N - w_abs,  dkappa/ds = -Q / EI
+        # with free-tip IC at s=L: N(L)=0, Q(L)=0, kappa(L)=0 (decoupled from theta!).
+        h = -ds
+        N_val = 0.0
+        Q_val = 0.0
+        kap_val = 0.0
+        kappas = np.zeros(n + 1, dtype=np.float64)
+        kappas[n] = 0.0
 
-        theta_new = np.zeros(n + 1, dtype=np.float64)
-        theta_new[1:] = np.clip(np.cumsum(kappa_mid * ds), -max_theta, max_theta)
+        def _rhs_f(nv: float, qv: float, kv: float) -> Tuple[float, float, float]:
+            return (kv * qv, -kv * nv - w_abs, -qv / ei)
 
-        diff = float(np.max(np.abs(theta_new - theta)))
-        # Adaptive under-relaxation for large-deflection stability
-        omega = 0.45 if diff > 0.1 else 0.65
-        theta = (1.0 - omega) * theta + omega * theta_new
+        for i in range(n - 1, -1, -1):
+            k1 = _rhs_f(N_val, Q_val, kap_val)
+            k2 = _rhs_f(N_val + 0.5 * h * k1[0], Q_val + 0.5 * h * k1[1], kap_val + 0.5 * h * k1[2])
+            k3 = _rhs_f(N_val + 0.5 * h * k2[0], Q_val + 0.5 * h * k2[1], kap_val + 0.5 * h * k2[2])
+            k4 = _rhs_f(N_val + h * k3[0], Q_val + h * k3[1], kap_val + h * k3[2])
+            N_val += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
+            Q_val += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
+            kap_val += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+            kappas[i] = kap_val
 
-        theta_mid = 0.5 * (theta[:-1] + theta[1:])
-        z[0] = 0.0
-        y[0] = 0.0
-        z[1:] = np.cumsum(np.cos(theta_mid) * ds)
-        y[1:] = np.cumsum(np.sin(theta_mid) * ds)
-        if diff < 1.0e-7:
-            break
+        theta = np.zeros(n + 1, dtype=np.float64)
+        theta[1:] = sign_w * np.cumsum(0.5 * (kappas[:-1] + kappas[1:]) * ds)
+        th_mid = 0.5 * (theta[:-1] + theta[1:])
+        z_tip = float(np.sum(np.cos(th_mid) * ds))
+        y_tip = float(np.sum(np.sin(th_mid) * ds))
+        return z_tip, y_tip, float(theta[-1])
 
-    return float(z[-1]), float(y[-1]), float(theta[-1])
+    # Dead vertical load: exact 1D shooting from free tip s=L (kappa=0, theta=theta_tip) to s=0 (theta(0)=0)
+    def _shoot_dead(th_tip: float) -> Tuple[float, np.ndarray]:
+        h = -ds
+        th = th_tip
+        kap = 0.0
+        thetas = np.empty(n + 1, dtype=np.float64)
+        thetas[n] = th
+        for i in range(n - 1, -1, -1):
+            s_cur = (i + 1) * ds
+            s_mid = (i + 0.5) * ds
+            s_nxt = i * ds
+            k1_t = kap
+            k1_k = -w_abs * (L - s_cur) * math.cos(th) / ei
+            k2_t = kap + 0.5 * h * k1_k
+            k2_k = -w_abs * (L - s_mid) * math.cos(th + 0.5 * h * k1_t) / ei
+            k3_t = kap + 0.5 * h * k2_k
+            k3_k = -w_abs * (L - s_mid) * math.cos(th + 0.5 * h * k2_t) / ei
+            k4_t = kap + h * k3_k
+            k4_k = -w_abs * (L - s_nxt) * math.cos(th + h * k3_t) / ei
+            th += (h / 6.0) * (k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t)
+            kap += (h / 6.0) * (k1_k + 2.0 * k2_k + 2.0 * k3_k + k4_k)
+            thetas[i] = th
+        return th, thetas
 
-
+    lo_th, hi_th = 0.0, 0.5 * math.pi - 1.0e-9
+    f_lo, _ = _shoot_dead(lo_th)
+    f_hi, _ = _shoot_dead(hi_th)
+    thetas_sol = np.zeros(n + 1, dtype=np.float64)
+    if f_lo * f_hi <= 0.0:
+        for _ in range(52):
+            mid_th = 0.5 * (lo_th + hi_th)
+            f_mid, thetas_sol = _shoot_dead(mid_th)
+            if abs(f_mid) < 1.0e-10 or (hi_th - lo_th) < 1.0e-10:
+                break
+            if f_lo * f_mid <= 0.0:
+                hi_th = mid_th
+            else:
+                lo_th = mid_th
+                f_lo = f_mid
+    else:
+        _, thetas_sol = _shoot_dead(hi_th)
+    theta = sign_w * thetas_sol
+    th_mid = 0.5 * (theta[:-1] + theta[1:])
+    z_tip = float(np.sum(np.cos(th_mid) * ds))
+    y_tip = float(np.sum(np.sin(th_mid) * ds))
+    return z_tip, y_tip, float(theta[-1])

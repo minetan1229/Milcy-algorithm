@@ -369,39 +369,11 @@ def compile_macro_origami(
                 step_index=len(macro_steps) + 1,
                 name="nose_lock_fold",
                 fold_type="axis_symmetric",
-                line_p0=(0.46, p.tip_v),
-                line_p1=(0.54, p.tip_v),
+                line_p0=(max(0.0, p.keel_offset_u - 0.04), p.tip_v),
+                line_p1=(min(1.0, p.keel_offset_u + 0.04), p.tip_v),
                 angle_deg=180.0,
                 mountain=True,
                 desc="先端ロック折り（機首先端を折り返し剛性向上と重心前方化）",
-            )
-        )
-
-    if p.fold_count >= 5:
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="nose_reinforce_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=(0.47, p.tip_v2),
-                line_p1=(0.50, p.tip_v2),
-                angle_deg=180.0,
-                mountain=True,
-                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
-            )
-        )
-
-    if p.fold_count >= 6:
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="nose_tuck_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=(0.48, p.tip_v3),
-                line_p1=(0.50, p.tip_v3),
-                angle_deg=180.0,
-                mountain=True,
-                desc="機首内側タック折り（6段目・最大前方質量集中）",
             )
         )
 
@@ -445,6 +417,12 @@ def compile_macro_origami(
             )
         )
 
+    if abs(p.elevon_left - p.elevon_right) > 0.25:
+        el_desc = (
+            f"エレボントリム（左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
+        )
+    else:
+        el_desc = f"エレボントリム（主翼後縁を指先で約1〜2mm反らせる {elevon:.1f}°）"
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
@@ -454,9 +432,53 @@ def compile_macro_origami(
             line_p1=(p.wing_u, p.elevon_v),
             angle_deg=abs(elevon),
             mountain=(elevon >= 0.0),
-            desc=f"エレボントリム（主翼後縁を指先で約1〜2mm反らせる {elevon:.1f}°）",
+            desc=el_desc,
         )
     )
+
+    if p.fold_count >= 5:
+        m_col = make_reflection_matrix(
+            p.collar_l[0],
+            (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
+            SHEET_WIDTH_M,
+            SHEET_LENGTH_M,
+        )
+        rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
+        rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_reinforce_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=(max(0.0, min(1.0, rf_p0[0])), max(0.0, min(1.0, rf_p0[1]))),
+                line_p1=(max(0.0, min(1.0, rf_p1[0])), max(0.0, min(1.0, rf_p1[1]))),
+                angle_deg=180.0,
+                mountain=True,
+                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
+            )
+        )
+
+    if p.fold_count >= 6:
+        m_crn = make_reflection_matrix(
+            p.crease_l[0],
+            (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
+            SHEET_WIDTH_M,
+            SHEET_LENGTH_M,
+        )
+        tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
+        tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_tuck_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=(max(0.0, min(1.0, tk_p0[0])), max(0.0, min(1.0, tk_p0[1]))),
+                line_p1=(max(0.0, min(1.0, tk_p1[0])), max(0.0, min(1.0, tk_p1[1]))),
+                angle_deg=180.0,
+                mountain=True,
+                desc="機首内側タック折り（6段目・最大前方質量集中）",
+            )
+        )
 
     # 2. Exact Single Source of Truth: reuse ParametricOrigamiCompiler.compile_steps
     fold_steps = ParametricOrigamiCompiler().compile_steps(config)

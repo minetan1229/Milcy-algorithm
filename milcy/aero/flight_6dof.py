@@ -19,6 +19,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from milcy.aero.aero_model import evaluate_attached_aero
 from milcy.aero.backend import ComputeBackend, resolve_backend
 from milcy.aero.vlm import VLMPolar
 
@@ -219,7 +220,6 @@ class LightweightFlight6DoF:
         cl_roll0 = xp.asarray([p.cl_roll0 for p in polars], dtype=xp.float64)
         cn_yaw0 = xp.asarray([p.cn_yaw0 for p in polars], dtype=xp.float64)
         polhamus_kv = xp.asarray([float(getattr(p, "polhamus_kv", 0.0)) for p in polars], dtype=xp.float64)
-        x_ac_shift_arr = xp.asarray([float(getattr(p, "x_ac_shift_c", 0.0)) for p in polars], dtype=xp.float64)
         polhamus_cm_arr = xp.asarray([float(getattr(p, "polhamus_cm_coeff", 0.08)) for p in polars], dtype=xp.float64)
         cm_q_arr = xp.asarray([float(getattr(p, "cm_q", -0.95)) for p in polars], dtype=xp.float64)
         cm_adot_arr = xp.asarray([float(getattr(p, "cm_alpha_dot", -0.20)) for p in polars], dtype=xp.float64)
@@ -289,7 +289,12 @@ class LightweightFlight6DoF:
         gust_amp = xp.asarray(gusts, dtype=xp.float64)
         has_gust = bool(np.any(np.asarray(gusts, dtype=np.float64) > 0.0))
         # Airspeed-dependent Dryden turbulence states: stage1/stage2 (B, 3) + independent roll-gust channel (B,)
+        # Vertical/lateral transfer H(s) = sigma*sqrt(tau)*(1 + sqrt(3)*tau*s)/(1 + tau*s)^2
+        # realized via linear combination g = c1*s1 + c2*s2 (stationary Var(g) == sigma^2).
+        dryden_c1 = math.sqrt(1.5)
+        dryden_c2 = (1.0 - math.sqrt(3.0)) / math.sqrt(2.0)
         gust_s1 = xp.zeros((B, 3), dtype=xp.float64)
+        gust_s2 = xp.zeros((B, 3), dtype=xp.float64)
         gust_state = xp.zeros((B, 3), dtype=xp.float64)
         roll_gust_state = xp.zeros(B, dtype=xp.float64)
         if has_gust:
@@ -300,9 +305,11 @@ class LightweightFlight6DoF:
             )
             gust_state[:, 0] = gust_amp * init_z[:, 0]
             gust_s1[:, 1] = gust_amp * init_z[:, 1]
-            gust_state[:, 1] = gust_amp * (init_z[:, 1] + init_z[:, 2]) / math.sqrt(2.0)
+            gust_s2[:, 1] = 0.5 * gust_amp * (init_z[:, 1] + init_z[:, 2])
+            gust_state[:, 1] = dryden_c1 * gust_s1[:, 1] + dryden_c2 * gust_s2[:, 1]
             gust_s1[:, 2] = gust_amp * init_z[:, 3]
-            gust_state[:, 2] = gust_amp * (init_z[:, 3] + init_z[:, 4]) / math.sqrt(2.0)
+            gust_s2[:, 2] = 0.5 * gust_amp * (init_z[:, 3] + init_z[:, 4])
+            gust_state[:, 2] = dryden_c1 * gust_s1[:, 2] + dryden_c2 * gust_s2[:, 2]
             roll_gust_state = gust_amp * init_z[:, 5]
             noise_all = xp.asarray(
                 np.stack([rng.standard_normal((steps, 4)) for rng in rngs], axis=1),
@@ -363,24 +370,27 @@ class LightweightFlight6DoF:
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
-            cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * xp.where(alpha >= 0.0, 1.0, -1.0)
-            cl_lin = xp.clip(cl0 + cl_alpha * alpha, -cl_max, cl_max)
-            cl_att = xp.clip(cl_lin + cl_vortex_raw, -cl_max, cl_max)
-            # Use clipped effective vortex lift so suction-analogy drag & Cm stay physically consistent
-            cl_vortex = cl_att - cl_lin
+            # Dynamic low-Re cd0 scaling from each polar's reference speed
+            cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
+            # SSOT calibrated attached-flow aerodynamics with CG-relative vortex lever arm
+            x_ac_rel = cm_alpha / xp.maximum(cl_alpha, 0.2)
+            cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
+                alpha=alpha,
+                cl_lin=cl0 + cl_alpha * alpha,
+                cm_lin=cm0 + cm_alpha * alpha,
+                cd0=cd0_dyn,
+                induced_k=induced_k,
+                polhamus_kv=polhamus_kv,
+                x_ac_rel=x_ac_rel,
+                polhamus_cm_coeff=polhamus_cm_arr,
+                cl_max=cl_max,
+                xp=xp,
+            )
             cl_plate = 2.0 * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
-            # Dynamic low-Re cd0 scaling from each polar's reference speed
-            cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
-            cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
-            cd_att = cd0_dyn + induced_k * (cl_lin * cl_lin) + cd_vortex
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
             cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0_dyn), 0.01)
-
-            # Polhamus leading-edge vortex pitch-moment coupling (aligned with calibration.py)
-            cm_vortex = (x_ac_shift_arr + polhamus_cm_arr) * cl_vortex
-            cm_att = cm0 + cm_alpha * alpha + cm_vortex
             # Scale post-stall restoring moment by static stability so aft-CG unstable planes do not self-stabilize
             sm_post = xp.where(cm_alpha < 0.0, xp.clip(-cm_alpha / xp.maximum(cl_alpha, 0.2) / 0.18, 0.0, 1.0), 0.0)
             cm_plate = -0.35 * sm_post * sa
@@ -506,12 +516,13 @@ class LightweightFlight6DoF:
                 dec_u = xp.exp(-dt / tau_u)
                 sig_u = xp.sqrt(xp.maximum(1.0 - dec_u * dec_u, 0.0))
                 gust_state[:, 0] = dec_u * gust_state[:, 0] + sig_u * gust_amp * noise_all[step_idx, :, 0]
-                # Vertical & lateral (v, w): 2nd-order cascaded Dryden shaping filter
+                # Vertical & lateral (v, w): exact 2nd-order Dryden shaping filter with numerator zero
                 dec_vw = xp.exp(-dt / tau_vw)
                 sig_vw = xp.sqrt(xp.maximum(1.0 - dec_vw * dec_vw, 0.0))
                 for ax in (1, 2):
                     gust_s1[:, ax] = dec_vw * gust_s1[:, ax] + sig_vw * gust_amp * noise_all[step_idx, :, ax]
-                    gust_state[:, ax] = dec_vw * gust_state[:, ax] + (1.0 - dec_vw) * gust_s1[:, ax] * math.sqrt(2.0)
+                    gust_s2[:, ax] = dec_vw * gust_s2[:, ax] + (1.0 - dec_vw) * gust_s1[:, ax]
+                    gust_state[:, ax] = dryden_c1 * gust_s1[:, ax] + dryden_c2 * gust_s2[:, ax]
                 # Decorrelated spanwise roll-gust channel (isotropic turbulence: <w_g * dw_g/dz> = 0)
                 roll_gust_state = dec_vw * roll_gust_state + sig_vw * gust_amp * noise_all[step_idx, :, 3]
                 roll_gust = 0.25 * roll_gust_state / L_vw
@@ -520,15 +531,29 @@ class LightweightFlight6DoF:
 
             wind_now = base_wind + gust_state
 
-            k1, ld1, alpha1, vx1 = deriv_batch(y, wind_now, roll_gust)
-            k2, _, _, _ = deriv_batch(y + 0.5 * dt * k1, wind_now, roll_gust)
-            k3, _, _, _ = deriv_batch(y + 0.5 * dt * k2, wind_now, roll_gust)
-            k4, _, _, _ = deriv_batch(y + dt * k3, wind_now, roll_gust)
-            y_next = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            # Adaptive RK4 sub-stepping when slender-dart rotational damping exceeds explicit RK4 stability
+            v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
+            q_eff_v = 0.25 * self.rho * v_air_now * s_ref
+            lam_p = q_eff_v * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0])
+            lam_q = q_eff_v * (c_ref * c_ref) * xp.abs(cm_q_arr) * xp.abs(I_inv[:, 2, 2])
+            lam_r = q_eff_v * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])
+            lam_max = xp.where(active, xp.maximum(xp.maximum(lam_p, lam_q), lam_r), 0.0)
+            max_lam_dt = float(self.backend.to_numpy(xp.max(lam_max))) * dt
+            n_sub = 1 if max_lam_dt <= 1.5 else min(16, max(2, int(math.ceil(max_lam_dt / 1.5))))
+            sub_dt = dt / float(n_sub)
 
-            # Re-normalize quaternion after RK4 step
-            q_n = xp.maximum(xp.sqrt(xp.sum(y_next[:, 6:10] ** 2, axis=1, keepdims=True)), 1.0e-12)
-            y_next[:, 6:10] = y_next[:, 6:10] / q_n
+            y_cur = y
+            k1, ld1, alpha1, vx1 = deriv_batch(y_cur, wind_now, roll_gust)
+            for sub_idx in range(n_sub):
+                if sub_idx > 0:
+                    k1, _, _, _ = deriv_batch(y_cur, wind_now, roll_gust)
+                k2, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt * k1, wind_now, roll_gust)
+                k3, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt * k2, wind_now, roll_gust)
+                k4, _, _, _ = deriv_batch(y_cur + sub_dt * k3, wind_now, roll_gust)
+                y_cur = y_cur + (sub_dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+                q_n = xp.maximum(xp.sqrt(xp.sum(y_cur[:, 6:10] ** 2, axis=1, keepdims=True)), 1.0e-12)
+                y_cur[:, 6:10] = y_cur[:, 6:10] / q_n
+            y_next = y_cur
 
             v_norm = xp.sqrt(xp.sum(y_next[:, 3:6] ** 2, axis=1))
             w_norm = xp.sqrt(xp.sum(y_next[:, 10:13] ** 2, axis=1))
