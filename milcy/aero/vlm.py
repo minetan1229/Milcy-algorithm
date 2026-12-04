@@ -922,11 +922,28 @@ class VLMSolver:
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
         )
-        # Geometry-scaled dynamic damping derivatives (quadratic moment-arm strip theory)
+        # Geometry-scaled dynamic damping derivatives (normal-projected strip theory)
         cg_x_val = float(cg_m[0])
+        cg_y_val = float(cg_m[1])
         cg_z_val = float(cg_m[2])
-        x_arm_sq = sum(p.area * ((float(p.collocation[0]) - cg_x_val) ** 2) for p in panels)
-        z_arm_sq = sum(p.area * ((float(p.collocation[2]) - cg_z_val) ** 2) for p in panels)
+        x_arm_sq = sum(
+            p.area
+            * (
+                (float(p.collocation[0]) - cg_x_val) * float(p.normal[1])
+                - (float(p.collocation[1]) - cg_y_val) * float(p.normal[0])
+            )
+            ** 2
+            for p in panels
+        )
+        z_arm_sq = sum(
+            p.area
+            * (
+                (float(p.collocation[2]) - cg_z_val) * float(p.normal[1])
+                - (float(p.collocation[1]) - cg_y_val) * float(p.normal[2])
+            )
+            ** 2
+            for p in panels
+        )
         cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
         cm_q_geom = float(np.clip(cm_q_strip * (abs(cal.cm_q_base) / 0.95) - 0.05, -1.5, -0.08))
         cm_alpha_dot_geom = float(np.clip(0.35 * cm_q_geom, -0.50, -0.04))
