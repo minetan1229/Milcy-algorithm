@@ -31,7 +31,6 @@ from milcy.origami.domain import (
     RESIDUAL_CREASE_DEG,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
-    mirror_crease,
     Crease,
 )
 from milcy.origami.layout import OrigamiLayoutParams as OrigamiLayoutParams, compute_origami_layout_params as compute_origami_layout_params
@@ -471,13 +470,11 @@ class ParametricOrigamiCompiler:
         ]
 
         if p.fold_count >= 4:
-            u_cl = _clamp(p.collar_l[0][0] + ((p.tip_v - p.collar_l[0][1]) / (p.collar_l[1][1] - p.collar_l[0][1])) * (p.collar_l[1][0] - p.collar_l[0][0]), 0.0, p.keel_offset_u - 1e-3)
-            u_cr = _clamp(p.collar_r[0][0] + ((p.tip_v - p.collar_r[0][1]) / (p.collar_r[1][1] - p.collar_r[0][1])) * (p.collar_r[1][0] - p.collar_r[0][0]), p.keel_offset_u + 1e-3, 1.0)
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(u_cl, p.tip_v),
-                    p1=(p.keel_offset_u, p.tip_v),
+                    p0=p.nose_lock_l[0],
+                    p1=p.nose_lock_l[1],
                     angle_deg=180.0,
                     side=1,
                     up=True,
@@ -487,8 +484,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(u_cr, p.tip_v),
-                    p1=(p.keel_offset_u, p.tip_v),
+                    p0=p.nose_lock_r[0],
+                    p1=p.nose_lock_r[1],
                     angle_deg=180.0,
                     side=-1,
                     up=False,
@@ -578,27 +575,11 @@ class ParametricOrigamiCompiler:
         ])
 
         if p.fold_count >= 5:
-            # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
-            from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
-
-            m_col = make_reflection_matrix(
-                p.collar_l[0],
-                (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
-                SHEET_WIDTH_M,
-                SHEET_LENGTH_M,
-            )
-            c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
-            b5 = (p.keel_offset_u - 0.01, min(p.tip_v - 0.03, p.tip_v2 + 0.20))
-            rf_p0, rf_p1 = _clip_line_to_unit_square(matvec3(m_col, (b5[0], b5[1], 1.0))[:2], matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
-            hit_crn, pt_crn = _segment_intersection_2d(rf_p0, rf_p1, p.crease_l[0], p.crease_l[1])
-            rf_p0 = pt_crn if hit_crn else rf_p0
-            rf_r0, rf_r1 = mirror_crease((rf_p0, rf_p1))
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
-                    p0=rf_p0,
-                    p1=rf_p1,
+                    p0=p.nose_reinforce_l[0],
+                    p1=p.nose_reinforce_l[1],
                     angle_deg=180.0,
                     side=-1,
                     up=True,
@@ -608,8 +589,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_reinforce_r",
-                    p0=rf_r0,
-                    p1=rf_r1,
+                    p0=p.nose_reinforce_r[0],
+                    p1=p.nose_reinforce_r[1],
                     angle_deg=180.0,
                     side=-1,
                     up=False,
@@ -620,25 +601,11 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
-            from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
-
-            m_crn = make_reflection_matrix(
-                p.crease_l[0],
-                (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
-                SHEET_WIDTH_M,
-                SHEET_LENGTH_M,
-            )
-            c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
-            b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
-            tk_p0, tk_p1 = _clip_line_to_unit_square(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2], matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
-            tk_r0, tk_r1 = mirror_crease((tk_p0, tk_p1))
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
-                    p0=tk_p0,
-                    p1=tk_p1,
+                    p0=p.nose_tuck_l[0],
+                    p1=p.nose_tuck_l[1],
                     angle_deg=180.0,
                     side=-1,
                     up=True,
@@ -648,8 +615,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_tuck_r",
-                    p0=tk_r0,
-                    p1=tk_r1,
+                    p0=p.nose_tuck_r[0],
+                    p1=p.nose_tuck_r[1],
                     angle_deg=180.0,
                     side=-1,
                     up=False,
