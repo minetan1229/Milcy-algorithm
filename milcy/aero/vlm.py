@@ -560,17 +560,24 @@ class VLMSolver:
         self,
         air_density: float = 1.225,
         kinematic_viscosity: float = 1.5e-5,
-        core_eps: float = 2.5e-3,
+        core_eps: float = 1.0e-2,
         tikhonov_reg: float = 1.0e-4,
         device: str = "auto",
         calibration: Optional[CFDCalibrationProfile] = None,
     ) -> None:
         self.rho = float(air_density)
         self.nu = float(kinematic_viscosity)
-        self.core_eps = float(core_eps)
+        self.core_eps = float(core_eps)  # Dimensionless fraction of median panel span
         self.tikhonov_reg = float(tikhonov_reg)
         self.backend: ComputeBackend = resolve_backend(device)
         self.calibration: CFDCalibrationProfile = calibration or load_calibration_profile()
+
+    def _effective_core_eps(self, a: np.ndarray, b: np.ndarray) -> float:
+        """Scale-invariant vortex core radius proportional to median panel bound-vortex span."""
+        seg_lens = np.linalg.norm(b - a, axis=-1)
+        pos = seg_lens[seg_lens > 0.0]
+        ref_len = float(np.median(pos)) if pos.size > 0 else 1.0
+        return self.core_eps * ref_len
 
     def _trailing_wake_tensor_xp(
         self,
@@ -587,7 +594,8 @@ class VLMSolver:
         w_arr = np.asarray(wake_dir, dtype=float)
         w_norm = max(float(np.linalg.norm(w_arr)), 1.0e-12)
         wake = xp.asarray(w_arr / w_norm, dtype=xp.float64)[None, None, :]
-        eps2 = self.core_eps * self.core_eps
+        eps = self._effective_core_eps(a, b)
+        eps2 = eps * eps
 
         def _semi_inf(origin):
             r = P - origin
@@ -615,7 +623,8 @@ class VLMSolver:
         P = xp.asarray(pts, dtype=xp.float64)[:, None, :]
         A = xp.asarray(a, dtype=xp.float64)[None, :, :]
         B = xp.asarray(b, dtype=xp.float64)[None, :, :]
-        eps2 = self.core_eps * self.core_eps
+        eps = self._effective_core_eps(a, b)
+        eps2 = eps * eps
 
         r1 = P - A
         r2 = P - B
@@ -653,7 +662,7 @@ class VLMSolver:
         v_wake = self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir)
         N_vec = xp.asarray(norms, dtype=xp.float64)[:, None, :]
         aic = xp.sum((v_bound + v_wake) * N_vec, axis=-1)
-        diag_scale = xp.maximum(xp.mean(xp.abs(xp.diag(aic))), 1.0)
+        diag_scale = xp.maximum(xp.mean(xp.abs(xp.diag(aic))), 1.0e-12)
         aic = aic - xp.eye(n, dtype=xp.float64) * (self.tikhonov_reg * diag_scale)
         return self.backend.to_numpy(aic)
 
@@ -715,10 +724,10 @@ class VLMSolver:
         drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
 
         q_dyn = 0.5 * self.rho * speed_mps * speed_mps
-        s_ref = max(float(ref_area_m2), 1e-4)
-        c_ref = max(float(ref_chord_m), 1e-3)
-        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)
-        b_ref = max(span_eff, 1e-3)
+        s_ref = max(float(ref_area_m2), 1e-12)
+        c_ref = max(float(ref_chord_m), 1e-9)
+        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-9)
+        b_ref = max(span_eff, 1e-9)
 
         cl = float(np.dot(total_force, lift_dir)) / (q_dyn * s_ref)
         ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
@@ -734,7 +743,7 @@ class VLMSolver:
         ds_e2 = b_e2 - a_e2
         # 2-point Gauss-Legendre quadrature on each Trefftz-plane panel [a_i, b_i]
         # Eliminates coarse-grid midpoint self-induction underestimation (which violated Munk's e <= 1 bound)
-        eps_t2 = (0.25 * self.core_eps) ** 2
+        eps_t2 = (0.25 * self._effective_core_eps(a, b)) ** 2
         gl_offset = 0.5 / math.sqrt(3.0)
         flux_t = np.zeros(len(panels), dtype=float)
         for xi in (0.5 - gl_offset, 0.5 + gl_offset):
