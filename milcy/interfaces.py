@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Mapping, Any, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from typing import Any, Dict, List, Literal, Mapping, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 # ============================================================================
 # 1. FIXED HORIZONTAL LAUNCH CONSTANTS (Immutable Benchmark Specification)
@@ -292,6 +292,15 @@ class ParametricWingSpec:
     has_winglet: bool = True
 
 
+PaperMode = Literal["clip_ballast", "pure_a4_80gsm"]
+PAPER_MODE_CLIP_BALLAST: PaperMode = "clip_ballast"
+PAPER_MODE_PURE_A4_80GSM: PaperMode = "pure_a4_80gsm"
+VALID_PAPER_MODES: Tuple[str, ...] = (PAPER_MODE_CLIP_BALLAST, PAPER_MODE_PURE_A4_80GSM)
+PURE_A4_MIN_GSM: float = 70.0
+PURE_A4_MAX_GSM: float = 90.0
+PURE_A4_DEFAULT_GSM: float = 80.0
+
+
 @dataclass(frozen=True)
 class ParametricOrigamiConfig:
     """High-level parametric blueprint covering Phase 1, Phase 2, and Phase 3."""
@@ -301,6 +310,7 @@ class ParametricOrigamiConfig:
     wing: ParametricWingSpec = field(default_factory=ParametricWingSpec)
     paper_gsm: float = 100.0
     grain_angle_deg: float = 0.0
+    paper_mode: PaperMode = PAPER_MODE_CLIP_BALLAST
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -328,6 +338,7 @@ class ParametricOrigamiConfig:
             },
             "paper_gsm": self.paper_gsm,
             "grain_angle_deg": self.grain_angle_deg,
+            "paper_mode": self.paper_mode,
         }
 
     @classmethod
@@ -347,6 +358,7 @@ class ParametricOrigamiConfig:
             wing=ParametricWingSpec(**wing_raw),
             paper_gsm=float(data.get("paper_gsm", 100.0)),
             grain_angle_deg=float(data.get("grain_angle_deg", 0.0)),
+            paper_mode=data.get("paper_mode", PAPER_MODE_CLIP_BALLAST),
         )
 
 

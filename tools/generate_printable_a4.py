@@ -133,16 +133,24 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
                 "title": title,
                 "desc": desc,
             })
+        paper_mode = str(config.get("paper_mode", "clip_ballast"))
         ballast_g = float(config.get("nose", {}).get("nose_ballast_g", 0.0) or 0.0)
-        if ballast_g > 0.01:
+        if paper_mode == "pure_a4_80gsm":
+            instructions.append({
+                "step": "仕様",
+                "type": "用紙条件 (Pure A4)",
+                "title": "無切断・無バラスト標準A4コピー用紙（80 g/m²）",
+                "desc": "クリップ・テープ等の外部重りは不要です。標準A4コピー用紙（80 g/m²）1枚のみで折り上げてください。",
+            })
+        elif ballast_g > 0.01:
             nose_tip_x = float(geometry.get("nose_tip_x_m", 0.13) or 0.13)
             x_b = max(0.0, nose_tip_x - 0.025)
             offset_mm = max(5.0, (nose_tip_x - x_b) * 1000.0)
             instructions.append({
                 "step": "重り",
                 "type": "重心調整 (Ballast)",
-                "title": f"ノーズバラスト装着（{ballast_g:.2f}g）",
-                "desc": f"機首先端から約{offset_mm:.0f}mm後方の中心線（キール内側）に、{ballast_g:.2f}gのクリップまたはテープ重りを左右対称に装着してピッチ静安定を確保します。",
+                "title": f"ノーズバラスト装着（{ballast_g:.2f}g ± 0.10g）",
+                "desc": f"機首先端から約{offset_mm:.0f}mm後方の中心線（キール内側）に、{ballast_g:.2f}g（許容誤差 ±0.10g）のクリップまたはテープ重りを左右対称に装着してピッチ静安定を確保します。",
             })
         return instructions
 

@@ -111,6 +111,8 @@ def _coplanar_polys_strict_overlap(
     Edge contacts (shared crease) are excluded by requiring positive overlap
     on all separating axes with epsilon margin.
     """
+    if len(poly_a) < 3 or len(poly_b) < 3:
+        return False
     nx0, ny0, nz0 = float(normal[0]), float(normal[1]), float(normal[2])
     nn = math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0)
     if nn < 1.0e-12:
@@ -261,6 +263,8 @@ def panels_intersect_3d(
     - Non-coplanar cross-penetration (edge piercing polygon interior)
     - Coplanar strict area overlap (+ cross overlap, not just edge contact)
     """
+    if len(poly_a) < 3 or len(poly_b) < 3:
+        return False
     nax, nay, naz = float(normal_a[0]), float(normal_a[1]), float(normal_a[2])
     nbx, nby, nbz = float(normal_b[0]), float(normal_b[1]), float(normal_b[2])
 

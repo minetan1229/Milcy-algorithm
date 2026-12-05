@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional, Tuple
 import yaml
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.interfaces import PAPER_MODE_CLIP_BALLAST, VALID_PAPER_MODES, PaperMode
 from milcy.eval.robustness import RobustnessEvaluator
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.search.engine import MAPElitesEngine
@@ -85,6 +86,7 @@ def run_pipeline(
     grid_bins: Optional[Tuple[int, int, int]] = None,
     grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
     use_surrogate: Optional[bool] = None,
+    paper_mode: Optional[PaperMode] = None,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     t_start = time.perf_counter()
@@ -122,6 +124,10 @@ def run_pipeline(
         perturbation_weight=float(bench_cfg.get("perturbation_weight", 0.25)),
     )
     archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
+    raw_mode = paper_mode if paper_mode is not None else str(cfg.get("paper_mode", PAPER_MODE_CLIP_BALLAST))
+    if raw_mode not in VALID_PAPER_MODES:
+        raise ValueError(f"Unsupported paper_mode {raw_mode!r}; expected one of {VALID_PAPER_MODES}")
+    resolved_paper_mode: PaperMode = raw_mode  # type: ignore[assignment]
     engine = MAPElitesEngine(
         archive=archive,
         benchmark=benchmark,
@@ -131,6 +137,7 @@ def run_pipeline(
         surrogate_oversample=int(surr_cfg.get("oversample", 3)),
         surrogate_ucb_kappa=float(surr_cfg.get("ucb_kappa", 0.5)),
         surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
+        paper_mode=resolved_paper_mode,
     )
 
     # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
@@ -216,6 +223,7 @@ def run_pipeline(
 
     summary = {
         "seed": seed,
+        "paper_mode": resolved_paper_mode,
         "backend": benchmark.sim.backend.name,
         "iterations": iterations,
         "archive_elites": len(archive.get_elites()),
@@ -239,6 +247,13 @@ def main() -> None:
     parser.add_argument("--trim-iterations", type=int, default=10)
     parser.add_argument("--bootstrap-count", type=int, default=5)
     parser.add_argument("--mcts-iterations", type=int, default=20)
+    parser.add_argument(
+        "--paper-mode",
+        type=str,
+        default=None,
+        choices=list(VALID_PAPER_MODES),
+        help="Paper/ballast mode: clip_ballast (default) or pure_a4_80gsm (unballasted 80gsm A4)",
+    )
     args = parser.parse_args()
 
     res = run_pipeline(
@@ -252,6 +267,7 @@ def main() -> None:
         config_path=args.config,
         device=args.device,
         batch_size=args.batch_size,
+        paper_mode=args.paper_mode,
     )
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
