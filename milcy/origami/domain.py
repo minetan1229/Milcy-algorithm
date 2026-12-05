@@ -804,18 +804,17 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
     if len(a) < 3 or len(b) < 3:
         return False
     # Fast AABB rejection test: if bounding boxes do not overlap, polygons cannot overlap
-    min_ax = min(p[0] for p in a)
-    max_ax = max(p[0] for p in a)
-    min_bx = min(p[0] for p in b)
-    max_bx = max(p[0] for p in b)
-    if max_ax < min_bx - 1e-9 or max_bx < min_ax - 1e-9:
-        return False
-
-    min_ay = min(p[1] for p in a)
-    max_ay = max(p[1] for p in a)
-    min_by = min(p[1] for p in b)
-    max_by = max(p[1] for p in b)
-    if max_ay < min_by - 1e-9 or max_by < min_ay - 1e-9:
+    min_ax = max_ax = a[0][0]
+    min_ay = max_ay = a[0][1]
+    for px, py in a[1:]:
+        min_ax, max_ax = (px if px < min_ax else min_ax), (px if px > max_ax else max_ax)
+        min_ay, max_ay = (py if py < min_ay else min_ay), (py if py > max_ay else max_ay)
+    min_bx = max_bx = b[0][0]
+    min_by = max_by = b[0][1]
+    for px, py in b[1:]:
+        min_bx, max_bx = (px if px < min_bx else min_bx), (px if px > max_bx else max_bx)
+        min_by, max_by = (py if py < min_by else min_by), (py if py > max_by else max_by)
+    if max_ax < min_bx - 1e-9 or max_bx < min_ax - 1e-9 or max_ay < min_by - 1e-9 or max_by < min_ay - 1e-9:
         return False
 
     for poly in (a, b):
@@ -830,10 +829,14 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
                 continue
             ax0 = dx / norm
             ax1 = dy / norm
-            a_lo = min(p[0] * ax0 + p[1] * ax1 for p in a)
-            a_hi = max(p[0] * ax0 + p[1] * ax1 for p in a)
-            b_lo = min(p[0] * ax0 + p[1] * ax1 for p in b)
-            b_hi = max(p[0] * ax0 + p[1] * ax1 for p in b)
+            a_lo = a_hi = a[0][0] * ax0 + a[0][1] * ax1
+            for px, py in a[1:]:
+                v = px * ax0 + py * ax1
+                a_lo, a_hi = (v if v < a_lo else a_lo), (v if v > a_hi else a_hi)
+            b_lo = b_hi = b[0][0] * ax0 + b[0][1] * ax1
+            for px, py in b[1:]:
+                v = px * ax0 + py * ax1
+                b_lo, b_hi = (v if v < b_lo else b_lo), (v if v > b_hi else b_hi)
             if a_hi < b_lo - 1e-9 or b_hi < a_lo - 1e-9:
                 return False
     return True
