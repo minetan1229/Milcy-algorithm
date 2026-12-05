@@ -1535,8 +1535,18 @@ def evaluate_grip(
     penalty = 0.0
 
     half_width = max(limits.grip_half_width_m, 1.0e-6)
-    central = [face for face in faces if abs(face.centroid3d[2]) <= half_width]
-    outer = [face for face in faces if abs(face.centroid3d[2]) > half_width]
+    # Only vertical keel walls (|n_z| >= 0.7) belong to the structural grip keel;
+    # horizontal wing panels (|n_z| ~ 0) are excluded from central keel layer counts.
+    central = [
+        face
+        for face in faces
+        if abs(face.centroid3d[2]) <= half_width and abs(face.normal[2]) >= 0.7
+    ]
+    outer = [
+        face
+        for face in faces
+        if abs(face.centroid3d[2]) > half_width or abs(face.normal[2]) < 0.7
+    ]
 
     # The stations of the central slab: the fore/aft extent of every panel.
     edges: set = set()
@@ -1566,32 +1576,56 @@ def evaluate_grip(
         ]
         if not covering:
             continue
-        layers = len(covering)
-        # Measure actual cross-section height at x = middle (not distant polygon vertices)
+        # Measure actual (x, y) cross-section intervals at x = middle for true vertical overlap count
+        y_events: List[Tuple[float, int]] = []
         ys: List[float] = []
         for face in covering:
             pts = face.poly3d
             n_pts = len(pts)
+            f_ys: List[float] = []
             for k in range(n_pts):
                 pa = pts[k]
                 pb = pts[(k + 1) % n_pts]
                 if abs(pa[0] - middle) <= 1.0e-9:
-                    ys.append(pa[1])
+                    f_ys.append(pa[1])
                 if (pa[0] < middle < pb[0]) or (pb[0] < middle < pa[0]):
                     t = (middle - pa[0]) / (pb[0] - pa[0])
-                    ys.append(pa[1] + t * (pb[1] - pa[1]))
-        if not ys:
-            ys = [point[1] for face in covering for point in face.poly3d]
-        height = max(ys) - min(ys)
-        if layers >= limits.min_grip_layers:
+                    f_ys.append(pa[1] + t * (pb[1] - pa[1]))
+            if len(f_ys) >= 2:
+                y_lo, y_hi = min(f_ys), max(f_ys)
+                if y_hi - y_lo > 1.0e-7:
+                    y_events.append((y_lo, 1))
+                    y_events.append((y_hi, -1))
+                    ys.append(y_lo)
+                    ys.append(y_hi)
+        if y_events:
+            # Sweep-line max overlap along y (ends before starts at identical y)
+            y_events.sort(key=lambda ev: (ev[0], ev[1]))
+            cur_ov = 0
+            layers = 0
+            for _, delta in y_events:
+                cur_ov += delta
+                if cur_ov > layers:
+                    layers = cur_ov
+        else:
+            layers = 0
+        height = (max(ys) - min(ys)) if len(ys) >= 2 else 0.0
+        if layers >= limits.min_grip_layers and height > 1.0e-6:
             grip_intervals.append((start, end))
             grip_height = max(grip_height, height)
             grip_layers = max(grip_layers, layers)
 
     if grip_intervals:
-        grip_x_min = min(interval[0] for interval in grip_intervals)
-        grip_x_max = max(interval[1] for interval in grip_intervals)
-        grip_length = sum(interval[1] - interval[0] for interval in grip_intervals)
+        # Merge touching intervals and measure ONLY the longest contiguous grip segment
+        merged_intervals: List[Tuple[float, float]] = []
+        for s_iv, e_iv in grip_intervals:
+            if merged_intervals and s_iv - merged_intervals[-1][1] <= 1.0e-5:
+                merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], e_iv))
+            else:
+                merged_intervals.append((s_iv, e_iv))
+        best_iv = max(merged_intervals, key=lambda iv: iv[1] - iv[0])
+        grip_x_min, grip_x_max = best_iv[0], best_iv[1]
+        grip_length = grip_x_max - grip_x_min
     else:
         grip_x_min = 0.0
         grip_x_max = 0.0
