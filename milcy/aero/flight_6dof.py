@@ -13,12 +13,18 @@ Supports both single-trajectory ``simulate(...)`` and vectorized / GPU-accelerat
 
 from __future__ import annotations
 
+import ctypes
 import math
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from milcy.aero._native_6dof import (
+    TrajectoryParams,
+    TrajectoryResult,
+    load_native_6dof_lib,
+)
 from milcy.aero.aero_model import evaluate_attached_aero
 from milcy.aero.backend import ComputeBackend, resolve_backend
 from milcy.aero.vlm import VLMPolar
@@ -182,11 +188,13 @@ class LightweightFlight6DoF:
         gravity: float = 9.80665,
         device: str = "auto",
         enable_ground_effect: bool = True,
+        use_native: bool = True,
     ) -> None:
         self.rho = float(rho)
         self.g = float(gravity)
         self.backend: ComputeBackend = resolve_backend(device)
         self.enable_ground_effect: bool = bool(enable_ground_effect)
+        self.use_native: bool = bool(use_native)
 
     def simulate_batch(
         self,
@@ -205,6 +213,7 @@ class LightweightFlight6DoF:
         inertias_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
         inertia_products_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
         enable_ground_effect: Optional[bool] = None,
+        use_native: Optional[bool] = None,
     ) -> List[FlightSummary]:
         """Integrate B 6-DoF flights simultaneously as (B, 13) quaternion tensors on CPU or CUDA GPU."""
         if isinstance(dt, (bool, np.bool_)):
@@ -236,26 +245,50 @@ class LightweightFlight6DoF:
         steps = int(math.ceil(raw_steps))
 
         use_ge = self.enable_ground_effect if enable_ground_effect is None else bool(enable_ground_effect)
+        use_nat = self.use_native if use_native is None else bool(use_native)
 
-        if not self.backend.is_gpu and B <= self._SCALAR_FASTPATH_MAX_BATCH:
-            return self._simulate_batch_cpu_scalar(
-                B=B,
-                steps=steps,
-                dt=dt,
-                polars=polars,
-                masses_kg=masses_kg,
-                launch_speeds_mps=launch_speeds_mps,
-                launch_pitches_deg=launch_pitches_deg,
-                launch_rolls_deg=launch_rolls_deg,
-                launch_yaws_deg=launch_yaws_deg,
-                launch_altitudes_m=launch_altitudes_m,
-                winds_mps=winds_mps,
-                gust_intensities=gust_intensities,
-                seeds=seeds,
-                inertias_kg_m2=inertias_kg_m2,
-                inertia_products_kg_m2=inertia_products_kg_m2,
-                enable_ground_effect=use_ge,
-            )
+        if not self.backend.is_gpu and self._SCALAR_FASTPATH_MAX_BATCH > 0:
+            if use_nat:
+                native_lib = load_native_6dof_lib()
+                if native_lib is not None:
+                    return self._simulate_batch_cpu_c99(
+                        native_lib=native_lib,
+                        B=B,
+                        steps=steps,
+                        dt=dt,
+                        polars=polars,
+                        masses_kg=masses_kg,
+                        launch_speeds_mps=launch_speeds_mps,
+                        launch_pitches_deg=launch_pitches_deg,
+                        launch_rolls_deg=launch_rolls_deg,
+                        launch_yaws_deg=launch_yaws_deg,
+                        launch_altitudes_m=launch_altitudes_m,
+                        winds_mps=winds_mps,
+                        gust_intensities=gust_intensities,
+                        seeds=seeds,
+                        inertias_kg_m2=inertias_kg_m2,
+                        inertia_products_kg_m2=inertia_products_kg_m2,
+                        enable_ground_effect=use_ge,
+                    )
+            if B <= self._SCALAR_FASTPATH_MAX_BATCH:
+                return self._simulate_batch_cpu_scalar(
+                    B=B,
+                    steps=steps,
+                    dt=dt,
+                    polars=polars,
+                    masses_kg=masses_kg,
+                    launch_speeds_mps=launch_speeds_mps,
+                    launch_pitches_deg=launch_pitches_deg,
+                    launch_rolls_deg=launch_rolls_deg,
+                    launch_yaws_deg=launch_yaws_deg,
+                    launch_altitudes_m=launch_altitudes_m,
+                    winds_mps=winds_mps,
+                    gust_intensities=gust_intensities,
+                    seeds=seeds,
+                    inertias_kg_m2=inertias_kg_m2,
+                    inertia_products_kg_m2=inertia_products_kg_m2,
+                    enable_ground_effect=use_ge,
+                )
 
         xp = self.backend.xp
 
@@ -718,6 +751,245 @@ class LightweightFlight6DoF:
             )
         return summaries
 
+    def _simulate_batch_cpu_c99(
+        self,
+        native_lib: ctypes.CDLL,
+        B: int,
+        steps: int,
+        dt: float,
+        polars: Sequence[VLMPolar],
+        masses_kg: Sequence[float],
+        launch_speeds_mps: Sequence[float],
+        launch_pitches_deg: Optional[Sequence[float]],
+        launch_rolls_deg: Optional[Sequence[float]],
+        launch_yaws_deg: Optional[Sequence[float]],
+        launch_altitudes_m: Optional[Sequence[float]],
+        winds_mps: Optional[Sequence[Tuple[float, float, float]]],
+        gust_intensities: Optional[Sequence[float]],
+        seeds: Optional[Sequence[int]],
+        inertias_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]],
+        inertia_products_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]],
+        enable_ground_effect: bool = True,
+    ) -> List[FlightSummary]:
+        sqrt = math.sqrt
+        isnan = math.isnan
+        fabs = math.fabs
+        radians = math.radians
+        rho = self.rho
+        g = self.g
+        d_c1 = sqrt(1.5)
+        d_c2 = (1.0 - sqrt(3.0)) / sqrt(2.0)
+        a_blend = radians(45.0)
+        ge_flag = 1 if enable_ground_effect else 0
+        null_dbl_ptr = ctypes.POINTER(ctypes.c_double)()
+
+        params_arr = (TrajectoryParams * B)()
+        results_arr = (TrajectoryResult * B)()
+        noise_buffers: List[np.ndarray] = []
+
+        for i in range(B):
+            pol = polars[i]
+            m_val = float(masses_kg[i])
+            if m_val < 1.0e-4:
+                m_val = 1.0e-4
+            inv_m = 1.0 / m_val
+            s_ref = float(pol.ref_area_m2)
+            c_ref = float(pol.ref_chord_m)
+            b_ref = float(pol.ref_span_m)
+            cl0 = float(pol.cl0)
+            cl_a = float(pol.cl_alpha)
+            cd0 = float(pol.cd0)
+            ind_k = float(pol.induced_k)
+            cm0 = float(pol.cm0)
+            cm_a = float(pol.cm_alpha)
+            cl_mx = float(pol.cl_max)
+            cl_mx_nan = 1 if isnan(cl_mx) else 0
+            a_st = radians(float(pol.stall_alpha_deg))
+            inv_st = 1.0 / (a_blend - a_st if (a_blend - a_st) > 1.0e-6 else 1.0e-6)
+            pkv = float(getattr(pol, "polhamus_kv", 0.0))
+            pcm = float(getattr(pol, "polhamus_cm_coeff", 0.08))
+            ref_v = float(getattr(pol, "ref_speed_mps", 8.0))
+            if ref_v < 1.5:
+                ref_v = 1.5
+            cd0_e = float(getattr(pol, "cd0_re_exp", 0.35))
+            cl_p = float(getattr(pol, "cl_p", -0.50))
+            cm_q = float(getattr(pol, "cm_q", -0.95))
+            cm_ad = float(getattr(pol, "cm_alpha_dot", -0.20))
+            cn_r = float(getattr(pol, "cn_r", -0.22))
+            if pol.cl_beta is not None:
+                cl_b = float(pol.cl_beta)
+            else:
+                dih_r = radians(float(pol.dihedral_deg))
+                cl_b = -0.8 * (dih_r if dih_r > -0.25 else -0.25)
+            cn_b = float(pol.cn_beta)
+            cy_b = float(pol.cy_beta)
+            cl_r0 = float(pol.cl_roll0)
+            cn_y0 = float(pol.cn_yaw0)
+            x_ac_v = cm_a / (cl_a if cl_a > 0.2 else 0.2) + pcm
+            sm_raw = -cm_a / (cl_a if cl_a > 0.2 else 0.2) / 0.18
+            sm_p = 0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))
+            sm_norm_i = float(pol.static_margin_norm)
+            half_rho_s = 0.5 * rho * s_ref
+            half_b = 0.5 * b_ref
+            half_c = 0.5 * c_ref
+            cl_p_amp = 2.0 * (cl_mx / 0.77) * 0.90
+            if cl_p_amp > 2.0:
+                cl_p_amp = 2.0
+            p_num = 0.9 * sqrt(cl_p * cn_r if cl_p * cn_r > 0.0 else 0.0)
+
+            inert_i = inertias_kg_m2[i] if inertias_kg_m2 is not None else None
+            if inert_i is not None:
+                ixx_i = float(inert_i[0]) if float(inert_i[0]) > 1.0e-7 else 1.0e-7
+                iyy_i = float(inert_i[1]) if float(inert_i[1]) > 1.0e-7 else 1.0e-7
+                izz_i = float(inert_i[2]) if float(inert_i[2]) > 1.0e-7 else 1.0e-7
+            else:
+                m_raw = float(masses_kg[i])
+                ixx_d = m_raw * (b_ref * b_ref) / 12.0
+                iyy_d = m_raw * (b_ref * b_ref + c_ref * c_ref) / 12.0
+                izz_d = m_raw * (c_ref * c_ref) / 12.0
+                ixx_i = ixx_d if ixx_d > 1.0e-7 else 1.0e-7
+                iyy_i = iyy_d if iyy_d > 1.0e-7 else 1.0e-7
+                izz_i = izz_d if izz_d > 1.0e-7 else 1.0e-7
+            prod_i = inertia_products_kg_m2[i] if inertia_products_kg_m2 is not None else None
+            if prod_i is not None:
+                ixy_i, ixz_i, iyz_i = float(prod_i[0]), float(prod_i[1]), float(prod_i[2])
+            else:
+                ixy_i = ixz_i = iyz_i = 0.0
+            Im, Ii = _safe_symmetric_inertia_inv(ixx_i, iyy_i, izz_i, ixy_i, ixz_i, iyz_i)
+            ii00, ii11, ii22 = float(Ii[0, 0]), float(Ii[1, 1]), float(Ii[2, 2])
+
+            lp_c = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00)
+            lq_c = 0.25 * rho * s_ref * c_ref * c_ref * (fabs(cm_q) + fabs(cm_ad)) * fabs(ii22)
+            lr_c = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cn_r) * fabs(ii11)
+            wp_c = sqrt(half_rho_s * c_ref * fabs(cm_a) * fabs(ii22))
+            wy_c = sqrt(half_rho_s * b_ref * fabs(cn_b) * fabs(ii11))
+            lam_rate_dt = max(lp_c, lq_c, lr_c, wp_c, wy_c) * dt
+
+            pitch_i = float(launch_pitches_deg[i]) if launch_pitches_deg is not None else 0.0
+            roll_i = float(launch_rolls_deg[i]) if launch_rolls_deg is not None else 0.0
+            yaw_i = float(launch_yaws_deg[i]) if launch_yaws_deg is not None else 0.0
+            alt_i = float(launch_altitudes_m[i]) if launch_altitudes_m is not None else 1.5
+            phi0, th0, psi0 = radians(roll_i), radians(pitch_i), radians(yaw_i)
+            r0 = _rotation_body_to_world(phi0, th0, psi0)
+            q0 = _quat_from_euler(phi0, th0, psi0)
+            v_launch = float(launch_speeds_mps[i])
+
+            if winds_mps is not None:
+                bwx, bwy, bwz = float(winds_mps[i][0]), float(winds_mps[i][1]), float(winds_mps[i][2])
+            else:
+                bwx = bwy = bwz = 0.0
+            g_amp = float(gust_intensities[i]) if gust_intensities is not None else 0.0
+            gs1_y = gs1_z = gs2_y = gs2_z = gx = gy = gz = rg_s = 0.0
+            has_noise = 0
+            noise_ptr = null_dbl_ptr
+            if g_amp > 0.0:
+                seed_i = int(seeds[i]) if seeds is not None else (42 + i)
+                rng_i = np.random.default_rng(seed_i)
+                iz = rng_i.standard_normal(6)
+                gx = g_amp * float(iz[0])
+                gs1_y = g_amp * float(iz[1])
+                gs2_y = 0.5 * g_amp * (float(iz[1]) + float(iz[2]))
+                gy = d_c1 * gs1_y + d_c2 * gs2_y
+                gs1_z = g_amp * float(iz[3])
+                gs2_z = 0.5 * g_amp * (float(iz[3]) + float(iz[4]))
+                gz = d_c1 * gs1_z + d_c2 * gs2_z
+                rg_s = g_amp * float(iz[5])
+                n_arr = np.ascontiguousarray(rng_i.standard_normal((steps, 4)), dtype=np.float64)
+                noise_buffers.append(n_arr)
+                noise_ptr = n_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+                has_noise = 1
+
+            tp = params_arr[i]
+            tp.rho = rho
+            tp.g = g
+            tp.dt = dt
+            tp.steps = steps
+            tp.enable_ground_effect = ge_flag
+            tp.has_noise = has_noise
+            tp.inv_m = inv_m
+            tp.s_ref = s_ref
+            tp.c_ref = c_ref
+            tp.b_ref = b_ref
+            tp.half_rho_s = half_rho_s
+            tp.half_b = half_b
+            tp.half_c = half_c
+            tp.b_ge_safe = b_ref if b_ref > 0.02 else 0.02
+            tp.cl0 = cl0
+            tp.cl_a = cl_a
+            tp.cd0 = cd0
+            tp.ind_k = ind_k
+            tp.cm0 = cm0
+            tp.cm_a = cm_a
+            tp.cl_mx = cl_mx
+            tp.cl_mx_nan = cl_mx_nan
+            tp.a_st = a_st
+            tp.inv_st = inv_st
+            tp.pkv = pkv
+            tp.ref_v = ref_v
+            tp.cd0_e = cd0_e
+            tp.cl_p = cl_p
+            tp.cm_q = cm_q
+            tp.cm_ad = cm_ad
+            tp.cn_r = cn_r
+            tp.cl_b = cl_b
+            tp.cn_b = cn_b
+            tp.cy_b = cy_b
+            tp.cl_r0 = cl_r0
+            tp.cn_y0 = cn_y0
+            tp.x_ac_v = x_ac_v
+            tp.sm_p = sm_p
+            tp.sm_norm_i = sm_norm_i
+            tp.cl_p_amp = cl_p_amp
+            tp.p_num = p_num
+            tp.lam_rate_dt = lam_rate_dt
+            tp.im00, tp.im01, tp.im02 = float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2])
+            tp.im10, tp.im11, tp.im12 = float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2])
+            tp.im20, tp.im21, tp.im22 = float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2])
+            tp.ii00, tp.ii01, tp.ii02 = ii00, float(Ii[0, 1]), float(Ii[0, 2])
+            tp.ii10, tp.ii11, tp.ii12 = float(Ii[1, 0]), ii11, float(Ii[1, 2])
+            tp.ii20, tp.ii21, tp.ii22 = float(Ii[2, 0]), float(Ii[2, 1]), ii22
+            tp.px, tp.py, tp.pz = 0.0, alt_i, 0.0
+            tp.vwx = float(r0[0, 0]) * v_launch
+            tp.vwy = float(r0[1, 0]) * v_launch
+            tp.vwz = float(r0[2, 0]) * v_launch
+            tp.qw, tp.qx, tp.qy, tp.qz = float(q0[0]), float(q0[1]), float(q0[2]), float(q0[3])
+            tp.max_roll_init = fabs(roll_i)
+            tp.bwx, tp.bwy, tp.bwz = bwx, bwy, bwz
+            tp.g_amp = g_amp
+            tp.gx, tp.gy, tp.gz = gx, gy, gz
+            tp.gs1_y, tp.gs1_z = gs1_y, gs1_z
+            tp.gs2_y, tp.gs2_z = gs2_y, gs2_z
+            tp.rg_s = rg_s
+            tp.noise_ptr = noise_ptr
+
+        native_lib.simulate_trajectories_c99(B, params_arr, results_arr)
+
+        summaries: List[FlightSummary] = []
+        for i in range(B):
+            res = results_arr[i]
+            div_b = bool(res.diverged)
+            crash_b = bool(res.crashed)
+            land_b = bool(res.landed)
+            st = "diverged" if div_b else ("crashed" if crash_b else ("landed" if land_b else "timeout"))
+            summaries.append(
+                FlightSummary(
+                    flight_time_s=float(res.flight_time_s),
+                    distance_m=float(res.distance_m),
+                    max_altitude_m=float(res.max_altitude_m),
+                    max_ld_ratio=float(res.max_ld_ratio),
+                    steady_glide_fraction=float(res.steady_glide_fraction),
+                    stability=float(res.stability),
+                    max_abs_roll_deg=float(res.max_abs_roll_deg),
+                    ground_skim_fraction=float(res.ground_skim_fraction),
+                    landed=land_b,
+                    crashed=crash_b,
+                    diverged=div_b,
+                    status=st,
+                    landing_vy_mps=float(res.landing_vy_mps),
+                )
+            )
+        return summaries
+
     def _simulate_batch_cpu_scalar(
         self,
         B: int,
@@ -1147,6 +1419,7 @@ class LightweightFlight6DoF:
         inertia_kg_m2: Optional[Tuple[float, float, float]] = None,
         inertia_products_kg_m2: Optional[Tuple[float, float, float]] = None,
         enable_ground_effect: Optional[bool] = None,
+        use_native: Optional[bool] = None,
     ) -> FlightSummary:
         """Single-trajectory wrapper delegating to vectorized ``simulate_batch``."""
         return self.simulate_batch(
@@ -1165,4 +1438,5 @@ class LightweightFlight6DoF:
             inertias_kg_m2=[inertia_kg_m2] if inertia_kg_m2 is not None else None,
             inertia_products_kg_m2=[inertia_products_kg_m2] if inertia_products_kg_m2 is not None else None,
             enable_ground_effect=enable_ground_effect,
+            use_native=use_native,
         )[0]
