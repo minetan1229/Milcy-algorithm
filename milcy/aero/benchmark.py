@@ -255,10 +255,15 @@ class DeterministicFlightBenchmark:
         # Winglet flange + multi-ply folded leading-edge root stiffening (continuous sin^2(angle) scaling)
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
-        wl_rad = math.radians(abs(float(getattr(getattr(candidate.config, "wing", None), "winglet_angle_deg", 0.0))))
-        wl_stiff = 1.0 + (0.35 * (math.sin(wl_rad) ** 2) if has_winglet else 0.0)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
-        k_struct = wl_stiff * (1.0 + 0.35 * max(0, fold_count - 2))
+        # Multi-ply folded leading-edge root stiffening + continuous winglet-angle stiffening
+        # Uses layout.winglet_angle (SSOT with 3D folded mesh) weighted by sin^2(theta)
+        winglet_stiff = (
+            1.0 + 0.35 * (math.sin(math.radians(abs(float(layout.winglet_angle)))) ** 2)
+            if has_winglet
+            else 1.0
+        )
+        k_struct = winglet_stiff * (1.0 + 0.35 * max(0, fold_count - 2))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Realistic launch-transient aerodynamic load (capped at 3.5g); elliptic/triangular
         # spanwise lift distribution produces ~0.45x the tip deflection of a uniform load.
@@ -504,8 +509,33 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_fail
-        polar_low = self.build_polar(candidate, speed_mps=self.LOW_SPEED_MPS, n_span=n_span, n_chord=n_chord)
-        polar_mid = self.build_polar(candidate, speed_mps=self.MID_SPEED_MPS, n_span=n_span, n_chord=n_chord)
+        geom_key = (
+            compute_origami_layout_params(candidate.config),
+            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
+            float(getattr(candidate.config, "grain_angle_deg", 0.0)),
+        )
+        cached_fold = getattr(candidate, "_folded_cache", None)
+        if isinstance(cached_fold, tuple) and len(cached_fold) == 2 and (cached_fold[0] == candidate.config or cached_fold[0] == geom_key):
+            folded = cached_fold[1]
+        else:
+            if candidate.raw_genome is None:
+                raise ValueError("Candidate has no compiled raw_genome")
+            folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
+            setattr(candidate, "_folded_cache", (geom_key, folded))
+        polar_low, polar_mid = self.vlm.evaluate_mesh_multi_speed(
+            faces=folded.faces, cg_m=geom.cg_m,
+            ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
+            ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
+            speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
+            elevon_deg=0.0, dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            n_span=n_span, n_chord=n_chord,
+            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            nose_thickness_m=folded_nose_thickness_m(
+                paper_gsm=float(candidate.config.paper_gsm),
+                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+            ),
+        )
         if not polar_low.valid or not polar_mid.valid:
             res_degen = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),

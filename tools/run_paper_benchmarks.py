@@ -46,7 +46,7 @@ from milcy.search.grid import MAPElitesGridArchive
 
 # Aligned to the proven portrait-A4 uncut reachable AR domain [0.632, 1.210] (ISS-404 / ISS-402)
 ARCHIVE_BINS = (6, 6, 6)
-ARCHIVE_RANGES = ((0.18, 0.34), (0.00, 0.50), (0.62, 1.25))
+ARCHIVE_RANGES = ((0.18, 0.34), (0.10, 0.65), (0.62, 1.25))
 
 
 def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:

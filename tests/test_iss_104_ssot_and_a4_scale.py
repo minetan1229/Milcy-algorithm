@@ -143,8 +143,10 @@ def test_asymmetric_keel_center_u_propagates_cleanly_to_corners_and_aero() -> No
         assert cand.metadata["tier0_valid"] is True, f"u={u_off} failed: {cand.metadata['tier0_reasons']}"
         polars[u_off] = bench.build_polar(cand, speed_mps=8.0, n_span=10, n_chord=5)
 
-    # Asymmetric keel produces consistent same-sign adverse yaw (ISS-202) and mirror-opposite signs for 0.48 vs 0.52
-    assert polars[0.48].cl_roll0 * polars[0.48].cn_yaw0 > 0.0
-    assert polars[0.52].cl_roll0 * polars[0.52].cn_yaw0 > 0.0
+    # Asymmetric keel produces exact mirror-opposite lateral moments for 0.48 vs 0.52 and zero at 0.50
+    assert abs(polars[0.50].cl_roll0) < 1.0e-12
+    assert abs(polars[0.50].cn_yaw0) < 1.0e-12
+    assert math.isclose(polars[0.48].cl_roll0, -polars[0.52].cl_roll0, rel_tol=1.0e-6)
+    assert math.isclose(polars[0.48].cn_yaw0, -polars[0.52].cn_yaw0, rel_tol=1.0e-6)
     assert polars[0.48].cl_roll0 * polars[0.52].cl_roll0 < 0.0
     assert polars[0.48].cn_yaw0 * polars[0.52].cn_yaw0 < 0.0

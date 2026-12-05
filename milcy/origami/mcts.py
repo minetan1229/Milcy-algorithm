@@ -74,10 +74,14 @@ class MCTSOrigamiGenerator:
     ) -> None:
         self.adapter = adapter or OrigamiAdapter()
         self.rng = random.Random(seed)
+        self._seed = int(seed)
+        self._eval_counter = 0
 
     def evaluate_leaf_geometry(self, config: ParametricOrigamiConfig) -> Tuple[GeometricStaticScore, Optional[AircraftCandidate]]:
         """Fast geometric non-6DoF evaluation for MCTS rollout/leaf."""
-        candidate = self.adapter.compile_candidate(config, include_macro=False)
+        self._eval_counter += 1
+        cid = f"mcts-s{self._seed}-{self._eval_counter:04d}"
+        candidate = self.adapter.compile_candidate(config, candidate_id=cid, include_macro=False)
         valid = candidate.metadata.get("tier0_valid", False)
         reasons = candidate.metadata.get("tier0_reasons", [])
 

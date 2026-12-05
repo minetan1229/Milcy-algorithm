@@ -249,14 +249,43 @@ class NelderMeadTrimOptimizer:
             else 0.0
         )
         simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
+        p0_cand = simplex[0][2]
+        orig_matches_p0 = (
+            abs(candidate.config.wing.elevon_left_deg - e0) <= 1.0e-9
+            and abs(candidate.config.wing.elevon_right_deg - e0) <= 1.0e-9
+            and abs(candidate.config.wing.dihedral_deg - d0) <= 1.0e-9
+        )
         # Only compare against orig_score when incoming benchmark matches current lattice fidelity
         # so Stage 2 (10x5) -> Stage 2.5 (12x6) improvements are never silently discarded.
         same_fidelity = True
         if self.high_fidelity:
             prev_lat = str(candidate.metadata.get("vlm_polar", {}).get("high_fidelity_lattice", ""))
             same_fidelity = prev_lat == f"{self.n_span}x{self.n_chord}"
-        simplex_best_score = max(0.0, -(simplex[0][0]))
-        initial_score = max(orig_score, simplex_best_score) if same_fidelity else simplex_best_score
+        p0_ok, p0_reasons = validate_tier0(p0_cand)
+        p0_valid = (
+            p0_ok and p0_cand.geometry is not None and p0_cand.metadata.get("tier0_valid") is not False
+            and p0_cand.benchmark is not None and p0_cand.benchmark.valid
+            and math.isfinite(p0_cand.benchmark.composite_score)
+        )
+        simplex_best_score = float(p0_cand.benchmark.composite_score) if (p0_valid and p0_cand.benchmark is not None) else 0.0
+        if same_fidelity:
+            initial_score = max(orig_score, simplex_best_score)
+        elif orig_matches_p0:
+            initial_score = simplex_best_score
+        else:
+            orig_ok, orig_reasons = validate_tier0(candidate)
+            if orig_ok and candidate.geometry is not None and candidate.metadata.get("tier0_valid") is not False and hasattr(self.benchmark, "evaluate_high_fidelity"):
+                orig_hf = self.benchmark.evaluate_high_fidelity(candidate, n_span=self.n_span, n_chord=self.n_chord)
+                candidate.benchmark = orig_hf
+                initial_score = float(orig_hf.composite_score) if (orig_hf.valid and math.isfinite(orig_hf.composite_score)) else 0.0
+                if not (orig_hf.valid and math.isfinite(orig_hf.composite_score)) and isinstance(candidate.metadata.get("vlm_polar"), dict):
+                    candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
+            else:
+                candidate.metadata["tier0_valid"] = False
+                candidate.metadata["tier0_reasons"] = list(orig_reasons)
+                if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                    candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
+                initial_score = 0.0
 
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed (with CL_delta_e coupling)
         e_analytical = e0
@@ -422,27 +451,28 @@ class NelderMeadTrimOptimizer:
         clamped_best_elevon = _clamp(final_v[0], self.elevon_bounds[0], self.elevon_bounds[1])
         clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
 
-        applied = False
-        if final_tier0_valid and final_score > initial_score:
-            applied = True
-            candidate.config = final_cand.config
-            candidate.geometry = final_cand.geometry
-            candidate.benchmark = final_cand.benchmark
-            if "vlm_polar" in final_cand.metadata:
-                candidate.metadata["vlm_polar"] = dict(final_cand.metadata["vlm_polar"])
-            if "macro_steps" in final_cand.metadata:
-                candidate.metadata["macro_steps"] = list(final_cand.metadata["macro_steps"])
-            if final_cand.descriptor is not None:
-                candidate.descriptor = final_cand.descriptor
-            candidate.step_count = final_cand.step_count
+        applied = final_tier0_valid and final_score > initial_score
+        sync_cand = final_cand if applied else (p0_cand if (not same_fidelity and orig_matches_p0 and p0_valid) else None)
+        sync_reasons = final_reasons if applied else p0_reasons
+        if sync_cand is not None:
+            candidate.config = sync_cand.config
+            candidate.geometry = sync_cand.geometry
+            candidate.benchmark = sync_cand.benchmark
+            if "vlm_polar" in sync_cand.metadata:
+                candidate.metadata["vlm_polar"] = dict(sync_cand.metadata["vlm_polar"])
+            if "macro_steps" in sync_cand.metadata:
+                candidate.metadata["macro_steps"] = list(sync_cand.metadata["macro_steps"])
+            if sync_cand.descriptor is not None:
+                candidate.descriptor = sync_cand.descriptor
+            candidate.step_count = sync_cand.step_count
             candidate.metadata["tier0_valid"] = True
-            candidate.metadata["tier0_reasons"] = list(final_reasons)
-            if getattr(final_cand, "raw_genome", None) is not None:
-                candidate.raw_genome = final_cand.raw_genome
+            candidate.metadata["tier0_reasons"] = list(sync_reasons)
+            if getattr(sync_cand, "raw_genome", None) is not None:
+                candidate.raw_genome = sync_cand.raw_genome
             # Sync or clear cached 3D mesh and VLM polar so Stage 4 evaluates trimmed geometry
             for cache_attr in ("_folded_cache", "_vlm_polar_cache"):
-                if hasattr(final_cand, cache_attr):
-                    setattr(candidate, cache_attr, getattr(final_cand, cache_attr))
+                if hasattr(sync_cand, cache_attr):
+                    setattr(candidate, cache_attr, getattr(sync_cand, cache_attr))
                 elif hasattr(candidate, cache_attr):
                     delattr(candidate, cache_attr)
 
@@ -451,7 +481,11 @@ class NelderMeadTrimOptimizer:
                 candidate.config.wing.elevon_left_deg + candidate.config.wing.elevon_right_deg
             )
             reported_dihedral = float(candidate.config.wing.dihedral_deg)
-            reported_score = orig_score
+            if not same_fidelity and orig_matches_p0 and not p0_valid:
+                candidate.benchmark = p0_cand.benchmark
+                if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                    candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
+            reported_score = orig_score if same_fidelity else initial_score
         else:
             reported_elevon = clamped_best_elevon
             reported_dihedral = clamped_best_dihedral
