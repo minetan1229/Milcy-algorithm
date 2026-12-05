@@ -59,7 +59,7 @@ class EvaluationMetric:
     @property
     def deterministic_score(self) -> float:
         """Deterministic hang-time & glide efficiency score with continuous anti-cheat penalties."""
-        if self.crashed or self.diverged or self.status in ("crashed", "failed", "diverged", "error"):
+        if self.crashed or self.diverged or self.status in ("crashed", "failed", "diverged", "error", "invalid_input"):
             return 0.0
         if not (
             math.isfinite(self.flight_time_s)
@@ -73,7 +73,7 @@ class EvaluationMetric:
             and math.isfinite(self.launch_altitude_m)
         ):
             return 0.0
-        if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0 or self.distance_m <= 0.0:
+        if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0 or self.distance_m <= 0.0 or self.speed_mps <= 0.0:
             return 0.0
 
         ld_clamped = max(0.0, min(self.max_ld_ratio, 40.0))
