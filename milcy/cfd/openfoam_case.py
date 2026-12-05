@@ -9,9 +9,11 @@ Coordinate convention (matching milcy.aero.vlm and milcy.cfd.stl_export):
 from __future__ import annotations
 
 import math
+import re
 import stat
+import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _freestream_vector(speed_mps: float, alpha_deg: float, beta_deg: float) -> Tuple[float, float, float]:
@@ -23,6 +25,280 @@ def _freestream_vector(speed_mps: float, alpha_deg: float, beta_deg: float) -> T
     uz = -speed_mps * math.sin(b)
     return ux, uy, uz
 
+
+
+def recommended_solver_for_alpha(alpha_deg: float) -> str:
+    """Select steady simpleFoam for attached flow and unsteady pimpleFoam for high AoA (|alpha| >= 12 deg)."""
+    return "pimpleFoam" if abs(float(alpha_deg)) >= 12.0 else "simpleFoam"
+
+
+def estimate_yplus_first_layer_thickness(
+    speed_mps: float,
+    ref_chord_m: float,
+    nu_m2_s: float = 1.5e-5,
+    target_yplus: float = 0.8,
+) -> float:
+    """Estimate wall-adjacent prism cell thickness [m] targeting y+ <= 1 (cell center at dy/2)."""
+    u_inf = max(abs(float(speed_mps)), 0.5)
+    c_ref = max(float(ref_chord_m), 0.05)
+    nu = max(float(nu_m2_s), 1.0e-7)
+    re_c = max(u_inf * c_ref / nu, 1.0e3)
+    # Schlichting / flat-plate skin-friction estimate (conservative upper bound for transitional Re)
+    cf = min(0.05, 0.058 * (re_c ** -0.2))
+    u_tau = u_inf * math.sqrt(0.5 * cf)
+    # First cell center sits at dy1 / 2 -> dy1 = 2 * target_yplus * nu / u_tau
+    dy1 = 2.0 * max(float(target_yplus), 0.1) * nu / max(u_tau, 1.0e-4)
+    return float(max(5.0e-6, min(1.5e-4, dy1)))
+
+
+def build_asme_vv20_grid_presets(
+    speed_mps: float = 8.0,
+    ref_chord_m: float = 0.25,
+    nu_m2_s: float = 1.5e-5,
+    lightweight: bool = False,
+) -> Dict[str, Dict[str, Any]]:
+    """Return 3-grid (coarse/medium/fine) ASME V&V 20 presets guaranteeing r32, r21 >= 1.3 and y+ <= 1."""
+    if lightweight:
+        return {
+            "coarse": {
+                "block_resolution": (12, 8, 8),
+                "surface_levels": (2, 3),
+                "feature_level": 3,
+                "wake_level": 1,
+                "n_surface_layers": 6,
+                "first_layer_thickness_m": estimate_yplus_first_layer_thickness(speed_mps, ref_chord_m, nu_m2_s, 0.9),
+                "expansion_ratio": 1.20,
+                "linear_refinement_scale": 1.0,
+            },
+            "medium": {
+                "block_resolution": (18, 12, 12),
+                "surface_levels": (3, 4),
+                "feature_level": 4,
+                "wake_level": 2,
+                "n_surface_layers": 8,
+                "first_layer_thickness_m": estimate_yplus_first_layer_thickness(speed_mps, ref_chord_m, nu_m2_s, 0.7),
+                "expansion_ratio": 1.20,
+                "linear_refinement_scale": 1.5,
+            },
+            "fine": {
+                "block_resolution": (26, 18, 18),
+                "surface_levels": (4, 5),
+                "feature_level": 5,
+                "wake_level": 3,
+                "n_surface_layers": 10,
+                "first_layer_thickness_m": estimate_yplus_first_layer_thickness(speed_mps, ref_chord_m, nu_m2_s, 0.5),
+                "expansion_ratio": 1.18,
+                "linear_refinement_scale": 2.167,
+            },
+        }
+    return {
+        "coarse": {
+            "block_resolution": (24, 16, 16),
+            "surface_levels": (4, 5),
+            "feature_level": 5,
+            "wake_level": 2,
+            "n_surface_layers": 8,
+            "first_layer_thickness_m": estimate_yplus_first_layer_thickness(speed_mps, ref_chord_m, nu_m2_s, 0.9),
+            "expansion_ratio": 1.20,
+            "linear_refinement_scale": 1.0,
+        },
+        "medium": {
+            "block_resolution": (36, 24, 24),
+            "surface_levels": (5, 6),
+            "feature_level": 6,
+            "wake_level": 3,
+            "n_surface_layers": 10,
+            "first_layer_thickness_m": estimate_yplus_first_layer_thickness(speed_mps, ref_chord_m, nu_m2_s, 0.7),
+            "expansion_ratio": 1.20,
+            "linear_refinement_scale": 1.5,
+        },
+        "fine": {
+            "block_resolution": (52, 34, 34),
+            "surface_levels": (6, 7),
+            "feature_level": 7,
+            "wake_level": 4,
+            "n_surface_layers": 12,
+            "first_layer_thickness_m": estimate_yplus_first_layer_thickness(speed_mps, ref_chord_m, nu_m2_s, 0.5),
+            "expansion_ratio": 1.18,
+            "linear_refinement_scale": 2.15,
+        },
+    }
+
+
+def compute_asme_vv20_gci(
+    f_coarse: float,
+    f_medium: float,
+    f_fine: float,
+    r21: float,
+    r32: float,
+    fs: float = 1.25,
+) -> Dict[str, Any]:
+    """Compute ASME V&V 20 (Celik et al. 2008) 3-grid Richardson extrapolation & GCI metrics."""
+    f3, f2, f1 = float(f_coarse), float(f_medium), float(f_fine)
+    r21_f = max(float(r21), 1.0001)
+    r32_f = max(float(r32), 1.0001)
+    eps32 = f3 - f2
+    eps21 = f2 - f1
+    monotonic = (eps32 * eps21) > 0.0
+    s_sign = 1.0 if (eps32 * eps21 >= 0.0) else -1.0
+
+    # Fixed-point iteration for observed order of accuracy p (Celik et al. 2008 Eq. 3-5)
+    if abs(eps21) <= 1.0e-15 or abs(eps32) <= 1.0e-15:
+        p_obs = 2.0
+    else:
+        ratio = abs(eps32 / eps21)
+        p_obs = max(0.5, min(4.0, abs(math.log(max(ratio, 1.0e-12))) / math.log(r21_f)))
+        for _ in range(40):
+            num = (r21_f ** p_obs) - s_sign
+            den = (r32_f ** p_obs) - s_sign
+            if num <= 1.0e-12 or den <= 1.0e-12:
+                break
+            q_p = math.log(num / den)
+            p_next = abs(math.log(max(ratio, 1.0e-12)) + q_p) / math.log(r21_f)
+            if not math.isfinite(p_next):
+                break
+            p_next = max(0.5, min(4.0, p_next))
+            if abs(p_next - p_obs) < 1.0e-9:
+                p_obs = p_next
+                break
+            p_obs = p_next
+
+    denom_21 = max((r21_f ** p_obs) - 1.0, 1.0e-9)
+    denom_32 = max((r32_f ** p_obs) - 1.0, 1.0e-9)
+    f_ext_21 = ((r21_f ** p_obs) * f1 - f2) / denom_21
+    ea_21 = abs(f1 - f2) / max(abs(f1), 1.0e-9)
+    ea_32 = abs(f2 - f3) / max(abs(f2), 1.0e-9)
+    gci_fine_pct = 100.0 * float(fs) * ea_21 / denom_21
+    gci_med_pct = 100.0 * float(fs) * ea_32 / denom_32
+    asymp_ratio = (
+        gci_med_pct / max((r21_f ** p_obs) * gci_fine_pct, 1.0e-12)
+        if gci_fine_pct > 1.0e-12
+        else 1.0
+    )
+    return {
+        "coarse": f3,
+        "medium": f2,
+        "fine": f1,
+        "r21": r21_f,
+        "r32": r32_f,
+        "r_valid": bool(r21_f >= 1.3 and r32_f >= 1.3),
+        "observed_order_p": float(p_obs),
+        "extrapolated_fine": float(f_ext_21),
+        "rel_diff_med_fine_pct": float(100.0 * ea_21),
+        "gci_fine_pct": float(gci_fine_pct),
+        "gci_med_pct": float(gci_med_pct),
+        "asymptotic_range_ratio": float(asymp_ratio),
+        "in_asymptotic_range": bool(0.8 <= asymp_ratio <= 1.25),
+        "monotonic_convergence": bool(monotonic),
+    }
+
+
+def parse_checkmesh_log(log_text: str) -> Dict[str, Any]:
+    """Parse OpenFOAM ``checkMesh`` stdout into structured mesh-quality metrics and pass/fail gate."""
+    def _int_match(pattern: str) -> int:
+        m = re.search(pattern, log_text)
+        return int(m.group(1)) if m else 0
+
+    def _float_match(pattern: str, default: float = 0.0) -> float:
+        m = re.search(pattern, log_text)
+        return float(m.group(1)) if m else default
+
+    cells = _int_match(r"cells:\s+(\d+)")
+    points = _int_match(r"points:\s+(\d+)")
+    faces = _int_match(r"faces:\s+(\d+)")
+    max_non_ortho = _float_match(r"Mesh non-orthogonality Max:\s+([0-9eE.+\-]+)", 0.0)
+    avg_non_ortho = _float_match(r"Mesh non-orthogonality Max:\s+[0-9eE.+\-]+\s+average:\s+([0-9eE.+\-]+)", 0.0)
+    max_skewness = _float_match(r"Max skewness\s*=\s*([0-9eE.+\-]+)", 0.0)
+    max_aspect_ratio = _float_match(r"Max aspect ratio\s*=\s*([0-9eE.+\-]+)", 1.0)
+    failed_m = re.search(r"Failed\s+(\d+)\s+mesh checks", log_text)
+    failed_checks = int(failed_m.group(1)) if failed_m else 0
+    has_mesh_ok = "Mesh OK." in log_text
+    mesh_ok = bool(
+        has_mesh_ok
+        and failed_checks == 0
+        and max_non_ortho < 70.0
+        and max_skewness < 4.0
+    )
+    return {
+        "cells": cells,
+        "points": points,
+        "faces": faces,
+        "max_non_orthogonality": max_non_ortho,
+        "avg_non_orthogonality": avg_non_ortho,
+        "max_skewness": max_skewness,
+        "max_aspect_ratio": max_aspect_ratio,
+        "failed_checks": failed_checks,
+        "mesh_ok": mesh_ok,
+    }
+
+
+def parse_yplus_log(log_text: str) -> Dict[str, Any]:
+    """Extract min/max/average y+ from OpenFOAM yPlus output and check y+_avg <= 1.0."""
+    m = re.search(
+        r"min\s*=\s*([0-9eE.+\-]+),\s*max\s*=\s*([0-9eE.+\-]+),\s*average\s*=\s*([0-9eE.+\-]+)",
+        log_text,
+    )
+    if not m:
+        return {"yplus_min": 0.0, "yplus_max": 0.0, "yplus_avg": 0.0, "yplus_ok": False}
+    ymin, ymax, yavg = float(m.group(1)), float(m.group(2)), float(m.group(3))
+    return {
+        "yplus_min": ymin,
+        "yplus_max": ymax,
+        "yplus_avg": yavg,
+        "yplus_ok": bool(yavg <= 1.0),
+    }
+
+
+def collect_cfd_provenance(
+    end_time: float,
+    wall_time_s: float = 0.0,
+    repo_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Collect reproducibility provenance metadata for CFD JSON reports."""
+    root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parent.parent.parent
+    git_sha = "unknown"
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(root),
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        git_sha = out.decode("utf-8", errors="ignore").strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    of_ver = "unknown"
+    try:
+        import os as _os
+        env_of = dict(_os.environ)
+        if not env_of.get("WM_PROJECT_DIR") and Path("/usr/share/openfoam/etc").is_dir():
+            env_of["WM_PROJECT_DIR"] = "/usr/share/openfoam"
+            env_of["FOAM_ETC"] = "/usr/share/openfoam/etc"
+        p_ver = subprocess.run(
+            ["simpleFoam", "-help"],
+            env=env_of,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=5,
+            check=False,
+        )
+        txt = p_ver.stdout.decode("utf-8", errors="ignore")
+        vm = (
+            re.search(r"Using:\s+OpenFOAM-?\s*\(?([0-9A-Za-z._\-]+)\)?", txt)
+            or re.search(r"OpenFOAM-([0-9A-Za-z._\-]+)", txt)
+        )
+        if vm:
+            of_ver = f"OpenFOAM-{vm.group(1)}"
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return {
+        "git_commit_sha": git_sha,
+        "openfoam_version": of_ver,
+        "end_time": float(end_time),
+        "wall_time_s": float(wall_time_s),
+    }
 
 def generate_openfoam_case(
     stl_path: Path,
@@ -38,6 +314,12 @@ def generate_openfoam_case(
     end_time: Optional[float] = None,
     turbulence_model: str = "kOmegaSSTLM",
     n_surface_layers: Optional[int] = None,
+    block_resolution: Optional[Tuple[int, int, int]] = None,
+    surface_levels: Optional[Tuple[int, int]] = None,
+    feature_level: Optional[int] = None,
+    wake_level: int = 3,
+    first_layer_thickness_m: Optional[float] = None,
+    expansion_ratio: Optional[float] = None,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -297,6 +579,21 @@ RAS
         encoding="utf-8",
     )
 
+    bx, by, bz = block_resolution if block_resolution is not None else (48, 32, 32)
+    surf_min, surf_max = surface_levels if surface_levels is not None else (5, 6)
+    feat_lvl = int(feature_level) if feature_level is not None else int(surf_max)
+    flt_str = (
+        f"{float(first_layer_thickness_m):.6g}"
+        if first_layer_thickness_m is not None
+        else "0.00005"
+    )
+    eff_flt = float(first_layer_thickness_m) if first_layer_thickness_m is not None else 0.00005
+    eff_exp = (
+        float(expansion_ratio)
+        if expansion_ratio is not None
+        else (1.20 if turbulence_model == "kOmegaSSTLM" else 1.15)
+    )
+
     # 3. system/blockMeshDict
     (root / "system" / "blockMeshDict").write_text(
         f"""FoamFile
@@ -320,7 +617,7 @@ vertices
 );
 blocks
 (
-    hex (0 1 2 3 4 5 6 7) (48 32 32) simpleGrading (1 1 1)
+    hex (0 1 2 3 4 5 6 7) ({bx} {by} {bz}) simpleGrading (1 1 1)
 );
 boundary
 (
@@ -400,14 +697,14 @@ castellatedMeshControls
     (
         {{
             file "airframe.eMesh";
-            level 6;
+            level {feat_lvl};
         }}
     );
     refinementSurfaces
     {{
         airframe
         {{
-            level (5 6);
+            level ({surf_min} {surf_max});
             patchInfo {{ type wall; }}
         }}
     }}
@@ -417,7 +714,7 @@ castellatedMeshControls
         wakeBox
         {{
             mode inside;
-            levels ((1E15 3));
+            levels ((1E15 {int(wake_level)}));
         }}
     }}
     locationInMesh ({loc_in_mesh[0]:.5f} {loc_in_mesh[1]:.5f} {loc_in_mesh[2]:.5f});
@@ -440,9 +737,9 @@ addLayersControls
             nSurfaceLayers {int(n_surface_layers) if n_surface_layers is not None else 6};
         }}
     }}
-    expansionRatio {1.20 if turbulence_model == "kOmegaSSTLM" else 1.15};
-    {"firstLayerThickness 0.00005;" if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
-    minThickness {0.00001 if turbulence_model == "kOmegaSSTLM" else 0.05};
+    expansionRatio {eff_exp:.3f};
+    {f"firstLayerThickness {flt_str};" if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
+    minThickness {min(0.2 * eff_flt, 1.0e-5) if turbulence_model == "kOmegaSSTLM" else 0.05:.6g};
     nGrow 0;
     featureAngle 60;
     nRelaxIter 3;

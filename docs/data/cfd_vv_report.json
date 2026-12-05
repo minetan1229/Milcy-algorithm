@@ -182,5 +182,203 @@
       "cl_tail_std": 5.4684901217263685e-05,
       "converged": 1.0
     }
+  },
+  "provenance": {
+    "git_commit_sha": "b3badfb",
+    "openfoam_version": "OpenFOAM-1912",
+    "end_time": 25.0,
+    "wall_time_s": 11.774
+  },
+  "asme_vv20_3grid_smoke": {
+    "r32": 1.508,
+    "r21": 1.7236,
+    "r_valid": true,
+    "gci_cl": {
+      "coarse": 0.007406009614285714,
+      "medium": 0.1272729557142857,
+      "fine": 0.15495737,
+      "r21": 1.723598670037608,
+      "r32": 1.5079667655058904,
+      "r_valid": true,
+      "observed_order_p": 3.8118054838684765,
+      "extrapolated_fine": 0.1589315026956147,
+      "rel_diff_med_fine_pct": 17.865826120896543,
+      "gci_fine_pct": 3.2058274282264776,
+      "gci_med_pct": 31.093159977327318,
+      "asymptotic_range_ratio": 1.217520007577717,
+      "in_asymptotic_range": true,
+      "monotonic_convergence": true
+    },
+    "gci_cd": {
+      "coarse": 0.0017880873285714284,
+      "medium": 0.017869345857142855,
+      "fine": 0.024350877,
+      "r21": 1.723598670037608,
+      "r32": 1.5079667655058904,
+      "r_valid": true,
+      "observed_order_p": 2.563928039271765,
+      "extrapolated_fine": 0.026484108844997946,
+      "rel_diff_med_fine_pct": 26.617239054088877,
+      "gci_fine_pct": 10.950487763736096,
+      "gci_med_pct": 60.262159685805976,
+      "asymptotic_range_ratio": 1.3627178742650783,
+      "in_asymptotic_range": false,
+      "monotonic_convergence": true
+    },
+    "gci_cm_pitch": {
+      "coarse": 0.0007333523414285714,
+      "medium": -0.025506454857142858,
+      "fine": -0.013604808999999999,
+      "r21": 1.723598670037608,
+      "r32": 1.5079667655058904,
+      "r_valid": true,
+      "observed_order_p": 1.7523106120801344,
+      "extrapolated_fine": -0.006147773903276257,
+      "rel_diff_med_fine_pct": 87.4811682923506,
+      "gci_fine_pct": 68.51469852244657,
+      "gci_med_pct": 122.00709896587094,
+      "asymptotic_range_ratio": 0.6859489164702558,
+      "in_asymptotic_range": false,
+      "monotonic_convergence": false
+    },
+    "grids": {
+      "coarse": {
+        "block_resolution": [
+          12,
+          8,
+          8
+        ],
+        "surface_levels": [
+          2,
+          3
+        ],
+        "first_layer_thickness_m": 6.507723294923794e-05,
+        "n_surface_layers": 6,
+        "checkmesh": {
+          "cells": 1748,
+          "points": 2485,
+          "faces": 5919,
+          "max_non_orthogonality": 26.68234,
+          "avg_non_orthogonality": 11.5682,
+          "max_skewness": 0.7295363,
+          "max_aspect_ratio": 1.694045,
+          "failed_checks": 1,
+          "mesh_ok": false
+        },
+        "force_coeffs": {
+          "cd": 0.0017880873285714284,
+          "cl": 0.007406009614285714,
+          "cm_pitch": 0.0007333523414285714,
+          "cm_roll": 1.3322056186219316e-05,
+          "cm_yaw": 3.402852410087882e-05,
+          "samples": 7.0,
+          "cd_tail_std": 2.834867833366001e-07,
+          "cl_tail_std": 7.618026036571461e-07,
+          "converged": 1.0
+        },
+        "wall_time_s": 1.438
+      },
+      "medium": {
+        "block_resolution": [
+          18,
+          12,
+          12
+        ],
+        "surface_levels": [
+          3,
+          4
+        ],
+        "first_layer_thickness_m": 5.0615625627185063e-05,
+        "n_surface_layers": 8,
+        "checkmesh": {
+          "cells": 5994,
+          "points": 7802,
+          "faces": 19692,
+          "max_non_orthogonality": 42.35066,
+          "avg_non_orthogonality": 10.45057,
+          "max_skewness": 4.091876,
+          "max_aspect_ratio": 3.78943,
+          "failed_checks": 2,
+          "mesh_ok": false
+        },
+        "force_coeffs": {
+          "cd": 0.017869345857142855,
+          "cl": 0.1272729557142857,
+          "cm_pitch": -0.025506454857142858,
+          "cm_roll": 0.00039778591497699174,
+          "cm_yaw": 0.0004980018199651575,
+          "samples": 7.0,
+          "cd_tail_std": 3.350600776589444e-05,
+          "cl_tail_std": 0.0003447238254792749,
+          "converged": 1.0
+        },
+        "wall_time_s": 1.5
+      },
+      "fine": {
+        "block_resolution": [
+          26,
+          18,
+          18
+        ],
+        "surface_levels": [
+          4,
+          5
+        ],
+        "first_layer_thickness_m": 3.615401830513219e-05,
+        "n_surface_layers": 10,
+        "checkmesh": {
+          "cells": 30692,
+          "points": 36870,
+          "faces": 98074,
+          "max_non_orthogonality": 49.12697,
+          "avg_non_orthogonality": 9.232832,
+          "max_skewness": 2.508507,
+          "max_aspect_ratio": 7.386695,
+          "failed_checks": 1,
+          "mesh_ok": false
+        },
+        "force_coeffs": {
+          "cd": 0.024350877,
+          "cl": 0.15495737,
+          "cm_pitch": -0.013604808999999999,
+          "cm_roll": 0.00023734378930942397,
+          "cm_yaw": 4.590594845489669e-05,
+          "samples": 7.0,
+          "cd_tail_std": 7.678883689145709e-05,
+          "cl_tail_std": 0.0007566070498708624,
+          "converged": 1.0
+        },
+        "wall_time_s": 8.055
+      }
+    }
+  },
+  "pimplefoam_a12_smoke": {
+    "solver": "pimpleFoam",
+    "alpha_deg": 12.0,
+    "speed_mps": 8.0,
+    "end_time_s": 0.002,
+    "checkmesh": {
+      "cells": 1748,
+      "points": 2485,
+      "faces": 5919,
+      "max_non_orthogonality": 26.68234,
+      "avg_non_orthogonality": 11.5682,
+      "max_skewness": 0.7295363,
+      "max_aspect_ratio": 1.694045,
+      "failed_checks": 1,
+      "mesh_ok": false
+    },
+    "force_coeffs": {
+      "cd": 0.00925562095,
+      "cl": 0.037710554,
+      "cm_pitch": -0.002269625,
+      "cm_roll": 2.3239506298429738e-05,
+      "cm_yaw": 2.077555131420291e-05,
+      "samples": 2.0,
+      "cd_tail_std": 0.0009146300500000003,
+      "cl_tail_std": 0.004191895000000001,
+      "converged": 0.0
+    },
+    "wall_time_s": 0.736
   }
 }
