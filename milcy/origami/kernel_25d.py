@@ -66,12 +66,23 @@ def make_reflection_matrix(
     """
     w = float(sheet_width_m)
     h = float(sheet_length_m)
-    if w <= 1e-12 or h <= 1e-12:
+    p0x, p0y = float(p0[0]), float(p0[1])
+    dx0, dy0 = float(d[0]), float(d[1])
+    if not (
+        math.isfinite(w)
+        and math.isfinite(h)
+        and w > 1e-12
+        and h > 1e-12
+        and math.isfinite(p0x)
+        and math.isfinite(p0y)
+        and math.isfinite(dx0)
+        and math.isfinite(dy0)
+    ):
         return identity3()
-    px, py = p0[0] * w, p0[1] * h
-    dx_m, dy_m = d[0] * w, d[1] * h
+    px, py = p0x * w, p0y * h
+    dx_m, dy_m = dx0 * w, dy0 * h
     norm = math.hypot(dx_m, dy_m)
-    if norm < 1e-12:
+    if not math.isfinite(norm) or norm < 1e-12:
         return identity3()
     dx, dy = dx_m / norm, dy_m / norm
     # Unit normal vector in physical metric

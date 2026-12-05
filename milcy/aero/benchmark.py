@@ -285,6 +285,27 @@ class DeterministicFlightBenchmark:
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
+        spd = float(speed_mps)
+        ref_area = float(geom.planform_area_m2 or geom.wing_area_m2)
+        ref_chord = float(geom.chord_m)
+        ref_span = float(geom.wingspan_m)
+        cg_ok = len(geom.cg_m) == 3 and all(math.isfinite(float(v)) for v in geom.cg_m)
+        if not (
+            math.isfinite(spd)
+            and spd > 0.0
+            and math.isfinite(ref_area)
+            and ref_area > 0.0
+            and math.isfinite(ref_chord)
+            and ref_chord > 0.0
+            and math.isfinite(ref_span)
+            and ref_span > 0.0
+            and cg_ok
+        ):
+            return self.vlm._invalid_polar(
+                ref_area_m2=ref_area,
+                ref_chord_m=ref_chord,
+                ref_span_m=ref_span,
+            )
 
         layout = compute_origami_layout_params(candidate.config)
         geom_key = (
@@ -318,16 +339,17 @@ class DeterministicFlightBenchmark:
         cached_map = getattr(candidate, "_vlm_polar_cache", None)
         if isinstance(cached_map, dict) and base_cache_key in cached_map:
             base_polar, wet_ratio, cn_r_phys = cached_map[base_cache_key]
-            if abs(float(base_polar.ref_speed_mps) - float(speed_mps)) <= 1.0e-12:
-                return base_polar
-            return self.vlm.rescale_polar_for_speed(
-                base_polar,
-                speed_mps=float(speed_mps),
-                wet_ratio=wet_ratio,
-                layer_count=layer_count,
-                nose_thickness_m=nose_thick_m,
-                cn_r_phys=cn_r_phys,
-            )
+            if base_polar.valid and self.vlm.polar_is_finite(base_polar):
+                if abs(float(base_polar.ref_speed_mps) - spd) <= 1.0e-12:
+                    return base_polar
+                return self.vlm.rescale_polar_for_speed(
+                    base_polar,
+                    speed_mps=spd,
+                    wet_ratio=wet_ratio,
+                    layer_count=layer_count,
+                    nose_thickness_m=nose_thick_m,
+                    cn_r_phys=cn_r_phys,
+                )
 
         cached_fold = getattr(candidate, "_folded_cache", None)
         if (
@@ -357,14 +379,20 @@ class DeterministicFlightBenchmark:
             nose_thickness_m=nose_thick_m,
         )
         inv_pair = getattr(self.vlm, "_last_speed_invariants", None)
-        if isinstance(inv_pair, tuple) and len(inv_pair) == 2:
+        if (
+            polar.valid
+            and self.vlm.polar_is_finite(polar)
+            and isinstance(inv_pair, tuple)
+            and len(inv_pair) == 2
+        ):
             wet_r, cn_r_p = float(inv_pair[0]), float(inv_pair[1])
-            if not isinstance(cached_map, dict):
-                cached_map = {}
-            elif len(cached_map) >= 4:
-                cached_map.pop(next(iter(cached_map)))
-            cached_map[base_cache_key] = (polar, wet_r, cn_r_p)
-            setattr(candidate, "_vlm_polar_cache", cached_map)
+            if math.isfinite(wet_r) and math.isfinite(cn_r_p):
+                if not isinstance(cached_map, dict):
+                    cached_map = {}
+                elif len(cached_map) >= 4:
+                    cached_map.pop(next(iter(cached_map)))
+                cached_map[base_cache_key] = (polar, wet_r, cn_r_p)
+                setattr(candidate, "_vlm_polar_cache", cached_map)
         return polar
 
     @staticmethod
@@ -529,17 +557,15 @@ class DeterministicFlightBenchmark:
                 results[idx] = res_fail
                 continue
             tip_ratio, flex_dih_deg = assess.tip_ratio, assess.dihedral_shift_deg
-            # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
-            re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
+            # Exact O(1) speed-specific viscous Re & cn_r rescaling (SSOT parity with Stage 2.5 evaluate_high_fidelity)
+            polar_low = self.build_polar(cand, speed_mps=self.LOW_SPEED_MPS)
+            polar_mid = self.build_polar(cand, speed_mps=self.MID_SPEED_MPS)
+            cd0_low_re = float(polar_low.cd0)
+            cd0_mid_re = float(polar_mid.cd0)
             polar_mid_flex = build_flexed_polar(
-                polar,
+                polar_mid,
                 tip_ratio,
                 flex_dih_deg,
-                cd0_override=cd0_mid_re,
-                ref_speed_mps=self.MID_SPEED_MPS,
             )
             batch_indices.append(idx)
             batch_flex.append(assess)

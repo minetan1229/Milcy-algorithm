@@ -995,6 +995,71 @@ class VLMSolver:
             yaws.append(float(my[idx_a]) / (qs * b_ref))
         return cls, cdis, cms, rolls, yaws
 
+    @staticmethod
+    def _invalid_polar(
+        ref_area_m2: float = 1.0e-4,
+        ref_chord_m: float = 1.0e-3,
+        ref_span_m: float = 1.0e-3,
+        dihedral_deg: float = 0.0,
+        elevon_deg: float = 0.0,
+        panel_count: int = 0,
+        cd0: float = 0.4,
+    ) -> VLMPolar:
+        s_ref = max(float(ref_area_m2), 1.0e-4) if math.isfinite(float(ref_area_m2)) else 1.0e-4
+        c_ref = max(float(ref_chord_m), 1.0e-3) if math.isfinite(float(ref_chord_m)) else 1.0e-3
+        b_ref = max(float(ref_span_m), 1.0e-3) if math.isfinite(float(ref_span_m)) else 1.0e-3
+        dih = float(dihedral_deg) if math.isfinite(float(dihedral_deg)) else 0.0
+        elv = float(elevon_deg) if math.isfinite(float(elevon_deg)) else 0.0
+        cd0_safe = max(float(cd0), 0.4) if math.isfinite(float(cd0)) else 0.4
+        return VLMPolar(
+            cl0=0.0,
+            cl_alpha=0.0,
+            cm0=0.0,
+            cm_alpha=0.0,
+            cd0=cd0_safe,
+            induced_k=1.0,
+            cl_max=0.0,
+            stall_alpha_deg=10.0,
+            panel_count=int(panel_count),
+            ref_area_m2=s_ref,
+            ref_chord_m=c_ref,
+            ref_span_m=b_ref,
+            static_margin_norm=0.0,
+            dihedral_deg=dih,
+            elevon_deg=elv,
+            ref_speed_mps=8.0,
+            valid=False,
+        )
+
+    @staticmethod
+    def polar_is_finite(polar: VLMPolar) -> bool:
+        vals = (
+            polar.cl0,
+            polar.cl_alpha,
+            polar.cm0,
+            polar.cm_alpha,
+            polar.cd0,
+            polar.induced_k,
+            polar.cl_max,
+            polar.stall_alpha_deg,
+            polar.ref_area_m2,
+            polar.ref_chord_m,
+            polar.ref_span_m,
+            polar.ref_speed_mps,
+            polar.cl_roll0,
+            polar.cn_yaw0,
+            polar.cn_beta,
+            polar.cy_beta,
+            polar.cm_q,
+            polar.cl_p,
+            polar.cn_r,
+        )
+        if not all(math.isfinite(float(v)) for v in vals):
+            return False
+        if polar.cl_beta is not None and not math.isfinite(float(polar.cl_beta)):
+            return False
+        return float(polar.ref_speed_mps) > 0.0
+
     def rescale_polar_for_speed(
         self,
         base_polar: VLMPolar,
@@ -1005,16 +1070,42 @@ class VLMSolver:
         cn_r_phys: Optional[float] = None,
     ) -> VLMPolar:
         """Exact O(1) speed rescaling of a speed-invariant inviscid VLMPolar (updates only cd0, cn_r, ref_speed_mps)."""
+        spd = float(speed_mps)
+        wr = float(wet_ratio)
+        nt = float(nose_thickness_m)
+        if not (
+            math.isfinite(spd)
+            and spd > 0.0
+            and math.isfinite(wr)
+            and wr >= 0.0
+            and math.isfinite(nt)
+            and (cn_r_phys is None or math.isfinite(float(cn_r_phys)))
+        ):
+            return self._invalid_polar(
+                ref_area_m2=base_polar.ref_area_m2,
+                ref_chord_m=base_polar.ref_chord_m,
+                ref_span_m=base_polar.ref_span_m,
+                dihedral_deg=base_polar.dihedral_deg,
+                elevon_deg=base_polar.elevon_deg,
+                panel_count=base_polar.panel_count,
+            )
+        if not base_polar.valid or not self.polar_is_finite(base_polar):
+            return self._invalid_polar(
+                ref_area_m2=base_polar.ref_area_m2,
+                ref_chord_m=base_polar.ref_chord_m,
+                ref_span_m=base_polar.ref_span_m,
+                dihedral_deg=base_polar.dihedral_deg,
+                elevon_deg=base_polar.elevon_deg,
+                panel_count=base_polar.panel_count,
+            )
         cal = self.calibration
         c_ref = max(float(base_polar.ref_chord_m), 1.0e-3)
-        re = max(float(speed_mps) * c_ref / self.nu, 1.0e3)
+        re = max(spd * c_ref / self.nu, 1.0e3)
         cf_lam = 1.328 / math.sqrt(re)
         re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
-        cd0_thick = 0.20 * max(0.0, (float(nose_thickness_m) - 0.0020) / c_ref)
+        cd0_thick = 0.20 * max(0.0, (nt - 0.0020) / c_ref)
         cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2) + cd0_thick
-        cd0_new = max(2.0 * cf_lam * float(wet_ratio) + cd0_form, 0.008)
-        if not base_polar.valid:
-            return replace(base_polar, cd0=max(cd0_new, 0.4), ref_speed_mps=float(speed_mps))
+        cd0_new = max(2.0 * cf_lam * wr + cd0_form, 0.008)
         if cn_r_phys is not None:
             cn_r_new = float(
                 np.clip(
@@ -1082,6 +1173,39 @@ class VLMSolver:
         nose_thickness_m: float = 0.0,
     ) -> VLMPolar:
         """Compute a complete aerodynamic polar directly from folded 3D origami faces."""
+        spd = float(speed_mps)
+        raw_s = float(ref_area_m2)
+        raw_c = float(ref_chord_m)
+        raw_b = float(ref_span_m)
+        raw_dih = float(dihedral_deg)
+        raw_elv = float(elevon_deg)
+        raw_nt = float(nose_thickness_m)
+        cg_valid = (
+            len(cg_m) == 3
+            and all(math.isfinite(float(v)) for v in cg_m)
+        )
+        if not (
+            math.isfinite(spd)
+            and spd > 0.0
+            and math.isfinite(raw_s)
+            and raw_s > 0.0
+            and math.isfinite(raw_c)
+            and raw_c > 0.0
+            and math.isfinite(raw_b)
+            and raw_b > 0.0
+            and math.isfinite(raw_dih)
+            and math.isfinite(raw_elv)
+            and math.isfinite(raw_nt)
+            and cg_valid
+        ):
+            self._last_speed_invariants = None
+            return self._invalid_polar(
+                ref_area_m2=raw_s,
+                ref_chord_m=raw_c,
+                ref_span_m=raw_b,
+                dihedral_deg=raw_dih,
+                elevon_deg=raw_elv,
+            )
         tri_cache = _triangulate_faces(faces)
         panels = extract_vlm_panels_from_faces(
             faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord, _tri_cache=tri_cache
@@ -1216,7 +1340,7 @@ class VLMSolver:
             )
         )
 
-        return VLMPolar(
+        polar = VLMPolar(
             cl0=cl0_cal,
             cl_alpha=cl_alpha,
             cm0=cm0_cal,
@@ -1241,10 +1365,21 @@ class VLMSolver:
             cm_q=float(cm_q_geom),
             cl_p=float(cl_p_geom),
             cn_r=float(cn_r_geom),
-            ref_speed_mps=float(speed_mps),
+            ref_speed_mps=spd,
             cd0_re_exp=float(cal.cd0_re_exp),
             x_ac_shift_c=float(cal.x_ac_shift_c),
             polhamus_cm_coeff=0.08,
             cm_alpha_dot=float(cm_alpha_dot_geom),
             valid=True,
         )
+        if not self.polar_is_finite(polar):
+            self._last_speed_invariants = None
+            return self._invalid_polar(
+                ref_area_m2=s_ref,
+                ref_chord_m=c_ref,
+                ref_span_m=b_ref,
+                dihedral_deg=raw_dih,
+                elevon_deg=raw_elv,
+                panel_count=len(panels),
+            )
+        return polar
