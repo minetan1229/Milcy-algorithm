@@ -25,6 +25,7 @@ from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
     point_in_polygon3d,
+    segments_cross,
     separated_polygons,
     adjacent_panel_pairs,
     detect_penetrations,
@@ -99,20 +100,34 @@ def detect_strict_self_intersections(
     }
 
     count = len(faces)
-    for i in range(count):
-        fi = faces[i]
-        pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
-        if len(pi) < 3:
+    edge_eps = max(float(tolerance), 1.0e-5)
+    polys = [(polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces]
+    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = []
+    for poly in polys:
+        if len(poly) < 3:
+            aabbs.append(None)
             continue
-        raw_pi = list(fi.poly3d)
+        x0, y0, z0 = poly[0]
+        x1, y1, z1 = x0, y0, z0
+        for px, py, pz in poly[1:]:
+            x0, x1 = (px if px < x0 else x0), (px if px > x1 else x1)
+            y0, y1 = (py if py < y0 else y0), (py if py > y1 else y1)
+            z0, z1 = (pz if pz < z0 else z0), (pz if pz > z1 else z1)
+        aabbs.append((x0, x1, y0, y1, z0, z1))
+    for i in range(count):
+        ai = aabbs[i]
+        if ai is None:
+            continue
+        fi, pi, raw_pi = faces[i], polys[i], faces[i].poly3d
         for j in range(i + 1, count):
+            aj = aabbs[j]
+            if aj is None or ai[1] < aj[0] - edge_eps or aj[1] < ai[0] - edge_eps or ai[3] < aj[2] - edge_eps or aj[3] < ai[2] - edge_eps or ai[5] < aj[4] - edge_eps or aj[5] < ai[4] - edge_eps:
+                continue
             fj = faces[j]
             pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
             if pair_key in adjacent or pair_key in seen_pairs:
                 continue
-            pj = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else list(fj.poly3d)
-            if len(pj) < 3:
-                continue
+            pj = polys[j]
 
             pierced = False
             for k in range(len(pi)):
@@ -142,10 +157,7 @@ def detect_strict_self_intersections(
                     + fi.normal[2] * fj.normal[2]
                 )
                 if n_dot > 0.99:
-                    from milcy.origami.genome import segments_cross
-
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
-                    edge_eps = max(float(tolerance), 1.0e-5)
                     for ki in range(len(pi)):
                         a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
                         for kj in range(len(pj)):
@@ -636,8 +648,14 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                report = evaluate_grip(geometry_obj)
-                p_raw = getattr(report, "penetrations", None)
+                gc = getattr(candidate, "_tier0_grip_cache", None)
+                if isinstance(gc, tuple) and len(gc) == 5 and gc[0] == candidate.config and gc[1] is candidate.raw_genome and gc[2] is candidate.geometry and candidate.geometry is not None and int(candidate.geometry.penetrations) == gc[3]:
+                    p_raw = gc[4]
+                else:
+                    report = evaluate_grip(geometry_obj)
+                    p_raw = getattr(report, "penetrations", None)
+                    if candidate.geometry is not None:
+                        setattr(candidate, "_tier0_grip_cache", (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw))
                 p_invalid = False
                 p_count: Optional[int] = None
                 if p_raw is None or isinstance(p_raw, bool):
