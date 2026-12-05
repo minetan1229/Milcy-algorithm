@@ -16,6 +16,11 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from milcy.interfaces import (
     MAX_FOLD_STEPS,
     MIN_FOLD_STEPS,
+    PAPER_MODE_CLIP_BALLAST,
+    PAPER_MODE_PURE_A4_80GSM,
+    PURE_A4_MAX_GSM,
+    PURE_A4_MIN_GSM,
+    VALID_PAPER_MODES,
     AircraftCandidate,
     AirframeGeometry,
     ParametricOrigamiConfig,
@@ -500,14 +505,28 @@ def _validate_config_params(config: ParametricOrigamiConfig) -> Tuple[List[str],
     if fc is not None:
         if fc != int(fc) or fc < 3.0 or fc > 6.0:
             range_reasons.append(f"nose.fold_count {nose.fold_count!r} outside valid integer range [3, 6]")
+    paper_mode = getattr(config, "paper_mode", PAPER_MODE_CLIP_BALLAST)
+    if paper_mode not in VALID_PAPER_MODES:
+        range_reasons.append(f"Invalid paper_mode {paper_mode!r}; expected one of {VALID_PAPER_MODES}")
+
     if ballast is not None:
-        if ballast < 0.0 or ballast > 1.5:
+        if paper_mode == PAPER_MODE_PURE_A4_80GSM:
+            if ballast != 0.0:
+                range_reasons.append(
+                    f"pure_a4_80gsm mode forbids external nose ballast: nose_ballast_g={ballast:.4f} != 0.0"
+                )
+        elif ballast < 0.0 or ballast > 1.5:
             range_reasons.append(f"nose.nose_ballast_g {ballast:.4f} outside valid range [0.0, 1.5]")
     if dih is not None:
         if dih < -5.0 or dih > 15.0:
             range_reasons.append(f"wing.dihedral_deg {dih:.4f} outside valid range [-5.0, 15.0]")
     if gsm is not None:
-        if gsm < MIN_PAPER_GSM or gsm > MAX_PAPER_GSM:
+        if paper_mode == PAPER_MODE_PURE_A4_80GSM:
+            if gsm < PURE_A4_MIN_GSM or gsm > PURE_A4_MAX_GSM:
+                range_reasons.append(
+                    f"pure_a4_80gsm mode requires paper_gsm in [{PURE_A4_MIN_GSM:.1f}, {PURE_A4_MAX_GSM:.1f}], got {gsm:.4f}"
+                )
+        elif gsm < MIN_PAPER_GSM or gsm > MAX_PAPER_GSM:
             range_reasons.append(
                 f"paper_gsm {gsm:.4f} outside valid range [{MIN_PAPER_GSM:.1f}, {MAX_PAPER_GSM:.1f}]"
             )
@@ -900,6 +919,10 @@ class OrigamiAdapter:
             if cg_layers > 0:
                 candidate.metadata["grip_cg_layers"] = cg_layers
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
+        candidate.metadata["paper_mode"] = str(getattr(config, "paper_mode", PAPER_MODE_CLIP_BALLAST))
+        ballast_val = float(getattr(config.nose, "nose_ballast_g", 0.0) or 0.0)
+        if math.isfinite(ballast_val) and ballast_val > 0.0:
+            candidate.metadata["delta_cd0_clip"] = round(0.0012 * ballast_val, 6)
         if fold_failed:
             candidate.metadata["fold_failed"] = True
             candidate.metadata["fold_error"] = fold_error

@@ -5,7 +5,16 @@ import math
 import random
 from typing import Callable, Dict, List, Optional, Tuple
 
-from milcy.interfaces import AircraftCandidate, ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
+from milcy.interfaces import (
+    AircraftCandidate,
+    PAPER_MODE_CLIP_BALLAST,
+    PAPER_MODE_PURE_A4_80GSM,
+    PURE_A4_DEFAULT_GSM,
+    PaperMode,
+    ParametricNoseSpec,
+    ParametricOrigamiConfig,
+    ParametricWingSpec,
+)
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
@@ -30,6 +39,7 @@ class MAPElitesEngine:
         surrogate_oversample: int = 3,
         surrogate_ucb_kappa: float = 0.5,
         surrogate_min_samples: int = 12,
+        paper_mode: PaperMode = PAPER_MODE_CLIP_BALLAST,
     ) -> None:
         self.archive = archive or MAPElitesGridArchive()
         self.adapter = adapter or OrigamiAdapter()
@@ -49,6 +59,7 @@ class MAPElitesEngine:
             {} for _ in range(self.num_islands)
         ]
         self._eval_counter: int = 0
+        self.paper_mode: PaperMode = paper_mode
 
     def _next_candidate_id(self) -> str:
         self._eval_counter += 1
@@ -138,7 +149,7 @@ class MAPElitesEngine:
 
     def bootstrap_population(self, count: int = 5, mcts_iterations: int = 30) -> None:
         """Seed the archive and islands using high-quality MCTS skeletons."""
-        mcts = MCTSOrigamiGenerator(adapter=self.adapter, seed=self.rng.randint(1, 100000))
+        mcts = MCTSOrigamiGenerator(adapter=self.adapter, seed=self.rng.randint(1, 100000), paper_mode=self.paper_mode)
         seeds = mcts.search_valid_candidates(iterations=mcts_iterations, top_k=count)
         for idx, raw_seed in enumerate(seeds):
             # Recompile with deterministic ID and full macro_steps for reproducibility & A4 export
@@ -162,10 +173,19 @@ class MAPElitesEngine:
             for _, c in self.archive.cells.values()
         )
         if not has_stable_seed:
-            stable_cfg = ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=1.3),
-                wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=3.0, elevon_right_deg=3.0),
-            )
+            if self.paper_mode == PAPER_MODE_PURE_A4_80GSM:
+                stable_cfg = ParametricOrigamiConfig(
+                    nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.58, nose_length_ratio=0.36, nose_ballast_g=0.0),
+                    wing=ParametricWingSpec(wingspan_ratio=0.72, dihedral_deg=4.0, elevon_left_deg=2.5, elevon_right_deg=2.5),
+                    paper_gsm=PURE_A4_DEFAULT_GSM,
+                    paper_mode=PAPER_MODE_PURE_A4_80GSM,
+                )
+            else:
+                stable_cfg = ParametricOrigamiConfig(
+                    nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=1.3),
+                    wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=3.0, elevon_right_deg=3.0),
+                    paper_mode=self.paper_mode,
+                )
             stable_cand = self.adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed")
             valid_s, _ = validate_tier0(stable_cand)
             if valid_s and stable_cand.geometry is not None and (stable_cand.metadata.get("tier0_valid") is not False):
@@ -177,8 +197,13 @@ class MAPElitesEngine:
                     self._islands[0][b_idx] = stable_cand
 
         if not self.archive.cells:
+            fallback_cfg = (
+                ParametricOrigamiConfig(paper_gsm=PURE_A4_DEFAULT_GSM, paper_mode=PAPER_MODE_PURE_A4_80GSM)
+                if self.paper_mode == PAPER_MODE_PURE_A4_80GSM
+                else ParametricOrigamiConfig(paper_mode=self.paper_mode)
+            )
             default_cand = self.adapter.compile_candidate(
-                ParametricOrigamiConfig(), candidate_id="init-seed-001"
+                fallback_cfg, candidate_id="init-seed-001"
             )
             valid, _ = validate_tier0(default_cand)
             if valid and default_cand.geometry is not None and (default_cand.metadata.get("tier0_valid") is not False):

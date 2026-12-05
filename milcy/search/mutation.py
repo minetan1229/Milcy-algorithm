@@ -6,6 +6,11 @@ import random
 from typing import Optional
 
 from milcy.interfaces import (
+    PAPER_MODE_CLIP_BALLAST,
+    PAPER_MODE_PURE_A4_80GSM,
+    PURE_A4_DEFAULT_GSM,
+    PURE_A4_MAX_GSM,
+    PURE_A4_MIN_GSM,
     ParametricKeelSpec,
     ParametricNoseSpec,
     ParametricOrigamiConfig,
@@ -41,11 +46,29 @@ def mutate_parametric_config(
     if r.random() < mutation_rate:
         new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.42)
 
+    paper_mode = getattr(parent, "paper_mode", PAPER_MODE_CLIP_BALLAST)
+    is_pure_a4 = paper_mode == PAPER_MODE_PURE_A4_80GSM
+    new_ballast = (
+        0.0
+        if is_pure_a4
+        else _clamp(
+            float(getattr(nose, "nose_ballast_g", 0.0)) + (r.gauss(0.0, 0.35) if r.random() < mutation_rate else 0.0),
+            0.0,
+            1.5,
+        )
+    )
+    new_gsm = (
+        _clamp(float(parent.paper_gsm), PURE_A4_MIN_GSM, PURE_A4_MAX_GSM)
+        if is_pure_a4
+        else float(parent.paper_gsm)
+    )
+    if is_pure_a4 and not (PURE_A4_MIN_GSM <= float(parent.paper_gsm) <= PURE_A4_MAX_GSM):
+        new_gsm = PURE_A4_DEFAULT_GSM
     mutated_nose = ParametricNoseSpec(
         fold_count=new_fold_count,
         taper_ratio=new_taper,
         nose_length_ratio=new_nose_len,
-        nose_ballast_g=_clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < mutation_rate else 0.0), 0.0, 1.5),
+        nose_ballast_g=new_ballast,
         fold_angles_deg=nose.fold_angles_deg,
     )
 
@@ -101,8 +124,9 @@ def mutate_parametric_config(
         nose=mutated_nose,
         keel=mutated_keel,
         wing=mutated_wing,
-        paper_gsm=parent.paper_gsm,
+        paper_gsm=new_gsm,
         grain_angle_deg=parent.grain_angle_deg,
+        paper_mode=paper_mode,
     )
     if child == parent:
         delta_e = r.choice([-0.8, 0.8])
@@ -120,8 +144,9 @@ def mutate_parametric_config(
                 winglet_angle_deg=new_winglet,
                 has_winglet=new_has_winglet,
             ),
-            paper_gsm=parent.paper_gsm,
+            paper_gsm=new_gsm,
             grain_angle_deg=parent.grain_angle_deg,
+            paper_mode=paper_mode,
         )
     return child
 
@@ -135,12 +160,17 @@ def crossover_parametric_config(
     r = rng or random.Random()
     w = r.uniform(0.25, 0.75)
 
+    mode_a = getattr(parent_a, "paper_mode", PAPER_MODE_CLIP_BALLAST)
+    mode_b = getattr(parent_b, "paper_mode", PAPER_MODE_CLIP_BALLAST)
+    xo_mode = PAPER_MODE_PURE_A4_80GSM if (mode_a == PAPER_MODE_PURE_A4_80GSM or mode_b == PAPER_MODE_PURE_A4_80GSM) else mode_a
+    is_pure_xo = xo_mode == PAPER_MODE_PURE_A4_80GSM
+
     na, nb = parent_a.nose, parent_b.nose
     nose = ParametricNoseSpec(
         fold_count=na.fold_count if r.random() < 0.5 else nb.fold_count,
         taper_ratio=_clamp(w * na.taper_ratio + (1.0 - w) * nb.taper_ratio, 0.45, 0.85),
         nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.42),
-        nose_ballast_g=_clamp(
+        nose_ballast_g=0.0 if is_pure_xo else _clamp(
             w * float(getattr(na, "nose_ballast_g", 0.0)) + (1.0 - w) * float(getattr(nb, "nose_ballast_g", 0.0)),
             0.0,
             1.5,
@@ -169,10 +199,14 @@ def crossover_parametric_config(
         has_winglet=wa.has_winglet if r.random() < 0.5 else wb.has_winglet,
     )
 
+    chosen_gsm = parent_a.paper_gsm
+    if is_pure_xo and not (PURE_A4_MIN_GSM <= float(chosen_gsm) <= PURE_A4_MAX_GSM):
+        chosen_gsm = PURE_A4_DEFAULT_GSM
     return ParametricOrigamiConfig(
         nose=nose,
         keel=keel,
         wing=wing,
-        paper_gsm=parent_a.paper_gsm,
+        paper_gsm=chosen_gsm,
         grain_angle_deg=parent_a.grain_angle_deg if r.random() < 0.5 else parent_b.grain_angle_deg,
+        paper_mode=xo_mode,
     )

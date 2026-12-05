@@ -22,3 +22,6 @@ surrogate:
   oversample: 3
   ucb_kappa: 0.5
   min_samples: 12
+
+# Paper & ballast mode: clip_ballast (default) | pure_a4_80gsm (unballasted 80gsm A4)
+paper_mode: clip_ballast

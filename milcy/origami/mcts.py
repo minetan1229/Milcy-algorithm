@@ -14,6 +14,10 @@ from typing import Any, List, Optional, Set, Tuple
 from milcy.interfaces import (
     AircraftCandidate,
     GeometricStaticScore,
+    PAPER_MODE_CLIP_BALLAST,
+    PAPER_MODE_PURE_A4_80GSM,
+    PURE_A4_DEFAULT_GSM,
+    PaperMode,
     ParametricOrigamiConfig,
 )
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
@@ -72,9 +76,11 @@ class MCTSOrigamiGenerator:
         self,
         adapter: Optional[OrigamiAdapter] = None,
         seed: int = 42,
+        paper_mode: PaperMode = PAPER_MODE_CLIP_BALLAST,
     ) -> None:
         self.adapter = adapter or OrigamiAdapter()
         self.rng = random.Random(seed)
+        self.paper_mode: PaperMode = paper_mode
 
     def evaluate_leaf_geometry(self, config: ParametricOrigamiConfig) -> Tuple[GeometricStaticScore, Optional[AircraftCandidate]]:
         """Fast geometric non-6DoF evaluation for MCTS rollout/leaf."""
@@ -143,10 +149,16 @@ class MCTSOrigamiGenerator:
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
-            ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
-            ("nose_ballast_12g", replace(base, nose=replace(base.nose, nose_ballast_g=1.2))),
-            ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),
-            ("nose_less_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=max(0.0, float(getattr(base.nose, "nose_ballast_g", 0.0)) - 0.5)))),
+            *(
+                []
+                if self.paper_mode == PAPER_MODE_PURE_A4_80GSM
+                else [
+                    ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
+                    ("nose_ballast_12g", replace(base, nose=replace(base.nose, nose_ballast_g=1.2))),
+                    ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),
+                    ("nose_less_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=max(0.0, float(getattr(base.nose, "nose_ballast_g", 0.0)) - 0.5)))),
+                ]
+            ),
             # Phase 2 Keel variations
             ("keel_deeper_locked", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02), has_lock_fold=True))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),
@@ -172,7 +184,11 @@ class MCTSOrigamiGenerator:
         top_k: int = 5,
     ) -> List[AircraftCandidate]:
         """Run UCB1-Tuned MCTS search and return diverse Tier-0 compliant candidates."""
-        root_cfg = ParametricOrigamiConfig()
+        root_cfg = (
+            ParametricOrigamiConfig(paper_gsm=PURE_A4_DEFAULT_GSM, paper_mode=PAPER_MODE_PURE_A4_80GSM)
+            if self.paper_mode == PAPER_MODE_PURE_A4_80GSM
+            else ParametricOrigamiConfig()
+        )
         root = MCTSNode(config=root_cfg)
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
         best_candidates: List[Tuple[float, AircraftCandidate]] = []
@@ -213,7 +229,7 @@ class MCTSOrigamiGenerator:
                 break
 
         if not unique_results:
-            fallback = self.adapter.compile_candidate(ParametricOrigamiConfig())
+            fallback = self.adapter.compile_candidate(root_cfg)
             valid, _ = validate_tier0(fallback)
             if valid and fallback.geometry is not None and (fallback.metadata.get("tier0_valid") is not False):
                 unique_results.append(fallback)
