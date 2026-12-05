@@ -151,7 +151,7 @@ class MCTSOrigamiGenerator:
             ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),
             ("nose_less_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=max(0.0, float(getattr(base.nose, "nose_ballast_g", 0.0)) - 0.5)))),
             # Phase 2 Keel variations
-            ("keel_deeper_locked", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02), has_lock_fold=True))),
+            ("keel_deeper", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02)))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),
             # Phase 3 Wing variations
             ("wing_higher_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=min(0.88, base.wing.wingspan_ratio + 0.06)))),
