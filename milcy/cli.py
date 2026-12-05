@@ -159,8 +159,16 @@ def run_pipeline(
         }
         exported.append(entry)
 
-    # Re-sort descending after trim optimization so rank order matches final composite_score
-    exported.sort(key=lambda e: (float(e.get("composite_score", 0.0)), float(e.get("robustness_score", 0.0))), reverse=True)
+    # Re-sort descending after trim optimization; gate out collapsed elites (robustness_score <= 0.0)
+    # so a structurally failed candidate can never take Rank 1 ahead of a surviving elite.
+    exported.sort(
+        key=lambda e: (
+            1 if float(e.get("robustness_score", 0.0)) > 0.0 else 0,
+            float(e.get("composite_score", 0.0)),
+            float(e.get("robustness_score", 0.0)),
+        ),
+        reverse=True,
+    )
 
     # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):
