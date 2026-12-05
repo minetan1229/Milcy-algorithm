@@ -36,7 +36,7 @@ def generate_openfoam_case(
     nu_m2_s: float = 1.5e-5,
     solver: str = "simpleFoam",
     end_time: Optional[float] = None,
-    turbulence_model: str = "kOmegaSST",
+    turbulence_model: str = "kOmegaSSTLM",
     n_surface_layers: Optional[int] = None,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
@@ -662,6 +662,7 @@ def parse_openfoam_force_coeffs(
     ref_chord_m: Optional[float] = None,
     ref_span_m: Optional[float] = None,
     body_frame_signs: bool = True,
+    alpha_deg: float = 0.0,
 ) -> Dict[str, float]:
     """Parse OpenFOAM `forceCoeffs` `coefficient.dat` and average converged tail samples."""
     path = Path(coeff_dat_path)
@@ -723,18 +724,29 @@ def parse_openfoam_force_coeffs(
     cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
     converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
-    roll_sign = -1.0 if body_frame_signs else 1.0
     lat_scale = (
         float(ref_chord_m) / max(float(ref_span_m), 1.0e-6)
         if (ref_chord_m is not None and ref_span_m is not None and float(ref_span_m) > 1.0e-6)
         else 1.0
     )
+    cm_roll_raw = sum(r[3] for r in tail) * inv
+    cm_yaw_raw = sum(r[4] for r in tail) * inv
+    if body_frame_signs:
+        # Wind-axis (dragDir, liftDir) -> Body-axis (+X fwd, +Y up, +Z right) rotation by alpha:
+        #   [Cl_body; Cn_body] = [[-cos(a), sin(a)], [sin(a), cos(a)]] @ [CmRoll_OF; CmYaw_OF]
+        a_rad = math.radians(float(alpha_deg))
+        ca_of, sa_of = math.cos(a_rad), math.sin(a_rad)
+        cm_roll_out = lat_scale * (-ca_of * cm_roll_raw + sa_of * cm_yaw_raw)
+        cm_yaw_out = lat_scale * (sa_of * cm_roll_raw + ca_of * cm_yaw_raw)
+    else:
+        cm_roll_out = lat_scale * cm_roll_raw
+        cm_yaw_out = lat_scale * cm_yaw_raw
     return {
         "cd": cd_mean,
         "cl": cl_mean,
         "cm_pitch": cm_pitch_mean,
-        "cm_roll": roll_sign * lat_scale * (sum(r[3] for r in tail) * inv),
-        "cm_yaw": lat_scale * (sum(r[4] for r in tail) * inv),
+        "cm_roll": cm_roll_out,
+        "cm_yaw": cm_yaw_out,
         "samples": float(len(tail)),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,
