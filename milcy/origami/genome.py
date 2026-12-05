@@ -938,6 +938,14 @@ def fold_genome(
                     f,
                     poly3d=[(p[0], p[1] - y_datum, p[2]) for p in f.poly3d],
                     centroid3d=(f.centroid3d[0], f.centroid3d[1] - y_datum, f.centroid3d[2]),
+                    links=tuple(
+                        _dc_replace(
+                            lk,
+                            a=(lk.a[0], lk.a[1] - y_datum, lk.a[2]),
+                            b=(lk.b[0], lk.b[1] - y_datum, lk.b[2]),
+                        )
+                        for lk in f.links
+                    ),
                 )
                 for f in faces
             ]

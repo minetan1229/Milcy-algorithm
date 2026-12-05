@@ -778,6 +778,11 @@ def _compile_pattern(
                     if _clip_segment_to_poly_edges_3d(lk.a, lk.b, nbr_f.poly3d) is not None:
                         valid_lks.append(lk)
                 f_cur.links = valid_lks
+            for f_cur in produced:
+                for lk in list(f_cur.links):
+                    nbr_f = by_fid.get(lk.neighbour_fid)
+                    if nbr_f is not None and not any(nl.neighbour_fid == f_cur.fid for nl in nbr_f.links):
+                        nbr_f.links.append(CreaseLink(lk.key, lk.a, lk.b, f_cur.fid))
         faces = produced
 
     return CreasePattern(key=key, label=label, faces=faces, nodes=nodes, creases=creases)
