@@ -389,7 +389,9 @@ class LightweightFlight6DoF:
                 cl_max=cl_max,
                 xp=xp, sin_alpha=sa, cos_alpha=ca,
             )
-            cl_plate = 2.0 * sa * ca * xp.abs(ca)
+            # Scale flat-plate post-stall lift so peak 4/(3*sqrt(3)) never exceeds 0.85 * cl_max
+            cl_plate_scale = xp.minimum(1.0, xp.maximum(cl_max, 0.0) * (0.85 / 0.769800358919501))
+            cl_plate = cl_plate_scale * (2.0 * sa * ca * xp.abs(ca))
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
@@ -652,6 +654,7 @@ class LightweightFlight6DoF:
         for i in range(B):
             pol, Im, Ii = polars[i], I_mat_np[i], I_inv_np[i]
             inv_m, s_ref, c_ref, b_ref, cl0, cl_a, cd0, ind_k, cm0, cm_a, cl_mx, a_st = 1.0 / max(float(masses_kg[i]), 1e-4), float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m), float(pol.cl0), float(pol.cl_alpha), float(pol.cd0), float(pol.induced_k), float(pol.cm0), float(pol.cm_alpha), float(pol.cl_max), math.radians(float(pol.stall_alpha_deg))
+            cl_pl_sc = min(1.0, max(cl_mx, 0.0) * (0.85 / 0.769800358919501))
             inv_st, pkv, pcm, ref_v, cd0_e, cl_p, cm_q, cm_ad, cn_r, cl_b, cn_b, cy_b, cl_r0, cn_y0, x_ac, sm_raw, half_rho_s = 1.0 / max(math.radians(45.0) - a_st, 1e-6), float(getattr(pol, "polhamus_kv", 0.0)), float(getattr(pol, "polhamus_cm_coeff", 0.08)), max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5), float(getattr(pol, "cd0_re_exp", 0.35)), float(getattr(pol, "cl_p", -0.50)), float(getattr(pol, "cm_q", -0.95)), float(getattr(pol, "cm_alpha_dot", -0.20)), float(getattr(pol, "cn_r", -0.22)), float(cl_beta_list[i]), float(pol.cn_beta), float(pol.cy_beta), float(pol.cl_roll0), float(pol.cn_yaw0), cm_a / max(cl_a, 0.2), -cm_a / max(cl_a, 0.2) / 0.18, 0.5 * rho * s_ref
             sm_p, im00, im01, im02, im10, im11, im12, im20, im21, im22, ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22 = (0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))), float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2]), float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2]), float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2]), float(Ii[0, 0]), float(Ii[0, 1]), float(Ii[0, 2]), float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2]), float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
             lp_c, lq_c, lr_c, wp_c, wy_c, (px, py, pz, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r) = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00), 0.25 * rho * s_ref * c_ref * c_ref * (fabs(cm_q) + fabs(cm_ad)) * fabs(ii22), 0.25 * rho * s_ref * b_ref * b_ref * fabs(cn_r) * fabs(ii11), half_rho_s * c_ref * fabs(cm_a) * fabs(ii22), half_rho_s * b_ref * fabs(cn_b) * fabs(ii11), (float(v) for v in y0_np[i])
@@ -665,7 +668,7 @@ class LightweightFlight6DoF:
                 b_arg, ts, sa, ca, re_r = vz / s_spd, (fabs(alpha) - a_st) * inv_st, sin(alpha), cos(alpha), (ref_v / (1.5 if s_spd < 1.5 else s_spd)) ** cd0_e
                 beta, ts, cd0_d = asin(-0.999 if b_arg < -0.999 else (0.999 if b_arg > 0.999 else b_arg)), (0.0 if ts < 0.0 else (1.0 if ts > 1.0 else ts)), cd0 * (0.70 if re_r < 0.70 else (1.85 if re_r > 1.85 else re_r))
                 ws, (cl_a_, _, cd_a_, cm_a_) = ts * ts * (3.0 - 2.0 * ts), ev_att(alpha, cl0 + cl_a * alpha, cm0 + cm_a * alpha, cd0_d, ind_k, pkv, x_ac, pcm, cl_mx, sa, ca)
-                cl, cd_t, cm_st, q_s, vhx, vhy, vhz, vxy = (1.0 - ws) * cl_a_ + ws * (2.0 * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx / s_spd, vy / s_spd, vz / s_spd, sqrt(vx * vx + vy * vy)
+                cl, cd_t, cm_st, q_s, vhx, vhy, vhz, vxy = (1.0 - ws) * cl_a_ + ws * (cl_pl_sc * 2.0 * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx / s_spd, vy / s_spd, vz / s_spd, sqrt(vx * vx + vy * vy)
                 cd, p_hat, y_hat, pt_hat, (lx, ly, sx, sy, sz) = (0.01 if (cd0_d if cd_t < cd0_d else cd_t) < 0.01 else (cd0_d if cd_t < cd0_d else cd_t)), (sp + rg) * b_ref / (2.0 * s_spd), sq * b_ref / (2.0 * s_spd), sr * c_ref / (2.0 * s_spd), ((-vy / vxy, vx / vxy, -vhz * (vx / vxy), vhz * (-vy / vxy), vhx * (vx / vxy) - vhy * (-vy / vxy)) if vxy > 1e-6 else (0.0, 1.0, 0.0, 0.0, 1.0))
                 sn, vxy2 = (sqrt(sx * sx + sy * sy + sz * sz) if vxy > 1e-6 else 1.0), vx * vx + vy * vy
                 fbx, fby, fbz = q_s * (-cd * vhx + cl * lx + cy_b * beta * sx / (1e-9 if sn < 1e-9 else sn)), q_s * (-cd * vhy + cl * ly + cy_b * beta * sy / (1e-9 if sn < 1e-9 else sn)), q_s * (-cd * vhz + cy_b * beta * sz / (1e-9 if sn < 1e-9 else sn))
