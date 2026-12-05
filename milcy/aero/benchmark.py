@@ -258,19 +258,13 @@ class DeterministicFlightBenchmark:
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
         if not (math.isfinite(t_m) and t_m > 0.0 and math.isfinite(e_span) and e_span > 0.0):
             return 1.0, 30.0, 0.0
-        # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
         layout = compute_origami_layout_params(candidate.config)
-        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(layout.fold_count)
-        # Multi-ply folded leading-edge root stiffening + continuous winglet-angle stiffening
-        # Uses layout.winglet_angle (SSOT with 3D folded mesh) weighted by sin^2(theta)
-        winglet_stiff = (
-            1.0 + 0.35 * (math.sin(math.radians(abs(float(layout.winglet_angle)))) ** 2)
-            if has_winglet
-            else 1.0
-        )
-        k_struct = winglet_stiff * (1.0 + 0.35 * max(0, fold_count - 2))
-        ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
+        # Timoshenko plate bending factor 1 / (1 - nu_md * nu_cd) with nu_md=0.25, nu_cd=0.25/1.8
+        timoshenko_factor = 1.0 / (1.0 - 0.25 * (0.25 / 1.8))
+        # Inboard multi-ply leading-edge root stiffening capped at 1.5x (no free-tip winglet inflation)
+        k_struct = min(1.5, 1.0 + 0.15 * max(0, fold_count - 2))
+        ei_nm2 = k_struct * timoshenko_factor * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Realistic launch-transient aerodynamic load (capped at 3.5g); elliptic/triangular
         # spanwise lift distribution produces ~0.45x the tip deflection of a uniform load.
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
@@ -338,13 +332,24 @@ class DeterministicFlightBenchmark:
                 and math.isfinite(flex_dih_deg)
                 and math.isfinite(stiff_factor)
                 and stiff_factor > 0.0
+                and tip_ratio <= 0.60
             ):
+                cand.metadata["vlm_polar"] = {
+                    "cd0": float(polar.cd0),
+                    "aeroelastic_tip_ratio": float(tip_ratio),
+                    "aeroelastic_dihedral_deg": float(flex_dih_deg),
+                    "stiffness_factor": float(stiff_factor),
+                }
                 res_fail = FlightBenchmarkResult(
-                    low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_invalid"),
-                    mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_invalid"),
+                    low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckled"),
+                    mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckled"),
                     composite_score=0.0,
                     valid=False,
-                    rejection_reason="Non-finite aeroelastic stiffness or structural collapse",
+                    rejection_reason=(
+                        f"Aeroelastic buckling/collapse: tip_ratio={tip_ratio:.3f} > 0.60"
+                        if math.isfinite(tip_ratio)
+                        else "Non-finite aeroelastic stiffness or structural collapse"
+                    ),
                 )
                 cand.benchmark = res_fail
                 results[idx] = res_fail
@@ -587,13 +592,18 @@ class DeterministicFlightBenchmark:
             and math.isfinite(flex_dih_deg)
             and math.isfinite(stiff_factor)
             and stiff_factor > 0.0
+            and tip_ratio <= 0.60
         ):
             res_flex_fail = FlightBenchmarkResult(
-                low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_invalid"),
-                mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_invalid"),
+                low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckled"),
+                mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckled"),
                 composite_score=0.0,
                 valid=False,
-                rejection_reason="Non-finite aeroelastic stiffness or structural collapse",
+                rejection_reason=(
+                    f"High-fidelity aeroelastic buckling/collapse: tip_ratio={tip_ratio:.3f} > 0.60"
+                    if math.isfinite(tip_ratio)
+                    else "Non-finite aeroelastic stiffness or structural collapse"
+                ),
             )
             candidate.benchmark = res_flex_fail
             return res_flex_fail
