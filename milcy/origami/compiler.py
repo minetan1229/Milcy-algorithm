@@ -173,16 +173,67 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 170.0]
+    _NON_FLAT_3D_PREFIXES = ("wing_l", "wing_r", "winglet_l", "winglet_r", "elevon_l", "elevon_r")
+    _INFINITE_NOSE_LABELS = frozenset((
+        "nose_reinforce_l", "nose_reinforce_r",
+        "nose_tuck_l", "nose_tuck_r",
+    ))
+
+    def _is_intentional_3d_step(st: FoldStep) -> bool:
+        lbl = str(st.label or "").lower()
+        return any(lbl.startswith(pref) for pref in _NON_FLAT_3D_PREFIXES)
+
+    # Defect 4: Audit all near-flat steps (>= 135 deg) excluding intentional 3D wing/winglet/elevon folds,
+    # and separately check degree-1/degree-3 tearing topologies across all non-3D steps (> 1 deg).
+    flat_steps = [
+        s for s in steps
+        if abs(s.fold_angle_deg) >= 135.0 and not _is_intentional_3d_step(s)
+    ]
+    non_flat_non_3d_steps = [
+        s for s in steps
+        if 1.0 < abs(s.fold_angle_deg) < 135.0 and not _is_intentional_3d_step(s)
+    ]
+
+    # Defect 1: Separate 3D right-hand mirror sign (up=False on *_r bilateral steps) from true UV M/V polarity.
+    left_partner_map: dict[str, FoldStep] = {
+        str(s.label): s for s in flat_steps if str(s.label or "").endswith("_l")
+    }
+
+    def _uv_mv_sense(st: FoldStep) -> int:
+        lbl = str(st.label or "")
+        if lbl.endswith("_r") and st.group:
+            left_s = left_partner_map.get(lbl[:-2] + "_l")
+            if left_s is not None and abs(st.fold_angle_deg + left_s.fold_angle_deg) <= 1.0e-3:
+                return 1 if left_s.mountain else -1
+        return 1 if st.mountain else -1
+
+    # Find nose_lock intersection along body centerline so folded-over tip flips M/V polarity physically
+    nose_lock_v: Optional[float] = None
+    for s in flat_steps:
+        if str(s.label or "") in ("nose_lock_l", "nose_lock_r"):
+            nose_lock_v = float(s.crease_line[0][1])
+            break
+
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
+        lbl = str(s.label or "")
         p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
         p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
-        seg = (p0, p1, 1 if s.mountain else -1)
-        raw_uv_segments.append(seg)
-        if not s.group and s.set_group_pair is None:
-            finite_uv_segments.append(seg)
+        sense = _uv_mv_sense(s)
+        if lbl == "body" and nose_lock_v is not None and 0.0 < nose_lock_v < 1.0:
+            vm = nose_lock_v * SHEET_LENGTH_M
+            pm = (p0[0], vm)
+            raw_uv_segments.append((p0, pm, sense))
+            raw_uv_segments.append((pm, p1, -sense))
+            continue
+        seg = (p0, p1, sense)
+        if lbl not in _INFINITE_NOSE_LABELS:
+            raw_uv_segments.append(seg)
+            # Defect 2: Check ALL finite steps (including group-tagged steps) for isolated degree-1 dead-end slits,
+            # excluding compiled nose_lock_l/r defining stubs whose cutting span is governed by the 2.5D replay.
+            if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
+                finite_uv_segments.append(seg)
     uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
@@ -200,28 +251,34 @@ def validate_crease_pattern_physics(
             seg_len_uv = math.hypot(du, dv)
             if seg_len_uv < 1.0e-9:
                 continue
-            step_sense = 1 if s.mountain else -1
+            step_sense = _uv_mv_sense(s)
+            is_inf_nose = str(s.label or "") in _INFINITE_NOSE_LABELS
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
             # Check all reflected layers (including even-bounce face_up=True layers) whose cut overlaps this segment
             for poly in list(kernel.polygons):
                 if poly.uv_affine_inv == id3:
                     continue
+                if is_inf_nose and s.group and poly.group not in s.group:
+                    continue
                 _, _, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                 if cut_seg is None:
                     continue
                 cu0, cv0 = cut_seg[0]
                 cu1, cv1 = cut_seg[1]
-                if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
-                    continue
-                # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
-                t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
-                t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
-                ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
-                if tb - ta <= 1.0e-3:
-                    continue
-                p_a = (u0 + ta * du, v0 + ta * dv)
-                p_b = (u0 + tb * du, v0 + tb * dv)
+                if is_inf_nose:
+                    p_a, p_b = (cu0, cv0), (cu1, cv1)
+                else:
+                    if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
+                        continue
+                    # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
+                    t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                    t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                    ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
+                    if tb - ta <= 1.0e-3:
+                        continue
+                    p_a = (u0 + ta * du, v0 + ta * dv)
+                    p_b = (u0 + tb * du, v0 + tb * dv)
                 uv0 = poly.to_uv(p_a)
                 uv1 = poly.to_uv(p_b)
                 mp0 = (uv0[0] * SHEET_WIDTH_M, uv0[1] * SHEET_LENGTH_M)
@@ -365,6 +422,27 @@ def validate_crease_pattern_physics(
                 vertex_clusters.append((ep, [(ang, sense_i)]))
     if len(uv_segments) > len(raw_uv_segments):
         vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
+    if non_flat_non_3d_steps:
+        nf_segs = [
+            (
+                (st.crease_line[0][0] * SHEET_WIDTH_M, st.crease_line[0][1] * SHEET_LENGTH_M),
+                (st.crease_line[1][0] * SHEET_WIDTH_M, st.crease_line[1][1] * SHEET_LENGTH_M),
+                1 if st.mountain else -1,
+            )
+            for st in non_flat_non_3d_steps
+        ]
+        nf_clusters = _collect_vertex_clusters(nf_segs)
+        nf_anchors = [anc for anc, _ in nf_clusters]
+        for anc, rays in nf_clusters:
+            if len(rays) == 3:
+                vertex_clusters.append((anc, rays))
+        for p0, p1, sense_i in nf_segs:
+            p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc in nf_anchors)
+            p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc in nf_anchors)
+            for ep, other, hit in ((p0, p1, p0_hit), (p1, p0, p1_hit)):
+                if _is_in(ep) and not hit:
+                    ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
+                    vertex_clusters.append((ep, [(ang, sense_i)]))
 
     max_kawasaki_err = 0.0
     maekawa_violations = 0
