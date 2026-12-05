@@ -43,6 +43,8 @@ class AeroelasticAssessment:
     buckled: bool
     torsional_divergence_speed_mps: float
     keel_buckling_safety_factor: float
+    torsional_divergence_margin: float = 0.0
+    effective_sweep_deg: float = 0.0
 
 
 def build_flexed_polar(
@@ -138,6 +140,72 @@ def _spanwise_layered_chord_profile(
             root_plies.append(max(1.0, layered_c[k] / c_env))
     le_layers = (sum(root_plies) / len(root_plies)) if root_plies else 1.0
     return profile, wing_area_total, le_layers
+
+
+def _compute_effective_sweep_deg(
+    candidate: AircraftCandidate,
+    semispan_m: float,
+) -> float:
+    """Estimate effective leading-edge sweep angle [deg] from the compiled 3D wing mesh."""
+    cached_fold = getattr(candidate, "_folded_cache", None)
+    faces = (
+        cached_fold[1].faces
+        if (isinstance(cached_fold, tuple) and len(cached_fold) == 2 and hasattr(cached_fold[1], "faces"))
+        else None
+    )
+    if not faces:
+        return 0.0
+
+    b_half = max(float(semispan_m), 1.0e-3)
+    z_root_lim = 0.25 * b_half
+    z_tip_lim = 0.75 * b_half
+    root_x_max = -1.0e9
+    root_z_at_xmax = 0.0
+    tip_x_max = -1.0e9
+    tip_z_at_xmax = b_half
+    has_root = False
+    has_tip = False
+
+    for face in faces:
+        verts = getattr(face, "poly3d", None)
+        if not verts or len(verts) < 3:
+            continue
+        p0x, p0y, p0z = float(verts[0][0]), float(verts[0][1]), float(verts[0][2])
+        is_wing_face = False
+        for i in range(1, len(verts) - 1):
+            p1x, p1y, p1z = float(verts[i][0]), float(verts[i][1]), float(verts[i][2])
+            p2x, p2y, p2z = float(verts[i + 1][0]), float(verts[i + 1][1]), float(verts[i + 1][2])
+            e1x, e1y, e1z = p1x - p0x, p1y - p0y, p1z - p0z
+            e2x, e2y, e2z = p2x - p0x, p2y - p0y, p2z - p0z
+            crx = e1y * e2z - e1z * e2y
+            cry = e1z * e2x - e1x * e2z
+            crz = e1x * e2y - e1y * e2x
+            area3d = 0.5 * math.sqrt(crx * crx + cry * cry + crz * crz)
+            if area3d >= 1.0e-9 and (abs(crz) / (2.0 * area3d)) <= 0.85:
+                is_wing_face = True
+                break
+        if not is_wing_face:
+            continue
+        for v in verts:
+            vx = float(v[0])
+            az = abs(float(v[2]))
+            if az <= z_root_lim and vx > root_x_max:
+                root_x_max = vx
+                root_z_at_xmax = az
+                has_root = True
+            if az >= z_tip_lim and vx > tip_x_max:
+                tip_x_max = vx
+                tip_z_at_xmax = az
+                has_tip = True
+
+    if not (has_root and has_tip):
+        return 0.0
+    dz = max(tip_z_at_xmax - root_z_at_xmax, 0.25 * b_half)
+    dx_le = root_x_max - tip_x_max
+    sweep_deg = math.degrees(math.atan2(dx_le, dz))
+    if not math.isfinite(sweep_deg):
+        return 0.0
+    return float(max(-30.0, min(70.0, sweep_deg)))
 
 
 def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMetric:
@@ -465,13 +533,28 @@ class DeterministicFlightBenchmark:
         )
         stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
 
+        eff_sweep_deg = _compute_effective_sweep_deg(candidate, semispan_m=semispan)
         v_div_mps, _ = torsional_divergence_speed_mps(
             semispan_m=semispan,
             mean_chord_m=c_mean,
             thickness_m=t_m,
             cl_alpha_per_rad=max(float(polar.cl_alpha), 1.0),
             leading_edge_layers=le_layers,
+            sweep_deg=eff_sweep_deg,
         )
+        v_div_val = float(v_div_mps)
+        v_div_margin = (
+            v_div_val / max(float(speed_mps), 1.0e-6)
+            if math.isfinite(v_div_val)
+            else 0.0
+        )
+        if (not math.isfinite(v_div_val)) or v_div_margin < 1.0:
+            buckled = True
+            stiffness_factor = 0.0
+        elif v_div_margin < 1.25:
+            div_ratio = max(0.0, min(1.0, (v_div_margin - 1.0) / 0.25))
+            stiffness_factor *= 0.75 + 0.25 * div_ratio
+
         local_keel_layers = int(
             candidate.metadata.get("grip_cg_layers", 0)
             or getattr(geom, "keel_layers", 2)
@@ -497,8 +580,10 @@ class DeterministicFlightBenchmark:
             dihedral_shift_deg=float(dihedral_shift_deg),
             stiffness_factor=float(stiffness_factor),
             buckled=bool(buckled),
-            torsional_divergence_speed_mps=float(v_div_mps),
+            torsional_divergence_speed_mps=v_div_val,
             keel_buckling_safety_factor=keel_sf_val,
+            torsional_divergence_margin=float(v_div_margin),
+            effective_sweep_deg=float(eff_sweep_deg),
         )
 
     @staticmethod
@@ -558,12 +643,21 @@ class DeterministicFlightBenchmark:
                 cand, polar, speed_mps=self.MID_SPEED_MPS
             )
             if assess.buckled:
+                rej_reason = (
+                    "Aeroelastic torsional divergence"
+                    if (
+                        assess.torsional_divergence_margin < 1.0
+                        and assess.tip_ratio <= 0.45
+                        and assess.keel_buckling_safety_factor >= 0.35
+                    )
+                    else "Aeroelastic wing buckling/collapse"
+                )
                 res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckling"),
                     mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckling"),
                     composite_score=0.0,
                     valid=False,
-                    rejection_reason="Aeroelastic wing buckling/collapse",
+                    rejection_reason=rej_reason,
                 )
                 cand.benchmark = res_fail
                 results[idx] = res_fail
@@ -707,6 +801,8 @@ class DeterministicFlightBenchmark:
                         "stiffness_factor": float(batch_flex[k].stiffness_factor),
                         "aeroelastic_buckled": bool(batch_flex[k].buckled),
                         "torsional_divergence_speed_mps": float(batch_flex[k].torsional_divergence_speed_mps),
+                        "torsional_divergence_margin": float(batch_flex[k].torsional_divergence_margin),
+                        "effective_sweep_deg": float(batch_flex[k].effective_sweep_deg),
                         "keel_buckling_safety_factor": float(batch_flex[k].keel_buckling_safety_factor),
                         "static_stability_factor": float(stab_factor),
                         "static_margin_norm": float(polar.static_margin_norm),
@@ -767,12 +863,21 @@ class DeterministicFlightBenchmark:
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
         if assess.buckled:
+            rej_reason_hf = (
+                "Aeroelastic torsional divergence"
+                if (
+                    assess.torsional_divergence_margin < 1.0
+                    and assess.tip_ratio <= 0.45
+                    and assess.keel_buckling_safety_factor >= 0.35
+                )
+                else "Aeroelastic wing buckling/collapse"
+            )
             res_buckled = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckling"),
                 mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckling"),
                 composite_score=0.0,
                 valid=False,
-                rejection_reason="Aeroelastic wing buckling/collapse",
+                rejection_reason=rej_reason_hf,
             )
             candidate.benchmark = res_buckled
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
@@ -903,6 +1008,8 @@ class DeterministicFlightBenchmark:
             "stiffness_factor": float(stiff_factor),
             "aeroelastic_buckled": bool(assess.buckled),
             "torsional_divergence_speed_mps": float(assess.torsional_divergence_speed_mps),
+            "torsional_divergence_margin": float(assess.torsional_divergence_margin),
+            "effective_sweep_deg": float(assess.effective_sweep_deg),
             "keel_buckling_safety_factor": float(assess.keel_buckling_safety_factor),
             "static_stability_factor": float(stab_factor),
             "static_margin_norm": float(0.5 * (polar_low.static_margin_norm + polar_mid.static_margin_norm)),

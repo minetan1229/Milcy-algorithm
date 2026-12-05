@@ -233,14 +233,18 @@ def torsional_divergence_speed_mps(
     leading_edge_layers: float = 1.0,
     leading_edge_chord_frac: float = 0.25,
     rho_kg_m3: float = 1.225,
+    sweep_deg: float = 0.0,
 ) -> Tuple[float, float]:
     """Estimate cantilever wing torsional divergence speed V_div [m/s] and GJ_eff [N*m^2].
 
-    Accounts for multi-ply unbonded leading-edge reinforcement over ``leading_edge_chord_frac``
-    and single-ply trailing edge via Saint-Venant torsional rigidity:
-        GJ_eff = (1/3) * G_12 * c * t^3 * (n_LE * f_LE + (1 - f_LE))
-        q_D = (pi^2 * GJ_eff) / (4 * e * c * L^2 * CL_alpha)
-        V_div = sqrt(2 * q_D / rho)
+    Models:
+      1. Folded leading-edge multi-ply semi-closed torsion-box rigidity over
+         ``leading_edge_chord_frac`` (reduces smoothly to single-ply Saint-Venant
+         when ``leading_edge_layers == 1.0``).
+      2. Forward elastic-axis shift toward the multi-ply leading edge.
+      3. Swept-wing bending-torsion washout stabilization (Diederich-Budiansky)
+         for aft-swept delta wings (``sweep_deg > 0``) and wash-in destabilization
+         for forward-swept wings (``sweep_deg < 0``).
     """
     L = max(float(semispan_m), 1.0e-3)
     c = max(float(mean_chord_m), 1.0e-3)
@@ -252,14 +256,30 @@ def torsional_divergence_speed_mps(
 
     n_le = max(1.0, float(leading_edge_layers))
     f_le = max(0.0, min(1.0, float(leading_edge_chord_frac)))
-    n_torsion_eff = n_le * f_le + (1.0 - f_le)
+    # Folded LE crease couples stacked plies into a semi-closed torsion box;
+    # reduces identically to n_box = 1.0 for single-ply (n_le == 1.0).
+    n_box = n_le * (1.0 + 0.85 * (max(0.0, n_le - 1.0) ** 1.35))
+    n_torsion_eff = n_box * f_le + (1.0 - f_le)
     gj_eff = (1.0 / 3.0) * g_12 * c * (t ** 3) * n_torsion_eff
 
     # Elastic axis shifts forward toward multi-ply leading edge as n_le increases,
-    # shrinking the AC-to-EA offset e from 0.25c (uniform single ply) toward 0.12c.
-    e_frac = max(0.12, 0.25 - 0.03 * min(n_le - 1.0, 4.0))
+    # shrinking the AC-to-EA offset e from 0.25c (uniform single ply) toward 0.10c.
+    e_frac = max(0.10, 0.25 - 0.035 * min(n_le - 1.0, 4.3))
     e_m = e_frac * c
-    q_d = (math.pi ** 2) * gj_eff / max(4.0 * e_m * c * (L ** 2) * cl_a, 1.0e-18)
+
+    sweep_val = float(sweep_deg) if math.isfinite(float(sweep_deg)) else 0.0
+    sweep_clamped = max(-30.0, min(70.0, sweep_val))
+    lam = math.radians(sweep_clamped)
+    tan_lam = math.tan(lam)
+    if sweep_clamped >= 0.0:
+        # Aft-swept delta washout stabilization (bending reduces streamwise AoA).
+        k_washout = 2.5
+        sweep_fac = (1.0 + k_washout * (tan_lam ** 2)) / max(math.cos(lam), 0.25)
+    else:
+        # Forward-swept wash-in destabilization.
+        sweep_fac = 1.0 / (1.0 + 2.0 * abs(tan_lam))
+
+    q_d = (math.pi ** 2) * gj_eff * sweep_fac / max(4.0 * e_m * c * (L ** 2) * cl_a, 1.0e-18)
     v_div = math.sqrt(max(2.0 * q_d / max(float(rho_kg_m3), 0.1), 0.0))
     return float(v_div), float(gj_eff)
 

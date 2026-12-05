@@ -94,6 +94,8 @@ class RobustnessEvaluator:
                     "aeroelastic_tip_ratio": assess.tip_ratio,
                     "stiffness_factor": 0.0,
                     "torsional_divergence_speed_mps": assess.torsional_divergence_speed_mps,
+                    "torsional_divergence_margin": assess.torsional_divergence_margin,
+                    "effective_sweep_deg": assess.effective_sweep_deg,
                     "keel_buckling_safety_factor": assess.keel_buckling_safety_factor,
                 },
             )
@@ -231,6 +233,8 @@ class RobustnessEvaluator:
                 "aeroelastic_tip_ratio": float(tip_ratio),
                 "polar_flex_induced_k": float(polar_flex.induced_k),
                 "torsional_divergence_speed_mps": float(assess.torsional_divergence_speed_mps),
+                "torsional_divergence_margin": float(assess.torsional_divergence_margin),
+                "effective_sweep_deg": float(assess.effective_sweep_deg),
                 "keel_buckling_safety_factor": float(assess.keel_buckling_safety_factor),
                 "fold_asymmetry_score": float(fold_asym_score),
                 "cg_shift_score": float(cg_shift_score),
