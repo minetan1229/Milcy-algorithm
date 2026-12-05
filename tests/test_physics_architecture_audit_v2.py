@@ -251,14 +251,22 @@ def test_phase2_calibration_kfold_out_of_sample_metrics() -> None:
 
 
 def test_p1_fold_count_6_passes_tier0_and_symmetric_perturbation() -> None:
-    """fold_count=6 at 100 gsm must pass Tier 0; symmetric +/- roll perturbations must not favor one side."""
+    """fold_count=6 at 100 gsm is rejected by Gallivan, passes on thin 50 gsm paper; symmetric +/- roll perturbations match."""
     from milcy.origami.adapter import validate_tier0
 
     adapter = OrigamiAdapter()
     cfg6 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35))
     cand6 = adapter.compile_candidate(cfg6, candidate_id="p1-fc6")
     ok6, reasons6 = validate_tier0(cand6)
-    assert ok6, f"fold_count=6 should pass Tier 0: {reasons6}"
+    assert not ok6 and any("Gallivan" in r for r in reasons6), f"fold_count=6 at 100gsm must fail Gallivan: {reasons6}"
+
+    cfg6_thin = ParametricOrigamiConfig(
+        paper_gsm=50.0,
+        nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.50),
+    )
+    cand6_thin = adapter.compile_candidate(cfg6_thin, candidate_id="p1-fc6-thin")
+    ok6_thin, reasons6_thin = validate_tier0(cand6_thin)
+    assert ok6_thin, f"fold_count=6 at 50gsm/0.50 should pass Tier 0: {reasons6_thin}"
 
     # Symmetric +/- elevon asymmetry must yield nearly identical perturbed composite scores
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu", perturbation_weight=0.25)

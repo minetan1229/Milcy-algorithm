@@ -83,7 +83,10 @@ def test_finding01_nose_reinforce_stays_within_a4_width() -> None:
         assert cand.geometry is not None
         assert cand.geometry.wingspan_m <= 0.210
         ok, reasons = validate_tier0(cand)
-        assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        if fc <= 5:
+            assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        else:
+            assert not ok and any("Gallivan" in r for r in reasons), f"fold_count=6 at 100gsm must fail Gallivan: {reasons}"
 
 
 def test_finding02_ventral_keel_below_wing_root() -> None:
