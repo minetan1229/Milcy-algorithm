@@ -141,10 +141,12 @@ def test_v3_origami_slit_rejection_uv_clip_and_macro_a4_sync(tmp_path: Path) -> 
         for u, v in s.crease_line:
             assert 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0, f"Out-of-sheet UV ({u}, {v}) in {s.label}"
 
-    macros6, _ = compile_macro_origami(cfg6)
+    macros6, steps6_ssot = compile_macro_origami(cfg6)
     names6 = [m.name for m in macros6]
-    assert names6.index("nose_reinforce_fold") > names6.index("elevon_reflex_trim")
-    assert names6.index("nose_tuck_fold") > names6.index("nose_reinforce_fold")
+    labels6 = [s.label for s in steps6_ssot]
+    # ISS-506 SSOT parity: 5th & 6th nose folds precede wing/elevon folds in BOTH 2.5D macros and 3D FoldSteps
+    assert names6.index("nose_lock_fold") < names6.index("nose_reinforce_fold") < names6.index("nose_tuck_fold") < names6.index("wing_folds")
+    assert labels6.index("nose_lock_l") < labels6.index("nose_reinforce_l") < labels6.index("nose_tuck_l") < labels6.index("wing_l")
 
     # Fallback instructions must use valley fold on center line (consistent with stored_macros)
     fb_insts = build_folding_instructions({"config": cfg6.to_dict(), "metadata": {}})

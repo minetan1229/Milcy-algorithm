@@ -47,6 +47,33 @@ def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
 
 
+def _clip_uv_segment(
+    p0: Tuple[float, float], p1: Tuple[float, float]
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip a 2D UV segment against [0, 1]^2 using Liang-Barsky to preserve exact azimuth."""
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p_val, q_val in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+        if abs(p_val) < 1.0e-12:
+            if q_val < 0.0:
+                return _clip_uv_point(p0), _clip_uv_point(p1)
+        else:
+            r = q_val / p_val
+            if p_val < 0.0:
+                if r > t1:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if r < t1:
+                    t1 = r
+    return (x0 + t0 * dx, y0 + t0 * dy), (x0 + t1 * dx, y0 + t1 * dy)
+
+
 def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
@@ -589,8 +616,8 @@ class ParametricOrigamiCompiler:
         ])
 
         if p.fold_count >= 5:
-            # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
+            # 5th fold: reflect collar-aligned reinforce line into collar_l/r pre-image UV frame
+            # Applied on flat nose pocket before wing_folds (SSOT with kernel_25d)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_col = make_reflection_matrix(
@@ -601,8 +628,10 @@ class ParametricOrigamiCompiler:
             )
             c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
             b5 = (p.keel_offset_u - 0.01, min(p.tip_v - 0.03, p.tip_v2 + 0.20))
-            rf_p0 = _clip_uv_point(matvec3(m_col, (b5[0], b5[1], 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
+            rf_p0, rf_p1 = _clip_uv_segment(
+                matvec3(m_col, (b5[0], b5[1], 1.0))[:2],
+                matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2],
+            )
             m_col_r = make_reflection_matrix(
                 p.collar_r[0],
                 (p.collar_r[1][0] - p.collar_r[0][0], p.collar_r[1][1] - p.collar_r[0][1]),
@@ -611,8 +640,10 @@ class ParametricOrigamiCompiler:
             )
             cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
             b5_r = (p.keel_offset_u + 0.01, b5[1])
-            rf_r1 = _clip_uv_point(matvec3(m_col_r, (b5_r[0], b5_r[1], 1.0))[:2])
-            rf_r0 = _clip_uv_point(matvec3(m_col_r, (b5_r[0] - 0.02 * cr_du, b5_r[1] - 0.02 * cr_dv, 1.0))[:2])
+            rf_r1, rf_r0 = _clip_uv_segment(
+                matvec3(m_col_r, (b5_r[0], b5_r[1], 1.0))[:2],
+                matvec3(m_col_r, (b5_r[0] - 0.02 * cr_du, b5_r[1] - 0.02 * cr_dv, 1.0))[:2],
+            )
             creases.extend([
                 Crease(
                     key="nose_reinforce_l",
@@ -639,8 +670,8 @@ class ParametricOrigamiCompiler:
             ])
 
         if p.fold_count >= 6:
-            # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
+            # 6th fold: reflect corner-flap tuck line into flap_l/r pre-image UV frame
+            # Applied on flat nose pocket before wing_folds (SSOT with kernel_25d)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_crn = make_reflection_matrix(
@@ -651,8 +682,10 @@ class ParametricOrigamiCompiler:
             )
             c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
             b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
+            tk_p0, tk_p1 = _clip_uv_segment(
+                matvec3(m_crn, (b6[0], b6[1], 1.0))[:2],
+                matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2],
+            )
             m_crn_r = make_reflection_matrix(
                 p.crease_r[0],
                 (p.crease_r[1][0] - p.crease_r[0][0], p.crease_r[1][1] - p.crease_r[0][1]),
@@ -661,8 +694,10 @@ class ParametricOrigamiCompiler:
             )
             cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
             b6_r = (p.keel_offset_u + 0.02, b6[1])
-            tk_r1 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2])
-            tk_r0 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2])
+            tk_r1, tk_r0 = _clip_uv_segment(
+                matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2],
+                matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2],
+            )
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
