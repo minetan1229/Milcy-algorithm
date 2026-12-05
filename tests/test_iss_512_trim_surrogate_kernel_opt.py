@@ -207,7 +207,7 @@ def test_nelder_mead_memoization_preserves_barrier_penalty_and_reuses_polar() ->
         adapter=adapter,
         benchmark=bench,
         max_iter=4,
-        elevon_bounds=(-5.0, 10.0),
+        elevon_bounds=(-4.0, 8.0),
         dihedral_bounds=(0.0, 10.0),
         high_fidelity=True,
         n_span=8,
@@ -216,14 +216,14 @@ def test_nelder_mead_memoization_preserves_barrier_penalty_and_reuses_polar() ->
 
     # 1. Direct _evaluate_point memoization must reuse VLM at clamped boundary while preserving barrier_penalty
     cache = {}
-    c_in, pt_in, _ = opt._evaluate_point(10.0, 0.0, cand, eval_cache=cache)
+    c_in, pt_in, _ = opt._evaluate_point(8.0, 0.0, cand, eval_cache=cache)
     calls_after_first = vlm_calls[0]
     assert calls_after_first == 1
-    c_oob1, pt_oob1, _ = opt._evaluate_point(12.0, -2.0, cand, eval_cache=cache)
-    c_oob2, pt_oob2, _ = opt._evaluate_point(15.0, -4.0, cand, eval_cache=cache)
-    # Zero extra VLM calls because clamped point (10.0, 0.0) is already cached
+    c_oob1, pt_oob1, _ = opt._evaluate_point(10.0, -2.0, cand, eval_cache=cache)
+    c_oob2, pt_oob2, _ = opt._evaluate_point(13.0, -4.0, cand, eval_cache=cache)
+    # Zero extra VLM calls because clamped point (8.0, 0.0) is already cached
     assert vlm_calls[0] == calls_after_first
-    assert pt_in == pt_oob1 == pt_oob2 == (10.0, 0.0)
+    assert pt_in == pt_oob1 == pt_oob2 == (8.0, 0.0)
     # Distinct out-of-bounds inputs must retain strictly increasing barrier penalties
     assert c_oob1 > c_in
     assert c_oob2 > c_oob1

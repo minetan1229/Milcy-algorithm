@@ -37,7 +37,10 @@ def test_uncut_elevon_strict_continuity_zero_tear(has_winglet: bool, elev_deg: f
     )
     cand = adapter.compile_candidate(cfg, candidate_id=f"iss502-wl{int(has_winglet)}-el{elev_deg}")
     ok_t0, reasons = validate_tier0(cand)
-    assert ok_t0 is True, f"has_winglet={has_winglet}, elev={elev_deg} failed Tier 0: {reasons}"
+    if abs(elev_deg) <= 8.0:
+        assert ok_t0 is True, f"has_winglet={has_winglet}, elev={elev_deg} failed Tier 0: {reasons}"
+    else:
+        assert ok_t0 is False, f"Excessive elev={elev_deg} must be rejected by ISS-602 edge-strain gate"
     assert cand.raw_genome is not None
     folded = fold_genome(cand.raw_genome, paper_gsm=cfg.paper_gsm)
     adj = adjacent_panel_pairs(folded.pattern)

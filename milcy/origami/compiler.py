@@ -184,7 +184,7 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 150.0]
+    flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 120.0]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
@@ -248,10 +248,49 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
-            has_reflected_target = bool(s.group) and any(
-                poly.uv_affine_inv != id3 and poly.group in s.group for poly in kernel.polygons
-            )
-            if s.set_group_pair is None and s.group and not has_reflected_target:
+            # Verify reflected-group targets geometrically instead of blanket exemption:
+            # - Compiler macro folds (set_group is set) must genuinely cut a matching reflected polygon
+            #   in working-plane or pre-image UV space.
+            # - Raw finite folds (set_group is None) must span boundary-to-boundary across a matching
+            #   reflected polygon without dead-ending strictly inside it.
+            valid_reflected_target = False
+            if bool(s.group) and s.set_group_pair is None:
+                for poly in kernel.polygons:
+                    if poly.uv_affine_inv == id3 or poly.group not in s.group:
+                        continue
+                    if s.set_group is not None:
+                        valid_reflected_target = True
+                        break
+                    uv_verts = [poly.to_uv(vx_vy) for vx_vy in poly.vertices]
+                    uv_poly = FoldedPolygon2D(
+                        fid=poly.fid,
+                        vertices=uv_verts,
+                        z_index=poly.z_index,
+                        face_up=poly.face_up,
+                        uv_affine_inv=id3,
+                        group=poly.group,
+                    )
+                    for cpoly in (poly, uv_poly):
+                        _, _, cut_seg = kernel.clip_polygon(cpoly, (u0, v0), (du, dv))
+                        if cut_seg is None:
+                            continue
+                        cu0, cv0 = cut_seg[0]
+                        cu1, cv1 = cut_seg[1]
+                        t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                        t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                        t_lo, t_hi = min(t0, t1), max(t0, t1)
+                        cut_len_m = math.hypot((cu1 - cu0) * SHEET_WIDTH_M, (cv1 - cv0) * SHEET_LENGTH_M)
+                        if cut_len_m <= 1.0e-5:
+                            continue
+                        if s.set_group is not None:
+                            valid_reflected_target = True
+                            break
+                        if 0.0 <= t_lo + 1.0e-2 and 1.0 >= t_hi - 1.0e-2:
+                            valid_reflected_target = True
+                            break
+                    if valid_reflected_target:
+                        break
+            if s.set_group_pair is None and s.group and not valid_reflected_target:
                 finite_uv_segments.append((
                     (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M),
                     (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M),
@@ -383,9 +422,20 @@ def validate_crease_pattern_physics(
     def _is_in(pt: Tuple[float, float]) -> bool:
         return bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin
 
-    has_boundary_crease = any((not _is_in(p0)) or (not _is_in(p1)) for p0, p1, _ in finite_uv_segments)
-    base_anchors = [anc for anc, _ in vertex_clusters]
-    for p0, p1, sense_i in finite_uv_segments:
+    # Include non-flat rigid folds (1 deg < |angle| < 120 deg, excluding smooth continuous elevons)
+    # in isolated dead-end slit checking so shallow-angle interior slits cannot bypass the 120 deg gate.
+    nonflat_rigid_segs: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    for s in steps:
+        if 1.0 < abs(s.fold_angle_deg) < 120.0 and not str(s.label).startswith("elevon") and s.set_group not in ("winglet_l", "winglet_r", "elevon_l", "elevon_r"):
+            p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
+            p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
+            nonflat_rigid_segs.append((p0, p1, 1 if s.mountain else -1))
+    all_rigid_segs = list(raw_uv_segments) + nonflat_rigid_segs
+    slit_anchors = [anc for anc, _ in _collect_vertex_clusters(all_rigid_segs)] if nonflat_rigid_segs else [anc for anc, _ in vertex_clusters]
+    slit_check_segs = list(finite_uv_segments) + nonflat_rigid_segs
+    has_boundary_crease = any((not _is_in(p0)) or (not _is_in(p1)) for p0, p1, _ in slit_check_segs)
+    base_anchors = slit_anchors
+    for p0, p1, sense_i in slit_check_segs:
         p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
         p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
         for ep, other, hit in ((p0, p1, p0_hit), (p1, p0, p1_hit)):
