@@ -13,14 +13,26 @@ from milcy.search.grid import MAPElitesGridArchive
 
 
 def test_map_elites_stability_range_ssot_across_yaml_grid_and_cli() -> None:
-    """YAML config, MAPElitesGridArchive default, and CLI fallback must agree on stability_range [0.10, 0.65]."""
-    cfg_path = Path(__file__).resolve().parents[1] / "config" / "milcy_map_elites.yaml"
+    """YAML config, MAPElitesGridArchive default, CLI fallback, and paper benchmark helper must agree on [0.10, 0.65]."""
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg_path = repo_root / "config" / "milcy_map_elites.yaml"
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     yaml_st = tuple(float(x) for x in data["map_elites"]["stability_range"])
 
     arch = MAPElitesGridArchive()
     assert yaml_st == (0.10, 0.65)
     assert arch.ranges[1] == yaml_st
+
+    # Verify CLI fallback default matches YAML/grid SSOT
+    cli_src = (repo_root / "milcy" / "cli.py").read_text(encoding="utf-8")
+    assert 'me_cfg.get("stability_range", [0.10, 0.65])' in cli_src
+
+    # Verify tools/run_paper_benchmarks.py:_make_archive() matches SSOT
+    from tools.run_paper_benchmarks import _make_archive
+
+    bench_arch = _make_archive()
+    assert bench_arch.bins == arch.bins
+    assert bench_arch.ranges == arch.ranges
 
 
 def test_map_elites_stability_axis_illuminates_multiple_bins_without_boundary_collapse() -> None:

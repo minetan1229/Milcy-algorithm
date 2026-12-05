@@ -62,10 +62,7 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
 
 
 def _make_archive() -> MAPElitesGridArchive:
-    return MAPElitesGridArchive(
-        bins=(6, 6, 6),
-        ranges=((0.18, 0.34), (0.00, 0.50), (0.75, 1.85)),
-    )
+    return MAPElitesGridArchive()
 
 
 def _run_random_search(
