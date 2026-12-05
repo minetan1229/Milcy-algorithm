@@ -401,7 +401,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
                 )
                 polar_trim_neg = replace(
                     polar_mid_flex,
@@ -409,7 +409,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
                 )
                 batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
                 batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
@@ -630,7 +630,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
                 ),
                 replace(
                     polar_mid_flex,
@@ -638,7 +638,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
                 ),
             ])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
