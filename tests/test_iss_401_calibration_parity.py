@@ -1,4 +1,4 @@
-"""Regression tests for ISS-401: HEAD VLM x cfd_calibration.json x openfoam_calibration_report.json parity."""
+"""Regression tests for ISS-401 / ISS-504 / ISS-506: HEAD VLM x cfd_calibration.json x openfoam_calibration_report.json parity."""
 
 from __future__ import annotations
 
@@ -18,13 +18,14 @@ from milcy.cfd.calibration import (
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import folded_nose_thickness_m
 from tools.calibrate_from_openfoam import _default_calibration_suite, compute_raw_vlm_x_ac_rel
+from tools.run_openfoam_vv_suite import low_ar_suite
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPORT_PATH = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"
 
 
 def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> None:
-    """Current HEAD VLM (12x6) and config/cfd_calibration.json must match openfoam_calibration_report.json (< 1e-4)."""
+    """Current HEAD VLM (12x6) and config/cfd_calibration.json must match 21-case openfoam_calibration_report.json (< 1e-4)."""
     report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
     cfg_json = json.loads(DEFAULT_CALIBRATION_PATH.read_text(encoding="utf-8"))
     fitted = report["fitted_profile"]
@@ -52,10 +53,13 @@ def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> Non
         (str(c["candidate_id"]), float(c["speed_mps"]), float(c["alpha_deg"])): c
         for c in report["cases"]
     }
+    assert int(report["total_cfd_cases"]) == 21
+    assert len(case_lookup) == 21
 
+    full_suite = list(_default_calibration_suite()) + list(low_ar_suite())
     pts: List[CFDCalibrationPoint] = []
     max_dcl = max_dcd = max_dcm = max_dxac = 0.0
-    for cid, cfg, sweeps in _default_calibration_suite():
+    for cid, cfg, sweeps in full_suite:
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
         geom = cand.geometry
         assert geom is not None
@@ -136,3 +140,18 @@ def test_iss_504_live_openfoam_recalibration_provenance() -> None:
     for c in recalc_cases:
         assert float(c["yplus_avg"]) > 0.0
         assert int(c["cells"]) > 100_000
+
+
+def test_iss_506_low_ar_expansion_21_cases_and_ar_band() -> None:
+    """Verify ISS-506 low-AR expansion adds 2 airframes (6 cases) covering AR in [0.70, 1.18]."""
+    report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
+    assert int(report["total_cfd_cases"]) == 21
+    assert set(report["provenance"].get("low_ar_expanded_airframes", [])) == {
+        "cal_low_ar_dart_070",
+        "cal_low_ar_dart_080",
+    }
+    cids = {str(c["candidate_id"]) for c in report["cases"]}
+    assert {"cal_low_ar_dart_070", "cal_low_ar_dart_080"}.issubset(cids)
+    ar_lo, ar_hi = report["ar_domain"]["measured_suite_ar_range"]
+    assert 0.65 <= float(ar_lo) <= 0.75
+    assert 1.15 <= float(ar_hi) <= 1.21

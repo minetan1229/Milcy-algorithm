@@ -181,6 +181,51 @@
       "cd_tail_std": 1.2359719566972747e-05,
       "cl_tail_std": 5.4684901217263685e-05,
       "converged": 1.0
+    },
+    "grid_yplus_refined": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "surf_levels": [
+        6,
+        7
+      ],
+      "n_layers": 14,
+      "feature_angle": 120.0,
+      "min_thickness": 5e-06,
+      "max_thickness_to_medial_ratio": 0.5,
+      "cells": 1120378,
+      "checkMesh": {
+        "cells": 1120378,
+        "non_orthogonality": {
+          "max": 64.9963,
+          "avg": 13.41801
+        },
+        "max_skewness": 6.908771,
+        "mesh_ok": false
+      },
+      "wall_s": 1560.49,
+      "yplus_min": 0.008741939,
+      "yplus_max": 21.08419,
+      "yplus_avg": 4.484982,
+      "cd": 0.03082879519047618,
+      "cl": 0.1424314319047619,
+      "cm_pitch": -0.007505176417460318,
+      "cm_roll": 1.1998294122222221e-05,
+      "cm_yaw": 0.00015055937317460312,
+      "samples": 63.0,
+      "cd_tail_std": 3.230486020530583e-05,
+      "cl_tail_std": 0.00020610654278915654,
+      "converged": 1.0
     }
+  },
+  "yplus_sensitivity_vs_grid_fine": {
+    "d_cl": 0.007927,
+    "d_cd": -0.000194,
+    "d_cm_pitch": -0.00378,
+    "yplus_avg_before": 3.841,
+    "yplus_avg_after": 4.484982,
+    "yplus_max_before": 26.816,
+    "yplus_max_after": 21.08419
   }
 }
