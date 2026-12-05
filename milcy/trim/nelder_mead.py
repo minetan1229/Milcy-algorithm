@@ -15,6 +15,8 @@ from milcy.aero.benchmark import DeterministicFlightBenchmark
 
 
 def _clamp(v: float, low: float, high: float) -> float:
+    if not math.isfinite(v):
+        return 0.5 * (low + high)
     return max(low, min(high, v))
 
 
@@ -69,8 +71,14 @@ class NelderMeadTrimOptimizer:
         self.adapter = adapter or OrigamiAdapter()
         self.benchmark = benchmark or DeterministicFlightBenchmark()
         self.max_iter = max(1, int(max_iter))
-        self.elevon_bounds = elevon_bounds
-        self.dihedral_bounds = dihedral_bounds
+        e_lo, e_hi = float(elevon_bounds[0]), float(elevon_bounds[1])
+        d_lo, d_hi = float(dihedral_bounds[0]), float(dihedral_bounds[1])
+        if not (math.isfinite(e_lo) and math.isfinite(e_hi) and e_lo <= e_hi):
+            raise ValueError(f"Invalid elevon_bounds: {elevon_bounds!r} (must be finite with lo <= hi)")
+        if not (math.isfinite(d_lo) and math.isfinite(d_hi) and d_lo <= d_hi):
+            raise ValueError(f"Invalid dihedral_bounds: {dihedral_bounds!r} (must be finite with lo <= hi)")
+        self.elevon_bounds = (e_lo, e_hi)
+        self.dihedral_bounds = (d_lo, d_hi)
         self.max_restarts = max(0, int(max_restarts))
         self.cost_tol = float(cost_tol)
         self.param_tol = float(param_tol)

@@ -166,12 +166,16 @@ class RBFSurrogateModel:
             return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
 
         Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
-        K_star = self._kernel(Xq, self._X_fit)  # (n, N)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
+        K_star = self._kernel(Xq_safe, self._X_fit)  # (n, N)
         mu_norm = K_star @ self._alpha
         v = solve_triangular(self._L, K_star.T, lower=True, check_finite=False)  # (N, n)
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
         mu = self._y_mean + self._y_std * mu_norm
         std = self._y_std * np.sqrt(var_norm)
+        mu = np.where(finite_mask & np.isfinite(mu), mu, 0.0)
+        std = np.where(finite_mask & np.isfinite(std), std, 1.0)
         return mu, std
 
     def predict_feasibility(
@@ -186,15 +190,18 @@ class RBFSurrogateModel:
         if not self._feas_xs:
             return np.ones(n, dtype=np.float64)
         Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+        finite_mask = np.all(np.isfinite(Xq), axis=1)
+        Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
         Xf = np.stack(self._feas_xs, axis=0)
         yf = np.asarray(self._feas_ys, dtype=np.float64)
-        W = self._kernel(Xq, Xf)  # (n, M)
+        W = self._kernel(Xq_safe, Xf)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
         alpha0, beta0 = 0.4, 0.2
         num = alpha0 + W @ yf
         den = (alpha0 + beta0) + np.sum(W, axis=1)
-        return np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        p_feas = np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        return np.where(finite_mask & np.isfinite(p_feas), p_feas, 0.0)
 
     def select_top_indices(
         self,
