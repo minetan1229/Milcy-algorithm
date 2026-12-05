@@ -207,10 +207,18 @@ def test_paper_gsm_within_bounds_accepted(good_gsm: float) -> None:
         (0.002, 0.0),
         (0.002, -1.0),
         (0.002, float("nan")),
+        (1.0e-18, 6.0),
+        (1.0e-308, 1.0e308),
+        (0.002, 1.0e308),
+        (0.002, 3000.0),
+        (True, 6.0),
+        (False, 6.0),
+        (0.002, True),
+        (0.002, False),
     ],
 )
 def test_flight_6dof_rejects_invalid_dt_and_duration(dt: float, duration_s: float) -> None:
-    """CHAOS-9: Invalid dt or duration_s must raise ValueError immediately."""
+    """CHAOS-9: Invalid dt or duration_s (including bool, DoS sub-us dt, and step overflow) must raise ValueError immediately."""
     sim = LightweightFlight6DoF()
     polar = _dummy_polar()
     with pytest.raises(ValueError):

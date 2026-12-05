@@ -171,6 +171,8 @@ def quaternion_rates_from_body_omega(
 
 class LightweightFlight6DoF:
     _SCALAR_FASTPATH_MAX_BATCH: int = 64
+    _MIN_DT_S: float = 1.0e-6
+    _MAX_STEPS: int = 1_000_000
     """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
@@ -196,20 +198,34 @@ class LightweightFlight6DoF:
         inertia_products_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
     ) -> List[FlightSummary]:
         """Integrate B 6-DoF flights simultaneously as (B, 13) quaternion tensors on CPU or CUDA GPU."""
+        if isinstance(dt, (bool, np.bool_)):
+            raise ValueError(f"dt must be a finite positive float, got bool {dt!r}")
+        if isinstance(duration_s, (bool, np.bool_)):
+            raise ValueError(f"duration_s must be a finite positive float, got bool {duration_s!r}")
         dt_f = float(dt)
         duration_f = float(duration_s)
         if not math.isfinite(dt_f) or dt_f <= 0.0:
             raise ValueError(f"dt must be a finite positive float, got {dt!r}")
+        if dt_f < self._MIN_DT_S:
+            raise ValueError(f"dt must be >= {self._MIN_DT_S}, got {dt!r}")
         if not math.isfinite(duration_f) or duration_f <= 0.0:
             raise ValueError(f"duration_s must be a finite positive float, got {duration_s!r}")
+
+        dt_eff = min(dt_f, 0.002)
+        raw_steps = duration_f / dt_eff
+        if not math.isfinite(raw_steps) or raw_steps > self._MAX_STEPS:
+            raise ValueError(
+                f"Integration step count duration_s/dt={raw_steps!r} exceeds MAX_STEPS={self._MAX_STEPS} "
+                f"(duration_s={duration_s!r}, dt={dt!r})"
+            )
 
         B = len(polars)
         if B == 0:
             return []
 
         xp = self.backend.xp
-        dt = min(dt_f, 0.002)
-        steps = int(math.ceil(duration_f / dt))
+        dt = dt_eff
+        steps = int(math.ceil(raw_steps))
 
         m = xp.maximum(xp.asarray(masses_kg, dtype=xp.float64), 1.0e-4)
         s_ref = xp.asarray([p.ref_area_m2 for p in polars], dtype=xp.float64)
