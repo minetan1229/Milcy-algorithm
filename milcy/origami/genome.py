@@ -1522,15 +1522,19 @@ def evaluate_grip(
     """
     limits = thresholds or GripThresholds()
     faces = geometry.faces
-    hits = (
-        list(penetrations)
-        if penetrations is not None
-        else detect_penetrations(
-            faces,
-            adjacent_panel_pairs(geometry.pattern),
-            polygons=_separated_polygons(geometry),
-        )
-    )
+    if penetrations is not None:
+        hits = list(penetrations)
+    else:
+        cached_hits = getattr(geometry, "_strict_penetrations_cache", None)
+        if cached_hits is not None:
+            hits = list(cached_hits)
+        else:
+            hits = detect_penetrations(
+                faces,
+                adjacent_panel_pairs(geometry.pattern),
+                polygons=_separated_polygons(geometry),
+            )
+            setattr(geometry, "_strict_penetrations_cache", hits)
 
     reasons: List[str] = []
     penalty = 0.0
