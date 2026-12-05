@@ -397,6 +397,7 @@ class CreasePattern:
     nodes: List[HingeNode]
     creases: List[Crease]
     non_coplanar_cuts: int = 0
+    max_elevon_edge_strain: float = 0.0
 
     def face_by_id(self, fid: int) -> Optional[Face]:
         for face in self.faces:
@@ -549,6 +550,7 @@ def _compile_pattern(
     next_fid = 1
     next_nid = 0
     non_coplanar_cuts = 0
+    max_elevon_edge_strain = 0.0
 
     def _dist_point_to_axis(pt: Vec3, ax_o: Vec3, ax_d: Vec3) -> float:
         rel = _sub3(pt, ax_o)
@@ -597,9 +599,10 @@ def _compile_pattern(
             continue
         origin, axis, side = _crease_frame(reference, crease)
         if crease.set_group in ("elevon_l", "elevon_r") or crease.key in ("elevon_l", "elevon_r"):
-            faces, next_fid, next_nid = _compile_continuous_elevon_crease(
+            faces, next_fid, next_nid, el_strain = _compile_continuous_elevon_crease(
                 faces, crease, origin, axis, side, alpha, next_fid, next_nid, nodes
             )
+            max_elevon_edge_strain = max(max_elevon_edge_strain, el_strain)
             continue
 
         # Pre-compute flat-fold physical stack reflection parameters (Justin non-crossing order)
@@ -824,6 +827,7 @@ def _compile_pattern(
         nodes=nodes,
         creases=creases,
         non_coplanar_cuts=non_coplanar_cuts,
+        max_elevon_edge_strain=max_elevon_edge_strain,
     )
 
 
@@ -1222,9 +1226,10 @@ def check_justin_non_crossing(
             lc = layers.index.get(fc.fid, 0)
             if not (lo_l < lc < hi_l):
                 continue
-            if abs(_dot3(fc.normal, ref)) < PARALLEL_EPS:
+            ref_c = layers.reference.get(fc.fid, fc.normal)
+            if abs(_dot3(fc.normal, fa.normal)) < 0.9995 or abs(_dot3(ref_c, ref)) < PARALLEL_EPS:
                 continue
-            if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), ref)) > DEPTH_EPS:
+            if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), ref)) > 2.0e-3:
                 continue
             if _segment_strictly_pierces_convex_2d(e2[0], e2[1], _proj_face(fc.fid, ref)):
                 violations.append((fid_a, fid_b, fc.fid))
@@ -1246,9 +1251,10 @@ def check_justin_non_crossing(
             if not ((l1_lo < l2_lo < l1_hi < l2_hi) or (l2_lo < l1_lo < l2_hi < l1_hi)):
                 continue
             fa2 = face_by_fid[a2]
-            if abs(_dot3(fa2.normal, ref1)) < PARALLEL_EPS:
+            ref2 = layers.reference.get(fa2.fid, fa2.normal)
+            if abs(_dot3(fa2.normal, fa1.normal)) < 0.9995 or abs(_dot3(ref2, ref1)) < PARALLEL_EPS:
                 continue
-            if abs(_dot3(_sub3(fa2.centroid3d, fa1.centroid3d), ref1)) > DEPTH_EPS:
+            if abs(_dot3(_sub3(fa2.centroid3d, fa1.centroid3d), ref1)) > 2.0e-3:
                 continue
             e2_2d = _project_polygon([ea2, eb2], ref1)
             if _segments_overlap_or_cross_2d(e1_2d[0], e1_2d[1], e2_2d[0], e2_2d[1]):
@@ -1881,7 +1887,7 @@ def _compile_continuous_elevon_crease(
     next_nid: int,
     nodes: List[HingeNode],
     n_span_strips: int = 8,
-) -> Tuple[List[Face], int, int]:
+) -> Tuple[List[Face], int, int, float]:
     """Fold an uncut continuous trailing-edge reflex camber (0.0mm seam gap at wing root & winglet)."""
     phi = _signed_phi(crease) * alpha
     is_left = (crease.set_group == "elevon_l") or (crease.key == "elevon_l")
@@ -1915,7 +1921,7 @@ def _compile_continuous_elevon_crease(
             u_vals.append(sz / SHEET_WIDTH_M + 0.5)
 
     if not u_vals:
-        return faces, next_fid, next_nid
+        return faces, next_fid, next_nid, 0.0
 
     u_min = min(u_vals)
     u_max = max(u_vals)
@@ -1925,7 +1931,7 @@ def _compile_continuous_elevon_crease(
     def _envelope(u: float) -> float:
         t_u = max(0.0, min(1.0, (u - u_min) / u_span))
         if outboard_pinned:
-            ramp = 0.25
+            ramp = 0.45
             if t_u <= ramp:
                 return 0.5 * (1.0 - math.cos(math.pi * t_u / ramp))
             if t_u >= 1.0 - ramp:
@@ -1933,7 +1939,7 @@ def _compile_continuous_elevon_crease(
             return 1.0
         # Free outer tip: C1 raised-cosine ramp from 0 at pinned wing root to 1 across outer span
         t_from_root = (1.0 - t_u) if is_left else t_u
-        ramp_free = 0.30
+        ramp_free = 0.45
         if t_from_root <= ramp_free:
             return 0.5 * (1.0 - math.cos(math.pi * t_from_root / ramp_free))
         return 1.0
@@ -1945,12 +1951,10 @@ def _compile_continuous_elevon_crease(
         w_val = _envelope(sz / SHEET_WIDTH_M + 0.5)
         if w_val <= 1.0e-12:
             return pt
-        pt_rot = _rotate_polygon(origin, axis, phi, [pt])[0]
-        nx, ny, nz = r[0][1], r[1][1], r[2][1]
-        dn = (pt_rot[0] - pt[0]) * nx + (pt_rot[1] - pt[1]) * ny + (pt_rot[2] - pt[2]) * nz
-        scale = w_val * dn
-        return (pt[0] + scale * nx, pt[1] + scale * ny, pt[2] + scale * nz)
+        # Rigid rotation by w_val * phi preserves chordwise arc length (includes -L_c*(1-cos(w*phi)) contraction)
+        return _rotate_polygon(origin, axis, w_val * phi, [pt])[0]
 
+    max_edge_strain = 0.0
     produced: List[Face] = []
     el_fid_remap: Dict[int, int] = {}
     for face, moving_opt, static_opt, shared_opt in splits:
@@ -2026,6 +2030,14 @@ def _compile_continuous_elevon_crease(
                 if _poly3d_area(tri_flat) <= 1.0e-10:
                     continue
                 tri_def = [_deform_point(pt, face.rot, face.trans) for pt in tri_flat]
+                for ek in range(3):
+                    ekn = (ek + 1) % 3
+                    df = _sub3(tri_flat[ekn], tri_flat[ek])
+                    dd = _sub3(tri_def[ekn], tri_def[ek])
+                    lf = math.sqrt(df[0] * df[0] + df[1] * df[1] + df[2] * df[2])
+                    ld = math.sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2])
+                    if lf > 1.0e-4:
+                        max_edge_strain = max(max_edge_strain, abs(ld - lf) / lf)
                 r_tri, t_tri = _triangle_plane_frame(tri_flat, tri_def, face.rot, face.trans)
                 child = Face(
                     fid=next_fid,
@@ -2079,7 +2091,7 @@ def _compile_continuous_elevon_crease(
                 CreaseLink(lk.key, lk.a, lk.b, el_fid_remap.get(lk.neighbour_fid, lk.neighbour_fid))
                 for lk in pf.links
             ]
-    return produced, next_fid, next_nid
+    return produced, next_fid, next_nid, max_edge_strain
 
 
 def compile_creases(

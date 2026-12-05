@@ -387,6 +387,8 @@ def extract_airframe_geometry(
                     fold_valid = False
             if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
                 fold_valid = False
+            if float(getattr(geometry_obj.pattern, "max_elevon_edge_strain", 0.0)) > 0.05:
+                fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
                 keel_height = float(report.grip_height_m)
@@ -609,6 +611,11 @@ def validate_tier0(
         reasons.append("Paper thickness bend-radius limit (Gallivan bound) exceeded")
     if not bool(getattr(geom, "flat_foldable_ok", True)):
         reasons.append("Flat-foldability theorem violation (Kawasaki/Maekawa)")
+    el_strain = float(candidate.metadata.get("max_elevon_edge_strain", 0.0))
+    if math.isfinite(el_strain) and el_strain > 0.05:
+        reasons.append(
+            f"Continuous elevon non-isometric edge strain {el_strain * 100.0:.2f}% exceeds 5.0% paper tear limit"
+        )
 
     try:
         dims = {
@@ -875,6 +882,11 @@ class OrigamiAdapter:
         )
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
+            pat_obj = getattr(geometry_obj, "pattern", None)
+            if pat_obj is not None:
+                candidate.metadata["max_elevon_edge_strain"] = float(
+                    getattr(pat_obj, "max_elevon_edge_strain", 0.0)
+                )
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True

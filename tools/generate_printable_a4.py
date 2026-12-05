@@ -243,8 +243,11 @@ def extract_unfolded_crease_segments(
     key_to_label: Dict[str, str] = {}
     if genome is not None and hasattr(genome, "steps"):
         for idx_s, st in enumerate(genome.steps):
-            lbl = str(getattr(st, "label", f"step{idx_s}"))
-            key_to_label[f"step{idx_s}"] = lbl
+            step_idx = int(getattr(st, "step_index", idx_s + 1))
+            lbl = str(getattr(st, "label", f"step{step_idx:02d}"))
+            key_to_label[f"step{step_idx:02d}"] = lbl
+            key_to_label[f"step{idx_s + 1:02d}"] = lbl
+            key_to_label[f"step{step_idx}"] = lbl
             key_to_label[lbl] = lbl
     for cr in getattr(pattern, "creases", ()):
         if getattr(cr, "set_group", None):
