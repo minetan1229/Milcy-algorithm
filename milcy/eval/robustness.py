@@ -1,4 +1,4 @@
-"""Stage 4 multi-dimensional robustness stress-test evaluator (10-flight single batch on CPU/GPU)."""
+"""Stage 4 multi-dimensional robustness stress-test evaluator (16-flight single batch on CPU/GPU)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from milcy.interfaces import AircraftCandidate, RobustnessReport
 class RobustnessEvaluator:
     """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb.
 
-    All 10 stress-test flights (5 Dryden seeds + 4 launch jitters + 1 high-pitch climb)
+    All 16 stress-test flights (5 Dryden + 4 launch jitters + 1 high-pitch climb + 2 fold asymmetry + 2 CG shift + 2 combined)
     are executed in a single vectorized / GPU batch call via ``simulate_batch``.
     """
 
@@ -37,7 +37,7 @@ class RobustnessEvaluator:
         self.n_chord = int(n_chord)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
-        """Run all 10 stress tests in a single vectorized/GPU batch."""
+        """Run all 16 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
         if candidate.metadata.get("tier0_valid") is not True:
             return RobustnessReport(

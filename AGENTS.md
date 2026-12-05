@@ -4,7 +4,7 @@
 
 ## 1. アーキテクチャ構成（正本）
 - `milcy/interfaces.py`: データ契約・ベンチマーク速度定数・抗チート評価式（`EvaluationMetric.deterministic_score`）の単一正本。
-- `milcy/origami/`: 16〜24 工程パラメトリック折り紙文法・2.5D/3D 展開・Tier 0 検証・MCTS 骨格探索。
+- `milcy/origami/`: 9〜15 工程（`fold_count ∈ [3, 5]`, `MIN_FOLD_STEPS = 6`）パラメトリック折り紙文法・2.5D/3D 展開・Tier 0 検証・MCTS 骨格探索。
   - `milcy/origami/compiler.py`: パラメトリック折り手順コンパイラ・紙厚/折畳み性検証。
   - `milcy/origami/kernel_25d.py`: 逐次 2.5D 折り畳みカーネル（多角形クリッピング・反射行列）。
   - `milcy/origami/adapter.py`: `ParametricOrigamiConfig` → 3D メッシュ変換・慣性テンソル算出・Tier 0 ゲート。

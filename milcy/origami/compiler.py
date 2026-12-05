@@ -1,6 +1,6 @@
-"""Parametric 20-step origami sequence compiler with physical foldability checks.
+"""Parametric origami sequence compiler with physical foldability checks.
 
-Compiles a 3-phase high-level specification into a concrete 16 to 24 step FoldStep sequence:
+Compiles a 3-phase high-level specification into a concrete FoldStep sequence (9 to 15 steps for fold_count in [3, 5]; MIN_FOLD_STEPS=6):
   Phase 1: Nose multi-layer folds (3-6 folds, taper, tip rigidity, forward CG)
   Phase 2: Keel depth & lock folds (structural grip >= 8mm, >= 2 layers)
   Phase 3: Wings, dihedral, elevons (signed), and winglets
@@ -445,10 +445,10 @@ def validate_crease_pattern_physics(
 
 
 class ParametricOrigamiCompiler:
-    """Compiles high-level parametric aircraft configs into 16-24 FoldStep sequences."""
+    """Compiles high-level parametric aircraft configs into ordered FoldStep sequences (9-15 steps for fold_count in [3, 5])."""
 
     def compile_steps(self, config: ParametricOrigamiConfig) -> List[FoldStep]:
-        """Compile the configuration into an ordered list of 16-24 FoldStep objects."""
+        """Compile the configuration into an ordered list of FoldStep objects (9-15 steps for fold_count in [3, 5])."""
         p = compute_origami_layout_params(config)
 
         creases: List[Crease] = [

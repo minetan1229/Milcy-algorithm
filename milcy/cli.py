@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import platform
+import subprocess
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -20,6 +23,39 @@ from milcy.search.grid import MAPElitesGridArchive
 from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "milcy_map_elites.yaml"
+
+
+def collect_provenance(wall_time_s: float) -> Dict[str, Any]:
+    """Collect reproducible runtime provenance metadata (git SHA, library versions, wall time)."""
+    git_sha = "unknown"
+    try:
+        git_sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        git_sha = "unknown"
+    try:
+        import numpy as np
+
+        numpy_ver = str(np.__version__)
+    except ImportError:
+        numpy_ver = "unavailable"
+    try:
+        import scipy
+
+        scipy_ver = str(scipy.__version__)
+    except ImportError:
+        scipy_ver = "unavailable"
+    return {
+        "git_commit_sha": git_sha,
+        "python_version": platform.python_version(),
+        "numpy_version": numpy_ver,
+        "scipy_version": scipy_ver,
+        "wall_time_s": round(float(wall_time_s), 4),
+    }
 
 
 def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
@@ -51,6 +87,7 @@ def run_pipeline(
     use_surrogate: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
+    t_start = time.perf_counter()
     cfg = _load_yaml_config(config_path)
     me_cfg = cfg.get("map_elites", {})
     bench_cfg = cfg.get("benchmark", {})
@@ -183,6 +220,7 @@ def run_pipeline(
         "iterations": iterations,
         "archive_elites": len(archive.get_elites()),
         "coverage": archive.coverage(),
+        "provenance": collect_provenance(time.perf_counter() - t_start),
         "top_results": exported,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
