@@ -437,3 +437,108 @@ def fit_parsimonious_cfd_calibration(
         )
         metrics.update(cv)
     return fitted, metrics
+
+
+def evaluate_calibration_nested_loocv(
+    points: Sequence[CFDCalibrationPoint],
+    base: Optional[CFDCalibrationProfile] = None,
+    active_params: Optional[Sequence[str]] = None,
+    reg_grid: Sequence[float] = (0.002, 0.01, 0.05, 0.15),
+) -> Dict[str, Any]:
+    """Hyperparameter-leak-free Nested Leave-One-Airframe-Out Cross-Validation.
+
+    Outer loop holds out one complete airframe (``candidate_id``). Inner loop selects
+    ``reg_weight`` from ``reg_grid`` strictly on the remaining N-1 airframes via group CV,
+    refits on those N-1 airframes, and evaluates on the unseen outer airframe.
+    """
+    unique_cids = sorted({pt.candidate_id for pt in points})
+    if len(unique_cids) < 2:
+        return {
+            "nested_cv_count": 0,
+            "nested_cv_airframes": len(unique_cids),
+            "cl_rmse": 0.0,
+            "cd_rmse": 0.0,
+            "cm_rmse": 0.0,
+            "ld_spearman_rho": 0.0,
+            "cm_sign_agreement": 0.0,
+            "selected_reg_weights": [],
+        }
+
+    params_eff = PARSIMONIOUS_CFD_PARAMS if active_params is None else active_params
+    grid_vals = [float(r) for r in reg_grid] if reg_grid else [0.01]
+    cl_errs: List[float] = []
+    cd_errs: List[float] = []
+    cm_errs: List[float] = []
+    pred_lds: List[float] = []
+    cfd_lds: List[float] = []
+    sign_ok = 0
+    selected_regs: List[float] = []
+
+    for held_cid in unique_cids:
+        val_pts = [pt for pt in points if pt.candidate_id == held_cid]
+        trn_pts = [pt for pt in points if pt.candidate_id != held_cid]
+        if not val_pts or not trn_pts:
+            continue
+
+        trn_cids = sorted({pt.candidate_id for pt in trn_pts})
+        best_reg = grid_vals[0]
+        if len(trn_cids) >= 2 and len(grid_vals) > 1:
+            best_loss = float("inf")
+            for cand_reg in grid_vals:
+                inner = evaluate_calibration_kfold(
+                    trn_pts,
+                    base=base,
+                    active_params=params_eff,
+                    reg_weight=cand_reg,
+                    k_folds=len(trn_cids),
+                    parsimonious=True,
+                )
+                loss = (
+                    inner["cv_cl_rmse"]
+                    + 4.0 * inner["cv_cd_rmse"]
+                    + 3.0 * inner["cv_cm_rmse"]
+                )
+                if loss < best_loss:
+                    best_loss = loss
+                    best_reg = cand_reg
+        selected_regs.append(best_reg)
+
+        prof, _ = fit_parsimonious_cfd_calibration(
+            trn_pts,
+            base=base,
+            active_params=params_eff,
+            reg_weight=best_reg,
+            _run_cv=False,
+        )
+        for pt in val_pts:
+            pcl, pcd, pcm = _predict_point(pt, prof)
+            cl_errs.append(pcl - pt.cfd_cl)
+            cd_errs.append(pcd - pt.cfd_cd)
+            cm_errs.append(pcm - pt.cfd_cm)
+            pred_lds.append(pcl / max(pcd, 1.0e-4))
+            cfd_lds.append(pt.cfd_cl / max(pt.cfd_cd, 1.0e-4))
+            if (pcm >= 0.0 and pt.cfd_cm >= 0.0) or (pcm < 0.0 and pt.cfd_cm < 0.0):
+                sign_ok += 1
+
+    if not cl_errs:
+        return {
+            "nested_cv_count": 0,
+            "nested_cv_airframes": len(unique_cids),
+            "cl_rmse": 0.0,
+            "cd_rmse": 0.0,
+            "cm_rmse": 0.0,
+            "ld_spearman_rho": 0.0,
+            "cm_sign_agreement": 0.0,
+            "selected_reg_weights": selected_regs,
+        }
+
+    return {
+        "nested_cv_count": len(cl_errs),
+        "nested_cv_airframes": len(unique_cids),
+        "cl_rmse": float(np.sqrt(np.mean(np.square(cl_errs)))),
+        "cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
+        "cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),
+        "ld_spearman_rho": _spearman_rank_corr(pred_lds, cfd_lds),
+        "cm_sign_agreement": float(sign_ok) / float(len(cl_errs)),
+        "selected_reg_weights": selected_regs,
+    }

@@ -106,6 +106,48 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
     ]
 
 
+
+def extended_ar_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, List[Tuple[float, float]]]]:
+    """Return extended-AR calibration suite spanning AR in [0.75, 1.85] (narrow dart to wide glider)."""
+    return [
+        (
+            "cal_low_ar_narrow_dart",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.45, nose_length_ratio=0.30, nose_ballast_g=1.2),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.07),
+                wing=ParametricWingSpec(wingspan_ratio=0.48, dihedral_deg=2.0, elevon_left_deg=0.0, elevon_right_deg=0.0, has_winglet=False),
+            ),
+            [(8.0, 2.0), (8.0, 6.0), (10.0, 12.0)],
+        ),
+        (
+            "cal_mid_ar_balanced",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=1.2),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+                wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=3.5, elevon_left_deg=2.0, elevon_right_deg=2.0),
+            ),
+            [(6.0, 2.0), (8.0, 6.0), (10.0, 10.0)],
+        ),
+        (
+            "cal_mid_high_ar_glider",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.28, nose_ballast_g=1.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+                wing=ParametricWingSpec(wingspan_ratio=0.88, dihedral_deg=4.5, elevon_left_deg=3.0, elevon_right_deg=3.0, has_winglet=False),
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
+        (
+            "cal_high_ar_wide_glider",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.40, nose_length_ratio=0.18, nose_ballast_g=1.2),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.16),
+                wing=ParametricWingSpec(wingspan_ratio=0.65, dihedral_deg=4.0, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=False),
+            ),
+            [(6.0, 2.0), (8.0, 6.0), (8.0, 10.0)],
+        ),
+    ]
+
 def compute_raw_vlm_x_ac_rel(
     raw_vlm: VLMSolver,
     panels: List[VLMPanel],
