@@ -509,8 +509,33 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_fail
-        polar_low = self.build_polar(candidate, speed_mps=self.LOW_SPEED_MPS, n_span=n_span, n_chord=n_chord)
-        polar_mid = self.build_polar(candidate, speed_mps=self.MID_SPEED_MPS, n_span=n_span, n_chord=n_chord)
+        geom_key = (
+            compute_origami_layout_params(candidate.config),
+            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
+            float(getattr(candidate.config, "grain_angle_deg", 0.0)),
+        )
+        cached_fold = getattr(candidate, "_folded_cache", None)
+        if isinstance(cached_fold, tuple) and len(cached_fold) == 2 and (cached_fold[0] == candidate.config or cached_fold[0] == geom_key):
+            folded = cached_fold[1]
+        else:
+            if candidate.raw_genome is None:
+                raise ValueError("Candidate has no compiled raw_genome")
+            folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
+            setattr(candidate, "_folded_cache", (geom_key, folded))
+        polar_low, polar_mid = self.vlm.evaluate_mesh_multi_speed(
+            faces=folded.faces, cg_m=geom.cg_m,
+            ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
+            ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
+            speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
+            elevon_deg=0.0, dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            n_span=n_span, n_chord=n_chord,
+            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            nose_thickness_m=folded_nose_thickness_m(
+                paper_gsm=float(candidate.config.paper_gsm),
+                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+            ),
+        )
         if not polar_low.valid or not polar_mid.valid:
             res_degen = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
