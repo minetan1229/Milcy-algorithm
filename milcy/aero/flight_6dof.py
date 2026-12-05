@@ -200,6 +200,87 @@ class LightweightFlight6DoF:
         if B == 0:
             return []
 
+        if not (math.isfinite(float(dt)) and float(dt) > 0.0):
+            raise ValueError(f"Invalid dt={dt!r}: must be finite and > 0")
+        if not (math.isfinite(float(duration_s)) and float(duration_s) > 0.0):
+            raise ValueError(f"Invalid duration_s={duration_s!r}: must be finite and > 0")
+
+        pitches_in = launch_pitches_deg if launch_pitches_deg is not None else [0.0] * B
+        rolls_in = launch_rolls_deg if launch_rolls_deg is not None else [0.0] * B
+        yaws_in = launch_yaws_deg if launch_yaws_deg is not None else [0.0] * B
+        alts_in = launch_altitudes_m if launch_altitudes_m is not None else [1.5] * B
+        winds_in = winds_mps if winds_mps is not None else [(0.0, 0.0, 0.0)] * B
+        gusts_in = gust_intensities if gust_intensities is not None else [0.0] * B
+        seeds_in = seeds if seeds is not None else [42 + i for i in range(B)]
+
+        def _invalid_summary() -> FlightSummary:
+            return FlightSummary(
+                flight_time_s=0.0, distance_m=0.0, max_altitude_m=0.0,
+                max_ld_ratio=0.0, steady_glide_fraction=0.0, stability=0.0,
+                max_abs_roll_deg=0.0, ground_skim_fraction=0.0,
+                landed=False, crashed=True, diverged=True, status="invalid_input",
+            )
+
+        valid_idx: List[int] = []
+        for i in range(B):
+            p_i = polars[i]
+            m_i = float(masses_kg[i])
+            v_i = float(launch_speeds_mps[i])
+            alt_i = float(alts_in[i])
+            w_i = winds_in[i]
+            g_i = float(gusts_in[i])
+            inert_i = inertias_kg_m2[i] if inertias_kg_m2 is not None else None
+            prod_i = inertia_products_kg_m2[i] if inertia_products_kg_m2 is not None else None
+            ok_i = (
+                math.isfinite(m_i) and m_i > 0.0
+                and math.isfinite(v_i) and 0.0 <= v_i <= 1.0e4
+                and math.isfinite(alt_i) and alt_i > 0.0
+                and math.isfinite(float(pitches_in[i]))
+                and math.isfinite(float(rolls_in[i]))
+                and math.isfinite(float(yaws_in[i]))
+                and math.isfinite(g_i) and g_i >= 0.0
+                and all(math.isfinite(float(wc)) for wc in w_i)
+                and math.isfinite(float(p_i.ref_area_m2)) and float(p_i.ref_area_m2) > 0.0
+                and math.isfinite(float(p_i.ref_chord_m)) and float(p_i.ref_chord_m) > 0.0
+                and math.isfinite(float(p_i.ref_span_m)) and float(p_i.ref_span_m) > 0.0
+                and all(
+                    math.isfinite(float(val))
+                    for val in (
+                        p_i.cl0, p_i.cl_alpha, p_i.cm0, p_i.cm_alpha, p_i.cd0,
+                        p_i.induced_k, p_i.stall_alpha_deg,
+                        p_i.cl_roll0, p_i.cn_yaw0, p_i.cn_beta, p_i.cy_beta,
+                    )
+                )
+                and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
+                and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
+            )
+            if ok_i:
+                valid_idx.append(i)
+
+        if not valid_idx:
+            return [_invalid_summary() for _ in range(B)]
+        if len(valid_idx) < B:
+            sub_res = self.simulate_batch(
+                polars=[polars[i] for i in valid_idx],
+                masses_kg=[masses_kg[i] for i in valid_idx],
+                launch_speeds_mps=[launch_speeds_mps[i] for i in valid_idx],
+                launch_pitches_deg=[pitches_in[i] for i in valid_idx],
+                launch_rolls_deg=[rolls_in[i] for i in valid_idx],
+                launch_yaws_deg=[yaws_in[i] for i in valid_idx],
+                launch_altitudes_m=[alts_in[i] for i in valid_idx],
+                winds_mps=[winds_in[i] for i in valid_idx],
+                gust_intensities=[gusts_in[i] for i in valid_idx],
+                seeds=[seeds_in[i] for i in valid_idx],
+                duration_s=duration_s,
+                dt=dt,
+                inertias_kg_m2=[inertias_kg_m2[i] for i in valid_idx] if inertias_kg_m2 is not None else None,
+                inertia_products_kg_m2=[inertia_products_kg_m2[i] for i in valid_idx] if inertia_products_kg_m2 is not None else None,
+            )
+            out_all: List[FlightSummary] = [_invalid_summary() for _ in range(B)]
+            for k, orig_i in enumerate(valid_idx):
+                out_all[orig_i] = sub_res[k]
+            return out_all
+
         xp = self.backend.xp
         dt = min(float(dt), 0.002)
         steps = int(math.ceil(duration_s / dt))
