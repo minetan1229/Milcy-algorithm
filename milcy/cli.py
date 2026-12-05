@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -14,9 +15,11 @@ import yaml
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.eval.robustness import RobustnessEvaluator
-from milcy.origami.adapter import OrigamiAdapter
+from milcy.interfaces import ParametricOrigamiConfig
+from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
+from milcy.search.mutation import mutate_parametric_config
 from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "milcy_map_elites.yaml"
@@ -33,6 +36,24 @@ def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
             return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
+
+
+def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
+    """Seed archive/islands via deterministic random parametric sampling without invoking MCTS."""
+    target_n, seeded, max_attempts = max(1, int(count)), 0, max(max(1, int(count)) * 3, 6)
+    for idx in range(max_attempts + 1):
+        if seeded >= target_n or (idx == max_attempts and engine.archive.cells):
+            break
+        cfg = ParametricOrigamiConfig() if idx == max_attempts else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
+        cand = engine.adapter.compile_candidate(cfg, candidate_id=f"rand-seed-{idx:03d}", include_macro=True)
+        if not validate_tier0(cand)[0]:
+            continue
+        b = engine.benchmark.evaluate_candidate(cand)
+        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0)
+        engine.archive.add_candidate(cand)
+        if cand.descriptor is not None and b.valid:
+            engine._update_island(seeded % engine.num_islands, cand)
+            seeded += 1
 
 
 def run_pipeline(
@@ -101,13 +122,16 @@ def run_pipeline(
         surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
     )
 
-    # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
+    # Stage 1 & 2: MCTS (or random non-MCTS) bootstrap + 3D MAP-Elites illumination
     if use_mcts and bootstrap_count > 0:
         engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
-    if hasattr(engine, 'run_batch_iterations') and batch_size > 1:
-        engine.run_batch_iterations(iterations, batch_size=batch_size)
-    else:
-        engine.run_iterations(iterations)
+    elif not use_mcts:
+        _bootstrap_random_population(engine, count=max(1, bootstrap_count))
+    eff_iters = iterations if (use_mcts or engine.archive.cells) else 0
+    if eff_iters > 0 and hasattr(engine, 'run_batch_iterations') and batch_size > 1:
+        engine.run_batch_iterations(eff_iters, batch_size=batch_size)
+    elif eff_iters > 0:
+        engine.run_iterations(eff_iters)
 
     # Stage 2.5 shortlist re-ranking on 12x6 VLM before Stage 3 top-k truncation (prevents rank inversion)
     all_elites = sorted(
@@ -177,9 +201,7 @@ def run_pipeline(
         )
 
     archive_elites = archive.get_elites()
-    qd_score = float(
-        sum(max(0.0, float(c.benchmark.composite_score)) for c in archive_elites if c.benchmark is not None)
-    )
+    qd_score = float(sum(max(0.0, float(c.benchmark.composite_score)) for c in archive_elites if c.benchmark is not None and math.isfinite(float(c.benchmark.composite_score))))
     summary = {
         "seed": seed,
         "backend": benchmark.sim.backend.name,
@@ -193,11 +215,11 @@ def run_pipeline(
             "use_surrogate": eff_use_surrogate,
             "use_mcts": bool(use_mcts),
             "use_trim": bool(use_trim) and trim_iterations > 0,
-            "perturbation_weight": eff_pert_weight,
+            "perturbation_weight": float(benchmark.perturbation_weight),
             "grid_bins": list(bins),
             "grid_ranges": [list(r) for r in ranges],
             "batch_size": int(batch_size),
-            "bootstrap_count": int(bootstrap_count) if use_mcts else 0,
+            "bootstrap_count": int(bootstrap_count) if use_mcts else max(1, int(bootstrap_count)),
             "mcts_iterations": int(mcts_iterations) if use_mcts else 0,
             "trim_iterations": int(trim_iterations) if use_trim else 0,
             "cfd_calibration_version": str(getattr(benchmark.vlm.calibration, "version", "")),
