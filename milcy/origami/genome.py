@@ -339,6 +339,7 @@ class GripReport:
     penetrations: int
     wing_area_m2: float
     span_m: float
+    grip_cg_layers: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1564,6 +1565,7 @@ def evaluate_grip(
 
     stations = sorted(edges)
     grip_intervals: List[Tuple[float, float]] = []
+    station_layers: List[Tuple[float, float, int]] = []
     grip_height = 0.0
     grip_layers = 0
     for index in range(len(stations) - 1):
@@ -1598,20 +1600,37 @@ def evaluate_grip(
                     y_events.append((y_hi, -1))
                     ys.append(y_lo)
                     ys.append(y_hi)
+        layers = 0
+        height = 0.0
         if y_events:
             # Sweep-line max overlap along y (ends before starts at identical y)
+            # and maximum contiguous Y interval with cur_ov >= min_grip_layers (rejects vertical air gaps).
             y_events.sort(key=lambda ev: (ev[0], ev[1]))
             cur_ov = 0
-            layers = 0
-            for _, delta in y_events:
+            valid_y_iv: List[Tuple[float, float]] = []
+            iv_start: Optional[float] = None
+            for y_pos, delta in y_events:
+                prev_ov = cur_ov
                 cur_ov += delta
                 if cur_ov > layers:
                     layers = cur_ov
-        else:
-            layers = 0
-        height = (max(ys) - min(ys)) if len(ys) >= 2 else 0.0
+                if prev_ov < limits.min_grip_layers <= cur_ov:
+                    iv_start = y_pos
+                elif prev_ov >= limits.min_grip_layers > cur_ov and iv_start is not None:
+                    if y_pos - iv_start > 1.0e-7:
+                        valid_y_iv.append((iv_start, y_pos))
+                    iv_start = None
+            if valid_y_iv:
+                merged_y: List[Tuple[float, float]] = []
+                for ys_lo, ys_hi in valid_y_iv:
+                    if merged_y and ys_lo - merged_y[-1][1] <= 1.0e-5:
+                        merged_y[-1] = (merged_y[-1][0], max(merged_y[-1][1], ys_hi))
+                    else:
+                        merged_y.append((ys_lo, ys_hi))
+                height = max(hi - lo for lo, hi in merged_y)
         if layers >= limits.min_grip_layers and height > 1.0e-6:
             grip_intervals.append((start, end))
+            station_layers.append((start, end, layers))
             grip_height = max(grip_height, height)
             grip_layers = max(grip_layers, layers)
 
@@ -1669,6 +1688,15 @@ def evaluate_grip(
 
     valid = not reasons
     fitness = 1.0 / (1.0 + max(penalty, 0.0))
+    grip_cg_layers = 0
+    if station_layers:
+        cg_matches = [sl for s_lo, s_hi, sl in station_layers if s_lo - 1.0e-6 <= cg_x <= s_hi + 1.0e-6]
+        if cg_matches:
+            grip_cg_layers = int(min(cg_matches))
+        else:
+            nearest = min(station_layers, key=lambda item: min(abs(cg_x - item[0]), abs(cg_x - item[1])))
+            grip_cg_layers = int(nearest[2])
+
     return GripReport(
         valid=valid,
         reasons=reasons,
@@ -1683,6 +1711,7 @@ def evaluate_grip(
         penetrations=len(hits),
         wing_area_m2=float(geometry.wing_area_m2),
         span_m=float(geometry.span_m),
+        grip_cg_layers=int(grip_cg_layers),
     )
 
 
