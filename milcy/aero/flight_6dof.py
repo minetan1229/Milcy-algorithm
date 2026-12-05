@@ -412,7 +412,8 @@ class LightweightFlight6DoF:
                 cl_max=cl_max,
                 xp=xp, sin_alpha=sa, cos_alpha=ca,
             )
-            cl_plate = 2.0 * sa * ca * xp.abs(ca)
+            cl_plate_amp = xp.minimum(2.0, 2.0 * (cl_max / 0.77) * 0.90)
+            cl_plate = cl_plate_amp * sa * ca * xp.abs(ca)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
             cd_plate = cd0_dyn + 2.0 * (sa * sa)
@@ -467,9 +468,14 @@ class LightweightFlight6DoF:
             alpha_dot = xp.where(moving, xp.clip((-vx * dv_by + vy * dv_bx) / vxy_sq, -25.0, 25.0), 0.0)
             alpha_dot_hat = alpha_dot * c_ref / (2.0 * safe_speed)
 
-            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
-            cl_r_term = -0.25 * cl * yaw_hat
-            cn_p_term = 0.125 * cl * p_hat
+            # Analytical roll-yaw cross-coupling with strict rotational passivity (D_s <= 0):
+            #   C_lp * C_nr >= (0.0625 * C_L * scale)^2 -> tau_damp . omega <= 0 everywhere
+            passivity_s = xp.minimum(
+                1.0,
+                (0.9 * xp.sqrt(xp.maximum(cl_p_arr * cn_r_arr, 0.0))) / (0.0625 * xp.abs(cl) + 1.0e-12),
+            )
+            cl_r_term = (-0.25 * cl * passivity_s) * yaw_hat
+            cn_p_term = (0.125 * cl * passivity_s) * p_hat
             cm = cm_static + cm_q_arr * pitch_hat + cm_adot_arr * alpha_dot_hat
             c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
             c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
@@ -688,12 +694,17 @@ class LightweightFlight6DoF:
                 b_arg, ts, sa, ca, re_r = vz / s_spd, (fabs(alpha) - a_st) * inv_st, sin(alpha), cos(alpha), (ref_v / (1.5 if s_spd < 1.5 else s_spd)) ** cd0_e
                 beta, ts, cd0_d = asin(-0.999 if b_arg < -0.999 else (0.999 if b_arg > 0.999 else b_arg)), (0.0 if ts < 0.0 else (1.0 if ts > 1.0 else ts)), cd0 * (0.70 if re_r < 0.70 else (1.85 if re_r > 1.85 else re_r))
                 ws, (cl_a_, _, cd_a_, cm_a_) = ts * ts * (3.0 - 2.0 * ts), ev_att(alpha, cl0 + cl_a * alpha, cm0 + cm_a * alpha, cd0_d, ind_k, pkv, x_ac, pcm, cl_mx, sa, ca)
-                cl, cd_t, cm_st, q_s, vhx, vhy, vhz, vxy = (1.0 - ws) * cl_a_ + ws * (2.0 * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx / s_spd, vy / s_spd, vz / s_spd, sqrt(vx * vx + vy * vy)
+                cl_p_amp = 2.0 if (2.0 * (cl_mx / 0.77) * 0.90) > 2.0 else (2.0 * (cl_mx / 0.77) * 0.90)
+                cl, cd_t, cm_st, q_s, vhx, vhy, vhz, vxy = (1.0 - ws) * cl_a_ + ws * (cl_p_amp * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx / s_spd, vy / s_spd, vz / s_spd, sqrt(vx * vx + vy * vy)
                 cd, p_hat, y_hat, pt_hat, (lx, ly, sx, sy, sz) = (0.01 if (cd0_d if cd_t < cd0_d else cd_t) < 0.01 else (cd0_d if cd_t < cd0_d else cd_t)), (sp + rg) * b_ref / (2.0 * s_spd), sq * b_ref / (2.0 * s_spd), sr * c_ref / (2.0 * s_spd), ((-vy / vxy, vx / vxy, -vhz * (vx / vxy), vhz * (-vy / vxy), vhx * (vx / vxy) - vhy * (-vy / vxy)) if vxy > 1e-6 else (0.0, 1.0, 0.0, 0.0, 1.0))
                 sn, vxy2 = (sqrt(sx * sx + sy * sy + sz * sz) if vxy > 1e-6 else 1.0), vx * vx + vy * vy
                 fbx, fby, fbz = q_s * (-cd * vhx + cl * lx + cy_b * beta * sx / (1e-9 if sn < 1e-9 else sn)), q_s * (-cd * vhy + cl * ly + cy_b * beta * sy / (1e-9 if sn < 1e-9 else sn)), q_s * (-cd * vhz + cy_b * beta * sz / (1e-9 if sn < 1e-9 else sn))
                 ad_r = (-vx * (fby * inv_m - r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2) if mov else 0.0
-                rx, ry, rz = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * y_hat) - (sq * (im20 * sp + im21 * sq + im22 * sr) - sr * (im10 * sp + im11 * sq + im12 * sr)), q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_hat) - (sr * (im00 * sp + im01 * sq + im02 * sr) - sp * (im20 * sp + im21 * sq + im22 * sr)), q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ((-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * c_ref / (2.0 * s_spd) if mov else 0.0)) - (sp * (im10 * sp + im11 * sq + im12 * sr) - sq * (im00 * sp + im01 * sq + im02 * sr))
+                p_num = 0.9 * sqrt(cl_p * cn_r if cl_p * cn_r > 0.0 else 0.0)
+                p_sc = p_num / (0.0625 * fabs(cl) + 1.0e-12)
+                if p_sc > 1.0:
+                    p_sc = 1.0
+                rx, ry, rz = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * p_sc * y_hat) - (sq * (im20 * sp + im21 * sq + im22 * sr) - sr * (im10 * sp + im11 * sq + im12 * sr)), q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_sc * p_hat) - (sr * (im00 * sp + im01 * sq + im02 * sr) - sp * (im20 * sp + im21 * sq + im22 * sr)), q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ((-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * c_ref / (2.0 * s_spd) if mov else 0.0)) - (sp * (im10 * sp + im11 * sq + im12 * sr) - sq * (im00 * sp + im01 * sq + im02 * sr))
                 return svx, svy, svz, (r00 * fbx + r01 * fby + r02 * fbz) * inv_m, (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g, (r20 * fbx + r21 * fby + r22 * fbz) * inv_m, 0.5 * (-nx * sp - ny * sq - nz * sr), 0.5 * (nw * sp + ny * sr - nz * sq), 0.5 * (nw * sq - nx * sr + nz * sp), 0.5 * (nw * sr + nx * sq - ny * sp), ii00 * rx + ii01 * ry + ii02 * rz, ii10 * rx + ii11 * ry + ii12 * rz, ii20 * rx + ii21 * ry + ii22 * rz, cl / (1e-6 if cd < 1e-6 else cd), alpha, vx
             for step_idx in range(steps):
                 rg = 0.0

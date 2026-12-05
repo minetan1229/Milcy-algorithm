@@ -71,24 +71,62 @@ def evaluate_attached_aero(
     cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * sign_a
 
     if cl_max is not None:
-        cl_lin_eff = xp.clip(cl_lin, -cl_max, cl_max)
-        cl_att = xp.clip(cl_lin_eff + cl_vortex_raw, -cl_max, cl_max)
-        cl_vortex = cl_att - cl_lin_eff
+        cl_raw = cl_lin + cl_vortex_raw
+        cl_att = xp.clip(cl_raw, -cl_max, cl_max)
+        abs_raw = xp.abs(cl_raw)
+        sat_scale = xp.where(abs_raw > cl_max, xp.abs(cl_att) / xp.maximum(abs_raw, 1.0e-12), 1.0)
+        cl_lin_eff = cl_lin * sat_scale
+        cl_vortex = cl_vortex_raw * sat_scale
+        cm_lin_eff = cm_lin * sat_scale
     else:
         cl_lin_eff = cl_lin
         cl_att = cl_lin_eff + cl_vortex_raw
         cl_vortex = cl_vortex_raw
+        cm_lin_eff = cm_lin
 
-    cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
+    # Use raw vortex lift for vortex/separation drag so cd_att transitions smoothly into stall
+    # without discontinuously dropping vortex drag to 0 when cl_lin saturates at cl_max.
+    cd_vortex = xp.abs(cl_vortex_raw * xp.tan(xp.clip(alpha, -1.2, 1.2)))
     cd_att = cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + cd_vortex
     cm_vortex = (x_ac_rel + polhamus_cm_coeff) * cl_vortex
-    cm_att = cm_lin + cm_vortex
+    cm_att = cm_lin_eff + cm_vortex
     return cl_att, cl_vortex, cd_att, cm_att
-def evaluate_attached_aero_scalar(alpha: float, cl_lin: float, cm_lin: float, cd0: float, induced_k: float, polhamus_kv: float, x_ac_rel: float, polhamus_cm_coeff: float = 0.08, cl_max: Optional[float] = None, sa: Optional[float] = None, ca: Optional[float] = None) -> Tuple[float, float, float, float]:
+
+
+def evaluate_attached_aero_scalar(
+    alpha: float,
+    cl_lin: float,
+    cm_lin: float,
+    cd0: float,
+    induced_k: float,
+    polhamus_kv: float,
+    x_ac_rel: float,
+    polhamus_cm_coeff: float = 0.08,
+    cl_max: Optional[float] = None,
+    sa: Optional[float] = None,
+    ca: Optional[float] = None,
+) -> Tuple[float, float, float, float]:
     """NaN-preserving scalar SSOT mirror of evaluate_attached_aero for CPU 6DoF fastpath."""
-    s_a, c_a = (math.sin(alpha) if sa is None else sa), (math.cos(alpha) if ca is None else ca)
-    cl_lin_eff, cl_v_raw = ((float("nan") if math.isnan(cl_max) else (-cl_max if cl_lin < -cl_max else (cl_max if cl_lin > cl_max else cl_lin))) if cl_max is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
-    cl_sum = cl_lin_eff + cl_v_raw
-    cl_att = (-cl_max if cl_sum < -cl_max else (cl_max if cl_sum > cl_max else cl_sum)) if cl_max is not None else cl_sum
-    cl_v = cl_att - cl_lin_eff
-    return cl_att, cl_v, cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + abs(cl_v * math.tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))), cm_lin + (x_ac_rel + polhamus_cm_coeff) * cl_v
+    s_a = math.sin(alpha) if sa is None else sa
+    c_a = math.cos(alpha) if ca is None else ca
+    cl_v_raw = polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
+    if cl_max is not None:
+        if math.isnan(cl_max):
+            nan_v = float("nan")
+            return nan_v, nan_v, nan_v, nan_v
+        cl_raw = cl_lin + cl_v_raw
+        cl_att = -cl_max if cl_raw < -cl_max else (cl_max if cl_raw > cl_max else cl_raw)
+        abs_raw = abs(cl_raw)
+        sat_scale = (abs(cl_att) / (abs_raw if abs_raw > 1.0e-12 else 1.0e-12)) if abs_raw > cl_max else 1.0
+        cl_lin_eff = cl_lin * sat_scale
+        cl_v = cl_v_raw * sat_scale
+        cm_lin_eff = cm_lin * sat_scale
+    else:
+        cl_lin_eff = cl_lin
+        cl_att = cl_lin_eff + cl_v_raw
+        cl_v = cl_v_raw
+        cm_lin_eff = cm_lin
+    a_clip = -1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha)
+    cd_att = cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + abs(cl_v_raw * math.tan(a_clip))
+    cm_att = cm_lin_eff + (x_ac_rel + polhamus_cm_coeff) * cl_v
+    return cl_att, cl_v, cd_att, cm_att

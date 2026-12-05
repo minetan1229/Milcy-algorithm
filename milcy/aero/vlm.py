@@ -18,6 +18,7 @@ Navigation Guide:
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -260,13 +261,13 @@ def extract_vlm_panels_from_faces(
             if 0.5 * n_mag < min_panel_area:
                 continue
             normal = n_vec / n_mag
-            if normal[1] < 0.0:
-                normal = -normal
             z_tri_mean = float(np.mean(tri[:, 2]))
             # Single geometric criterion (|n_z| > 0.42): low-angle winglets stay unified in lifting_tris
             # so co-planar winglet/tip faces never split into duplicate overlapping vortex sheets (ISS-201).
             is_steep_tip = abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42
             if is_steep_tip:
+                if normal[1] < 0.0:
+                    normal = -normal
                 side_key = "left" if z_tri_mean < 0.0 else "right"
                 # Ensure outward/upward consistent normal for non-planar winglet panels
                 if abs(normal[1]) < 1.0e-3:
@@ -283,6 +284,18 @@ def extract_vlm_panels_from_faces(
 
     if not lifting_tris or not all_x or not all_z:
         return []
+
+    # Only normalize underside folded plies to +Y when the lifting sheet has genuine upward (+Y) faces.
+    # If the entire input lifting mesh is explicitly inverted (all n_y < 0), preserve its -Y normal sign.
+    has_upward_lifting = any(float(n[1]) > 0.0 for _, n in lifting_tris)
+    if has_upward_lifting:
+        lifting_tris = [(tri, (-n if float(n[1]) < 0.0 else n)) for tri, n in lifting_tris]
+    else:
+        warnings.warn(
+            "All lifting faces in VLM input have inverted (-Y) normals; preserving downward normal orientation.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     x_min, x_max = min(all_x), max(all_x)
     z_min, z_max = min(all_z), max(all_z)
