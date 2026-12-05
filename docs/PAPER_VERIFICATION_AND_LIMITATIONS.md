@@ -64,6 +64,7 @@ python tools/run_paper_benchmarks.py \
 | Coarse `(32×22×22, L4-5)` | 91,934 | 13.18 | 36.49 | 0.14292 | 0.02828 | -0.00735 |
 | Medium `(48×32×32, L5-6)` | 321,619 | 4.84 | 28.78 | 0.13685 | 0.03123 | -0.00476 |
 | Fine `(56×38×38, L5-6, 14層)` | 490,209 | 3.84 | 26.82 | 0.13450 | 0.03102 | -0.00373 |
+| y+ Refined `(L6-7, 14層, ISS-506)` | 1,120,378 | 4.48 | 21.08 | 0.14243 | 0.03083 | -0.00751 |
 
 - **Medium vs Fine の全 3 係数相対差および形式次数仮定 GCI（$p = 2.0, F_s = 1.25$）**:
   - $C_D$: 相対差 **0.65%**（$\text{GCI}_{\text{fine}}$ = `2.52%`、ただし振動収束 $R = (f_2 - f_1)/(f_3 - f_2) = -0.0688 < 0$）
@@ -72,24 +73,25 @@ python tools/run_paper_benchmarks.py \
 - **ASME V&V 20-2009 / Roache GCI 手順上の制約（Limitations）**:
   - 細・中格子比 $r_{21} = 1.1508$ は ASME V&V 20 推奨下限（$r \ge 1.3$）を下回っています。記載した `gci_fine_pct` は観測収束次数 $p_{\text{obs}}$ ではなく仮定形式次数 $p = 2.0$・安全率 $F_s = 1.25$ による便宜的近似であり、$C_D$ は振動収束（$R = -0.0688 < 0$）、$C_L$/$C_m$ は $r_{21} = 1.1508$ の小ささから Celik (2008) 方程式に正の $p_{\text{obs}}$ 解を持ちません。
   - Fine 格子でも **`yplus_avg = 3.84`, `yplus_max = 26.82`** であり、`kOmegaSSTLM` 遷移モデルの理想要件 $y^+ \lesssim 1$ を満たしていません（バッファ層〜壁関数域）。低 $Re_c \sim 1.3 \times 10^5$ の層流剥離泡・遷移領域における $y^+$ 未達（および重畳 STL トポロジーによるプリズム層制約）が $C_m$ の大きな格子依存性（`27.81%`）の主要因であるため、最終投稿前には $r_{21} \ge 1.3$・$y^+ \le 1$ への境界層プリズム細分化が必要です。
-- 高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` は収束（$C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$, `yplus_avg = 5.10`, `yplus_max = 29.64`）。なお非定常 `pimpleFoam` との比較検証は未取得であり、高迎え角剥離域の非定常検証は次期 CFD 課題とします。
+- **壁面 $y^+$ 細分化感度確認（`grid_yplus_refined`, `ISS-506`）**: 表面細分化 `(6 7)`・`featureAngle 120`・`minThickness 5e-6`・14 層（`1,120,378` セル、層被覆率 `65.6%` / 平均 `5.88` 層）により、`yplus_max` は `26.82 → 21.08`（`-21.4%`）、`yplus_min` は `0.00874` まで低減したが、重畳マルチシェル STL 上で約 34% の面が層崩壊するため `yplus_avg = 4.485` に留まった。`grid_fine` との感度差は $\Delta C_D = -0.00019$（`-0.6%`）、$\Delta C_L = +0.00793$、$\Delta C_m = -0.00378$ であり、$C_m$ の境界層メッシュ感度が定量的に裏付けられた。
+- 高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` は収束（$C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$, `yplus_avg = 5.10`, `yplus_max = 29.64`）。なお非定常 `pimpleFoam` 比較および ASME V&V 20 準拠 $r_{21}, r_{32} \ge 1.3$ 3 格子 GCI は、多コア計算機上で `python3 tools/run_openfoam_vv_suite.py --tasks pimple,gci --np 16` により一括実行可能な形で実装済みであり、次期 CFD 実測課題とします。
 
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
 - `0.4 mm`: $C_D = 0.02952, C_L = 0.13953, C_m = -0.00401$
 - `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.0017$）
 - `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +37% 過大評価）
 
-### 5.3 5 機体 15 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
-- 全 15 ケース完全収束（`skipped_unconverged_count = 0`）。`ISS-104` で幾何（`fc >= 5` 折り線・AR）が変化した 2 機体（`cal_wide_wing_ballast15`, `cal_heavy_nose_6fold`、計 6 ケース）について **OpenFOAM v1912 実計算（`simpleFoam`, `kOmegaSSTLM`, `end_time = 250`）による生 CFD 再計算を完了済み（`ISS-504`）** であり、最新 15 ケースの真値と現行 HEAD VLM（`ISS-201`/`ISS-203`/`ISS-303` 反映済）を完全同期している（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
-- 校正前（Raw HEAD VLM）→ 校正後（`ISS-504` OpenFOAM v1912 再計算後・全 15 ケース最新値）:
-  - $C_L$ RMSE: `0.0115` → **`0.0074`**（5-fold LOO-CV: `0.0075`）
-  - $C_D$ RMSE: `0.0168` → **`0.0039`**（5-fold LOO-CV: `0.0042`；再計算前 `0.0044` から `-11.9%` 改善）
-  - $C_m$ RMSE: `0.0035` → **`0.0035`**（5-fold LOO-CV: `0.0038`；再計算前 `0.0048` / LOO-CV `0.0053` から `-27.1%` / `-29.6%` 大幅改善）
-  - $L/D$ Spearman $\rho$: `0.900` → **`0.950`**（5-fold LOO-CV: `0.936`）
-  - $C_m$ 符号一致率: `80.0%` → **`80.0%`**
-  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0119`**（旧 `0.0118`）, $C_D$ RMSE **`0.0048`**（旧 `0.0044`）, $C_m$ RMSE **`0.0021`**（旧 `0.0022`）, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
-- 同定パラメータ: `polhamus_kv = 1.126`、`cd0_form_offset = 0.0114`、`oswald_efficiency_cap = 0.607`、`x_ac_shift_c = +0.0048`（`active_bound_count = 0`）。
-- **残存する CFD・実験上の Limitations**: `ISS-104` 幾何変化機体の生 CFD 再計算は完了済みであり、最終投稿に向けた残存課題は (1) 境界層プリズム細分化による $y^+ \le 1$ 達成、(2) ASME V&V 20 推奨格子比 $r_{21} \ge 1.3$ での 3 格子 GCI 再検証、(3) 高迎え角 $\alpha \ge 12^\circ$ における非定常 `pimpleFoam` 比較、(4) 未カバー低 AR 帯 `[0.65, 0.94]` への追加 CFD 拡張、および (5) A4 実機 Sim-to-Real 飛行検証の 5 点に限定される。
+### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 帯拡張済: `docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`）
+- 全 21 ケース完全収束（`skipped_unconverged_count = 0`）。`ISS-104` 幾何変化 2 機体 6 ケースの生 CFD 再計算（`ISS-504`）に加え、縦向き A4 未カバー低 AR 帯を埋める 2 機体（`cal_low_ar_dart_070`: AR `0.704`、`cal_low_ar_dart_080`: AR `0.796`、計 6 ケース）の **OpenFOAM v1912 実計算（`ISS-506`）を統合し、実測 AR レンジを `[0.704, 1.181]` へ拡張して現行 HEAD VLM と完全同期済み**（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
+- 校正前（Raw HEAD VLM, 21 ケース）→ 校正後（`ISS-506` 全 21 ケース最新値）:
+  - $C_L$ RMSE: `0.0102` → **`0.0079`**（7-fold LOO-CV: `0.0080`）
+  - $C_D$ RMSE: `0.0162` → **`0.0033`**（7-fold LOO-CV: `0.0036`；旧 15 ケース `0.0039` から `-14.6%` 改善）
+  - $C_m$ RMSE: `0.0042` → **`0.0042`**（7-fold LOO-CV: `0.0047`）
+  - $L/D$ Spearman $\rho$: `0.929` → **`0.952`**（7-fold LOO-CV: `0.945`）
+  - $C_m$ 符号一致率: `66.7%` → **`66.7%`**（追加した低 AR 2 機体の $\alpha = 4^\circ$ トリム近傍 $|C_m| \approx 0.001$ における微小符号反転を含む正直開示）
+  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0120`**, $C_D$ RMSE **`0.0046`**, $C_m$ RMSE **`0.0021`**, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
+- 同定パラメータ: `polhamus_kv = 1.106`、`cd0_form_offset = 0.0111`、`oswald_efficiency_cap = 0.603`、`x_ac_shift_c = +0.0055`（`active_bound_count = 0`）。
+- **残存する CFD・実験上の Limitations**: `ISS-104` 後 2 機体の生 CFD 再計算（`ISS-504`）、`y+` 112 万セル細分化感度確認および低 AR 帯拡張（`AR ∈ [0.704, 1.181]`, `ISS-506`）は完了済み。最終投稿に向けた残存課題は (1) ASME V&V 20 推奨格子比 $r_{21}, r_{32} \ge 1.3$ での 3 格子 GCI および高迎え角 $\alpha = 12^\circ$ 非定常 `pimpleFoam` 比較（多コア計算機上で `python3 tools/run_openfoam_vv_suite.py --tasks pimple,gci --np 16` で実行可能）、(2) 単一 CSG 多様体 STL 化による完全 $y^+ \le 1$ 達成、および (3) A4 実機 Sim-to-Real 飛行検証の 3 点に整理される。
 
 ### 5.4 多シード基準ベンチマーク（10 シード × 60 反復本実験: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
 - 10 シード（`42..51`）・60 反復（実物理評価予算 `~61` 回/シード、アーカイブ AR レンジ `[0.62, 1.25]`）の本実験結果を `docs/data/paper_benchmarks.json` / `.md` に固定済み（全 3 参照手設計ベースライン `ref_classic_dart`: `0.4720` / `ref_balanced_glider`: `0.9439` / `ref_wide_glider`: `0.4267` はいずれも `valid = 1` で通過）。
