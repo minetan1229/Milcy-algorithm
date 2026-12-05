@@ -196,13 +196,20 @@ class LightweightFlight6DoF:
         inertia_products_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
     ) -> List[FlightSummary]:
         """Integrate B 6-DoF flights simultaneously as (B, 13) quaternion tensors on CPU or CUDA GPU."""
+        dt_f = float(dt)
+        duration_f = float(duration_s)
+        if not math.isfinite(dt_f) or dt_f <= 0.0:
+            raise ValueError(f"dt must be a finite positive float, got {dt!r}")
+        if not math.isfinite(duration_f) or duration_f <= 0.0:
+            raise ValueError(f"duration_s must be a finite positive float, got {duration_s!r}")
+
         B = len(polars)
         if B == 0:
             return []
 
         xp = self.backend.xp
-        dt = min(float(dt), 0.002)
-        steps = int(math.ceil(duration_s / dt))
+        dt = min(dt_f, 0.002)
+        steps = int(math.ceil(duration_f / dt))
 
         m = xp.maximum(xp.asarray(masses_kg, dtype=xp.float64), 1.0e-4)
         s_ref = xp.asarray([p.ref_area_m2 for p in polars], dtype=xp.float64)

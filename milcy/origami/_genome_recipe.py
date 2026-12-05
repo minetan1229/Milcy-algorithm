@@ -62,7 +62,11 @@ def genome_to_aircraft_config(
         config = dataclasses.replace(base)
     else:
         config = base
-    areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3
+    from milcy.origami.domain import MIN_PAPER_GSM
+
+    gsm_val = float(paper_gsm)
+    safe_gsm = max(gsm_val, MIN_PAPER_GSM) if math.isfinite(gsm_val) else MIN_PAPER_GSM
+    areal_density = safe_gsm * 1.0e-3
 
     span = max(float(geometry.span_m), 1.0e-6)
     area = max(float(geometry.wing_area_m2), 1.0e-9)
