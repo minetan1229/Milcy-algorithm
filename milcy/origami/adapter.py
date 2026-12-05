@@ -20,7 +20,7 @@ from milcy.interfaces import (
     AirframeGeometry,
     ParametricOrigamiConfig,
 )
-from milcy.origami.domain import FoldedFace, Vec3
+from milcy.origami.domain import MAX_PAPER_GSM, MIN_PAPER_GSM, FoldedFace, Vec3
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
@@ -473,12 +473,89 @@ def extract_airframe_geometry(
     )
 
 
+
+def _validate_config_params(config: ParametricOrigamiConfig) -> Tuple[List[str], List[str]]:
+    """Validate finiteness and physical range bounds of all ParametricOrigamiConfig numeric fields.
+
+    Returns:
+        (nonfinite_reasons, range_reasons)
+    """
+    nonfinite_reasons: List[str] = []
+    range_reasons: List[str] = []
+
+    def _check_finite(name: str, val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            nonfinite_reasons.append(f"Invalid non-numeric config field {name}: {val!r}")
+            return None
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            nonfinite_reasons.append(f"Invalid non-numeric config field {name}: {val!r}")
+            return None
+        if not math.isfinite(fv):
+            nonfinite_reasons.append(f"Non-finite config field {name}: {val!r}")
+            return None
+        return fv
+
+    nose = getattr(config, "nose", None)
+    keel = getattr(config, "keel", None)
+    wing = getattr(config, "wing", None)
+    if nose is None or keel is None or wing is None:
+        nonfinite_reasons.append("Missing required config section (nose/keel/wing)")
+        return nonfinite_reasons, range_reasons
+
+    fc = _check_finite("nose.fold_count", getattr(nose, "fold_count", None))
+    _check_finite("nose.taper_ratio", getattr(nose, "taper_ratio", None))
+    _check_finite("nose.nose_length_ratio", getattr(nose, "nose_length_ratio", None))
+    ballast = _check_finite("nose.nose_ballast_g", getattr(nose, "nose_ballast_g", None))
+    fold_angles = getattr(nose, "fold_angles_deg", ())
+    if fold_angles is not None:
+        for idx, ang in enumerate(fold_angles):
+            _check_finite(f"nose.fold_angles_deg[{idx}]", ang)
+
+    _check_finite("keel.keel_depth_ratio", getattr(keel, "keel_depth_ratio", None))
+    _check_finite("keel.lock_fold_angle_deg", getattr(keel, "lock_fold_angle_deg", None))
+    _check_finite("keel.keel_layers", getattr(keel, "keel_layers", None))
+    _check_finite("keel.crease_offset_u", getattr(keel, "crease_offset_u", None))
+
+    _check_finite("wing.wingspan_ratio", getattr(wing, "wingspan_ratio", None))
+    dih = _check_finite("wing.dihedral_deg", getattr(wing, "dihedral_deg", None))
+    _check_finite("wing.elevon_left_deg", getattr(wing, "elevon_left_deg", None))
+    _check_finite("wing.elevon_right_deg", getattr(wing, "elevon_right_deg", None))
+    _check_finite("wing.winglet_angle_deg", getattr(wing, "winglet_angle_deg", None))
+
+    gsm = _check_finite("paper_gsm", getattr(config, "paper_gsm", None))
+    _check_finite("grain_angle_deg", getattr(config, "grain_angle_deg", None))
+
+    if fc is not None:
+        if fc != int(fc) or fc < 3.0 or fc > 6.0:
+            range_reasons.append(f"nose.fold_count {nose.fold_count!r} outside valid integer range [3, 6]")
+    if ballast is not None:
+        if ballast < 0.0 or ballast > 1.5:
+            range_reasons.append(f"nose.nose_ballast_g {ballast:.4f} outside valid range [0.0, 1.5]")
+    if dih is not None:
+        if dih < -5.0 or dih > 15.0:
+            range_reasons.append(f"wing.dihedral_deg {dih:.4f} outside valid range [-5.0, 15.0]")
+    if gsm is not None:
+        if gsm < MIN_PAPER_GSM or gsm > MAX_PAPER_GSM:
+            range_reasons.append(
+                f"paper_gsm {gsm:.4f} outside valid range [{MIN_PAPER_GSM:.1f}, {MAX_PAPER_GSM:.1f}]"
+            )
+
+    return nonfinite_reasons, range_reasons
+
+
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
+    nonfinite_reasons, range_reasons = _validate_config_params(candidate.config)
+    reasons.extend(nonfinite_reasons)
+    reasons.extend(range_reasons)
+    if nonfinite_reasons:
+        return False, reasons
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -687,6 +764,24 @@ class OrigamiAdapter:
     ) -> AircraftCandidate:
         """Compile a parametric config into a strictly validated AircraftCandidate."""
         cid = candidate_id or f"v3-cand-{uuid.uuid4().hex[:8]}"
+        nonfinite_reasons, range_reasons = _validate_config_params(config)
+        if nonfinite_reasons:
+            all_reasons = nonfinite_reasons + range_reasons
+            if raise_on_failure:
+                raise ValueError(f"Invalid config for {cid}: {'; '.join(all_reasons)}")
+            cand_bad = AircraftCandidate(
+                candidate_id=cid,
+                config=config,
+                step_count=0,
+                raw_genome=None,
+                geometry=None,
+            )
+            cand_bad.metadata["fold_failed"] = True
+            cand_bad.metadata["fold_error"] = "; ".join(nonfinite_reasons)
+            cand_bad.metadata["tier0_valid"] = False
+            cand_bad.metadata["tier0_reasons"] = all_reasons
+            return cand_bad
+
         steps = self.compiler.compile_steps(config)
         step_count = len(steps)
         genome = OrigamiGenome(
@@ -736,7 +831,8 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            raw_ballast_g = float(getattr(config.nose, "nose_ballast_g", 0.0))
+            ballast_g = raw_ballast_g if (math.isfinite(raw_ballast_g) and 0.0 <= raw_ballast_g <= 1.5) else 0.0
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3

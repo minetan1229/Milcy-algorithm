@@ -83,6 +83,10 @@ RESIDUAL_CREASE_DEG: float = 0.6
 SHEET_WIDTH_M: float = 0.210
 SHEET_LENGTH_M: float = 0.297
 
+#: Physical paper areal density (basis weight) bounds [g/m^2] (copy paper to heavy cardstock).
+MIN_PAPER_GSM: float = 50.0
+MAX_PAPER_GSM: float = 200.0
+
 #: Number of segments used to tessellate a rolled crease fold.
 ROLL_SAMPLES: int = 5
 

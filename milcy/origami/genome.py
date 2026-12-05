@@ -47,6 +47,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from milcy.origami.domain import (
     LAYER_PITCH_M,
+    MIN_PAPER_GSM,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
     Crease,
@@ -953,7 +954,9 @@ def fold_genome(
                 ]
     layers = assign_layers(faces, _group_order(genome))
 
-    areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
+    gsm_val = float(paper_gsm)
+    safe_gsm = max(gsm_val, MIN_PAPER_GSM) if math.isfinite(gsm_val) else MIN_PAPER_GSM
+    areal_density = safe_gsm * 1.0e-3  # g/m^2 -> kg/m^2
     total_area = sum(face.area_m2 for face in faces)
     mass = max(areal_density * total_area, 1.0e-9)
 

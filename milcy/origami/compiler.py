@@ -28,6 +28,7 @@ from milcy.interfaces import (
     ParametricOrigamiConfig,
 )
 from milcy.origami.domain import (
+    MIN_PAPER_GSM,
     RESIDUAL_CREASE_DEG,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
@@ -52,7 +53,8 @@ def _clamp(v: float, low: float, high: float) -> float:
 
 def paper_thickness_m(paper_gsm: float) -> float:
     """Compute physical sheet thickness t = (gsm * 1e-3) / rho in metres."""
-    safe_gsm = max(float(paper_gsm), 20.0)
+    gsm = float(paper_gsm)
+    safe_gsm = max(gsm, MIN_PAPER_GSM) if math.isfinite(gsm) else MIN_PAPER_GSM
     return (safe_gsm * 1.0e-3) / PAPER_BULK_DENSITY_KGM3
 
 

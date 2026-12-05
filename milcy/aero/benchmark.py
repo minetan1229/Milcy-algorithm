@@ -174,8 +174,9 @@ class DeterministicFlightBenchmark:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
 
+        layout = compute_origami_layout_params(candidate.config)
         geom_key = (
-            compute_origami_layout_params(candidate.config),
+            layout,
             float(getattr(candidate.config, "paper_gsm", 100.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
@@ -221,13 +222,13 @@ class DeterministicFlightBenchmark:
             ref_span_m=geom.wingspan_m,
             speed_mps=speed_mps,
             elevon_deg=0.0,
-            dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            dihedral_deg=float(layout.dihedral),
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
-                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+                fold_count=int(layout.fold_count),
             ),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
@@ -255,7 +256,7 @@ class DeterministicFlightBenchmark:
         # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
-        fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
+        fold_count = int(layout.fold_count)
         # Multi-ply folded leading-edge root stiffening + continuous winglet-angle stiffening
         # Uses layout.winglet_angle (SSOT with 3D folded mesh) weighted by sin^2(theta)
         winglet_stiff = (
@@ -272,8 +273,17 @@ class DeterministicFlightBenchmark:
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = 0.45 * (half_lift_n / semispan)
         z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
-        buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
+        finite_tip = (
+            math.isfinite(semispan)
+            and math.isfinite(float(z_tip))
+            and math.isfinite(float(y_tip))
+            and math.isfinite(float(theta_tip))
+        )
+        buckled = (not finite_tip) or (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
         tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
+        if not math.isfinite(tip_ratio):
+            buckled = True
+            tip_ratio = 1.0
         dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
         # Smooth penalty when wingtip bends beyond 25% of semispan (strong penalty on curling buckling)
         stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
