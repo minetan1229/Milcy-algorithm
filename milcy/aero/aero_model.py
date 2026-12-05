@@ -73,7 +73,8 @@ def evaluate_attached_aero(
     if cl_max is not None:
         cl_raw = cl_lin + cl_vortex_raw
         cl_att = xp.clip(cl_raw, -cl_max, cl_max)
-        sat_scale = xp.minimum(1.0, xp.abs(cl_att) / xp.maximum(xp.abs(cl_raw), 1.0e-12))
+        abs_raw = xp.abs(cl_raw)
+        sat_scale = xp.where(abs_raw > cl_max, xp.abs(cl_att) / xp.maximum(abs_raw, 1.0e-12), 1.0)
         cl_lin_eff = cl_lin * sat_scale
         cl_vortex = cl_vortex_raw * sat_scale
         cm_lin_eff = cm_lin * sat_scale
@@ -115,12 +116,8 @@ def evaluate_attached_aero_scalar(
             return nan_v, nan_v, nan_v, nan_v
         cl_raw = cl_lin + cl_v_raw
         cl_att = -cl_max if cl_raw < -cl_max else (cl_max if cl_raw > cl_max else cl_raw)
-        denom = abs(cl_raw)
-        if denom < 1.0e-12:
-            denom = 1.0e-12
-        sat_scale = abs(cl_att) / denom
-        if sat_scale > 1.0:
-            sat_scale = 1.0
+        abs_raw = abs(cl_raw)
+        sat_scale = (abs(cl_att) / (abs_raw if abs_raw > 1.0e-12 else 1.0e-12)) if abs_raw > cl_max else 1.0
         cl_lin_eff = cl_lin * sat_scale
         cl_v = cl_v_raw * sat_scale
         cm_lin_eff = cm_lin * sat_scale

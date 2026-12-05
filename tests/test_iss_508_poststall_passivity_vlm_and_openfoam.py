@@ -148,3 +148,31 @@ def test_iss508_openfoam_alpha_moment_transform_and_low_re_default(tmp_path: Pat
     assert "kOmegaSSTLM" in turb_txt
     assert "kLowReWallFunction" in k_txt
     assert "nutLowReWallFunction" in nut_txt
+
+
+def test_iss508_zero_lift_preserves_cm0_without_sat_scale_singularity() -> None:
+    """BUG-508-1: At cl_raw == 0.0 and |cl_raw| == 1e-13 (unsaturated), sat_scale must be strictly 1.0 preserving cm0."""
+    cl_vals = np.array([-1.0e-6, -1.0e-11, -1.0e-13, 0.0, 1.0e-13, 1.0e-11, 1.0e-6], dtype=np.float64)
+    zeros = np.zeros_like(cl_vals)
+    cm_in = np.full_like(cl_vals, 0.05)
+    cl_att_v, cl_v_v, cd_att_v, cm_att_v = evaluate_attached_aero(
+        alpha=zeros,
+        cl_lin=cl_vals,
+        cm_lin=cm_in,
+        cd0=0.03,
+        induced_k=0.4,
+        polhamus_kv=1.5,
+        x_ac_rel=-0.14,
+        polhamus_cm_coeff=0.08,
+        cl_max=0.6,
+        xp=np,
+    )
+    for idx, cl_val in enumerate(cl_vals):
+        cl_a_s, cl_v_s, cd_a_s, cm_a_s = evaluate_attached_aero_scalar(
+            0.0, float(cl_val), 0.05, 0.03, 0.4, 1.5, -0.14, 0.08, 0.6
+        )
+        assert abs(float(cm_att_v[idx]) - 0.05) < 1.0e-15, f"vec cm_att lost at cl_lin={cl_val}: {cm_att_v[idx]}"
+        assert abs(cm_a_s - 0.05) < 1.0e-15, f"scalar cm_att lost at cl_lin={cl_val}: {cm_a_s}"
+        assert abs(float(cl_att_v[idx]) - cl_a_s) < 1.0e-15
+        assert abs(float(cl_v_v[idx]) - cl_v_s) < 1.0e-15
+        assert abs(float(cd_att_v[idx]) - cd_a_s) < 1.0e-15
