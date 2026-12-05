@@ -296,9 +296,11 @@ class Sequential2DOrigamiKernel:
 
                 moved_entries.append((poly.z_index, reflected_verts, not poly.face_up, new_affine, grp))
 
-        moved_entries.sort(key=lambda item: -item[0] if mountain else item[0])
+        # +z points toward the printed front face: valley folds (mountain=False) fold up onto +z,
+        # while mountain folds (mountain=True) fold down behind onto -z.
+        moved_entries.sort(key=lambda item: item[0] if mountain else -item[0])
         for rank, (_, verts, face_up, affine, grp) in enumerate(moved_entries):
-            new_z = (max_z + 1 + rank) if mountain else (min_z - 1 - rank)
+            new_z = (min_z - 1 - rank) if mountain else (max_z + 1 + rank)
             new_polygons.append(
                 FoldedPolygon2D(
                     fid=self.next_fid,

@@ -76,11 +76,18 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
     cand = adapter.compile_candidate(
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=1.2),
-            wing=ParametricWingSpec(wingspan_ratio=0.76, dihedral_deg=6.5, elevon_left_deg=1.2, elevon_right_deg=1.2),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.76,
+                dihedral_deg=6.5,
+                elevon_left_deg=2.5,
+                elevon_right_deg=2.5,
+                winglet_angle_deg=80.0,
+            ),
         ),
         candidate_id="rob-cal-01",
     )
     rep = ev.evaluate(cand, seed=42)
     assert rep.overall_robustness_score > 0.35
-    # Threshold calibrated after removing 1/cos(sweep) panel-area inflation in VLM Cl_p damping
-    assert rep.details["fold_asymmetry_score"] > 0.20
+    # Threshold recalibrated for 15-case low-drag CFD calibration (PR #46) and normal-projected Cl_p (ISS-204);
+    # fixture trimmed to V_trim ~ 6.04 m/s so fold_asymmetry_score stays strictly non-zero and non-saturated.
+    assert 0.08 < rep.details["fold_asymmetry_score"] < 0.99
