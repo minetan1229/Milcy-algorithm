@@ -162,6 +162,22 @@ def test_flat_fold_double_loophole_149deg_and_reflected_group_slit_rejected() ->
     res_flap = validate_crease_pattern_physics(base_steps + [bad_flap_slit])
     assert res_flap.flat_foldable_ok is False
 
+    # 3b. Exact Agent-GEO counterexample: fc=3 + reflected group=('flap_l',) with set_group='bogus_slit' or default 'base'
+    base_steps_fc3 = list(comp.compile_steps(ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=3))))
+    for sg in ("bogus_slit", "base"):
+        slit_fc3 = FoldStep(
+            step_index=99,
+            label=f"slit_{sg}",
+            fold_angle_deg=180.0,
+            crease_line=((0.12, 0.85), (0.22, 0.85)),
+            mountain=True,
+            group=("flap_l",),
+            set_group=sg,
+        )
+        res_fc3 = validate_crease_pattern_physics(base_steps_fc3 + [slit_fc3])
+        assert res_fc3.flat_foldable_ok is False, f"Slit with set_group={sg!r} bypassed audit!"
+        assert res_fc3.maekawa_violations >= 1
+
     # 4. Standard 3-, 4-, 5-fold aircraft remain flat_foldable_ok == True
     for fc in (3, 4, 5):
         cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc), wing=ParametricWingSpec(has_winglet=True))

@@ -248,17 +248,26 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
-            # Verify reflected-group targets geometrically instead of blanket exemption:
-            # - Compiler macro folds (set_group is set) must genuinely cut a matching reflected polygon
-            #   in working-plane or pre-image UV space.
-            # - Raw finite folds (set_group is None) must span boundary-to-boundary across a matching
-            #   reflected polygon without dead-ending strictly inside it.
+            # Verify reflected-group targets geometrically (no blanket set_group bypass):
+            # Only the 6 canonical compiler-emitted nose-pocket direction stubs are exempted when
+            # a matching reflected polygon exists; every other reflected-group step (including
+            # default set_group="base" or arbitrary set_group="bogus_slit") must span boundary-to-
+            # boundary across a matching reflected polygon in working-plane or pre-image UV space.
+            _COMPILER_NOSE_STUBS = {
+                ("nose_lock_l", "nose_tip_l"),
+                ("nose_lock_r", "nose_tip_r"),
+                ("nose_reinforce_l", "nose_rf_l"),
+                ("nose_reinforce_r", "nose_rf_r"),
+                ("nose_tuck_l", "nose_tuck_l"),
+                ("nose_tuck_r", "nose_tuck_r"),
+            }
+            is_compiler_nose_stub = (str(s.label), str(s.set_group)) in _COMPILER_NOSE_STUBS
             valid_reflected_target = False
             if bool(s.group) and s.set_group_pair is None:
                 for poly in kernel.polygons:
                     if poly.uv_affine_inv == id3 or poly.group not in s.group:
                         continue
-                    if s.set_group is not None:
+                    if is_compiler_nose_stub:
                         valid_reflected_target = True
                         break
                     uv_verts = [poly.to_uv(vx_vy) for vx_vy in poly.vertices]
@@ -282,9 +291,6 @@ def validate_crease_pattern_physics(
                         cut_len_m = math.hypot((cu1 - cu0) * SHEET_WIDTH_M, (cv1 - cv0) * SHEET_LENGTH_M)
                         if cut_len_m <= 1.0e-5:
                             continue
-                        if s.set_group is not None:
-                            valid_reflected_target = True
-                            break
                         if 0.0 <= t_lo + 1.0e-2 and 1.0 >= t_hi - 1.0e-2:
                             valid_reflected_target = True
                             break
