@@ -595,6 +595,11 @@ def validate_tier0(
         reasons.append(
             f"Keel layers {geom.keel_layers} < required {active_thresh.min_grip_layers}"
         )
+    max_gl = int(getattr(active_thresh, "max_grip_layers", 20))
+    if not _invalid_nonneg(geom.keel_layers) and geom.keel_layers > max_gl:
+        reasons.append(
+            f"Keel layers {geom.keel_layers} > max allowable {max_gl}"
+        )
     pen_raw = getattr(geom, "penetrations", None)
     pen_count: Optional[int] = None
     pen_invalid = False
@@ -778,11 +783,17 @@ class OrigamiAdapter:
         else:
             clamped_nose_length_ratio = 0.22
 
+        from milcy.origami.domain import SHEET_LENGTH_M
+        from milcy.origami.layout import compute_origami_layout_params
+
+        _layout_phys = compute_origami_layout_params(config)
+        _actual_nose_len_m = max(1.0e-4, (1.0 - float(_layout_phys.eff_nose_v)) * SHEET_LENGTH_M)
         foldability = validate_crease_pattern_physics(
             steps=steps,
             paper_gsm=config.paper_gsm,
             nose_fold_count=clamped_nose_fold_count,
             nose_length_ratio=clamped_nose_length_ratio,
+            actual_nose_length_m=_actual_nose_len_m,
         )
 
         geometry: Optional[AirframeGeometry] = None
