@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 import math
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
 from milcy.origami.adapter import OrigamiAdapter
-from tools.run_openfoam_vv_suite import compute_asme_gci, low_ar_suite, run_suite
+from tools.run_openfoam_vv_suite import (
+    compute_asme_gci,
+    factorize_3d,
+    low_ar_suite,
+    openfoam_env,
+    run_suite,
+    write_decompose_par_dict,
+)
 
 
 def test_low_ar_suite_tier0_valid_and_target_ar_bands() -> None:
@@ -69,8 +81,31 @@ def test_compute_asme_gci_monotonic_second_order_and_oscillatory() -> None:
     assert osc["p_obs"] is None
 
 
+def test_factorize_3d_and_decompose_par_dict_products(tmp_path: Path) -> None:
+    """Hierarchical decomposition must factorize np in {2,4,8,12,16} with nx*ny*nz == np."""
+    for np_ranks in (2, 4, 8, 12, 16):
+        nx, ny, nz = factorize_3d(np_ranks)
+        assert nx >= ny >= nz >= 1
+        assert nx * ny * nz == np_ranks
+
+        c_dir = tmp_path / f"np_{np_ranks}"
+        dp = write_decompose_par_dict(c_dir, np_ranks)
+        txt = dp.read_text(encoding="utf-8")
+        assert f"numberOfSubdomains {np_ranks};" in txt
+        assert "method          hierarchical;" in txt
+        m = re.search(r"n\s+\((\d+)\s+(\d+)\s+(\d+)\);", txt)
+        assert m is not None
+        assert int(m.group(1)) * int(m.group(2)) * int(m.group(3)) == np_ranks
+        assert "order           xyz;" in txt
+
+    scotch_dp = write_decompose_par_dict(tmp_path / "np_scotch", 8, method="scotch")
+    scotch_txt = scotch_dp.read_text(encoding="utf-8")
+    assert "numberOfSubdomains 8;" in scotch_txt
+    assert "method          scotch;" in scotch_txt
+
+
 def test_dry_run_all_tasks_np16_generates_dicts(tmp_path: Path) -> None:
-    """--dry-run --tasks all --np 16 must generate all case dicts including Scotch decomposeParDict."""
+    """--dry-run --tasks all --np 16 must generate all case dicts including hierarchical decomposeParDict."""
     work_dir = tmp_path / "of_vv_dry"
     vv_out = tmp_path / "cfd_vv_report.json"
     cal_out = tmp_path / "openfoam_calibration_report.json"
@@ -93,9 +128,10 @@ def test_dry_run_all_tasks_np16_generates_dicts(tmp_path: Path) -> None:
     )
     assert summary["dry_run"] is True
     assert summary["np"] == 16
+    assert summary["decomp_method"] == "hierarchical"
     assert set(summary["results"].keys()) == {"yplus", "gci", "pimple", "low_ar"}
 
-    # 1. yplus case: enhanced layer settings + decomposeParDict(16)
+    # 1. yplus case: enhanced layer settings + hierarchical decomposeParDict(16)
     yplus_dir = work_dir / "yplus" / "grid_yplus_refined"
     shm_yplus = (yplus_dir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
     assert "featureAngle 120;" in shm_yplus
@@ -105,7 +141,9 @@ def test_dry_run_all_tasks_np16_generates_dicts(tmp_path: Path) -> None:
     assert "level (6 7);" in shm_yplus
     decomp_yplus = (yplus_dir / "system" / "decomposeParDict").read_text(encoding="utf-8")
     assert "numberOfSubdomains 16;" in decomp_yplus
-    assert "method          scotch;" in decomp_yplus
+    assert "method          hierarchical;" in decomp_yplus
+    assert "n               (4 2 2);" in decomp_yplus
+    assert "order           xyz;" in decomp_yplus
 
     # 2. GCI 3-grid cases
     for name, res_str, lvl_str, lay_str in (
@@ -137,3 +175,33 @@ def test_dry_run_all_tasks_np16_generates_dicts(tmp_path: Path) -> None:
         for sub in ("u6_a+4", "u8_a+8", "u10_a+4"):
             d_txt = (base / sub / "system" / "decomposeParDict").read_text(encoding="utf-8")
             assert "numberOfSubdomains 16;" in d_txt
+
+
+def test_live_openfoam_blockmesh_and_decompose_par(tmp_path: Path) -> None:
+    """On OpenFOAM-installed hosts, blockMesh -> decomposePar -force must succeed with default hierarchical method."""
+    if shutil.which("blockMesh") is None or shutil.which("decomposePar") is None:
+        pytest.skip("OpenFOAM blockMesh/decomposePar not available in PATH")
+
+    work_dir = tmp_path / "of_live_decomp"
+    run_suite(
+        [
+            "--tasks",
+            "yplus",
+            "--work-dir",
+            str(work_dir),
+            "--np",
+            "2",
+            "--dry-run",
+            "--no-write-config",
+        ]
+    )
+    case_dir = work_dir / "yplus" / "grid_yplus_refined"
+    env = openfoam_env()
+
+    bm = subprocess.run(["blockMesh"], cwd=case_dir, env=env, capture_output=True, text=True)
+    assert bm.returncode == 0, f"blockMesh failed:\n{bm.stderr}\n{bm.stdout}"
+
+    dp = subprocess.run(["decomposePar", "-force"], cwd=case_dir, env=env, capture_output=True, text=True)
+    assert dp.returncode == 0, f"decomposePar -force failed:\n{dp.stderr}\n{dp.stdout}"
+    assert (case_dir / "processor0" / "constant" / "polyMesh").is_dir()
+    assert (case_dir / "processor1" / "constant" / "polyMesh").is_dir()

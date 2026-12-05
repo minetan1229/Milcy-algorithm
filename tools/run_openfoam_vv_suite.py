@@ -223,10 +223,55 @@ def compute_asme_gci(
     }
 
 
-def write_decompose_par_dict(case_dir: Path, np_ranks: int) -> Path:
-    """Write system/decomposeParDict using Scotch domain decomposition."""
+def factorize_3d(np_ranks: int) -> Tuple[int, int, int]:
+    """Factorize np_ranks into balanced orthogonal counts (nx, ny, nz) with nx >= ny >= nz and nx*ny*nz == np_ranks."""
+    n = int(np_ranks)
+    if n < 1:
+        raise ValueError(f"np_ranks must be >= 1, got {n}")
+    best: Tuple[int, int, int] = (n, 1, 1)
+    best_cost = n + 2
+    for nz in range(1, int(round(n ** (1.0 / 3.0))) + 2):
+        if n % nz != 0:
+            continue
+        rem = n // nz
+        for ny in range(nz, int(math.isqrt(rem)) + 1):
+            if rem % ny != 0:
+                continue
+            nx = rem // ny
+            if nx < ny:
+                continue
+            cost = nx + ny + nz
+            if cost < best_cost or (cost == best_cost and (nx - nz) < (best[0] - best[2])):
+                best = (nx, ny, nz)
+                best_cost = cost
+    return best
+
+
+def write_decompose_par_dict(
+    case_dir: Path,
+    np_ranks: int,
+    method: str = "hierarchical",
+) -> Path:
+    """Write system/decomposeParDict using portable hierarchical (default) or scotch decomposition."""
+    if method not in ("hierarchical", "scotch"):
+        raise ValueError(f"Unsupported decomposition method '{method}'. Use 'hierarchical' or 'scotch'.")
+    n = int(np_ranks)
     dst = Path(case_dir) / "system" / "decomposeParDict"
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if method == "hierarchical":
+        nx, ny, nz = factorize_3d(n)
+        body = (
+            f"numberOfSubdomains {n};\n"
+            "method          hierarchical;\n"
+            "hierarchicalCoeffs\n"
+            "{\n"
+            f"    n               ({nx} {ny} {nz});\n"
+            "    order           xyz;\n"
+            "}\n"
+        )
+    else:
+        body = f"numberOfSubdomains {n};\nmethod          scotch;\n"
+
     dst.write_text(
         f"""FoamFile
 {{
@@ -235,13 +280,10 @@ def write_decompose_par_dict(case_dir: Path, np_ranks: int) -> Path:
     class       dictionary;
     object      decomposeParDict;
 }}
-numberOfSubdomains {int(np_ranks)};
-method          scotch;
-""",
+{body}""",
         encoding="utf-8",
     )
     return dst
-
 
 def patch_mesh_dicts(
     case_dir: Path,
@@ -326,11 +368,12 @@ def _run_solver(
     solver: str,
     np_ranks: int,
     env: Dict[str, str],
+    decomp_method: str = "hierarchical",
 ) -> float:
     """Run an OpenFOAM solver serially or via decomposePar -> mpirun -> reconstructPar."""
     t0 = time.time()
     if np_ranks > 1:
-        write_decompose_par_dict(case_dir, np_ranks)
+        write_decompose_par_dict(case_dir, np_ranks, method=decomp_method)
         _run_cmd(["decomposePar", "-force"], case_dir, case_dir / "log.decomposePar", env)
         _run_cmd(
             ["mpirun", "-np", str(int(np_ranks)), solver, "-parallel"],
@@ -344,12 +387,17 @@ def _run_solver(
     return time.time() - t0
 
 
-def _build_mesh_in_case(case_dir: Path, np_ranks: int, env: Dict[str, str]) -> Dict[str, Any]:
+def _build_mesh_in_case(
+    case_dir: Path,
+    np_ranks: int,
+    env: Dict[str, str],
+    decomp_method: str = "hierarchical",
+) -> Dict[str, Any]:
     """Run blockMesh -> surfaceFeatureExtract -> snappyHexMesh -> checkMesh in case_dir."""
     _run_cmd(["blockMesh"], case_dir, case_dir / "log.blockMesh", env)
     _run_cmd(["surfaceFeatureExtract"], case_dir, case_dir / "log.surfaceFeatureExtract", env)
     if np_ranks > 1:
-        write_decompose_par_dict(case_dir, np_ranks)
+        write_decompose_par_dict(case_dir, np_ranks, method=decomp_method)
         _run_cmd(["decomposePar", "-force"], case_dir, case_dir / "log.decomposePar.mesh", env)
         _run_cmd(
             ["mpirun", "-np", str(int(np_ranks)), "snappyHexMesh", "-overwrite", "-parallel"],
@@ -479,6 +527,7 @@ def run_task_yplus(
     dry_run: bool,
     vv_report: Dict[str, Any],
     env: Dict[str, str],
+    decomp_method: str = "hierarchical",
 ) -> Dict[str, Any]:
     """Task 1: Enhanced wall-layer coverage & y+<=1 sensitivity on cal_balanced_ballast12."""
     cfg = _get_balanced_ballast12_config()
@@ -506,12 +555,12 @@ def run_task_yplus(
         max_thickness_to_medial_ratio=0.5,
     )
     if np_ranks > 1:
-        write_decompose_par_dict(case_dir, np_ranks)
+        write_decompose_par_dict(case_dir, np_ranks, method=decomp_method)
     if dry_run:
         return {"status": "dry_run", "case_dir": str(case_dir)}
 
-    cm_stats = _build_mesh_in_case(case_dir, np_ranks, env)
-    wall_s = _run_solver(case_dir, "simpleFoam", np_ranks, env)
+    cm_stats = _build_mesh_in_case(case_dir, np_ranks, env, decomp_method=decomp_method)
+    wall_s = _run_solver(case_dir, "simpleFoam", np_ranks, env, decomp_method=decomp_method)
     yplus = _compute_yplus(case_dir, "simpleFoam", env)
     cfd = parse_openfoam_force_coeffs(case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat")
 
@@ -553,6 +602,7 @@ def run_task_gci(
     dry_run: bool,
     vv_report: Dict[str, Any],
     env: Dict[str, str],
+    decomp_method: str = "hierarchical",
 ) -> Dict[str, Any]:
     """Task 2: ASME V&V 20-2009 / Celik (2008) 3-grid refinement study (target r21, r32 >= 1.3)."""
     cfg = _get_balanced_ballast12_config()
@@ -587,13 +637,13 @@ def run_task_gci(
             n_layers=n_layers,
         )
         if np_ranks > 1:
-            write_decompose_par_dict(c_dir, np_ranks)
+            write_decompose_par_dict(c_dir, np_ranks, method=decomp_method)
         case_dirs.append(str(c_dir))
         if dry_run:
             continue
 
-        cm_stats = _build_mesh_in_case(c_dir, np_ranks, env)
-        wall_s = _run_solver(c_dir, "simpleFoam", np_ranks, env)
+        cm_stats = _build_mesh_in_case(c_dir, np_ranks, env, decomp_method=decomp_method)
+        wall_s = _run_solver(c_dir, "simpleFoam", np_ranks, env, decomp_method=decomp_method)
         yplus = _compute_yplus(c_dir, "simpleFoam", env)
         cfd = parse_openfoam_force_coeffs(c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat")
         entry = {
@@ -659,6 +709,7 @@ def run_task_pimple(
     dry_run: bool,
     vv_report: Dict[str, Any],
     env: Dict[str, str],
+    decomp_method: str = "hierarchical",
 ) -> Dict[str, Any]:
     """Task 3: Warm-started unsteady pimpleFoam vs steady simpleFoam at alpha=12 deg."""
     cfg = _get_balanced_ballast12_config()
@@ -694,14 +745,14 @@ def run_task_pimple(
     )
     patch_pimple_dicts(pimple_dir, end_time=pimple_end_time, max_co=pimple_max_co, n_outer_correctors=3)
     if np_ranks > 1:
-        write_decompose_par_dict(steady_dir, np_ranks)
-        write_decompose_par_dict(pimple_dir, np_ranks)
+        write_decompose_par_dict(steady_dir, np_ranks, method=decomp_method)
+        write_decompose_par_dict(pimple_dir, np_ranks, method=decomp_method)
 
     if dry_run:
         return {"status": "dry_run", "steady_dir": str(steady_dir), "pimple_dir": str(pimple_dir)}
 
-    cm_stats = _build_mesh_in_case(steady_dir, np_ranks, env)
-    steady_wall_s = _run_solver(steady_dir, "simpleFoam", np_ranks, env)
+    cm_stats = _build_mesh_in_case(steady_dir, np_ranks, env, decomp_method=decomp_method)
+    steady_wall_s = _run_solver(steady_dir, "simpleFoam", np_ranks, env, decomp_method=decomp_method)
     steady_yplus = _compute_yplus(steady_dir, "simpleFoam", env)
     steady_cfd = parse_openfoam_force_coeffs(
         steady_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat",
@@ -721,7 +772,7 @@ def run_task_pimple(
             if src_f.exists():
                 shutil.copy2(src_f, pimple_dir / "0" / field_name)
 
-    pimple_wall_s = _run_solver(pimple_dir, "pimpleFoam", np_ranks, env)
+    pimple_wall_s = _run_solver(pimple_dir, "pimpleFoam", np_ranks, env, decomp_method=decomp_method)
     pimple_yplus = _compute_yplus(pimple_dir, "pimpleFoam", env)
     pimple_cfd = parse_openfoam_force_coeffs(
         pimple_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat",
@@ -766,6 +817,7 @@ def run_task_low_ar(
     cal_report_path: Path,
     write_config: bool,
     env: Dict[str, str],
+    decomp_method: str = "hierarchical",
 ) -> Dict[str, Any]:
     """Task 4: Low-AR 2-airframe x 3-sweep (6-case) OpenFOAM calibration expansion -> 21-case refit."""
     low_suite = low_ar_suite()
@@ -790,11 +842,11 @@ def run_task_low_ar(
             n_surface_layers=12,
         )
         if np_ranks > 1:
-            write_decompose_par_dict(mesh_dir, np_ranks)
+            write_decompose_par_dict(mesh_dir, np_ranks, method=decomp_method)
         generated_dirs.append(str(mesh_dir))
 
         if not dry_run:
-            _build_mesh_in_case(mesh_dir, np_ranks, env)
+            _build_mesh_in_case(mesh_dir, np_ranks, env, decomp_method=decomp_method)
 
         for spd, alp in sweeps:
             c_dir = cand_dir / f"u{spd:.0f}_a{alp:+.0f}"
@@ -812,7 +864,7 @@ def run_task_low_ar(
                 n_surface_layers=12,
             )
             if np_ranks > 1:
-                write_decompose_par_dict(c_dir, np_ranks)
+                write_decompose_par_dict(c_dir, np_ranks, method=decomp_method)
             generated_dirs.append(str(c_dir))
 
             if dry_run:
@@ -822,7 +874,7 @@ def run_task_low_ar(
             if dst_poly.exists():
                 shutil.rmtree(dst_poly)
             shutil.copytree(mesh_dir / "constant" / "polyMesh", dst_poly)
-            _run_solver(c_dir, "simpleFoam", np_ranks, env)
+            _run_solver(c_dir, "simpleFoam", np_ranks, env, decomp_method=decomp_method)
             cfd = parse_openfoam_force_coeffs(
                 c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat",
                 tail_fraction=0.25,
@@ -1013,7 +1065,14 @@ def run_suite(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     )
     parser.add_argument("--tasks", type=str, default="all", help="Comma-separated tasks: yplus,gci,pimple,low_ar or 'all'")
     parser.add_argument("--work-dir", type=str, default="/tmp/milcy_openfoam_vv")
-    parser.add_argument("--np", type=int, default=1, help="MPI rank count (>1 auto-generates Scotch decomposeParDict)")
+    parser.add_argument("--np", type=int, default=1, help="MPI rank count (>1 auto-generates decomposeParDict)")
+    parser.add_argument(
+        "--decomp-method",
+        type=str,
+        choices=("hierarchical", "scotch"),
+        default="hierarchical",
+        help="Domain decomposition method for decomposeParDict (default: hierarchical)",
+    )
     parser.add_argument("--end-time", type=int, default=250, help="simpleFoam endTime iterations")
     parser.add_argument("--pimple-end-time", type=float, default=0.20, help="pimpleFoam endTime [s]")
     parser.add_argument("--pimple-max-co", type=float, default=5.0, help="pimpleFoam maxCo")
@@ -1035,21 +1094,41 @@ def run_suite(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         "tasks": tasks,
         "work_dir": str(work_dir),
         "np": int(args.np),
+        "decomp_method": str(args.decomp_method),
         "dry_run": bool(args.dry_run),
         "results": {},
     }
 
     if "yplus" in tasks:
-        summary["results"]["yplus"] = run_task_yplus(work_dir, args.np, args.end_time, args.dry_run, vv_report, env)
+        summary["results"]["yplus"] = run_task_yplus(
+            work_dir, args.np, args.end_time, args.dry_run, vv_report, env, decomp_method=args.decomp_method
+        )
     if "gci" in tasks:
-        summary["results"]["gci"] = run_task_gci(work_dir, args.np, args.end_time, args.dry_run, vv_report, env)
+        summary["results"]["gci"] = run_task_gci(
+            work_dir, args.np, args.end_time, args.dry_run, vv_report, env, decomp_method=args.decomp_method
+        )
     if "pimple" in tasks:
         summary["results"]["pimple"] = run_task_pimple(
-            work_dir, args.np, args.end_time, args.pimple_end_time, args.pimple_max_co, args.dry_run, vv_report, env
+            work_dir,
+            args.np,
+            args.end_time,
+            args.pimple_end_time,
+            args.pimple_max_co,
+            args.dry_run,
+            vv_report,
+            env,
+            decomp_method=args.decomp_method,
         )
     if "low_ar" in tasks:
         summary["results"]["low_ar"] = run_task_low_ar(
-            work_dir, args.np, args.end_time, args.dry_run, cal_path, not args.no_write_config, env
+            work_dir,
+            args.np,
+            args.end_time,
+            args.dry_run,
+            cal_path,
+            not args.no_write_config,
+            env,
+            decomp_method=args.decomp_method,
         )
 
     if not args.dry_run and any(t in tasks for t in ("yplus", "gci", "pimple")):
