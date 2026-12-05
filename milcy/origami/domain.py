@@ -520,6 +520,74 @@ def _split_polygon_3d(
     return plus, minus, shared
 
 
+def _clip_segment_3d_halfspace(
+    p0: Vec3, p1: Vec3, origin: Vec3, side: Vec3, keep_plus: bool
+) -> Optional[Tuple[Vec3, Vec3]]:
+    """Clip 3D segment (p0, p1) to the positive or negative half-space of (origin, side)."""
+    d0 = _dot3(_sub3(p0, origin), side)
+    d1 = _dot3(_sub3(p1, origin), side)
+    if not keep_plus:
+        d0, d1 = -d0, -d1
+    eps = 1.0e-9
+    if d0 < -eps and d1 < -eps:
+        return None
+    q0, q1 = p0, p1
+    if d0 < -eps and d1 >= -eps:
+        t = d0 / (d0 - d1)
+        q0 = (p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2]))
+    elif d1 < -eps and d0 >= -eps:
+        t = d0 / (d0 - d1)
+        q1 = (p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2]))
+    if _len3(_sub3(q1, q0)) <= 1.0e-6:
+        return None
+    return (q0, q1)
+
+
+def _clip_segment_to_poly_edges_3d(
+    p0: Vec3, p1: Vec3, poly: Sequence[Vec3]
+) -> Optional[Tuple[Vec3, Vec3]]:
+    """Return the sub-segment of (p0, p1) lying collinearly on any edge of ``poly``."""
+    seg = _sub3(p1, p0)
+    seg_len = _len3(seg)
+    if seg_len <= 1.0e-6 or len(poly) < 2:
+        return None
+    u = _scale3(seg, 1.0 / seg_len)
+    best: Optional[Tuple[Vec3, Vec3]] = None
+    best_len = 1.0e-6
+    n = len(poly)
+    for i in range(n):
+        e0, e1 = poly[i], poly[(i + 1) % n]
+        ed = _sub3(e1, e0)
+        el = _len3(ed)
+        if el <= 1.0e-6:
+            continue
+        eu = _scale3(ed, 1.0 / el)
+        if abs(_dot3(u, eu)) < 0.9999:
+            continue
+        rel0 = _sub3(e0, p0)
+        t0 = _dot3(rel0, u)
+        perp0 = _sub3(rel0, _scale3(u, t0))
+        rel1 = _sub3(e1, p0)
+        t1_chk = _dot3(rel1, u)
+        perp1 = _sub3(rel1, _scale3(u, t1_chk))
+        if _len3(perp0) > 1.0e-4 or _len3(perp1) > 1.0e-4:
+            continue
+        t1 = _dot3(_sub3(e1, p0), u)
+        lo = max(0.0, min(t0, t1))
+        hi = min(seg_len, max(t0, t1))
+        if hi - lo > best_len:
+            best_len = hi - lo
+            best = (_add3(p0, _scale3(u, lo)), _add3(p0, _scale3(u, hi)))
+    return best
+
+
+def _rotate_link_endpoints(
+    origin: Vec3, axis: Vec3, phi_deg: float, p0: Vec3, p1: Vec3
+) -> Tuple[Vec3, Vec3]:
+    pts = _rotate_polygon(origin, axis, phi_deg, (p0, p1))
+    return pts[0], pts[1]
+
+
 def _compile_pattern(
     key: str,
     label: str,
@@ -566,6 +634,7 @@ def _compile_pattern(
         origin, axis, side = _crease_frame(reference, crease)
 
         produced: List[Face] = []
+        split_children: Dict[int, List[Face]] = {}
         for face in faces:
             if crease.groups is not None and face.group not in crease.groups:
                 produced.append(face)
@@ -594,6 +663,12 @@ def _compile_pattern(
                     )
                     next_nid += 1
                     nodes.append(node)
+                    inherited_links: List[CreaseLink] = []
+                    for lk in face.links:
+                        clipped = _clip_segment_3d_halfspace(lk.a, lk.b, origin, side, is_plus)
+                        if clipped is not None:
+                            rp0, rp1 = _rotate_link_endpoints(origin, axis, phi, clipped[0], clipped[1])
+                            inherited_links.append(CreaseLink(lk.key, rp0, rp1, lk.neighbour_fid))
                     child_face = Face(
                         fid=next_fid,
                         poly3d=_rotate_polygon(origin, axis, phi, part),
@@ -604,6 +679,7 @@ def _compile_pattern(
                         level=max(face.level, crease.level),
                         role=crease.key,
                         depth=face.depth + 1,
+                        links=inherited_links,
                     )
                     sym_children.append(child_face)
                     produced.append(child_face)
@@ -612,9 +688,11 @@ def _compile_pattern(
                     c_plus, c_minus = sym_children
                     c_plus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_minus.fid))
                     c_minus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_plus.fid))
+                    split_children[face.fid] = [c_plus, c_minus]
             else:
-                moving = plus if crease.side > 0 else minus
-                static = minus if crease.side > 0 else plus
+                moving_is_plus = crease.side > 0
+                moving = plus if moving_is_plus else minus
+                static = minus if moving_is_plus else plus
                 phi = _signed_phi(crease) * alpha
                 rot, trans = _apply_fold(face, origin, axis, phi)
                 node = HingeNode(
@@ -628,6 +706,16 @@ def _compile_pattern(
                 )
                 next_nid += 1
                 nodes.append(node)
+                child_links: List[CreaseLink] = []
+                parent_links: List[CreaseLink] = []
+                for lk in face.links:
+                    c_mov = _clip_segment_3d_halfspace(lk.a, lk.b, origin, side, moving_is_plus)
+                    if c_mov is not None:
+                        rp0, rp1 = _rotate_link_endpoints(origin, axis, phi, c_mov[0], c_mov[1])
+                        child_links.append(CreaseLink(lk.key, rp0, rp1, lk.neighbour_fid))
+                    c_sta = _clip_segment_3d_halfspace(lk.a, lk.b, origin, side, not moving_is_plus)
+                    if c_sta is not None:
+                        parent_links.append(CreaseLink(lk.key, c_sta[0], c_sta[1], lk.neighbour_fid))
                 child = Face(
                     fid=next_fid,
                     poly3d=_rotate_polygon(origin, axis, phi, moving),
@@ -638,6 +726,7 @@ def _compile_pattern(
                     level=max(face.level, crease.level),
                     role=crease.key,
                     depth=face.depth + 1,
+                    links=child_links,
                 )
                 next_fid += 1
                 produced.append(child)
@@ -651,7 +740,7 @@ def _compile_pattern(
                     level=face.level,
                     role=face.role,
                     depth=face.depth,
-                    links=list(face.links),
+                    links=parent_links,
                 )
                 next_fid += 1
                 produced.append(parent)
@@ -659,6 +748,36 @@ def _compile_pattern(
                 # close the crease with a rolled fold.
                 child.links.append(CreaseLink(crease.key, shared[0], shared[1], parent.fid))
                 parent.links.append(CreaseLink(crease.key, shared[0], shared[1], child.fid))
+                split_children[face.fid] = [child, parent]
+        if split_children:
+            for f_cur in produced:
+                if not f_cur.links:
+                    continue
+                remapped: List[CreaseLink] = []
+                for lk in f_cur.links:
+                    if lk.neighbour_fid not in split_children:
+                        remapped.append(lk)
+                        continue
+                    matched = False
+                    for nbr_child in split_children[lk.neighbour_fid]:
+                        sub_seg = _clip_segment_to_poly_edges_3d(lk.a, lk.b, nbr_child.poly3d)
+                        if sub_seg is not None:
+                            remapped.append(CreaseLink(lk.key, sub_seg[0], sub_seg[1], nbr_child.fid))
+                            matched = True
+                    _ = matched
+                f_cur.links = remapped
+            by_fid = {f_cur.fid: f_cur for f_cur in produced}
+            for f_cur in produced:
+                if not f_cur.links:
+                    continue
+                valid_lks: List[CreaseLink] = []
+                for lk in f_cur.links:
+                    nbr_f = by_fid.get(lk.neighbour_fid)
+                    if nbr_f is None:
+                        continue
+                    if _clip_segment_to_poly_edges_3d(lk.a, lk.b, nbr_f.poly3d) is not None:
+                        valid_lks.append(lk)
+                f_cur.links = valid_lks
         faces = produced
 
     return CreasePattern(key=key, label=label, faces=faces, nodes=nodes, creases=creases)
@@ -720,6 +839,7 @@ class FoldedFace:
     parent: Optional[int]
     centroid3d: Vec3
     area_m2: float
+    links: Tuple[CreaseLink, ...] = ()
 
 
 def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
@@ -740,6 +860,7 @@ def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
                 parent=face.parent,
                 centroid3d=_poly3d_centroid(face.poly3d),
                 area_m2=_poly3d_area(face.poly3d),
+                links=tuple(face.links),
             )
         )
     return folded
@@ -851,6 +972,7 @@ class LayerAssignment:
     max_layers: int
     has_cycle: bool = False
     cycle_face_count: int = 0
+    taco_tortilla_violations: int = 0
 
 
 def assign_layers(
@@ -879,6 +1001,41 @@ def assign_layers(
         return LayerAssignment(index=index, reference=reference, max_layers=0)
     has_cycle = False
     cycle_face_count = 0
+    taco_tortilla_violations = 0
+
+    def _seg_strictly_hits_convex_2d(p0: Vec2, p1: Vec2, poly: Sequence[Vec2], eps: float = 1.0e-4) -> bool:
+        n_v = len(poly)
+        if n_v < 3:
+            return False
+        area2 = 0.0
+        for idx_v in range(n_v):
+            a_v, b_v = poly[idx_v], poly[(idx_v + 1) % n_v]
+            area2 += a_v[0] * b_v[1] - b_v[0] * a_v[1]
+        if abs(area2) <= 1.0e-12:
+            return False
+        orient = 1.0 if area2 > 0.0 else -1.0
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        t_lo, t_hi = 0.0, 1.0
+        for idx_v in range(n_v):
+            a_v, b_v = poly[idx_v], poly[(idx_v + 1) % n_v]
+            ex, ey = b_v[0] - a_v[0], b_v[1] - a_v[1]
+            elen = math.hypot(ex, ey)
+            if elen <= 1.0e-12:
+                continue
+            # Unit inward normal
+            nx, ny = (-ey / elen) * orient, (ex / elen) * orient
+            num = (p0[0] - a_v[0]) * nx + (p0[1] - a_v[1]) * ny - eps
+            den = dx * nx + dy * ny
+            if abs(den) <= 1.0e-12:
+                if num <= 0.0:
+                    return False
+            elif den > 0.0:
+                t_lo = max(t_lo, -num / den)
+            else:
+                t_hi = min(t_hi, -num / den)
+            if t_lo >= t_hi - 1.0e-9:
+                return False
+        return t_hi > t_lo + 1.0e-9
 
     def rank(face: FoldedFace) -> int:
         if not group_order:
@@ -998,6 +1155,160 @@ def assign_layers(
             cycle_face_count += len(members) - len(order)
             order = sorted(members, key=lambda i: (depths[i], faces[i].level, faces[i].fid))
 
+        # 4b. Taco-Tortilla non-interleaving solver for 180-deg hinges in this cluster.
+        fid_to_member = {faces[i].fid: i for i in members}
+        hinges_180: Dict[Tuple[int, int], Tuple[Vec3, Vec3]] = {}
+        for a in members:
+            fa = faces[a]
+            for lk in getattr(fa, "links", ()):
+                b_idx = fid_to_member.get(lk.neighbour_fid)
+                if b_idx is None or b_idx == a:
+                    continue
+                if _dot3(fa.front, faces[b_idx].front) >= -0.999 or abs(_dot3(fa.normal, faces[b_idx].normal)) < 0.9999:
+                    continue
+                pair = (a, b_idx) if a < b_idx else (b_idx, a)
+                if pair not in hinges_180:
+                    hinges_180[pair] = (lk.a, lk.b)
+
+        tt_triples: List[Tuple[int, int, int]] = []
+        if hinges_180:
+            for (a, b), (h0, h1) in hinges_180.items():
+                hp = _project_polygon((h0, h1), ref)
+                hp0, hp1 = hp[0], hp[1]
+                for c in members:
+                    if c == a or c == b:
+                        continue
+                    if _seg_strictly_hits_convex_2d(hp0, hp1, projections[c]):
+                        tt_triples.append((a, b, c))
+
+        if tt_triples and not has_cycle:
+            def _is_coplanar_pair(u: int, v: int) -> bool:
+                fu, fv = faces[u], faces[v]
+                if abs(_dot3(fu.normal, fv.normal)) < 0.9999:
+                    return False
+                return abs(_dot3(_sub3(fv.centroid3d, fu.centroid3d), fu.normal)) <= 1.0e-4
+
+            hard_lt = {
+                (u, v)
+                for u in members
+                for v in members
+                if u != v
+                and overlaps.get((u, v), False)
+                and not _is_coplanar_pair(u, v)
+                and depths[v] > depths[u] + 1.0e-4
+            }
+
+            def _respects_hard(seq: Sequence[int]) -> bool:
+                pos = {node: idx_p for idx_p, node in enumerate(seq)}
+                return all(pos[u] < pos[v] for u, v in hard_lt)
+
+            def _violated_triples(seq: Sequence[int]) -> List[Tuple[int, int, int]]:
+                pos = {node: idx_p for idx_p, node in enumerate(seq)}
+                out_v: List[Tuple[int, int, int]] = []
+                for a_t, b_t, c_t in tt_triples:
+                    pa, pb, pc = pos[a_t], pos[b_t], pos[c_t]
+                    if (pa < pc < pb) or (pb < pc < pa):
+                        out_v.append((a_t, b_t, c_t))
+                return out_v
+
+            cur_seq = list(order)
+            base_pos = {node: idx_p for idx_p, node in enumerate(cur_seq)}
+            cur_viols = _violated_triples(cur_seq)
+            if cur_viols:
+                max_iters = max(16, len(members) * len(members))
+                for _ in range(max_iters):
+                    if not cur_viols:
+                        break
+                    a_t, b_t, c_t = cur_viols[0]
+                    candidates: List[List[int]] = []
+                    for mover in (a_t, b_t, c_t):
+                        without = [x for x in cur_seq if x != mover]
+                        for ins_adj in range(len(without) + 1):
+                            cand_seq = without[:ins_adj] + [mover] + without[ins_adj:]
+                            if _respects_hard(cand_seq):
+                                candidates.append(cand_seq)
+                    # Also try relocating (a_t, b_t) together as an adjacent hinge block
+                    without_ab = [x for x in cur_seq if x != a_t and x != b_t]
+                    for ins_adj in range(len(without_ab) + 1):
+                        for blk in ([a_t, b_t], [b_t, a_t]):
+                            cand_seq = without_ab[:ins_adj] + blk + without_ab[ins_adj:]
+                            if _respects_hard(cand_seq):
+                                candidates.append(cand_seq)
+                    best_seq: Optional[List[int]] = None
+                    best_key: Tuple[int, int] = (len(cur_viols), 10**9)
+                    for cand_seq in candidates:
+                        v_cnt = len(_violated_triples(cand_seq))
+                        if v_cnt < best_key[0]:
+                            disp = sum(abs(idx_p - base_pos[n_id]) for idx_p, n_id in enumerate(cand_seq))
+                            best_key = (v_cnt, disp)
+                            best_seq = cand_seq
+                        elif v_cnt == best_key[0] and best_seq is not None:
+                            disp = sum(abs(idx_p - base_pos[n_id]) for idx_p, n_id in enumerate(cand_seq))
+                            if disp < best_key[1]:
+                                best_key = (v_cnt, disp)
+                                best_seq = cand_seq
+                    if best_seq is None:
+                        # Deterministic beam search to escape 1-step swap plateaus (e.g. nested accordion hinges)
+                        beam: List[Tuple[int, int, List[int]]] = [(len(cur_viols), 0, list(cur_seq))]
+                        visited_seqs = {tuple(cur_seq)}
+                        for _step_b in range(24):
+                            next_beam: List[Tuple[int, int, List[int]]] = []
+                            solved_seq: Optional[List[int]] = None
+                            for _, _, b_seq in beam:
+                                b_viols = _violated_triples(b_seq)
+                                if not b_viols:
+                                    solved_seq = b_seq
+                                    break
+                                ba, bb, bc = b_viols[0]
+                                cands_b: List[List[int]] = []
+                                for mv in (ba, bb, bc):
+                                    w_mv = [x for x in b_seq if x != mv]
+                                    for ins_b in range(len(w_mv) + 1):
+                                        cs = w_mv[:ins_b] + [mv] + w_mv[ins_b:]
+                                        if _respects_hard(cs):
+                                            cands_b.append(cs)
+                                w_ab = [x for x in b_seq if x != ba and x != bb]
+                                for ins_b in range(len(w_ab) + 1):
+                                    for blk in ([ba, bb], [bb, ba]):
+                                        cs = w_ab[:ins_b] + blk + w_ab[ins_b:]
+                                        if _respects_hard(cs):
+                                            cands_b.append(cs)
+                                for cs in cands_b:
+                                    key_cs = tuple(cs)
+                                    if key_cs in visited_seqs:
+                                        continue
+                                    visited_seqs.add(key_cs)
+                                    vc = len(_violated_triples(cs))
+                                    dp = sum(abs(ip - base_pos[nid]) for ip, nid in enumerate(cs))
+                                    if vc == 0:
+                                        solved_seq = cs
+                                        break
+                                    next_beam.append((vc, dp, cs))
+                                if solved_seq is not None:
+                                    break
+                            if solved_seq is not None:
+                                cur_seq = solved_seq
+                                cur_viols = []
+                                break
+                            if not next_beam:
+                                break
+                            next_beam.sort(key=lambda item: (item[0], item[1]))
+                            beam = next_beam[:6]
+                            if beam[0][0] < len(cur_viols):
+                                cur_seq = beam[0][2]
+                                cur_viols = _violated_triples(cur_seq)
+                        break
+                    cur_seq = best_seq
+                    cur_viols = _violated_triples(cur_seq)
+
+                order = cur_seq
+                pos_final = {node: idx_p for idx_p, node in enumerate(order)}
+                edges = {i: [] for i in members}
+                for a_e in members:
+                    for b_e in members:
+                        if a_e != b_e and overlaps.get((a_e, b_e), False) and pos_final[a_e] < pos_final[b_e]:
+                            edges[a_e].append(b_e)
+
         longest: Dict[int, int] = {}
         for node in order:
             value = 0
@@ -1007,6 +1318,11 @@ def assign_layers(
             longest[node] = value
             index[faces[node].fid] = value
 
+        for a_t, b_t, c_t in tt_triples:
+            za, zb, zc = index[faces[a_t].fid], index[faces[b_t].fid], index[faces[c_t].fid]
+            if (za < zc < zb) or (zb < zc < za):
+                taco_tortilla_violations += 1
+
     max_layers = max(index.values()) + 1 if index else 0
     return LayerAssignment(
         index=index,
@@ -1014,6 +1330,7 @@ def assign_layers(
         max_layers=max_layers,
         has_cycle=has_cycle,
         cycle_face_count=cycle_face_count,
+        taco_tortilla_violations=taco_tortilla_violations,
     )
 
 

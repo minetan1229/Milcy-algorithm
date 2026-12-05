@@ -437,7 +437,10 @@ def extract_airframe_geometry(
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
-            if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
+            if layers_info is not None and (
+                bool(getattr(layers_info, "has_cycle", False))
+                or int(getattr(layers_info, "taco_tortilla_violations", 0)) > 0
+            ):
                 fold_valid = False
             if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
                 fold_valid = False
