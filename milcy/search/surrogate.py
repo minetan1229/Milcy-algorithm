@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import List, Sequence, Tuple
 
 import numpy as np
+from scipy.linalg import solve_triangular
 
 from milcy.interfaces import ParametricOrigamiConfig
 
@@ -79,7 +80,10 @@ class RBFSurrogateModel:
         self._feas_xs: List[np.ndarray] = []
         self._feas_ys: List[float] = []
         self._dirty: bool = False
+        self._feas_dirty: bool = False
         self._X_fit: np.ndarray = np.empty((0, 14), dtype=np.float64)
+        self._X_feas_fit: np.ndarray = np.empty((0, 14), dtype=np.float64)
+        self._y_feas_fit: np.ndarray = np.empty((0,), dtype=np.float64)
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
         self._alpha: np.ndarray = np.empty((0,), dtype=np.float64)
         self._y_mean: float = 0.0
@@ -103,6 +107,7 @@ class RBFSurrogateModel:
         if len(self._feas_ys) > self.max_samples:
             self._feas_xs = self._feas_xs[-self.max_samples :]
             self._feas_ys = self._feas_ys[-self.max_samples :]
+        self._feas_dirty = True
         if not feasible or not np.isfinite(score):
             return
         self._xs.append(feat)
@@ -124,8 +129,9 @@ class RBFSurrogateModel:
         self._dirty = True
 
     def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        diff = a[:, None, :] - b[None, :, :]
-        sq_dist = np.sum(diff * diff, axis=-1)
+        a_sq = np.einsum("ij,ij->i", a, a)
+        b_sq = a_sq if a is b else np.einsum("ij,ij->i", b, b)
+        sq_dist = np.maximum(a_sq[:, None] + b_sq[None, :] - 2.0 * (a @ b.T), 0.0)
         return np.exp(-0.5 * sq_dist / (self.length_scale * self.length_scale))
 
     def _fit_if_needed(self) -> bool:
@@ -148,13 +154,46 @@ class RBFSurrogateModel:
             K[np.diag_indices_from(K)] += 1.0e-2
             L = np.linalg.cholesky(K)
 
-        v = np.linalg.solve(L, y_norm)
-        alpha = np.linalg.solve(L.T, v)
+        v = solve_triangular(L, y_norm, lower=True, check_finite=False)
+        alpha = solve_triangular(L, v, lower=True, trans="T", check_finite=False)
         self._X_fit = X
         self._L = L
         self._alpha = alpha
         self._dirty = False
         return True
+
+    def _predict_from_features(self, Xq: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        n = int(Xq.shape[0])
+        if n == 0:
+            return np.empty((0,), dtype=np.float64), np.empty((0,), dtype=np.float64)
+        if not self._fit_if_needed():
+            return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
+
+        K_star = self._kernel(Xq, self._X_fit)  # (n, N)
+        mu_norm = K_star @ self._alpha
+        v = solve_triangular(self._L, K_star.T, lower=True, check_finite=False)  # (N, n)
+        var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
+        mu = self._y_mean + self._y_std * mu_norm
+        std = self._y_std * np.sqrt(var_norm)
+        return mu, std
+
+    def _predict_feasibility_from_features(self, Xq: np.ndarray) -> np.ndarray:
+        n = int(Xq.shape[0])
+        if n == 0:
+            return np.empty((0,), dtype=np.float64)
+        if not self._feas_xs:
+            return np.ones(n, dtype=np.float64)
+        if self._feas_dirty or self._X_feas_fit.shape[0] != len(self._feas_ys):
+            self._X_feas_fit = np.stack(self._feas_xs, axis=0)
+            self._y_feas_fit = np.asarray(self._feas_ys, dtype=np.float64)
+            self._feas_dirty = False
+        W = self._kernel(Xq, self._X_feas_fit)  # (n, M)
+        # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
+        # while driving repeatedly infeasible pockets smoothly toward 0.0
+        alpha0, beta0 = 0.4, 0.2
+        num = alpha0 + W @ self._y_feas_fit
+        den = (alpha0 + beta0) + np.sum(W, axis=1)
+        return np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
 
     def predict(self, configs: Sequence[ParametricOrigamiConfig]) -> Tuple[np.ndarray, np.ndarray]:
         """Return (mean_scores, std_scores) for candidate configurations."""
@@ -163,15 +202,8 @@ class RBFSurrogateModel:
             return np.empty((0,), dtype=np.float64), np.empty((0,), dtype=np.float64)
         if not self._fit_if_needed():
             return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
-
         Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
-        K_star = self._kernel(Xq, self._X_fit)  # (n, N)
-        mu_norm = K_star @ self._alpha
-        v = np.linalg.solve(self._L, K_star.T)  # (N, n)
-        var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
-        mu = self._y_mean + self._y_std * mu_norm
-        std = self._y_std * np.sqrt(var_norm)
-        return mu, std
+        return self._predict_from_features(Xq)
 
     def predict_feasibility(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
         """Estimate P(feasible | x) via RBF Nadaraya-Watson with Beta(2, 1) prior smoothing."""
@@ -181,15 +213,7 @@ class RBFSurrogateModel:
         if not self._feas_xs:
             return np.ones(n, dtype=np.float64)
         Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
-        Xf = np.stack(self._feas_xs, axis=0)
-        yf = np.asarray(self._feas_ys, dtype=np.float64)
-        W = self._kernel(Xq, Xf)  # (n, M)
-        # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
-        # while driving repeatedly infeasible pockets smoothly toward 0.0
-        alpha0, beta0 = 0.4, 0.2
-        num = alpha0 + W @ yf
-        den = (alpha0 + beta0) + np.sum(W, axis=1)
-        return np.clip(num / np.maximum(den, 1.0e-9), 0.0, 1.0)
+        return self._predict_feasibility_from_features(Xq)
 
     def select_top_indices(
         self,
@@ -203,9 +227,20 @@ class RBFSurrogateModel:
             return []
         if k >= n:
             return list(range(n))
-        mu, std = self.predict(configs)
+        use_fast_path = (
+            type(self).predict is RBFSurrogateModel.predict
+            and type(self).predict_feasibility is RBFSurrogateModel.predict_feasibility
+            and "predict" not in self.__dict__
+            and "predict_feasibility" not in self.__dict__
+        )
+        if use_fast_path:
+            Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+            mu, std = self._predict_from_features(Xq)
+            p_feas = self._predict_feasibility_from_features(Xq)
+        else:
+            mu, std = self.predict(configs)
+            p_feas = self.predict_feasibility(configs)
         ucb = mu + float(kappa) * std
-        p_feas = self.predict_feasibility(configs)
         # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
         ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
         acq = p_feas * ucb_pos
