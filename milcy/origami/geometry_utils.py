@@ -104,35 +104,150 @@ def _segment_triangle_intersect(
 
 
 def _coplanar_polys_strict_overlap(
-    poly_a: Sequence[Vec3], poly_b: Sequence[Vec3], normal: np.ndarray, eps: float = 1.0e-7
+    poly_a: Sequence[Vec3], poly_b: Sequence[Vec3], normal: Sequence[float] | np.ndarray, eps: float = 1.0e-7
 ) -> bool:
-    """Check strict area overlap of two coplanar convex polygons (SAT).
+    """Check strict area overlap of two coplanar convex polygons (pure-scalar SAT).
 
     Edge contacts (shared crease) are excluded by requiring positive overlap
     on all separating axes with epsilon margin.
     """
-    n = normal / max(float(np.linalg.norm(normal)), 1.0e-12)
-    # Build orthonormal basis in the plane
-    helper = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
-    e1 = np.cross(n, helper)
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(n, e1)
-    a2 = np.array([[float(np.dot(p, e1)), float(np.dot(p, e2))] for p in poly_a])
-    b2 = np.array([[float(np.dot(p, e1)), float(np.dot(p, e2))] for p in poly_b])
+    nx0, ny0, nz0 = float(normal[0]), float(normal[1]), float(normal[2])
+    nn = math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0)
+    if nn < 1.0e-12:
+        nn = 1.0e-12
+    nx, ny, nz = nx0 / nn, ny0 / nn, nz0 / nn
+    # Build orthonormal basis in the plane (exact algebraic match to np.cross(n, helper))
+    if abs(nz) < 0.9:
+        # helper = (0, 0, 1) -> n x helper = (ny, -nx, 0)
+        e1x, e1y, e1z = ny, -nx, 0.0
+    else:
+        # helper = (1, 0, 0) -> n x helper = (0, nz, -ny)
+        e1x, e1y, e1z = 0.0, nz, -ny
+    e1n = math.sqrt(e1x * e1x + e1y * e1y + e1z * e1z)
+    if e1n <= 1.0e-15:
+        return False
+    e1x /= e1n
+    e1y /= e1n
+    e1z /= e1n
+    # e2 = n x e1
+    e2x = ny * e1z - nz * e1y
+    e2y = nz * e1x - nx * e1z
+    e2z = nx * e1y - ny * e1x
+
+    a2 = [(p[0] * e1x + p[1] * e1y + p[2] * e1z, p[0] * e2x + p[1] * e2y + p[2] * e2z) for p in poly_a]
+    b2 = [(p[0] * e1x + p[1] * e1y + p[2] * e1z, p[0] * e2x + p[1] * e2y + p[2] * e2z) for p in poly_b]
     for poly in (a2, b2):
         m = len(poly)
         for i in range(m):
-            edge = poly[(i + 1) % m] - poly[i]
-            axis = np.array([-edge[1], edge[0]])
-            norm = float(np.linalg.norm(axis))
+            p_cur = poly[i]
+            p_nxt = poly[(i + 1) % m]
+            ex = p_nxt[0] - p_cur[0]
+            ey = p_nxt[1] - p_cur[1]
+            norm = math.hypot(ex, ey)
             if norm <= 1.0e-12:
                 continue
-            axis /= norm
-            pa = a2 @ axis
-            pb = b2 @ axis
-            if float(pa.max()) <= float(pb.min()) + eps or float(pb.max()) <= float(pa.min()) + eps:
+            ax = -ey / norm
+            ay = ex / norm
+            a_min = math.inf
+            a_max = -math.inf
+            for u, v in a2:
+                proj = u * ax + v * ay
+                if proj < a_min:
+                    a_min = proj
+                if proj > a_max:
+                    a_max = proj
+            b_min = math.inf
+            b_max = -math.inf
+            for u, v in b2:
+                proj = u * ax + v * ay
+                if proj < b_min:
+                    b_min = proj
+                if proj > b_max:
+                    b_max = proj
+            if a_max <= b_min + eps or b_max <= a_min + eps:
                 return False
     return True
+
+
+def _edges_pierce_convex_poly_scalar(
+    src_pts: Sequence[Vec3],
+    dst_pts: Sequence[Vec3],
+    nx: float,
+    ny: float,
+    nz: float,
+    eps: float,
+) -> bool:
+    """Pure-scalar strict edge-through-convex-polygon interior test with same-side early reject."""
+    n_src = len(src_pts)
+    n_dst = len(dst_pts)
+    if n_src < 2 or n_dst < 3:
+        return False
+    nn = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if nn < 1.0e-12:
+        nn = 1.0e-12
+    ux, uy, uz = nx / nn, ny / nn, nz / nn
+    d0x, d0y, d0z = dst_pts[0]
+
+    # Compute vertex-to-plane signed distances once and early-reject if all vertices lie on one side
+    ds: List[float] = []
+    has_pos = False
+    has_neg = False
+    for p in src_pts:
+        d = (p[0] - d0x) * ux + (p[1] - d0y) * uy + (p[2] - d0z) * uz
+        ds.append(d)
+        if d > eps:
+            has_pos = True
+        elif d < -eps:
+            has_neg = True
+    if not (has_pos and has_neg):
+        return False
+
+    for i in range(n_src):
+        inext = i + 1 if i + 1 < n_src else 0
+        s0 = ds[i]
+        s1 = ds[inext]
+        if not ((s0 > eps and s1 < -eps) or (s0 < -eps and s1 > eps)):
+            continue
+        t = s0 / (s0 - s1)
+        if not (eps < t < 1.0 - eps):
+            continue
+        p0 = src_pts[i]
+        p1 = src_pts[inext]
+        hx = p0[0] + t * (p1[0] - p0[0])
+        hy = p0[1] + t * (p1[1] - p0[1])
+        hz = p0[2] + t * (p1[2] - p0[2])
+
+        # Strict interior check in destination polygon's plane (excludes shared boundary vertices/edges)
+        sign_ref = 0.0
+        inside = True
+        for k in range(n_dst):
+            kn = k + 1 if k + 1 < n_dst else 0
+            va = dst_pts[k]
+            vb = dst_pts[kn]
+            ex = vb[0] - va[0]
+            ey = vb[1] - va[1]
+            ez = vb[2] - va[2]
+            elen = math.sqrt(ex * ex + ey * ey + ez * ez)
+            if elen <= 1.0e-12:
+                continue
+            rx = hx - va[0]
+            ry = hy - va[1]
+            rz = hz - va[2]
+            cx = ey * rz - ez * ry
+            cy = ez * rx - ex * rz
+            cz = ex * ry - ey * rx
+            cross_n = (cx * ux + cy * uy + cz * uz) / elen
+            if abs(cross_n) <= eps:
+                inside = False
+                break
+            if sign_ref == 0.0:
+                sign_ref = 1.0 if cross_n > 0.0 else -1.0
+            elif cross_n * sign_ref < 0.0:
+                inside = False
+                break
+        if inside and sign_ref != 0.0:
+            return True
+    return False
 
 
 def panels_intersect_3d(
@@ -140,65 +255,29 @@ def panels_intersect_3d(
     poly_b: Sequence[Vec3], normal_b: Vec3,
     eps: float = 1.0e-6,
 ) -> bool:
-    """Detect 3D penetration between two panels.
+    """Detect 3D penetration between two panels (pure-scalar fast path).
 
     Catches:
-    - Non-coplanar cross-penetration (edge piercing triangle)
+    - Non-coplanar cross-penetration (edge piercing polygon interior)
     - Coplanar strict area overlap (+ cross overlap, not just edge contact)
     """
-    na = np.asarray(normal_a, dtype=np.float64)
-    nb = np.asarray(normal_b, dtype=np.float64)
+    nax, nay, naz = float(normal_a[0]), float(normal_a[1]), float(normal_a[2])
+    nbx, nby, nbz = float(normal_b[0]), float(normal_b[1]), float(normal_b[2])
 
     # 1. Coplanar check
-    if abs(float(np.dot(na, nb))) > 0.9999:
-        plane_dist = abs(float(np.dot(np.asarray(poly_b[0]) - np.asarray(poly_a[0]), na)))
+    if abs(nax * nbx + nay * nby + naz * nbz) > 0.9999:
+        pa0 = poly_a[0]
+        pb0 = poly_b[0]
+        plane_dist = abs((pb0[0] - pa0[0]) * nax + (pb0[1] - pa0[1]) * nay + (pb0[2] - pa0[2]) * naz)
         if plane_dist <= eps:
-            return _coplanar_polys_strict_overlap(poly_a, poly_b, na, eps=eps)
+            return _coplanar_polys_strict_overlap(poly_a, poly_b, (nax, nay, naz), eps=eps)
         return False
 
-    # 2. Non-coplanar 3D penetration: strict segment-through-convex-polygon interior test (both directions)
-    pts_a = [np.asarray(p, dtype=np.float64) for p in poly_a]
-    pts_b = [np.asarray(p, dtype=np.float64) for p in poly_b]
-
-    def _segment_pierces_poly_interior(
-        p0: np.ndarray, p1: np.ndarray, poly_pts: Sequence[np.ndarray], poly_n: np.ndarray
-    ) -> bool:
-        n_unit = poly_n / max(float(np.linalg.norm(poly_n)), 1.0e-12)
-        d0 = float(np.dot(p0 - poly_pts[0], n_unit))
-        d1 = float(np.dot(p1 - poly_pts[0], n_unit))
-        if not ((d0 > eps and d1 < -eps) or (d0 < -eps and d1 > eps)):
-            return False
-        t = d0 / (d0 - d1)
-        if not (eps < t < 1.0 - eps):
-            return False
-        hit = p0 + t * (p1 - p0)
-        # Strict interior check in the polygon's plane (excludes shared boundary vertices/edges)
-        sign_ref = 0.0
-        m = len(poly_pts)
-        for k in range(m):
-            va = poly_pts[k]
-            vb = poly_pts[(k + 1) % m]
-            edge = vb - va
-            elen = float(np.linalg.norm(edge))
-            if elen <= 1.0e-12:
-                continue
-            cross_n = float(np.dot(np.cross(edge, hit - va), n_unit)) / elen
-            if abs(cross_n) <= eps:
-                return False
-            if sign_ref == 0.0:
-                sign_ref = 1.0 if cross_n > 0.0 else -1.0
-            elif cross_n * sign_ref < 0.0:
-                return False
-        return sign_ref != 0.0
-
-    for i in range(len(pts_a)):
-        p0, p1 = pts_a[i], pts_a[(i + 1) % len(pts_a)]
-        if _segment_pierces_poly_interior(p0, p1, pts_b, nb):
-            return True
-    for i in range(len(pts_b)):
-        p0, p1 = pts_b[i], pts_b[(i + 1) % len(pts_b)]
-        if _segment_pierces_poly_interior(p0, p1, pts_a, na):
-            return True
+    # 2. Non-coplanar 3D penetration (both directions, pure-scalar + same-side early reject)
+    if _edges_pierce_convex_poly_scalar(poly_a, poly_b, nbx, nby, nbz, eps):
+        return True
+    if _edges_pierce_convex_poly_scalar(poly_b, poly_a, nax, nay, naz, eps):
+        return True
     return False
 
 

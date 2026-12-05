@@ -376,6 +376,7 @@ def extract_airframe_geometry(
             adj = adjacent_panel_pairs(geometry_obj.pattern)
             sep_polys = separated_polygons(geometry_obj, alpha=1.0)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
+            setattr(geometry_obj, "_strict_penetrations_cache", strict_hits)
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
             if layers_info is not None:
@@ -391,6 +392,7 @@ def extract_airframe_geometry(
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
+                setattr(geometry_obj, "_default_grip_report_cache", report)
                 keel_height = float(report.grip_height_m)
                 keel_length = float(report.grip_length_m)
                 keel_layers = int(report.grip_layers)
@@ -686,7 +688,13 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                report = evaluate_grip(geometry_obj)
+                cached_rep = getattr(geometry_obj, "_default_grip_report_cache", None)
+                if cached_rep is not None:
+                    report = cached_rep
+                else:
+                    cached_hits = getattr(geometry_obj, "_strict_penetrations_cache", None)
+                    report = evaluate_grip(geometry_obj, penetrations=cached_hits)
+                    setattr(geometry_obj, "_default_grip_report_cache", report)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
                 p_count: Optional[int] = None
