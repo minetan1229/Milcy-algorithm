@@ -146,9 +146,8 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        # Returned coordinates are already projected onto the feasible box, so store pure
-        # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
-        cost = -score
+        # Keep barrier_penalty (0.0 strictly inside/on box, > 0.0 only for out-of-bounds reflections)
+        cost = -score + barrier_penalty
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(

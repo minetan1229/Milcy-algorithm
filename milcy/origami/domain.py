@@ -568,6 +568,11 @@ def _compile_pattern(
         if reference is None:
             continue
         origin, axis, side = _crease_frame(reference, crease)
+        if crease.set_group in ("elevon_l", "elevon_r") or crease.key in ("elevon_l", "elevon_r"):
+            faces, next_fid, next_nid = _compile_continuous_elevon_crease(
+                faces, crease, origin, axis, side, alpha, next_fid, next_nid, nodes
+            )
+            continue
 
         produced: List[Face] = []
         for face in faces:
@@ -1316,6 +1321,299 @@ def build_mesh(
     alpha = max(0.0, min(1.0, float(alpha)))
     pattern = build_pattern(archetype, params, alpha)
     return build_pattern_mesh(pattern, alpha, scale, archetype, span_m)
+
+
+
+def _slice_poly_along_u(
+    poly: Sequence[Vec3],
+    rot: Mat3,
+    trans: Vec3,
+    u_cuts: Sequence[float],
+) -> List[List[Vec3]]:
+    """Subdivide a convex 3D polygon along constant flat-sheet u = u_k planes."""
+    pieces: List[List[Vec3]] = [list(poly)]
+    ax_x = (rot[0][0], rot[1][0], rot[2][0])
+    ax_z = (rot[0][2], rot[1][2], rot[2][2])
+    for u_val in u_cuts:
+        sz = (u_val - 0.5) * SHEET_WIDTH_M
+        cut_origin = (
+            trans[0] + sz * ax_z[0],
+            trans[1] + sz * ax_z[1],
+            trans[2] + sz * ax_z[2],
+        )
+        next_pieces: List[List[Vec3]] = []
+        for piece in pieces:
+            plus, minus, _ = _split_polygon_3d(piece, cut_origin, ax_x, ax_z)
+            if plus and minus:
+                next_pieces.append(plus)
+                next_pieces.append(minus)
+            else:
+                next_pieces.append(piece)
+        pieces = next_pieces
+    return pieces
+
+
+def _triangle_plane_frame(
+    tri_flat: Sequence[Vec3],
+    tri_def: Sequence[Vec3],
+    parent_rot: Mat3,
+    parent_trans: Vec3,
+) -> Tuple[Mat3, Vec3]:
+    """Build exact orthonormal (R_tri, t_tri) so R_tri^T (q - t_tri) has y_flat == 0 for all vertices."""
+    q0, q1, q2 = tri_def[0], tri_def[1], tri_def[2]
+    e1 = (q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2])
+    e2 = (q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2])
+    nx = e1[1] * e2[2] - e1[2] * e2[1]
+    ny = e1[2] * e2[0] - e1[0] * e2[2]
+    nz = e1[0] * e2[1] - e1[1] * e2[0]
+    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if n_len <= 1.0e-12:
+        return parent_rot, parent_trans
+    nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+    px_n, py_n, pz_n = parent_rot[0][1], parent_rot[1][1], parent_rot[2][1]
+    if nx * px_n + ny * py_n + nz * pz_n < 0.0:
+        nx, ny, nz = -nx, -ny, -nz
+
+    # Project parent e_x onto triangle plane
+    rx0, rx1, rx2 = parent_rot[0][0], parent_rot[1][0], parent_rot[2][0]
+    dot_xn = rx0 * nx + rx1 * ny + rx2 * nz
+    ex0, ex1, ex2 = rx0 - dot_xn * nx, rx1 - dot_xn * ny, rx2 - dot_xn * nz
+    ex_len = math.sqrt(ex0 * ex0 + ex1 * ex1 + ex2 * ex2)
+    if ex_len <= 1.0e-12:
+        return parent_rot, parent_trans
+    ex0, ex1, ex2 = ex0 / ex_len, ex1 / ex_len, ex2 / ex_len
+
+    # Orthogonal e_z in triangle plane aligned with parent e_z
+    ez0 = ny * ex2 - nz * ex1
+    ez1 = nz * ex0 - nx * ex2
+    ez2 = nx * ex1 - ny * ex0
+    rz0, rz1, rz2 = parent_rot[0][2], parent_rot[1][2], parent_rot[2][2]
+    if ez0 * rz0 + ez1 * rz1 + ez2 * rz2 < 0.0:
+        ez0, ez1, ez2 = -ez0, -ez1, -ez2
+
+    r_tri: Mat3 = (
+        (ex0, nx, ez0),
+        (ex1, ny, ez1),
+        (ex2, nz, ez2),
+    )
+    # Anchor t_tri at the least-displaced vertex (exact 0-shift on hinge/root/winglet vertices)
+    anchor_idx = min(
+        range(3),
+        key=lambda idx: (
+            (tri_def[idx][0] - tri_flat[idx][0]) ** 2
+            + (tri_def[idx][1] - tri_flat[idx][1]) ** 2
+            + (tri_def[idx][2] - tri_flat[idx][2]) ** 2
+        ),
+    )
+    pa = tri_flat[anchor_idx]
+    qa = tri_def[anchor_idx]
+    dx0 = pa[0] - parent_trans[0]
+    dy0 = pa[1] - parent_trans[1]
+    dz0 = pa[2] - parent_trans[2]
+    sx0 = parent_rot[0][0] * dx0 + parent_rot[1][0] * dy0 + parent_rot[2][0] * dz0
+    sz0 = parent_rot[0][2] * dx0 + parent_rot[1][2] * dy0 + parent_rot[2][2] * dz0
+    t_tri: Vec3 = (
+        qa[0] - (sx0 * ex0 + sz0 * ez0),
+        qa[1] - (sx0 * ex1 + sz0 * ez1),
+        qa[2] - (sx0 * ex2 + sz0 * ez2),
+    )
+    return r_tri, t_tri
+
+
+def _compile_continuous_elevon_crease(
+    faces: List[Face],
+    crease: Crease,
+    origin: Vec3,
+    axis: Vec3,
+    side: Vec3,
+    alpha: float,
+    next_fid: int,
+    next_nid: int,
+    nodes: List[HingeNode],
+    n_span_strips: int = 8,
+) -> Tuple[List[Face], int, int]:
+    """Fold an uncut continuous trailing-edge reflex camber (0.0mm seam gap at wing root & winglet)."""
+    phi = _signed_phi(crease) * alpha
+    is_left = (crease.set_group == "elevon_l") or (crease.key == "elevon_l")
+    wl_group = "winglet_l" if is_left else "winglet_r"
+    outboard_pinned = any(f.group == wl_group for f in faces)
+
+    # First pass: split matching faces and determine unified spanwise u bounds from primary wing sheet
+    splits: List[Tuple[Face, Optional[List[Vec3]], Optional[List[Vec3]], Optional[Tuple[Vec3, Vec3]]]] = []
+    min_depth: Optional[int] = None
+    for face in faces:
+        if crease.groups is not None and face.group not in crease.groups:
+            splits.append((face, None, None, None))
+            continue
+        plus, minus, shared = _split_polygon_3d(face.poly3d, origin, axis, side)
+        if not plus or not minus or shared is None:
+            splits.append((face, None, None, None))
+            continue
+        moving = plus if crease.side > 0 else minus
+        static = minus if crease.side > 0 else plus
+        splits.append((face, moving, static, shared))
+        if min_depth is None or face.depth < min_depth:
+            min_depth = face.depth
+
+    u_vals: List[float] = []
+    for face, moving_m, _, _ in splits:
+        if moving_m is None or face.depth != min_depth:
+            continue
+        r, t = face.rot, face.trans
+        for pt in moving_m:
+            sz = r[0][2] * (pt[0] - t[0]) + r[1][2] * (pt[1] - t[1]) + r[2][2] * (pt[2] - t[2])
+            u_vals.append(sz / SHEET_WIDTH_M + 0.5)
+
+    if not u_vals:
+        return faces, next_fid, next_nid
+
+    u_min = min(u_vals)
+    u_max = max(u_vals)
+    u_span = max(u_max - u_min, 1.0e-6)
+    u_cuts = [u_min + (k / float(n_span_strips)) * u_span for k in range(1, n_span_strips)]
+
+    def _envelope(u: float) -> float:
+        t_u = max(0.0, min(1.0, (u - u_min) / u_span))
+        if outboard_pinned:
+            ramp = 0.25
+            if t_u <= ramp:
+                return 0.5 * (1.0 - math.cos(math.pi * t_u / ramp))
+            if t_u >= 1.0 - ramp:
+                return 0.5 * (1.0 - math.cos(math.pi * (1.0 - t_u) / ramp))
+            return 1.0
+        # Free outer tip: C1 raised-cosine ramp from 0 at pinned wing root to 1 across outer span
+        t_from_root = (1.0 - t_u) if is_left else t_u
+        ramp_free = 0.30
+        if t_from_root <= ramp_free:
+            return 0.5 * (1.0 - math.cos(math.pi * t_from_root / ramp_free))
+        return 1.0
+
+    def _deform_point(pt: Vec3, r: Mat3, t: Vec3) -> Vec3:
+        if abs(phi) < 1.0e-9:
+            return pt
+        sz = r[0][2] * (pt[0] - t[0]) + r[1][2] * (pt[1] - t[1]) + r[2][2] * (pt[2] - t[2])
+        w_val = _envelope(sz / SHEET_WIDTH_M + 0.5)
+        if w_val <= 1.0e-12:
+            return pt
+        pt_rot = _rotate_polygon(origin, axis, phi, [pt])[0]
+        nx, ny, nz = r[0][1], r[1][1], r[2][1]
+        dn = (pt_rot[0] - pt[0]) * nx + (pt_rot[1] - pt[1]) * ny + (pt_rot[2] - pt[2]) * nz
+        scale = w_val * dn
+        return (pt[0] + scale * nx, pt[1] + scale * ny, pt[2] + scale * nz)
+
+    produced: List[Face] = []
+    for face, moving_opt, static_opt, shared_opt in splits:
+        if moving_opt is None or static_opt is None or shared_opt is None:
+            produced.append(face)
+            continue
+        moved_group = crease.set_group or face.group
+        node = HingeNode(
+            nid=next_nid,
+            parent=face.parent,
+            p0=crease.p0,
+            p1=crease.p1,
+            phi_deg=phi,
+            level=crease.level,
+            name=crease.key,
+        )
+        next_nid += 1
+        nodes.append(node)
+
+        parent = Face(
+            fid=next_fid,
+            poly3d=list(static_opt),
+            rot=face.rot,
+            trans=face.trans,
+            parent=face.parent,
+            group=face.group,
+            level=face.level,
+            role=face.role,
+            depth=face.depth,
+            links=list(face.links),
+        )
+        next_fid += 1
+        produced.append(parent)
+
+        if abs(phi) < 1.0e-9:
+            child_flat = Face(
+                fid=next_fid,
+                poly3d=list(moving_opt),
+                rot=face.rot,
+                trans=face.trans,
+                parent=node.nid,
+                group=moved_group,
+                level=max(face.level, crease.level),
+                role=crease.key,
+                depth=face.depth + 1,
+            )
+            child_flat.links.append(CreaseLink(crease.key, shared_opt[0], shared_opt[1], parent.fid))
+            parent.links.append(CreaseLink(crease.key, shared_opt[0], shared_opt[1], child_flat.fid))
+            next_fid += 1
+            produced.append(child_flat)
+            continue
+
+        strips = _slice_poly_along_u(moving_opt, face.rot, face.trans, u_cuts)
+        new_children: List[Tuple[Face, List[Vec3]]] = []
+        for strip in strips:
+            n_v = len(strip)
+            if n_v < 3:
+                continue
+            # Mirror-symmetric triangulation across left/right wings so VLM collocation is exact
+            if n_v == 4:
+                if is_left:
+                    tris = [[strip[0], strip[1], strip[2]], [strip[0], strip[2], strip[3]]]
+                else:
+                    tris = [[strip[1], strip[2], strip[3]], [strip[1], strip[3], strip[0]]]
+            else:
+                tris = [[strip[0], strip[k], strip[k + 1]] for k in range(1, n_v - 1)]
+            for tri_flat in tris:
+                if _poly3d_area(tri_flat) <= 1.0e-10:
+                    continue
+                tri_def = [_deform_point(pt, face.rot, face.trans) for pt in tri_flat]
+                r_tri, t_tri = _triangle_plane_frame(tri_flat, tri_def, face.rot, face.trans)
+                child = Face(
+                    fid=next_fid,
+                    poly3d=tri_def,
+                    rot=r_tri,
+                    trans=t_tri,
+                    parent=node.nid,
+                    group=moved_group,
+                    level=max(face.level, crease.level),
+                    role=crease.key,
+                    depth=face.depth + 1,
+                )
+                hinge_pts = [
+                    pt for pt in tri_flat
+                    if abs(
+                        (pt[0] - origin[0]) * side[0]
+                        + (pt[1] - origin[1]) * side[1]
+                        + (pt[2] - origin[2]) * side[2]
+                    ) <= 1.0e-5
+                ]
+                if len(hinge_pts) >= 2:
+                    child.links.append(CreaseLink(crease.key, hinge_pts[0], hinge_pts[1], parent.fid))
+                    parent.links.append(CreaseLink(crease.key, hinge_pts[0], hinge_pts[1], child.fid))
+                next_fid += 1
+                produced.append(child)
+                new_children.append((child, tri_def))
+
+        # Wire exact topological adjacency between neighboring elevon camber triangles sharing an edge
+        for idx_a in range(len(new_children)):
+            fa, pts_a = new_children[idx_a]
+            for idx_b in range(idx_a + 1, len(new_children)):
+                fb, pts_b = new_children[idx_b]
+                shared_v = [
+                    pa for pa in pts_a
+                    if any(
+                        (pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2 + (pa[2] - pb[2]) ** 2 <= 1.0e-10
+                        for pb in pts_b
+                    )
+                ]
+                if len(shared_v) >= 2:
+                    fa.links.append(CreaseLink(crease.key, shared_v[0], shared_v[1], fb.fid))
+                    fb.links.append(CreaseLink(crease.key, shared_v[0], shared_v[1], fa.fid))
+
+    return produced, next_fid, next_nid
 
 
 def compile_creases(

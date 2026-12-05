@@ -202,7 +202,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             "step": "⑧ & ⑨",
             "type": "山折り (Mountain)" if elevon >= 0.0 else "谷折り (Valley)",
             "title": f"エレボントリム（仕上げ反り {elevon}°）",
-            "desc": f"主翼後縁（後ろ端）の{'赤線' if elevon >= 0.0 else '青線'}⑧⑨を指先で約1〜2mm（{elevon}度）{'上向き' if elevon >= 0.0 else '下向き'}に反らせます。",
+            "desc": f"ハサミは使わず、主翼後縁の緑点線（連続カール帯）を指先で中央が約{elevon}度{'上向き' if elevon >= 0.0 else '下向き'}になるよう滑らかに反らせます（翼根・ウィングレット境界は反り0mmで連続）。",
         },
         {
             "step": "調整",
