@@ -252,14 +252,90 @@ def _run_variant(
     }
 
 
+
+def cliffs_delta(x: Sequence[float], y: Sequence[float]) -> float:
+    """Compute Cliff's delta nonparametric effect size in [-1, 1] (positive => x > y)."""
+    nx, ny = len(x), len(y)
+    if nx == 0 or ny == 0:
+        return 0.0
+    greater = 0
+    less = 0
+    for xi in x:
+        xf = float(xi)
+        for yj in y:
+            yf = float(yj)
+            if xf > yf:
+                greater += 1
+            elif xf < yf:
+                less += 1
+    return float((greater - less) / (nx * ny))
+
+
+def holm_bonferroni_adjust(p_values: Sequence[float]) -> List[float]:
+    """Apply Holm-Bonferroni step-down multiple-comparison correction to p-values."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(float(p) for p in p_values), key=lambda kv: kv[1])
+    adjusted = [0.0] * m
+    running_max = 0.0
+    for rank, (orig_idx, p_val) in enumerate(indexed):
+        cand = min(1.0, max(0.0, (m - rank) * p_val))
+        running_max = max(running_max, cand)
+        adjusted[orig_idx] = running_max
+    return adjusted
+
+
+def bootstrap_mean_ci(
+    vals: Sequence[float],
+    n_resamples: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> Tuple[float, float]:
+    """Compute deterministic percentile bootstrap confidence interval for the sample mean."""
+    arr = np.asarray(vals, dtype=float)
+    if arr.size == 0:
+        return (0.0, 0.0)
+    if arr.size == 1:
+        v = float(arr[0])
+        return (v, v)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, arr.size, size=(int(n_resamples), arr.size))
+    means = np.mean(arr[idx], axis=1)
+    lo = float(np.percentile(means, 100.0 * (0.5 * alpha)))
+    hi = float(np.percentile(means, 100.0 * (1.0 - 0.5 * alpha)))
+    return (lo, hi)
+
+
+def wilcoxon_signed_rank_p(x: Sequence[float], y: Sequence[float]) -> float:
+    """Compute paired two-sided Wilcoxon signed-rank p-value (returns 1.0 if all diffs are 0)."""
+    from scipy.stats import wilcoxon
+
+    ax = np.asarray(x, dtype=float)
+    ay = np.asarray(y, dtype=float)
+    if ax.size < 2 or ax.size != ay.size:
+        return 1.0
+    diff = ax - ay
+    if np.all(np.abs(diff) <= 1.0e-15):
+        return 1.0
+    try:
+        _, p_val = wilcoxon(diff, alternative="two-sided", zero_method="wilcox")
+        return float(p_val)
+    except ValueError:
+        return 1.0
+
+
 def _summarize_values(vals: Sequence[float]) -> Dict[str, float]:
     arr = np.asarray(vals, dtype=float)
     q25, q50, q75 = np.percentile(arr, [25, 50, 75]) if arr.size > 0 else (0.0, 0.0, 0.0)
+    ci_lo, ci_hi = bootstrap_mean_ci(vals)
     return {
         "mean": float(np.mean(arr)) if arr.size > 0 else 0.0,
         "std": float(np.std(arr, ddof=1)) if arr.size > 1 else 0.0,
         "median": float(q50),
         "iqr": float(q75 - q25),
+        "ci95_low": ci_lo,
+        "ci95_high": ci_hi,
     }
 
 
@@ -318,6 +394,9 @@ def run_paper_benchmarks(
     summary: Dict[str, Any] = {}
     ref_best = [r["best_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_qd = [r["qd_score"] for r in per_variant_runs.get("full_milcy", [])]
+    comp_variants: List[str] = []
+    raw_p_best: List[float] = []
+    raw_p_qd: List[float] = []
     for v, runs in per_variant_runs.items():
         bests = [r["best_score"] for r in runs]
         qds = [r["qd_score"] for r in runs]
@@ -332,7 +411,21 @@ def run_paper_benchmarks(
             _, p_qd = mannwhitneyu(ref_qd, qds, alternative="two-sided")
             entry["mannwhitney_p_vs_full_best"] = float(p_best)
             entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
+            entry["wilcoxon_p_vs_full_best"] = wilcoxon_signed_rank_p(ref_best, bests)
+            entry["wilcoxon_p_vs_full_qd"] = wilcoxon_signed_rank_p(ref_qd, qds)
+            entry["cliffs_delta_vs_full_best"] = cliffs_delta(ref_best, bests)
+            entry["cliffs_delta_vs_full_qd"] = cliffs_delta(ref_qd, qds)
+            comp_variants.append(v)
+            raw_p_best.append(float(p_best))
+            raw_p_qd.append(float(p_qd))
         summary[v] = entry
+
+    if comp_variants:
+        adj_best = holm_bonferroni_adjust(raw_p_best)
+        adj_qd = holm_bonferroni_adjust(raw_p_qd)
+        for v_c, hb, hq in zip(comp_variants, adj_best, adj_qd):
+            summary[v_c]["holm_p_vs_full_best"] = float(hb)
+            summary[v_c]["holm_p_vs_full_qd"] = float(hq)
 
     provenance = collect_provenance(time.perf_counter() - t_start)
     report: Dict[str, Any] = {
@@ -366,19 +459,25 @@ def run_paper_benchmarks(
             "",
             "## Ablation & Search Baselines",
             "",
-            "| Variant | Best (mean +/- std) | Best (median / IQR) | QD (mean +/- std) | QD (median / IQR) | Coverage (mean) | p-val Best | p-val QD |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| Variant | Best (mean +/- std) | Best (median / IQR) | QD (mean +/- std) | QD (median / IQR) | Coverage (mean) | p-val Best (Holm) | p-val QD (Holm) | Cliff's d (Best / QD) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
         for v in variants:
             sv = summary[v]
-            pb_str = f"{sv['mannwhitney_p_vs_full_best']:.4f}" if "mannwhitney_p_vs_full_best" in sv else "-"
-            pq_str = f"{sv['mannwhitney_p_vs_full_qd']:.4f}" if "mannwhitney_p_vs_full_qd" in sv else "-"
+            if "mannwhitney_p_vs_full_best" in sv:
+                pb_str = f"{sv['mannwhitney_p_vs_full_best']:.4f} ({sv['holm_p_vs_full_best']:.4f})"
+                pq_str = f"{sv['mannwhitney_p_vs_full_qd']:.4f} ({sv['holm_p_vs_full_qd']:.4f})"
+                cd_str = f"{sv['cliffs_delta_vs_full_best']:+.2f} / {sv['cliffs_delta_vs_full_qd']:+.2f}"
+            else:
+                pb_str = "-"
+                pq_str = "-"
+                cd_str = "-"
             md_lines.append(
                 f"| `{v}` | {sv['best_score']['mean']:.3f} +/- {sv['best_score']['std']:.3f} "
                 f"| {sv['best_score']['median']:.3f} / {sv['best_score']['iqr']:.3f} "
                 f"| {sv['qd_score']['mean']:.3f} +/- {sv['qd_score']['std']:.3f} "
                 f"| {sv['qd_score']['median']:.3f} / {sv['qd_score']['iqr']:.3f} "
-                f"| {sv['coverage']['mean']:.3f} | {pb_str} | {pq_str} |"
+                f"| {sv['coverage']['mean']:.3f} | {pb_str} | {pq_str} | {cd_str} |"
             )
         md_lines.extend(
             [
@@ -400,7 +499,7 @@ def run_paper_benchmarks(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run multi-seed ablation & baseline benchmarks for paper reporting")
     parser.add_argument("--config", type=str, default=None, help="Path to YAML config SSOT (default: config/milcy_map_elites.yaml)")
-    parser.add_argument("--seeds", type=str, default="42,43,44,45,46")
+    parser.add_argument("--seeds", type=str, default="42,43,44,45,46,47,48,49,50,51")
     parser.add_argument("--iterations", type=int, default=24)
     parser.add_argument("--bootstrap-count", type=int, default=3)
     parser.add_argument("--mcts-iterations", type=int, default=12)
