@@ -31,12 +31,13 @@ def extract_config_features(
     has_winglet = bool(getattr(wing, "has_winglet", True))
     winglet_angle_feat = (float(wing.winglet_angle_deg) - 15.0) / 65.0 if has_winglet else 0.0
     has_lock_fold = bool(getattr(keel, "has_lock_fold", True))
-    spring_back_deg = (
-        0.0
-        if has_lock_fold
-        else min(20.0, 2.5 * max(1.0, float(nose.fold_count) - 2.0) * (float(cfg.paper_gsm) / 100.0))
-    )
-    eff_dihedral_deg = float(wing.dihedral_deg) - 0.5 * spring_back_deg
+    base_spring_deg = 2.5 * max(1.0, float(nose.fold_count) - 2.0) * (float(cfg.paper_gsm) / 100.0)
+    if has_lock_fold:
+        clamp_retention = 0.25 if int(nose.fold_count) >= 4 else 0.40
+        spring_back_deg = max(0.5, min(8.0, clamp_retention * base_spring_deg))
+    else:
+        spring_back_deg = min(20.0, base_spring_deg)
+    eff_dihedral_deg = float(wing.dihedral_deg) - (0.0 if has_lock_fold else 0.5 * spring_back_deg)
     feats = [
         (float(nose.fold_count) - 3.0) / 2.0,
         float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,

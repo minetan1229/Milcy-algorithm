@@ -394,6 +394,7 @@ def extract_airframe_geometry(
                 keel_height = float(report.grip_height_m)
                 keel_length = float(report.grip_length_m)
                 keel_layers = int(report.grip_layers)
+                setattr(geometry_obj, "_grip_cg_layers", int(getattr(report, "grip_cg_layers", 0)))
                 if any(r in ("no-central-section", "no-grip", "grip-too-shallow", "grip-too-short") for r in report.reasons):
                     fold_valid = False
             except Exception:
@@ -887,6 +888,9 @@ class OrigamiAdapter:
                 candidate.metadata["max_elevon_edge_strain"] = float(
                     getattr(pat_obj, "max_elevon_edge_strain", 0.0)
                 )
+            cg_layers = int(getattr(geometry_obj, "_grip_cg_layers", 0))
+            if cg_layers > 0:
+                candidate.metadata["grip_cg_layers"] = cg_layers
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True

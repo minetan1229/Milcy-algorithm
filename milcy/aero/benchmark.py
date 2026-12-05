@@ -405,12 +405,12 @@ class DeterministicFlightBenchmark:
         geom = candidate.geometry
         if geom is None:
             return AeroelasticAssessment(
-                tip_ratio=0.0,
-                dihedral_shift_deg=0.0,
-                stiffness_factor=1.0,
-                buckled=False,
+                tip_ratio=1.0,
+                dihedral_shift_deg=30.0,
+                stiffness_factor=0.0,
+                buckled=True,
                 torsional_divergence_speed_mps=0.0,
-                keel_buckling_safety_factor=1.0,
+                keel_buckling_safety_factor=0.0,
             )
         semispan = max(0.5 * float(geom.wingspan_m), 1.0e-3)
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
@@ -472,21 +472,33 @@ class DeterministicFlightBenchmark:
             cl_alpha_per_rad=max(float(polar.cl_alpha), 1.0),
             leading_edge_layers=le_layers,
         )
+        local_keel_layers = int(
+            candidate.metadata.get("grip_cg_layers", 0)
+            or getattr(geom, "keel_layers", 2)
+            or 2
+        )
         keel_sf, _, _ = launch_keel_buckling_safety_factor(
             mass_kg=float(geom.mass_kg),
             keel_height_m=float(getattr(geom, "keel_height_m", 0.015) or 0.015),
             thickness_m=t_m,
-            keel_layers=int(getattr(geom, "keel_layers", 2) or 2),
+            keel_layers=max(1, local_keel_layers),
             launch_speed_mps=float(speed_mps),
             e_longitudinal_pa=e_long,
         )
+        keel_sf_val = float(keel_sf)
+        if (not math.isfinite(keel_sf_val)) or keel_sf_val < 0.35:
+            buckled = True
+            stiffness_factor = 0.0
+        elif keel_sf_val < 1.0:
+            keel_ratio = max(0.0, min(1.0, (keel_sf_val - 0.35) / 0.65))
+            stiffness_factor *= 0.5 + 0.5 * keel_ratio
         return AeroelasticAssessment(
             tip_ratio=float(tip_ratio),
             dihedral_shift_deg=float(dihedral_shift_deg),
             stiffness_factor=float(stiffness_factor),
             buckled=bool(buckled),
             torsional_divergence_speed_mps=float(v_div_mps),
-            keel_buckling_safety_factor=float(keel_sf),
+            keel_buckling_safety_factor=keel_sf_val,
         )
 
     @staticmethod
