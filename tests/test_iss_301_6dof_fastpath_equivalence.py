@@ -134,3 +134,78 @@ def test_iss301_cl_max_nan_and_pure_sideslip_fallback_parity() -> None:
     assert sc_ss.status == vc_ss.status
     for fld in ("flight_time_s", "distance_m", "max_altitude_m", "max_ld_ratio", "steady_glide_fraction", "stability", "max_abs_roll_deg", "ground_skim_fraction"):
         assert abs(getattr(sc_ss, fld) - getattr(vc_ss, fld)) < 1.0e-12
+
+
+def test_iss701_scalar_hotloop_nan_propagation_inf_sum_and_polhamus_parity() -> None:
+    """ISS-701: verify NaN propagation across all aero params, isfinite(sum) Inf/-Inf guard, and Polhamus parity."""
+    # IEEE-754 sum guard boundary: +Inf + (-Inf) = NaN -> not isfinite; Inf + finite = Inf -> not isfinite
+    assert not math.isfinite(float("inf") + float("-inf") + 1.0)
+    assert not math.isfinite(float("inf") + 0.0)
+    assert not math.isfinite(float("nan") + 1.0)
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss701-nan")
+    assert cand.geometry is not None
+    m0, in0 = cand.geometry.mass_kg, cand.geometry.inertia_kg_m2
+    assert in0 is not None
+    p_base = bench.build_polar(cand, speed_mps=8.0)
+
+    sim_sc = LightweightFlight6DoF(device="cpu")
+    sim_sc._SCALAR_FASTPATH_MAX_BATCH = 64
+    sim_vec = LightweightFlight6DoF(device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+
+    # 1. NaN propagation across all aerodynamic inputs (cl_max, cl_alpha, cd0, cm_alpha, stall_alpha_deg, polhamus_kv)
+    nan_overrides = [
+        {"cl_max": float("nan")},
+        {"cl_alpha": float("nan")},
+        {"cd0": float("nan")},
+        {"cm_alpha": float("nan")},
+        {"stall_alpha_deg": float("nan")},
+        {"polhamus_kv": float("nan")},
+    ]
+    for ov in nan_overrides:
+        base_kw = dict(
+            cl0=0.05, cl_alpha=3.0, cm0=0.02, cm_alpha=-0.30, cd0=0.03, induced_k=0.35,
+            cl_max=1.2, stall_alpha_deg=15.0, panel_count=32, ref_area_m2=0.03,
+            ref_chord_m=0.20, ref_span_m=0.20, static_margin_norm=0.5, polhamus_kv=1.2,
+        )
+        base_kw.update(ov)
+        p_nan = VLMPolar(**base_kw)  # type: ignore[arg-type]
+        sc = sim_sc.simulate(p_nan, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.1, dt=0.002)
+        vc = sim_vec.simulate(p_nan, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.1, dt=0.002)
+        assert sc.diverged is True and vc.diverged is True, f"Failed NaN diverge for {ov}"
+        assert sc.status == vc.status == "diverged"
+
+    # 2. +Inf wind (produces Inf / NaN state) must diverge identically via isfinite(sum)
+    sc_inf = sim_sc.simulate(p_base, mass_kg=m0, launch_speed_mps=8.0, wind_mps=(float("inf"), float("-inf"), 0.0), inertia_kg_m2=in0, duration_s=0.1, dt=0.002)
+    vc_inf = sim_vec.simulate(p_base, mass_kg=m0, launch_speed_mps=8.0, wind_mps=(float("inf"), float("-inf"), 0.0), inertia_kg_m2=in0, duration_s=0.1, dt=0.002)
+    assert sc_inf.diverged is True and vc_inf.diverged is True
+
+    # 3. Polhamus kv=0 vs kv=1.8 (attached & stalled) must match vectorized reference (< 1e-12)
+    p_kv0 = VLMPolar(
+        cl0=0.05, cl_alpha=3.0, cm0=0.02, cm_alpha=-0.30, cd0=0.03, induced_k=0.35,
+        cl_max=1.2, stall_alpha_deg=15.0, panel_count=32, ref_area_m2=0.03,
+        ref_chord_m=0.20, ref_span_m=0.20, static_margin_norm=0.5, polhamus_kv=0.0,
+    )
+    p_kv_hi = VLMPolar(
+        cl0=0.05, cl_alpha=3.0, cm0=0.02, cm_alpha=-0.30, cd0=0.03, induced_k=0.35,
+        cl_max=1.2, stall_alpha_deg=15.0, panel_count=32, ref_area_m2=0.03,
+        ref_chord_m=0.20, ref_span_m=0.20, static_margin_norm=0.5, polhamus_kv=1.8,
+    )
+    kw_kv = dict(
+        polars=[p_kv0, p_kv_hi, p_kv_hi],
+        masses_kg=[m0, m0, m0],
+        launch_speeds_mps=[8.0, 8.0, 10.0],
+        launch_pitches_deg=[0.0, 5.0, 42.0],
+        inertias_kg_m2=[in0, in0, in0],
+        duration_s=0.5,
+        dt=0.002,
+    )
+    res_sc = sim_sc.simulate_batch(**kw_kv)  # type: ignore[arg-type]
+    res_vc = sim_vec.simulate_batch(**kw_kv)  # type: ignore[arg-type]
+    for sc_r, vc_r in zip(res_sc, res_vc):
+        assert sc_r.status == vc_r.status
+        for fld in ("flight_time_s", "distance_m", "max_altitude_m", "max_ld_ratio", "steady_glide_fraction", "stability", "max_abs_roll_deg", "ground_skim_fraction"):
+            assert abs(getattr(sc_r, fld) - getattr(vc_r, fld)) < 1.0e-12
