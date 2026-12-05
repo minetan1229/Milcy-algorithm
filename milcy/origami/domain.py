@@ -83,6 +83,10 @@ RESIDUAL_CREASE_DEG: float = 0.6
 SHEET_WIDTH_M: float = 0.210
 SHEET_LENGTH_M: float = 0.297
 
+#: Physical paper areal density (basis weight) bounds [g/m^2] (copy paper to heavy cardstock).
+MIN_PAPER_GSM: float = 50.0
+MAX_PAPER_GSM: float = 200.0
+
 #: Number of segments used to tessellate a rolled crease fold.
 ROLL_SAMPLES: int = 5
 
@@ -366,6 +370,8 @@ class Face:
     role: str = "panel"
     depth: int = 0
     links: List[CreaseLink] = field(default_factory=list)
+    stack_order: float = 0.0
+    stack_normal: Vec3 = (0.0, 1.0, 0.0)
 
 
 @dataclass
@@ -390,6 +396,8 @@ class CreasePattern:
     faces: List[Face]
     nodes: List[HingeNode]
     creases: List[Crease]
+    non_coplanar_cuts: int = 0
+    max_elevon_edge_strain: float = 0.0
 
     def face_by_id(self, fid: int) -> Optional[Face]:
         for face in self.faces:
@@ -541,6 +549,32 @@ def _compile_pattern(
     nodes: List[HingeNode] = []
     next_fid = 1
     next_nid = 0
+    non_coplanar_cuts = 0
+    max_elevon_edge_strain = 0.0
+
+    def _dist_point_to_axis(pt: Vec3, ax_o: Vec3, ax_d: Vec3) -> float:
+        rel = _sub3(pt, ax_o)
+        proj = _dot3(rel, ax_d)
+        perp = _sub3(rel, _scale3(ax_d, proj))
+        return math.sqrt(_dot3(perp, perp))
+
+    def _point_to_poly_dist2(pt: Vec3, poly: Sequence[Vec3]) -> float:
+        best = float("inf")
+        n_p = len(poly)
+        for idx_e in range(n_p):
+            a = poly[idx_e]
+            b = poly[(idx_e + 1) % n_p]
+            ab = _sub3(b, a)
+            ab2 = _dot3(ab, ab)
+            if ab2 <= 1.0e-18:
+                d_v = _sub3(pt, a)
+            else:
+                t_e = max(0.0, min(1.0, _dot3(_sub3(pt, a), ab) / ab2))
+                d_v = _sub3(pt, _add3(a, _scale3(ab, t_e)))
+            d2 = _dot3(d_v, d_v)
+            if d2 < best:
+                best = d2
+        return best
 
     for crease in creases:
         # The reference piece owns the crease: it is the least folded piece
@@ -564,8 +598,59 @@ def _compile_pattern(
         if reference is None:
             continue
         origin, axis, side = _crease_frame(reference, crease)
+        if crease.set_group in ("elevon_l", "elevon_r") or crease.key in ("elevon_l", "elevon_r"):
+            faces, next_fid, next_nid, el_strain = _compile_continuous_elevon_crease(
+                faces, crease, origin, axis, side, alpha, next_fid, next_nid, nodes
+            )
+            max_elevon_edge_strain = max(max_elevon_edge_strain, el_strain)
+            continue
+
+        # Pre-compute flat-fold physical stack reflection parameters (Justin non-crossing order)
+        ref_sn = reference.stack_normal
+        is_flat_fold = (crease.side != 0) and (abs(_signed_phi(crease) * alpha) >= 170.0)
+        flat_fold_dir = 1.0
+        flat_s_min = 0.0
+        flat_s_max = 0.0
+        flat_s_above: Optional[float] = None
+        flat_s_below: Optional[float] = None
+        if is_flat_fold:
+            phi_flat = _signed_phi(crease) * alpha
+            ref_plus, ref_minus, _ = _split_polygon_3d(reference.poly3d, origin, axis, side)
+            ref_mov = ref_plus if crease.side > 0 else ref_minus
+            if ref_mov:
+                c_mov = _poly3d_centroid(ref_mov)
+                c_step = _rotate_polygon(origin, axis, math.copysign(1.0, phi_flat), [c_mov])[0]
+                flat_fold_dir = 1.0 if _dot3(_sub3(c_step, c_mov), ref_sn) >= 0.0 else -1.0
+            ref_c = _poly3d_centroid(reference.poly3d)
+            part_vals: List[float] = []
+            other_vals: List[float] = []
+            for f_chk in faces:
+                if abs(_dot3(f_chk.stack_normal, ref_sn)) < PARALLEL_EPS:
+                    continue
+                if abs(_dot3(_sub3(_poly3d_centroid(f_chk.poly3d), ref_c), ref_sn)) > DEPTH_EPS:
+                    continue
+                s_al = f_chk.stack_order if _dot3(f_chk.stack_normal, ref_sn) >= 0.0 else -f_chk.stack_order
+                if crease.groups is None or f_chk.group in crease.groups:
+                    part_vals.append(s_al)
+                else:
+                    other_vals.append(s_al)
+            if part_vals:
+                flat_s_min = min(part_vals)
+                flat_s_max = max(part_vals)
+                above = [v for v in other_vals if v > flat_s_max + 1.0e-9]
+                below = [v for v in other_vals if v < flat_s_min - 1.0e-9]
+                flat_s_above = min(above) if above else None
+                flat_s_below = max(below) if below else None
+                # When folding a subset of layers (local pocket fold), fold toward the open exterior
+                # side away from the base sheet (s=0) so the fold never tucks into a closed earlier crease.
+                if other_vals:
+                    mid_part = 0.5 * (flat_s_min + flat_s_max)
+                    if abs(mid_part) > 1.0e-9:
+                        flat_fold_dir = 1.0 if mid_part > 0.0 else -1.0
 
         produced: List[Face] = []
+        # Map old_fid -> tuple of replacement Faces so surviving neighbors pick the geometrically adjacent half
+        split_map: Dict[int, Tuple[Face, Face]] = {}
         for face in faces:
             if crease.groups is not None and face.group not in crease.groups:
                 produced.append(face)
@@ -574,6 +659,12 @@ def _compile_pattern(
             if not plus or not minus or shared is None:
                 produced.append(face)
                 continue
+            # Non-coplanar cut guard: both shared-edge endpoints must lie on the 3D rotation axis
+            if (
+                _dist_point_to_axis(shared[0], origin, axis) > 1.0e-6
+                or _dist_point_to_axis(shared[1], origin, axis) > 1.0e-6
+            ):
+                non_coplanar_cuts += 1
             moved_group = crease.set_group or face.group
             if crease.side == 0:
                 # Symmetric crease: both halves move, each by half the angle.
@@ -583,6 +674,8 @@ def _compile_pattern(
                         moved_group = crease.set_group_pair[0 if is_plus else 1]
                     phi = _symmetric_phi(crease, is_plus) * alpha
                     rot, trans = _apply_fold(face, origin, axis, phi)
+                    r_sym = _rot_axis_angle(axis, math.radians(phi))
+                    sn_sym = _unit3(_mat_apply(r_sym, face.stack_normal))
                     node = HingeNode(
                         nid=next_nid,
                         parent=face.parent,
@@ -604,12 +697,25 @@ def _compile_pattern(
                         level=max(face.level, crease.level),
                         role=crease.key,
                         depth=face.depth + 1,
+                        stack_order=face.stack_order,
+                        stack_normal=sn_sym,
                     )
                     sym_children.append(child_face)
                     produced.append(child_face)
                     next_fid += 1
                 if shared is not None and len(sym_children) == 2:
                     c_plus, c_minus = sym_children
+                    phi_p = _symmetric_phi(crease, True) * alpha
+                    phi_m = _symmetric_phi(crease, False) * alpha
+                    split_map[face.fid] = (c_plus, c_minus)
+                    for old_lk in face.links:
+                        mid_lk = _scale3(_add3(old_lk.a, old_lk.b), 0.5)
+                        if _point_to_poly_dist2(mid_lk, plus) <= _point_to_poly_dist2(mid_lk, minus):
+                            rp0, rp1 = _rotate_polygon(origin, axis, phi_p, [old_lk.a, old_lk.b])
+                            c_plus.links.append(CreaseLink(old_lk.key, rp0, rp1, old_lk.neighbour_fid))
+                        else:
+                            rp0, rp1 = _rotate_polygon(origin, axis, phi_m, [old_lk.a, old_lk.b])
+                            c_minus.links.append(CreaseLink(old_lk.key, rp0, rp1, old_lk.neighbour_fid))
                     c_plus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_minus.fid))
                     c_minus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_plus.fid))
             else:
@@ -617,6 +723,31 @@ def _compile_pattern(
                 static = minus if crease.side > 0 else plus
                 phi = _signed_phi(crease) * alpha
                 rot, trans = _apply_fold(face, origin, axis, phi)
+                if is_flat_fold:
+                    s_al = face.stack_order if _dot3(face.stack_normal, ref_sn) >= 0.0 else -face.stack_order
+                    parent_s = s_al
+                    parent_sn = ref_sn
+                    if flat_fold_dir > 0.0:
+                        if flat_s_above is not None:
+                            gap = flat_s_above - flat_s_max
+                            span = max(flat_s_max - flat_s_min, 1.0)
+                            child_s = flat_s_max + gap * (0.25 + 0.5 * (flat_s_max - s_al) / span)
+                        else:
+                            child_s = (2.0 * flat_s_max + 1.0) - s_al
+                    else:
+                        if flat_s_below is not None:
+                            gap = flat_s_min - flat_s_below
+                            span = max(flat_s_max - flat_s_min, 1.0)
+                            child_s = flat_s_min - gap * (0.25 + 0.5 * (s_al - flat_s_min) / span)
+                        else:
+                            child_s = (2.0 * flat_s_min - 1.0) - s_al
+                    child_sn = ref_sn
+                else:
+                    parent_s = face.stack_order
+                    parent_sn = face.stack_normal
+                    child_s = face.stack_order
+                    r_fold = _rot_axis_angle(axis, math.radians(phi))
+                    child_sn = _unit3(_mat_apply(r_fold, face.stack_normal))
                 node = HingeNode(
                     nid=next_nid,
                     parent=face.parent,
@@ -638,6 +769,8 @@ def _compile_pattern(
                     level=max(face.level, crease.level),
                     role=crease.key,
                     depth=face.depth + 1,
+                    stack_order=child_s,
+                    stack_normal=child_sn,
                 )
                 next_fid += 1
                 produced.append(child)
@@ -651,17 +784,51 @@ def _compile_pattern(
                     level=face.level,
                     role=face.role,
                     depth=face.depth,
-                    links=list(face.links),
+                    links=[],
+                    stack_order=parent_s,
+                    stack_normal=parent_sn,
                 )
                 next_fid += 1
                 produced.append(parent)
+                # Redistribute existing CreaseLinks between moving (child) and static (parent)
+                split_map[face.fid] = (child, parent)
+                for old_lk in face.links:
+                    mid_lk = _scale3(_add3(old_lk.a, old_lk.b), 0.5)
+                    if _point_to_poly_dist2(mid_lk, moving) < _point_to_poly_dist2(mid_lk, static):
+                        rp0, rp1 = _rotate_polygon(origin, axis, phi, [old_lk.a, old_lk.b])
+                        child.links.append(CreaseLink(old_lk.key, rp0, rp1, old_lk.neighbour_fid))
+                    else:
+                        parent.links.append(CreaseLink(old_lk.key, old_lk.a, old_lk.b, old_lk.neighbour_fid))
                 # Record the shared edge on both halves so the mesh builder can
                 # close the crease with a rolled fold.
                 child.links.append(CreaseLink(crease.key, shared[0], shared[1], parent.fid))
                 parent.links.append(CreaseLink(crease.key, shared[0], shared[1], child.fid))
+        if split_map:
+            for pf in produced:
+                if not pf.links:
+                    continue
+                updated_links: List[CreaseLink] = []
+                for lk in pf.links:
+                    pair = split_map.get(lk.neighbour_fid)
+                    if pair is not None:
+                        mid_lk = _scale3(_add3(lk.a, lk.b), 0.5)
+                        f_a, f_b = pair
+                        new_nb = f_a.fid if _point_to_poly_dist2(mid_lk, f_a.poly3d) <= _point_to_poly_dist2(mid_lk, f_b.poly3d) else f_b.fid
+                        updated_links.append(CreaseLink(lk.key, lk.a, lk.b, new_nb))
+                    else:
+                        updated_links.append(lk)
+                pf.links = updated_links
         faces = produced
 
-    return CreasePattern(key=key, label=label, faces=faces, nodes=nodes, creases=creases)
+    return CreasePattern(
+        key=key,
+        label=label,
+        faces=faces,
+        nodes=nodes,
+        creases=creases,
+        non_coplanar_cuts=non_coplanar_cuts,
+        max_elevon_edge_strain=max_elevon_edge_strain,
+    )
 
 
 def fold_sequence(pattern: CreasePattern) -> List[Dict[str, Any]]:
@@ -720,6 +887,8 @@ class FoldedFace:
     parent: Optional[int]
     centroid3d: Vec3
     area_m2: float
+    stack_order: float = 0.0
+    stack_normal: Vec3 = (0.0, 1.0, 0.0)
 
 
 def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
@@ -740,6 +909,8 @@ def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
                 parent=face.parent,
                 centroid3d=_poly3d_centroid(face.poly3d),
                 area_m2=_poly3d_area(face.poly3d),
+                stack_order=face.stack_order,
+                stack_normal=face.stack_normal,
             )
         )
     return folded
@@ -808,14 +979,15 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
     max_ax = max(p[0] for p in a)
     min_bx = min(p[0] for p in b)
     max_bx = max(p[0] for p in b)
-    if max_ax < min_bx - 1e-9 or max_bx < min_ax - 1e-9:
+    eps = 1.0e-6
+    if max_ax <= min_bx + eps or max_bx <= min_ax + eps:
         return False
 
     min_ay = min(p[1] for p in a)
     max_ay = max(p[1] for p in a)
     min_by = min(p[1] for p in b)
     max_by = max(p[1] for p in b)
-    if max_ay < min_by - 1e-9 or max_by < min_ay - 1e-9:
+    if max_ay <= min_by + eps or max_by <= min_ay + eps:
         return False
 
     for poly in (a, b):
@@ -834,7 +1006,7 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
             a_hi = max(p[0] * ax0 + p[1] * ax1 for p in a)
             b_lo = min(p[0] * ax0 + p[1] * ax1 for p in b)
             b_hi = max(p[0] * ax0 + p[1] * ax1 for p in b)
-            if a_hi < b_lo - 1e-9 or b_hi < a_lo - 1e-9:
+            if a_hi <= b_lo + eps or b_hi <= a_lo + eps:
                 return False
     return True
 
@@ -848,11 +1020,253 @@ class LayerAssignment:
     max_layers: int
     has_cycle: bool = False
     cycle_face_count: int = 0
+    crease_trapping_violations: int = 0
+
+
+def _segment_strictly_pierces_convex_2d(
+    e0: Vec2,
+    e1: Vec2,
+    poly: Sequence[Vec2],
+    eps: float = 1.0e-5,
+) -> bool:
+    """Return True if open segment (e0, e1) has an interior sub-segment strictly inside 2D convex poly."""
+    if len(poly) < 3:
+        return False
+    dx = e1[0] - e0[0]
+    dy = e1[1] - e0[1]
+    seg_len = math.hypot(dx, dy)
+    if seg_len <= 1.0e-4:
+        return False
+    # Determine polygon winding sign
+    area2 = 0.0
+    n = len(poly)
+    for k in range(n):
+        p0, p1 = poly[k], poly[(k + 1) % n]
+        area2 += p0[0] * p1[1] - p1[0] * p0[1]
+    if abs(area2) <= 1.0e-12:
+        return False
+    sign = 1.0 if area2 > 0.0 else -1.0
+    # Cyrus-Beck clipping of segment against inward half-planes (with inward margin eps)
+    t_enter = 0.0
+    t_exit = 1.0
+    for k in range(n):
+        p0, p1 = poly[k], poly[(k + 1) % n]
+        ex = p1[0] - p0[0]
+        ey = p1[1] - p0[1]
+        elen = math.hypot(ex, ey)
+        if elen <= 1.0e-12:
+            continue
+        # Inward unit normal
+        nx = -sign * ey / elen
+        ny = sign * ex / elen
+        num = nx * (e0[0] - p0[0]) + ny * (e0[1] - p0[1]) - eps
+        den = nx * dx + ny * dy
+        if abs(den) <= 1.0e-12:
+            if num < 0.0:
+                return False
+        elif den > 0.0:
+            t_enter = max(t_enter, -num / den)
+        else:
+            t_exit = min(t_exit, -num / den)
+        if t_enter >= t_exit:
+            return False
+    return (t_exit - t_enter) * seg_len > 1.0e-4
+
+
+def _segments_overlap_or_cross_2d(
+    a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2, eps: float = 1.0e-5
+) -> bool:
+    """Return True if two 2D segments strictly cross or collinearly overlap by > 0.1 mm."""
+    def _cross(o: Vec2, p: Vec2, q: Vec2) -> float:
+        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+
+    d1 = _cross(a0, a1, b0)
+    d2 = _cross(a0, a1, b1)
+    d3 = _cross(b0, b1, a0)
+    d4 = _cross(b0, b1, a1)
+    la = math.hypot(a1[0] - a0[0], a1[1] - a0[1])
+    lb = math.hypot(b1[0] - b0[0], b1[1] - b0[1])
+    if la <= 1.0e-4 or lb <= 1.0e-4:
+        return False
+    if ((d1 > eps * la and d2 < -eps * la) or (d1 < -eps * la and d2 > eps * la)) and (
+        (d3 > eps * lb and d4 < -eps * lb) or (d3 < -eps * lb and d4 > eps * lb)
+    ):
+        return True
+    # Collinear overlap check
+    if abs(d1) <= eps * la and abs(d2) <= eps * la:
+        ux, uy = (a1[0] - a0[0]) / la, (a1[1] - a0[1]) / la
+        t0 = (b0[0] - a0[0]) * ux + (b0[1] - a0[1]) * uy
+        t1 = (b1[0] - a0[0]) * ux + (b1[1] - a0[1]) * uy
+        lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
+        return (hi - lo) > 1.0e-4
+    return False
+
+
+def check_justin_non_crossing(
+    faces: Sequence[FoldedFace],
+    pattern: Optional[CreasePattern],
+    layers: LayerAssignment,
+) -> List[Tuple[int, int, int]]:
+    """Verify Justin's theorem / Bern-Hayes non-crossing conditions in coplanar stacks.
+
+    Checks both:
+      1. Crease-trapping: for coplanar crease-linked pair (A, B) with crease edge E,
+         no third coplanar face C whose interior covers E may satisfy min(L_A, L_B) < L_C < max(L_A, L_B).
+      2. Alternating crossing creases: for two coplanar crease-linked pairs (A1, B1) and (A2, B2)
+         whose projected crease edges cross or overlap, their layer intervals must not alternate.
+
+    Returns list of violation tuples (fid_a, fid_b, fid_offender).
+    """
+    if pattern is None or not getattr(pattern, "faces", None):
+        return []
+    face_by_fid: Dict[int, FoldedFace] = {f.fid: f for f in faces}
+    pfaces = list(pattern.faces)
+    # Extract flat-sheet edge coordinates for every surviving pattern face so all crease-adjacent
+    # pairs (including faces whose original CreaseLink neighbour_fid was split later) are checked.
+    sheet_edges: Dict[int, List[Tuple[float, float, float, float, float, float, float, Vec3, Vec3]]] = {}
+    for pf in pfaces:
+        poly, r, t = pf.poly3d, pf.rot, pf.trans
+        if len(poly) < 2:
+            sheet_edges[pf.fid] = []
+            continue
+        pts2 = [
+            (
+                r[0][0] * (p[0] - t[0]) + r[1][0] * (p[1] - t[1]) + r[2][0] * (p[2] - t[2]),
+                r[0][2] * (p[0] - t[0]) + r[1][2] * (p[1] - t[1]) + r[2][2] * (p[2] - t[2]),
+            )
+            for p in poly
+        ]
+        m = len(pts2)
+        elist: List[Tuple[float, float, float, float, float, float, float, Vec3, Vec3]] = []
+        for k in range(m):
+            kn = (k + 1) % m
+            la = math.hypot(pts2[kn][0] - pts2[k][0], pts2[kn][1] - pts2[k][1])
+            if la > 1.0e-5:
+                elist.append((
+                    pts2[k][0], pts2[k][1], pts2[kn][0], pts2[kn][1],
+                    (pts2[kn][0] - pts2[k][0]) / la, (pts2[kn][1] - pts2[k][1]) / la, la,
+                    poly[k], poly[kn],
+                ))
+        sheet_edges[pf.fid] = elist
+
+    coplanar_creases: List[Tuple[int, int, Vec3, Vec3]] = []
+    n_pf = len(pfaces)
+    for i in range(n_pf):
+        pfa = pfaces[i]
+        fa = face_by_fid.get(pfa.fid)
+        if fa is None:
+            continue
+        ref = layers.reference.get(fa.fid, fa.normal)
+        edges_a = sheet_edges.get(pfa.fid, ())
+        for j in range(i + 1, n_pf):
+            pfb = pfaces[j]
+            fb = face_by_fid.get(pfb.fid)
+            if fb is None:
+                continue
+            if abs(_dot3(fa.normal, fb.normal)) < PARALLEL_EPS:
+                continue
+            if abs(_dot3(_sub3(fb.centroid3d, fa.centroid3d), ref)) > DEPTH_EPS:
+                continue
+            # Find shared collinear flat-sheet edge segment (crease between fa and fb)
+            found_seg: Optional[Tuple[Vec3, Vec3]] = None
+            for a0x, a0z, _, _, dx, dz, la, a3_0, a3_1 in edges_a:
+                for b0x, b0z, b1x, b1z, _, _, _, _, _ in sheet_edges.get(pfb.fid, ()):
+                    if abs(dx * (b0z - a0z) - dz * (b0x - a0x)) > 1.0e-5:
+                        continue
+                    if abs(dx * (b1z - a0z) - dz * (b1x - a0x)) > 1.0e-5:
+                        continue
+                    t0 = dx * (b0x - a0x) + dz * (b0z - a0z)
+                    t1 = dx * (b1x - a0x) + dz * (b1z - a0z)
+                    lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
+                    if hi - lo > 5.0e-4:
+                        u0, u1 = lo / la, hi / la
+                        ea: Vec3 = (
+                            a3_0[0] + u0 * (a3_1[0] - a3_0[0]),
+                            a3_0[1] + u0 * (a3_1[1] - a3_0[1]),
+                            a3_0[2] + u0 * (a3_1[2] - a3_0[2]),
+                        )
+                        eb: Vec3 = (
+                            a3_0[0] + u1 * (a3_1[0] - a3_0[0]),
+                            a3_0[1] + u1 * (a3_1[1] - a3_0[1]),
+                            a3_0[2] + u1 * (a3_1[2] - a3_0[2]),
+                        )
+                        found_seg = (ea, eb)
+                        break
+                if found_seg is not None:
+                    break
+            if found_seg is not None:
+                coplanar_creases.append((fa.fid, fb.fid, found_seg[0], found_seg[1]))
+
+    if not coplanar_creases:
+        return []
+
+    violations: List[Tuple[int, int, int]] = []
+    # Cache 2D projections keyed by (fid, ref)
+    proj_cache: Dict[Tuple[int, Vec3], List[Vec2]] = {}
+
+    def _proj_face(fid: int, ref: Vec3) -> List[Vec2]:
+        key = (fid, ref)
+        if key not in proj_cache:
+            proj_cache[key] = _project_polygon(face_by_fid[fid].poly3d, ref)
+        return proj_cache[key]
+
+    # 1. Crease-trapping check
+    for fid_a, fid_b, ea, eb in coplanar_creases:
+        la = layers.index.get(fid_a, 0)
+        lb = layers.index.get(fid_b, 0)
+        lo_l, hi_l = (la, lb) if la < lb else (lb, la)
+        if hi_l - lo_l <= 1:
+            continue
+        fa = face_by_fid[fid_a]
+        ref = layers.reference.get(fid_a, fa.normal)
+        e2 = _project_polygon([ea, eb], ref)
+        for fc in faces:
+            if fc.fid == fid_a or fc.fid == fid_b:
+                continue
+            lc = layers.index.get(fc.fid, 0)
+            if not (lo_l < lc < hi_l):
+                continue
+            ref_c = layers.reference.get(fc.fid, fc.normal)
+            if abs(_dot3(fc.normal, fa.normal)) < 0.9995 or abs(_dot3(ref_c, ref)) < PARALLEL_EPS:
+                continue
+            if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), ref)) > 2.0e-3:
+                continue
+            if _segment_strictly_pierces_convex_2d(e2[0], e2[1], _proj_face(fc.fid, ref)):
+                violations.append((fid_a, fid_b, fc.fid))
+
+    # 2. Alternating crossing creases check
+    for i in range(len(coplanar_creases)):
+        a1, b1, ea1, eb1 = coplanar_creases[i]
+        l1_lo = min(layers.index.get(a1, 0), layers.index.get(b1, 0))
+        l1_hi = max(layers.index.get(a1, 0), layers.index.get(b1, 0))
+        fa1 = face_by_fid[a1]
+        ref1 = layers.reference.get(a1, fa1.normal)
+        e1_2d = _project_polygon([ea1, eb1], ref1)
+        for j in range(i + 1, len(coplanar_creases)):
+            a2, b2, ea2, eb2 = coplanar_creases[j]
+            if a1 in (a2, b2) or b1 in (a2, b2):
+                continue
+            l2_lo = min(layers.index.get(a2, 0), layers.index.get(b2, 0))
+            l2_hi = max(layers.index.get(a2, 0), layers.index.get(b2, 0))
+            if not ((l1_lo < l2_lo < l1_hi < l2_hi) or (l2_lo < l1_lo < l2_hi < l1_hi)):
+                continue
+            fa2 = face_by_fid[a2]
+            ref2 = layers.reference.get(fa2.fid, fa2.normal)
+            if abs(_dot3(fa2.normal, fa1.normal)) < 0.9995 or abs(_dot3(ref2, ref1)) < PARALLEL_EPS:
+                continue
+            if abs(_dot3(_sub3(fa2.centroid3d, fa1.centroid3d), ref1)) > 2.0e-3:
+                continue
+            e2_2d = _project_polygon([ea2, eb2], ref1)
+            if _segments_overlap_or_cross_2d(e1_2d[0], e1_2d[1], e2_2d[0], e2_2d[1]):
+                violations.append((a1, b1, a2))
+
+    return violations
 
 
 def assign_layers(
     faces: Sequence[FoldedFace],
     group_order: Optional[Dict[str, int]] = None,
+    pattern: Optional[CreasePattern] = None,
 ) -> LayerAssignment:
     """Order the folded faces into a stack and derive their layer index.
 
@@ -916,6 +1330,13 @@ def assign_layers(
             )
             if normal_dist > MAX_LAYER_STACK_GAP_M:
                 continue
+            # Keep opposite walls of the vertical keel V-groove (_l vs _r) in separate clusters
+            # so each keel wall separates outward away from the centerline even when crease_offset_u != 0.5.
+            if abs(fi.normal[2]) > 0.9:
+                gi_l, gi_r = fi.group.endswith("_l"), fi.group.endswith("_r")
+                gj_l, gj_r = fj.group.endswith("_l"), fj.group.endswith("_r")
+                if (gi_l and gj_r) or (gi_r and gj_l):
+                    continue
             union(i, j)
 
     clusters: Dict[int, List[int]] = {}
@@ -929,7 +1350,18 @@ def assign_layers(
             reference[faces[i].fid] = faces[i].normal
             continue
         lead = max(members, key=lambda i: faces[i].area_m2)
-        ref = faces[lead].normal
+        lead_face = faces[lead]
+        ref = (
+            lead_face.stack_normal
+            if abs(_dot3(lead_face.stack_normal, lead_face.normal)) >= PARALLEL_EPS
+            else lead_face.normal
+        )
+        # Orient vertical keel clusters outward away from centerline z=0 so physical
+        # thickness separation never pushes one keel wall across z=0 into the opposite wing.
+        if abs(ref[2]) > 0.9:
+            mean_z = sum(faces[i].centroid3d[2] for i in members) / len(members)
+            if abs(mean_z) > 1.0e-5 and mean_z * ref[2] < 0.0:
+                ref = (-ref[0], -ref[1], -ref[2])
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
@@ -968,13 +1400,18 @@ def assign_layers(
                     # higher rank. If ranks are equal, break the tie with the fold
                     # level and the face id so the order is deterministic and acyclic.
                     fa, fb = faces[a], faces[b]
-                    ra, rb = rank(fa), rank(fb)
-                    if ra != rb:
-                        below = ra < rb
-                    elif fa.level != fb.level:
-                        below = fa.level < fb.level
+                    sa = fa.stack_order if _dot3(fa.stack_normal, ref) >= 0.0 else -fa.stack_order
+                    sb = fb.stack_order if _dot3(fb.stack_normal, ref) >= 0.0 else -fb.stack_order
+                    if abs(sa - sb) > 1.0e-9:
+                        below = sa < sb
                     else:
-                        below = fa.fid < fb.fid
+                        ra, rb = rank(fa), rank(fb)
+                        if ra != rb:
+                            below = ra < rb
+                        elif fa.level != fb.level:
+                            below = fa.level < fb.level
+                        else:
+                            below = fa.fid < fb.fid
                 if below:
                     edges[a].append(b)
                     indegree[b] += 1
@@ -1004,14 +1441,42 @@ def assign_layers(
             longest[node] = value
             index[faces[node].fid] = value
 
+        # Keep non-overlapping coplanar pieces of the same physical sheet (identical stack_order) on the same layer
+        if not has_cycle:
+            sa_vals = {
+                i: (faces[i].stack_order if _dot3(faces[i].stack_normal, ref) >= 0.0 else -faces[i].stack_order)
+                for i in members
+            }
+            if len({round(v, 6) for v in sa_vals.values()}) > 1:
+                sheet_groups: Dict[Tuple[int, int], List[int]] = {}
+                for i in members:
+                    key = (round(depths[i] / max(DEPTH_EPS, 1.0e-6)), round(sa_vals[i] * 1.0e4))
+                    sheet_groups.setdefault(key, []).append(i)
+                for grp in sheet_groups.values():
+                    if len(grp) < 2:
+                        continue
+                    has_internal_overlap = any(
+                        overlaps.get((grp[a], grp[b]), False)
+                        for a in range(len(grp))
+                        for b in range(a + 1, len(grp))
+                    )
+                    if not has_internal_overlap:
+                        unified_l = max(longest[i] for i in grp)
+                        for i in grp:
+                            index[faces[i].fid] = unified_l
+
     max_layers = max(index.values()) + 1 if index else 0
-    return LayerAssignment(
+    result = LayerAssignment(
         index=index,
         reference=reference,
         max_layers=max_layers,
         has_cycle=has_cycle,
         cycle_face_count=cycle_face_count,
     )
+    if pattern is not None:
+        trapping = check_justin_non_crossing(faces, pattern, result)
+        result.crease_trapping_violations = len(trapping)
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -1314,6 +1779,321 @@ def build_mesh(
     return build_pattern_mesh(pattern, alpha, scale, archetype, span_m)
 
 
+
+def _slice_poly_along_u(
+    poly: Sequence[Vec3],
+    rot: Mat3,
+    trans: Vec3,
+    u_cuts: Sequence[float],
+) -> List[List[Vec3]]:
+    """Subdivide a convex 3D polygon along constant flat-sheet u = u_k planes."""
+    pieces: List[List[Vec3]] = [list(poly)]
+    ax_x = (rot[0][0], rot[1][0], rot[2][0])
+    ax_z = (rot[0][2], rot[1][2], rot[2][2])
+    for u_val in u_cuts:
+        sz = (u_val - 0.5) * SHEET_WIDTH_M
+        cut_origin = (
+            trans[0] + sz * ax_z[0],
+            trans[1] + sz * ax_z[1],
+            trans[2] + sz * ax_z[2],
+        )
+        next_pieces: List[List[Vec3]] = []
+        for piece in pieces:
+            plus, minus, _ = _split_polygon_3d(piece, cut_origin, ax_x, ax_z)
+            if plus and minus:
+                next_pieces.append(plus)
+                next_pieces.append(minus)
+            else:
+                next_pieces.append(piece)
+        pieces = next_pieces
+    return pieces
+
+
+def _triangle_plane_frame(
+    tri_flat: Sequence[Vec3],
+    tri_def: Sequence[Vec3],
+    parent_rot: Mat3,
+    parent_trans: Vec3,
+) -> Tuple[Mat3, Vec3]:
+    """Build exact orthonormal (R_tri, t_tri) so R_tri^T (q - t_tri) has y_flat == 0 for all vertices."""
+    q0, q1, q2 = tri_def[0], tri_def[1], tri_def[2]
+    e1 = (q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2])
+    e2 = (q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2])
+    nx = e1[1] * e2[2] - e1[2] * e2[1]
+    ny = e1[2] * e2[0] - e1[0] * e2[2]
+    nz = e1[0] * e2[1] - e1[1] * e2[0]
+    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if n_len <= 1.0e-12:
+        return parent_rot, parent_trans
+    nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+    px_n, py_n, pz_n = parent_rot[0][1], parent_rot[1][1], parent_rot[2][1]
+    if nx * px_n + ny * py_n + nz * pz_n < 0.0:
+        nx, ny, nz = -nx, -ny, -nz
+
+    # Project parent e_x onto triangle plane
+    rx0, rx1, rx2 = parent_rot[0][0], parent_rot[1][0], parent_rot[2][0]
+    dot_xn = rx0 * nx + rx1 * ny + rx2 * nz
+    ex0, ex1, ex2 = rx0 - dot_xn * nx, rx1 - dot_xn * ny, rx2 - dot_xn * nz
+    ex_len = math.sqrt(ex0 * ex0 + ex1 * ex1 + ex2 * ex2)
+    if ex_len <= 1.0e-12:
+        return parent_rot, parent_trans
+    ex0, ex1, ex2 = ex0 / ex_len, ex1 / ex_len, ex2 / ex_len
+
+    # Orthogonal e_z in triangle plane aligned with parent e_z
+    ez0 = ny * ex2 - nz * ex1
+    ez1 = nz * ex0 - nx * ex2
+    ez2 = nx * ex1 - ny * ex0
+    rz0, rz1, rz2 = parent_rot[0][2], parent_rot[1][2], parent_rot[2][2]
+    if ez0 * rz0 + ez1 * rz1 + ez2 * rz2 < 0.0:
+        ez0, ez1, ez2 = -ez0, -ez1, -ez2
+
+    r_tri: Mat3 = (
+        (ex0, nx, ez0),
+        (ex1, ny, ez1),
+        (ex2, nz, ez2),
+    )
+    # Anchor t_tri at the least-displaced vertex (exact 0-shift on hinge/root/winglet vertices)
+    anchor_idx = min(
+        range(3),
+        key=lambda idx: (
+            (tri_def[idx][0] - tri_flat[idx][0]) ** 2
+            + (tri_def[idx][1] - tri_flat[idx][1]) ** 2
+            + (tri_def[idx][2] - tri_flat[idx][2]) ** 2
+        ),
+    )
+    pa = tri_flat[anchor_idx]
+    qa = tri_def[anchor_idx]
+    dx0 = pa[0] - parent_trans[0]
+    dy0 = pa[1] - parent_trans[1]
+    dz0 = pa[2] - parent_trans[2]
+    sx0 = parent_rot[0][0] * dx0 + parent_rot[1][0] * dy0 + parent_rot[2][0] * dz0
+    sz0 = parent_rot[0][2] * dx0 + parent_rot[1][2] * dy0 + parent_rot[2][2] * dz0
+    t_tri: Vec3 = (
+        qa[0] - (sx0 * ex0 + sz0 * ez0),
+        qa[1] - (sx0 * ex1 + sz0 * ez1),
+        qa[2] - (sx0 * ex2 + sz0 * ez2),
+    )
+    return r_tri, t_tri
+
+
+def _compile_continuous_elevon_crease(
+    faces: List[Face],
+    crease: Crease,
+    origin: Vec3,
+    axis: Vec3,
+    side: Vec3,
+    alpha: float,
+    next_fid: int,
+    next_nid: int,
+    nodes: List[HingeNode],
+    n_span_strips: int = 8,
+) -> Tuple[List[Face], int, int, float]:
+    """Fold an uncut continuous trailing-edge reflex camber (0.0mm seam gap at wing root & winglet)."""
+    phi = _signed_phi(crease) * alpha
+    is_left = (crease.set_group == "elevon_l") or (crease.key == "elevon_l")
+    wl_group = "winglet_l" if is_left else "winglet_r"
+    outboard_pinned = any(f.group == wl_group for f in faces)
+
+    # First pass: split matching faces and determine unified spanwise u bounds from primary wing sheet
+    splits: List[Tuple[Face, Optional[List[Vec3]], Optional[List[Vec3]], Optional[Tuple[Vec3, Vec3]]]] = []
+    min_depth: Optional[int] = None
+    for face in faces:
+        if crease.groups is not None and face.group not in crease.groups:
+            splits.append((face, None, None, None))
+            continue
+        plus, minus, shared = _split_polygon_3d(face.poly3d, origin, axis, side)
+        if not plus or not minus or shared is None:
+            splits.append((face, None, None, None))
+            continue
+        moving = plus if crease.side > 0 else minus
+        static = minus if crease.side > 0 else plus
+        splits.append((face, moving, static, shared))
+        if min_depth is None or face.depth < min_depth:
+            min_depth = face.depth
+
+    u_vals: List[float] = []
+    for face, moving_m, _, _ in splits:
+        if moving_m is None or face.depth != min_depth:
+            continue
+        r, t = face.rot, face.trans
+        for pt in moving_m:
+            sz = r[0][2] * (pt[0] - t[0]) + r[1][2] * (pt[1] - t[1]) + r[2][2] * (pt[2] - t[2])
+            u_vals.append(sz / SHEET_WIDTH_M + 0.5)
+
+    if not u_vals:
+        return faces, next_fid, next_nid, 0.0
+
+    u_min = min(u_vals)
+    u_max = max(u_vals)
+    u_span = max(u_max - u_min, 1.0e-6)
+    u_cuts = [u_min + (k / float(n_span_strips)) * u_span for k in range(1, n_span_strips)]
+
+    def _envelope(u: float) -> float:
+        t_u = max(0.0, min(1.0, (u - u_min) / u_span))
+        if outboard_pinned:
+            ramp = 0.45
+            if t_u <= ramp:
+                return 0.5 * (1.0 - math.cos(math.pi * t_u / ramp))
+            if t_u >= 1.0 - ramp:
+                return 0.5 * (1.0 - math.cos(math.pi * (1.0 - t_u) / ramp))
+            return 1.0
+        # Free outer tip: C1 raised-cosine ramp from 0 at pinned wing root to 1 across outer span
+        t_from_root = (1.0 - t_u) if is_left else t_u
+        ramp_free = 0.45
+        if t_from_root <= ramp_free:
+            return 0.5 * (1.0 - math.cos(math.pi * t_from_root / ramp_free))
+        return 1.0
+
+    def _deform_point(pt: Vec3, r: Mat3, t: Vec3) -> Vec3:
+        if abs(phi) < 1.0e-9:
+            return pt
+        sz = r[0][2] * (pt[0] - t[0]) + r[1][2] * (pt[1] - t[1]) + r[2][2] * (pt[2] - t[2])
+        w_val = _envelope(sz / SHEET_WIDTH_M + 0.5)
+        if w_val <= 1.0e-12:
+            return pt
+        # Rigid rotation by w_val * phi preserves chordwise arc length (includes -L_c*(1-cos(w*phi)) contraction)
+        return _rotate_polygon(origin, axis, w_val * phi, [pt])[0]
+
+    max_edge_strain = 0.0
+    produced: List[Face] = []
+    el_fid_remap: Dict[int, int] = {}
+    for face, moving_opt, static_opt, shared_opt in splits:
+        if moving_opt is None or static_opt is None or shared_opt is None:
+            produced.append(face)
+            continue
+        moved_group = crease.set_group or face.group
+        node = HingeNode(
+            nid=next_nid,
+            parent=face.parent,
+            p0=crease.p0,
+            p1=crease.p1,
+            phi_deg=phi,
+            level=crease.level,
+            name=crease.key,
+        )
+        next_nid += 1
+        nodes.append(node)
+
+        parent = Face(
+            fid=next_fid,
+            poly3d=list(static_opt),
+            rot=face.rot,
+            trans=face.trans,
+            parent=face.parent,
+            group=face.group,
+            level=face.level,
+            role=face.role,
+            depth=face.depth,
+            links=list(face.links),
+            stack_order=face.stack_order,
+            stack_normal=face.stack_normal,
+        )
+        next_fid += 1
+        el_fid_remap[face.fid] = parent.fid
+        produced.append(parent)
+
+        if abs(phi) < 1.0e-9:
+            child_flat = Face(
+                fid=next_fid,
+                poly3d=list(moving_opt),
+                rot=face.rot,
+                trans=face.trans,
+                parent=node.nid,
+                group=moved_group,
+                level=max(face.level, crease.level),
+                role=crease.key,
+                depth=face.depth + 1,
+                stack_order=face.stack_order,
+                stack_normal=face.stack_normal,
+            )
+            child_flat.links.append(CreaseLink(crease.key, shared_opt[0], shared_opt[1], parent.fid))
+            parent.links.append(CreaseLink(crease.key, shared_opt[0], shared_opt[1], child_flat.fid))
+            next_fid += 1
+            produced.append(child_flat)
+            continue
+
+        strips = _slice_poly_along_u(moving_opt, face.rot, face.trans, u_cuts)
+        new_children: List[Tuple[Face, List[Vec3]]] = []
+        for strip in strips:
+            n_v = len(strip)
+            if n_v < 3:
+                continue
+            # Mirror-symmetric triangulation across left/right wings so VLM collocation is exact
+            if n_v == 4:
+                if is_left:
+                    tris = [[strip[0], strip[1], strip[2]], [strip[0], strip[2], strip[3]]]
+                else:
+                    tris = [[strip[1], strip[2], strip[3]], [strip[1], strip[3], strip[0]]]
+            else:
+                tris = [[strip[0], strip[k], strip[k + 1]] for k in range(1, n_v - 1)]
+            for tri_flat in tris:
+                if _poly3d_area(tri_flat) <= 1.0e-10:
+                    continue
+                tri_def = [_deform_point(pt, face.rot, face.trans) for pt in tri_flat]
+                for ek in range(3):
+                    ekn = (ek + 1) % 3
+                    df = _sub3(tri_flat[ekn], tri_flat[ek])
+                    dd = _sub3(tri_def[ekn], tri_def[ek])
+                    lf = math.sqrt(df[0] * df[0] + df[1] * df[1] + df[2] * df[2])
+                    ld = math.sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2])
+                    if lf > 1.0e-4:
+                        max_edge_strain = max(max_edge_strain, abs(ld - lf) / lf)
+                r_tri, t_tri = _triangle_plane_frame(tri_flat, tri_def, face.rot, face.trans)
+                child = Face(
+                    fid=next_fid,
+                    poly3d=tri_def,
+                    rot=r_tri,
+                    trans=t_tri,
+                    parent=node.nid,
+                    group=moved_group,
+                    level=max(face.level, crease.level),
+                    role=crease.key,
+                    depth=face.depth + 1,
+                    stack_order=face.stack_order,
+                    stack_normal=face.stack_normal,
+                )
+                hinge_pts = [
+                    pt for pt in tri_flat
+                    if abs(
+                        (pt[0] - origin[0]) * side[0]
+                        + (pt[1] - origin[1]) * side[1]
+                        + (pt[2] - origin[2]) * side[2]
+                    ) <= 1.0e-5
+                ]
+                if len(hinge_pts) >= 2:
+                    child.links.append(CreaseLink(crease.key, hinge_pts[0], hinge_pts[1], parent.fid))
+                    parent.links.append(CreaseLink(crease.key, hinge_pts[0], hinge_pts[1], child.fid))
+                next_fid += 1
+                produced.append(child)
+                new_children.append((child, tri_def))
+
+        # Wire exact topological adjacency between neighboring elevon camber triangles sharing an edge
+        for idx_a in range(len(new_children)):
+            fa, pts_a = new_children[idx_a]
+            for idx_b in range(idx_a + 1, len(new_children)):
+                fb, pts_b = new_children[idx_b]
+                shared_v = [
+                    pa for pa in pts_a
+                    if any(
+                        (pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2 + (pa[2] - pb[2]) ** 2 <= 1.0e-10
+                        for pb in pts_b
+                    )
+                ]
+                if len(shared_v) >= 2:
+                    fa.links.append(CreaseLink(crease.key, shared_v[0], shared_v[1], fb.fid))
+                    fb.links.append(CreaseLink(crease.key, shared_v[0], shared_v[1], fa.fid))
+
+    if el_fid_remap:
+        for pf in produced:
+            if not pf.links:
+                continue
+            pf.links = [
+                CreaseLink(lk.key, lk.a, lk.b, el_fid_remap.get(lk.neighbour_fid, lk.neighbour_fid))
+                for lk in pf.links
+            ]
+    return produced, next_fid, next_nid, max_edge_strain
+
+
 def compile_creases(
     creases: Sequence[Crease],
     sheet: Optional[Sequence[Vec2]] = None,
@@ -1613,7 +2393,7 @@ def _build_face_skin(
     count = len(face.poly3d)
     # Packet camber only develops while the sheet is being folded, so it
     # scales with the fold progression and vanishes at the flat sheet.
-    camber = alpha * PACKET_CAMBER_M * (1.0 + layer)
+    camber = min(alpha * PACKET_CAMBER_M * (1.0 + layer), 0.4 * LAYER_AIR_GAP_M)
     segments = [(link.a, link.b) for link in links]
     for i in range(count):
         a = face.poly3d[i]
@@ -1987,24 +2767,53 @@ def apply_aeroelastic(
     (§A-15, the physics stays one-directional).  Calling it therefore changes
     the geometry on purpose and only where the caller asks for it.
     """
-    if bend_deg == 0.0 and twist_deg == 0.0:
+    if (bend_deg == 0.0 and twist_deg == 0.0) or not mesh.positions:
         return mesh
     bend = math.radians(bend_deg)
     twist = math.radians(twist_deg)
+    xs = [p[0] for p in mesh.positions]
+    zs = [abs(p[2]) for p in mesh.positions]
+    semispan = max(zs) if zs else 0.0
+    if semispan < 1.0e-9:
+        return mesh
+    x_mid = 0.5 * (min(xs) + max(xs))
+    wing_ys = [
+        p[1]
+        for i, p in enumerate(mesh.positions)
+        if (float(mesh.elastic_weights[i]) if i < len(mesh.elastic_weights) else abs(p[2]) / semispan) > 0.0
+    ]
+    y_ref = (sum(wing_ys) / len(wing_ys)) if wing_ys else 0.0
     positions: List[Vec3] = []
-    for index, point in enumerate(mesh.positions):
-        elastic = mesh.elastic_weights[index]
-        chord = mesh.twist_weights[index]
-        normal = mesh.normals[index]
-        offset = elastic * elastic * bend * 0.25
-        lateral = elastic * chord * twist
-        positions.append(
-            (
-                point[0] + normal[0] * lateral,
-                point[1] + normal[1] * lateral + offset,
-                point[2] + normal[2] * lateral,
-            )
+    for index, (px, py, pz) in enumerate(mesh.positions):
+        elastic = (
+            float(mesh.elastic_weights[index])
+            if index < len(mesh.elastic_weights)
+            else abs(pz) / semispan
         )
+        if elastic <= 0.0:
+            positions.append((px, py, pz))
+            continue
+        # 1. Isometric chordwise section rotation (twist) about spanwise elastic axis x_mid
+        phi = elastic * twist
+        dx = px - x_mid
+        dy = py - y_ref
+        ct, st = math.cos(phi), math.sin(phi)
+        x1 = x_mid + dx * ct - dy * st
+        y1 = y_ref + dx * st + dy * ct
+        # 2. Isometric arc-length-preserving spanwise bending in the (z, y) plane
+        if abs(bend) > 1.0e-9:
+            sign_z = 1.0 if pz >= 0.0 else -1.0
+            s = abs(pz)
+            radius = semispan / bend
+            psi = s / radius
+            y_loc = y1 - y_ref
+            r_eff = radius - y_loc
+            z2 = sign_z * (r_eff * math.sin(psi))
+            y2 = y_ref + radius - r_eff * math.cos(psi)
+        else:
+            z2 = pz
+            y2 = y1
+        positions.append((x1, y2, z2))
     mesh.positions = positions
     return mesh
 

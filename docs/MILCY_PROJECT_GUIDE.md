@@ -107,7 +107,7 @@ milcy では紙飛行機の折り工程を **3 フェーズ・計 20 ステッ�
 1. `ParametricOrigamiCompiler` → 20 ステップの `FoldStep` 列 (OrigamiGenome)
 2. `fold_genome()` → 実際の折り紙物理シミュレーション (ヒンジツリー評価、層順序解決、メッシュ構築)
 3. `extract_airframe_geometry()` → 質量・慣性テンソル・翼面積・スパン・弦長・重心・竜骨寸法を抽出
-4. `validate_tier0()` → **ステップ数 16〜24**、**keel 高さ ≥ 8mm / 長さ ≥ 30mm / 層数 ≥ 2**、**自己貫通なし**を強制
+4. `validate_tier0()` → **ステップ数 6〜24（探索範囲 `fold_count ∈ [3, 5]` では 9〜15 工程）**、**keel 高さ ≥ 8mm / 長さ ≥ 30mm / 層数 ≥ 2**、**Justin 層非交差・3D 自己貫通なし**を強制
 
 Tier 0 を通過した個体のみが `AircraftCandidate` として Stage 2 へ渡されます。
 
@@ -994,7 +994,7 @@ python -m milcy.cli --config config/milcy_map_elites.yaml --iterations 20 --trim
 | ファイル | クラス/関数 | 役割 |
 | :--- | :--- | :--- |
 | `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer`, `estimate_analytical_trim_elevon_deg` | 解析トリム初期解付き有界 Nelder-Mead 最適化 |
-| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復の 10 フライト一括評価 |
+| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復・手折り非対称/CGズレ/複合外乱の 16 フライト一括評価 |
 | `milcy/cfd/stl_export.py` | `export_candidate_to_stl`, `export_faces_to_stl` | 水密薄肉 3D STL エクスポータ |
 | `milcy/cfd/openfoam_case.py` | `generate_openfoam_case`, `parse_openfoam_force_coeffs` | OpenFOAM `kOmegaSSTLM` ケース生成・空力係数パーサ |
 | `milcy/cfd/calibration.py` | `CFDCalibrationProfile`, `fit_parsimonious_cfd_calibration` | CFD-to-VLM 4 パラメータ校正・K-fold/ホールドアウト検証 |

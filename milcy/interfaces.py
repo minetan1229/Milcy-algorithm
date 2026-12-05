@@ -455,7 +455,7 @@ class RobustnessReport:
 # ============================================================================
 @runtime_checkable
 class OrigamiCompilerProtocol(Protocol):
-    """Compiles parametric configs into 16-24 fold sequences and OrigamiGenome."""
+    """Compiles parametric configs into 9-15 fold sequences (MIN_FOLD_STEPS=6) and OrigamiGenome."""
 
     def compile_candidate(self, config: ParametricOrigamiConfig, candidate_id: Optional[str] = None) -> AircraftCandidate: ...
 

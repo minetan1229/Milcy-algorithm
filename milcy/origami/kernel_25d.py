@@ -66,34 +66,37 @@ def make_reflection_matrix(
     """
     w = float(sheet_width_m)
     h = float(sheet_length_m)
-    if w <= 1e-12 or h <= 1e-12:
+    p0x, p0y = float(p0[0]), float(p0[1])
+    dx0, dy0 = float(d[0]), float(d[1])
+    if not (
+        math.isfinite(w)
+        and math.isfinite(h)
+        and w > 1e-12
+        and h > 1e-12
+        and math.isfinite(p0x)
+        and math.isfinite(p0y)
+        and math.isfinite(dx0)
+        and math.isfinite(dy0)
+    ):
         return identity3()
-    px, py = p0[0] * w, p0[1] * h
-    dx_m, dy_m = d[0] * w, d[1] * h
+    px, py = p0x * w, p0y * h
+    dx_m, dy_m = dx0 * w, dy0 * h
     norm = math.hypot(dx_m, dy_m)
-    if norm < 1e-12:
+    if not math.isfinite(norm) or norm < 1e-12:
         return identity3()
     dx, dy = dx_m / norm, dy_m / norm
     # Unit normal vector in physical metric
     nx, ny = -dy, dx
     dot_p0_n = px * nx + py * ny
 
-    r_phys: Mat3 = (
-        (1.0 - 2.0 * nx * nx, -2.0 * nx * ny, 2.0 * nx * dot_p0_n),
-        (-2.0 * nx * ny, 1.0 - 2.0 * ny * ny, 2.0 * ny * dot_p0_n),
+    # Direct closed form of S^{-1} R_phys S (algebraically identical, avoids two 3x3 matmuls)
+    off = -2.0 * nx * ny
+    t = 2.0 * dot_p0_n
+    return (
+        (1.0 - 2.0 * nx * nx, off * (h / w), (nx * t) / w),
+        (off * (w / h), 1.0 - 2.0 * ny * ny, (ny * t) / h),
         (0.0, 0.0, 1.0),
     )
-    scale: Mat3 = (
-        (w, 0.0, 0.0),
-        (0.0, h, 0.0),
-        (0.0, 0.0, 1.0),
-    )
-    scale_inv: Mat3 = (
-        (1.0 / w, 0.0, 0.0),
-        (0.0, 1.0 / h, 0.0),
-        (0.0, 0.0, 1.0),
-    )
-    return _matmul3(scale_inv, _matmul3(r_phys, scale))
 
 
 @dataclass
@@ -330,8 +333,11 @@ def compile_macro_origami(
 
     p = compute_origami_layout_params(config)
     elevon = 0.5 * (p.elevon_left + p.elevon_right)
+    # Exact Single Source of Truth: compile 3D FoldSteps first and derive 5th/6th fold lines directly
+    fold_steps = ParametricOrigamiCompiler().compile_steps(config)
+    step_by_label = {str(st.label): st for st in fold_steps}
 
-    # 1. Build High-Level Human Cognitive MacroFoldSteps matching exact compiler coordinates
+    # 1. Build High-Level Human Cognitive MacroFoldSteps matching exact compiler coordinates & order
     macro_steps: List[MacroFoldStep] = [
         MacroFoldStep(
             step_index=1,
@@ -376,6 +382,36 @@ def compile_macro_origami(
                 angle_deg=180.0,
                 mountain=True,
                 desc="先端ロック折り（機首先端を折り返し剛性向上と重心前方化）",
+            )
+        )
+
+    if p.fold_count >= 5 and "nose_reinforce_l" in step_by_label:
+        st5 = step_by_label["nose_reinforce_l"]
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_reinforce_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=(float(st5.crease_line[0][0]), float(st5.crease_line[0][1])),
+                line_p1=(float(st5.crease_line[1][0]), float(st5.crease_line[1][1])),
+                angle_deg=float(st5.fold_angle_deg),
+                mountain=bool(st5.mountain),
+                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
+            )
+        )
+
+    if p.fold_count >= 6 and "nose_tuck_l" in step_by_label:
+        st6 = step_by_label["nose_tuck_l"]
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_tuck_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=(float(st6.crease_line[0][0]), float(st6.crease_line[0][1])),
+                line_p1=(float(st6.crease_line[1][0]), float(st6.crease_line[1][1])),
+                angle_deg=float(st6.fold_angle_deg),
+                mountain=bool(st6.mountain),
+                desc="機首内側タック折り（6段目・最大前方質量集中）",
             )
         )
 
@@ -438,50 +474,4 @@ def compile_macro_origami(
         )
     )
 
-    if p.fold_count >= 5:
-        m_col = make_reflection_matrix(
-            p.collar_l[0],
-            (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
-            SHEET_WIDTH_M,
-            SHEET_LENGTH_M,
-        )
-        rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
-        rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="nose_reinforce_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=(max(0.0, min(1.0, rf_p0[0])), max(0.0, min(1.0, rf_p0[1]))),
-                line_p1=(max(0.0, min(1.0, rf_p1[0])), max(0.0, min(1.0, rf_p1[1]))),
-                angle_deg=180.0,
-                mountain=True,
-                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
-            )
-        )
-
-    if p.fold_count >= 6:
-        m_crn = make_reflection_matrix(
-            p.crease_l[0],
-            (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
-            SHEET_WIDTH_M,
-            SHEET_LENGTH_M,
-        )
-        tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
-        tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="nose_tuck_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=(max(0.0, min(1.0, tk_p0[0])), max(0.0, min(1.0, tk_p0[1]))),
-                line_p1=(max(0.0, min(1.0, tk_p1[0])), max(0.0, min(1.0, tk_p1[1]))),
-                angle_deg=180.0,
-                mountain=True,
-                desc="機首内側タック折り（6段目・最大前方質量集中）",
-            )
-        )
-
-    # 2. Exact Single Source of Truth: reuse ParametricOrigamiCompiler.compile_steps
-    fold_steps = ParametricOrigamiCompiler().compile_steps(config)
     return macro_steps, fold_steps

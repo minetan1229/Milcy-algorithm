@@ -20,7 +20,7 @@ from milcy.interfaces import (
     AirframeGeometry,
     ParametricOrigamiConfig,
 )
-from milcy.origami.domain import FoldedFace, Vec3
+from milcy.origami.domain import MAX_PAPER_GSM, MIN_PAPER_GSM, FoldedFace, Vec3, check_justin_non_crossing
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
@@ -58,9 +58,7 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
-    stack_clear = max(eps, 0.15e-3)
-    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
+    if (d0 >= -eps and d1 >= -eps) or (d0 <= eps and d1 <= eps):
         return False
     denom = d0 - d1
     if abs(denom) <= 1.0e-12:
@@ -82,91 +80,13 @@ def detect_strict_self_intersections(
     tolerance: float = 1.0e-6,
     polygons: Optional[Dict[int, List[Vec3]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Detect both vertex-containment and 3D edge-piercing-face (X-crossing) penetrations."""
-    hits = detect_penetrations(
+    """Unified strict 3D self-intersection detection (Möller-Trumbore + coplanar SAT, eps=1e-6)."""
+    return detect_penetrations(
         faces,
         adjacency=adjacency,
         tolerance=tolerance,
         polygons=polygons,
     )
-    seen_pairs = {
-        (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
-        for h in hits
-    }
-    adjacent = {
-        (min(int(a), int(b)), max(int(a), int(b)))
-        for a, b in (adjacency or ())
-    }
-
-    count = len(faces)
-    for i in range(count):
-        fi = faces[i]
-        pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
-        if len(pi) < 3:
-            continue
-        raw_pi = list(fi.poly3d)
-        for j in range(i + 1, count):
-            fj = faces[j]
-            pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
-            if pair_key in adjacent or pair_key in seen_pairs:
-                continue
-            pj = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else list(fj.poly3d)
-            if len(pj) < 3:
-                continue
-
-            pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
-                        pierced = True
-                        break
-            # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
-            if pierced and polygons is not None:
-                raw_pj = list(fj.poly3d)
-                raw_pierced = any(
-                    _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
-                    for k in range(len(raw_pi))
-                ) or any(
-                    _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
-                    for k in range(len(raw_pj))
-                )
-                pierced = raw_pierced
-            if not pierced:
-                n_dot = abs(
-                    fi.normal[0] * fj.normal[0]
-                    + fi.normal[1] * fj.normal[1]
-                    + fi.normal[2] * fj.normal[2]
-                )
-                if n_dot > 0.99:
-                    from milcy.origami.genome import segments_cross
-
-                    # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
-                    edge_eps = max(float(tolerance), 1.0e-5)
-                    for ki in range(len(pi)):
-                        a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
-                        for kj in range(len(pj)):
-                            if segments_cross(a0, a1, pj[kj], pj[(kj + 1) % len(pj)], edge_eps):
-                                pierced = True
-                                break
-                        if pierced:
-                            break
-
-            if pierced:
-                seen_pairs.add(pair_key)
-                hits.append(
-                    {
-                        "face_a": int(fi.fid),
-                        "face_b": int(fj.fid),
-                        "group_a": fi.group,
-                        "group_b": fj.group,
-                        "type": "edge_piercing_face",
-                    }
-                )
-    return hits
 
 
 def _compute_true_silhouette_area_m2(
@@ -313,25 +233,35 @@ def _compute_mesh_inertia_diag(
     return diag
 
 
-_ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
-
-
-def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
-    """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = False) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+    """O(|E_links|) strict 3D seam continuity check along shared flat-sheet edges (zero slit exemptions)."""
+    _ = allow_elevon_slit  # Retained in signature for caller compatibility; uncut continuity is always strictly enforced.
+    non_coplanar = int(getattr(pattern, "non_coplanar_cuts", 0) or 0)
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
-        return True, 0.0, []
+        return (non_coplanar == 0), 0.0, ([("non_coplanar_cut", "axis_mismatch", float(non_coplanar), 0.0)] if non_coplanar > 0 else [])
     by_id = {f.fid: idx for idx, f in enumerate(faces)}
     adj_pairs = list(adjacency) if adjacency is not None else adjacent_panel_pairs(pattern)
     direct = {(min(f.fid, lk.neighbour_fid), max(f.fid, lk.neighbour_fid)) for f in faces for lk in getattr(f, "links", ()) if lk.neighbour_fid >= 0}
-    face_edges: List[List[Tuple[float, float, float, float, float, float, float]]] = []
+    face_edges: List[List[Tuple[float, float, float, float, float, float, float, Vec3, Vec3]]] = []
     for f in faces:
         poly, r, t = getattr(f, "poly3d", ()), getattr(f, "rot", None), getattr(f, "trans", None)
         if len(poly) < 2 or r is None or t is None:
             face_edges.append([])
             continue
         pts = [(r[0][0]*(p[0]-t[0])+r[1][0]*(p[1]-t[1])+r[2][0]*(p[2]-t[2]), r[0][2]*(p[0]-t[0])+r[1][2]*(p[1]-t[1])+r[2][2]*(p[2]-t[2])) for p in poly]
-        face_edges.append([(pts[k][0], pts[k][1], pts[(k+1)%len(pts)][0], pts[(k+1)%len(pts)][1], (pts[(k+1)%len(pts)][0]-pts[k][0])/la, (pts[(k+1)%len(pts)][1]-pts[k][1])/la, la) for k in range(len(pts)) if (la := math.hypot(pts[(k+1)%len(pts)][0]-pts[k][0], pts[(k+1)%len(pts)][1]-pts[k][1])) > 1.0e-6])
+        n_pts = len(pts)
+        edges_i: List[Tuple[float, float, float, float, float, float, float, Vec3, Vec3]] = []
+        for k in range(n_pts):
+            kn = (k + 1) % n_pts
+            la = math.hypot(pts[kn][0] - pts[k][0], pts[kn][1] - pts[k][1])
+            if la > 1.0e-6:
+                edges_i.append((
+                    pts[k][0], pts[k][1], pts[kn][0], pts[kn][1],
+                    (pts[kn][0] - pts[k][0]) / la, (pts[kn][1] - pts[k][1]) / la, la,
+                    poly[k], poly[kn],
+                ))
+        face_edges.append(edges_i)
     worst_gap, viols = 0.0, []
     for fid_i, fid_j in adj_pairs:
         i, j = by_id.get(fid_i), by_id.get(fid_j)
@@ -340,21 +270,44 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
         fi, fj = faces[i], faces[j]
         gi, gj = str(getattr(fi, "group", "")), str(getattr(fj, "group", ""))
         is_dir = (min(fid_i, fid_j), max(fid_i, fid_j)) in direct
-        if allow_elevon_slit and not is_dir and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
-            continue
-        ri, ti, rj, tj, thresh = fi.rot, fi.trans, fj.rot, fj.trans, (direct_link_max_gap_m if is_dir else max_gap_m)
-        for a0x, a0z, _, _, dx, dz, la in face_edges[i]:
-            for b0x, b0z, b1x, b1z, _, _, _ in face_edges[j]:
+        thresh = direct_link_max_gap_m if is_dir else max_gap_m
+        matched_edge = False
+        for a0x, a0z, _, _, dx, dz, la, a3_0, a3_1 in face_edges[i]:
+            for b0x, b0z, b1x, b1z, _, _, _, b3_0, b3_1 in face_edges[j]:
                 if abs(dx*(b0z-a0z)-dz*(b0x-a0x)) > 1.0e-5 or abs(dx*(b1z-a0z)-dz*(b1x-a0x)) > 1.0e-5:
                     continue
                 t0, t1 = dx*(b0x-a0x)+dz*(b0z-a0z), dx*(b1x-a0x)+dz*(b1z-a0z)
                 lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
-                if hi - lo <= 5.0e-4:
+                if hi - lo <= 5.0e-4 or abs(t1 - t0) <= 1.0e-9:
                     continue
-                pm = max(math.sqrt(sum(((ri[c][0]*(a0x+s*dx)+ri[c][2]*(a0z+s*dz)+ti[c])-(rj[c][0]*(a0x+s*dx)+rj[c][2]*(a0z+s*dz)+tj[c]))**2 for c in (0, 1, 2))) for s in (lo, hi))
+                matched_edge = True
+                pm = 0.0
+                for s in (lo, hi):
+                    ua = s / la
+                    ub = (s - t0) / (t1 - t0)
+                    pi_x = a3_0[0] + ua * (a3_1[0] - a3_0[0])
+                    pi_y = a3_0[1] + ua * (a3_1[1] - a3_0[1])
+                    pi_z = a3_0[2] + ua * (a3_1[2] - a3_0[2])
+                    pj_x = b3_0[0] + ub * (b3_1[0] - b3_0[0])
+                    pj_y = b3_0[1] + ub * (b3_1[1] - b3_0[1])
+                    pj_z = b3_0[2] + ub * (b3_1[2] - b3_0[2])
+                    dist = math.sqrt((pi_x - pj_x) ** 2 + (pi_y - pj_y) ** 2 + (pi_z - pj_z) ** 2)
+                    if dist > pm:
+                        pm = dist
                 worst_gap = max(worst_gap, pm)
                 if pm > thresh:
                     viols.append((gi, gj, (hi - lo) * 1000.0, pm * 1000.0))
+        if not matched_edge and fi.poly3d and fj.poly3d:
+            min_v_dist = min(
+                math.sqrt((pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2 + (pa[2] - pb[2]) ** 2)
+                for pa in fi.poly3d
+                for pb in fj.poly3d
+            )
+            if min_v_dist > thresh:
+                worst_gap = max(worst_gap, min_v_dist)
+                viols.append((gi, gj, 0.0, min_v_dist * 1000.0))
+    if non_coplanar > 0:
+        viols.append(("non_coplanar_cut", "axis_mismatch", float(non_coplanar), 0.0))
     return (len(viols) == 0), worst_gap, viols
 
 
@@ -421,19 +374,31 @@ def extract_airframe_geometry(
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
-            sep_polys = separated_polygons(geometry_obj, alpha=0.30)
+            sep_polys = separated_polygons(geometry_obj, alpha=1.0)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
+            setattr(geometry_obj, "_strict_penetrations_cache", strict_hits)
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
-            if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
-                fold_valid = False
+            if layers_info is not None:
+                if bool(getattr(layers_info, "has_cycle", False)):
+                    fold_valid = False
+                if int(getattr(layers_info, "crease_trapping_violations", 0)) > 0:
+                    fold_valid = False
+                if check_justin_non_crossing(faces, geometry_obj.pattern, layers_info):
+                    fold_valid = False
             if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
+                fold_valid = False
+            if float(getattr(geometry_obj.pattern, "max_elevon_edge_strain", 0.0)) > 0.05:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
+                setattr(geometry_obj, "_default_grip_report_cache", report)
                 keel_height = float(report.grip_height_m)
                 keel_length = float(report.grip_length_m)
                 keel_layers = int(report.grip_layers)
+                setattr(geometry_obj, "_grip_cg_layers", int(getattr(report, "grip_cg_layers", 0)))
+                if any(r in ("no-central-section", "no-grip", "grip-too-shallow", "grip-too-short") for r in report.reasons):
+                    fold_valid = False
             except Exception:
                 keel_height = 0.0
                 keel_length = 0.0
@@ -473,12 +438,94 @@ def extract_airframe_geometry(
     )
 
 
+
+def _validate_config_params(config: ParametricOrigamiConfig) -> Tuple[List[str], List[str]]:
+    """Validate finiteness and physical range bounds of all ParametricOrigamiConfig numeric fields.
+
+    Returns:
+        (nonfinite_reasons, range_reasons)
+    """
+    nonfinite_reasons: List[str] = []
+    range_reasons: List[str] = []
+
+    def _check_finite(name: str, val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            nonfinite_reasons.append(f"Invalid non-numeric config field {name}: {val!r}")
+            return None
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            nonfinite_reasons.append(f"Invalid non-numeric config field {name}: {val!r}")
+            return None
+        if not math.isfinite(fv):
+            nonfinite_reasons.append(f"Non-finite config field {name}: {val!r}")
+            return None
+        return fv
+
+    nose = getattr(config, "nose", None)
+    keel = getattr(config, "keel", None)
+    wing = getattr(config, "wing", None)
+    if nose is None or keel is None or wing is None:
+        nonfinite_reasons.append("Missing required config section (nose/keel/wing)")
+        return nonfinite_reasons, range_reasons
+
+    fc = _check_finite("nose.fold_count", getattr(nose, "fold_count", None))
+    _check_finite("nose.taper_ratio", getattr(nose, "taper_ratio", None))
+    _check_finite("nose.nose_length_ratio", getattr(nose, "nose_length_ratio", None))
+    ballast = _check_finite("nose.nose_ballast_g", getattr(nose, "nose_ballast_g", None))
+    fold_angles = getattr(nose, "fold_angles_deg", ())
+    if fold_angles is not None:
+        if not isinstance(fold_angles, (tuple, list)):
+            nonfinite_reasons.append(
+                f"Invalid non-sequence config field nose.fold_angles_deg: {fold_angles!r} (expected tuple or list)"
+            )
+        else:
+            for idx, ang in enumerate(fold_angles):
+                _check_finite(f"nose.fold_angles_deg[{idx}]", ang)
+
+    _check_finite("keel.keel_depth_ratio", getattr(keel, "keel_depth_ratio", None))
+    _check_finite("keel.lock_fold_angle_deg", getattr(keel, "lock_fold_angle_deg", None))
+    _check_finite("keel.keel_layers", getattr(keel, "keel_layers", None))
+    _check_finite("keel.crease_offset_u", getattr(keel, "crease_offset_u", None))
+
+    _check_finite("wing.wingspan_ratio", getattr(wing, "wingspan_ratio", None))
+    dih = _check_finite("wing.dihedral_deg", getattr(wing, "dihedral_deg", None))
+    _check_finite("wing.elevon_left_deg", getattr(wing, "elevon_left_deg", None))
+    _check_finite("wing.elevon_right_deg", getattr(wing, "elevon_right_deg", None))
+    _check_finite("wing.winglet_angle_deg", getattr(wing, "winglet_angle_deg", None))
+
+    gsm = _check_finite("paper_gsm", getattr(config, "paper_gsm", None))
+    _check_finite("grain_angle_deg", getattr(config, "grain_angle_deg", None))
+
+    if fc is not None:
+        if fc != int(fc) or fc < 3.0 or fc > 6.0:
+            range_reasons.append(f"nose.fold_count {nose.fold_count!r} outside valid integer range [3, 6]")
+    if ballast is not None:
+        if ballast < 0.0 or ballast > 1.5:
+            range_reasons.append(f"nose.nose_ballast_g {ballast:.4f} outside valid range [0.0, 1.5]")
+    if dih is not None:
+        if dih < -5.0 or dih > 15.0:
+            range_reasons.append(f"wing.dihedral_deg {dih:.4f} outside valid range [-5.0, 15.0]")
+    if gsm is not None:
+        if gsm < MIN_PAPER_GSM or gsm > MAX_PAPER_GSM:
+            range_reasons.append(
+                f"paper_gsm {gsm:.4f} outside valid range [{MIN_PAPER_GSM:.1f}, {MAX_PAPER_GSM:.1f}]"
+            )
+
+    return nonfinite_reasons, range_reasons
+
+
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
+    nonfinite_reasons, range_reasons = _validate_config_params(candidate.config)
+    reasons.extend(nonfinite_reasons)
+    reasons.extend(range_reasons)
+    if nonfinite_reasons:
+        return False, reasons
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -567,6 +614,11 @@ def validate_tier0(
         reasons.append("Paper thickness bend-radius limit (Gallivan bound) exceeded")
     if not bool(getattr(geom, "flat_foldable_ok", True)):
         reasons.append("Flat-foldability theorem violation (Kawasaki/Maekawa)")
+    el_strain = float(candidate.metadata.get("max_elevon_edge_strain", 0.0))
+    if math.isfinite(el_strain) and el_strain > 0.05:
+        reasons.append(
+            f"Continuous elevon non-isometric edge strain {el_strain * 100.0:.2f}% exceeds 5.0% paper tear limit"
+        )
 
     try:
         dims = {
@@ -636,7 +688,13 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                report = evaluate_grip(geometry_obj)
+                cached_rep = getattr(geometry_obj, "_default_grip_report_cache", None)
+                if cached_rep is not None:
+                    report = cached_rep
+                else:
+                    cached_hits = getattr(geometry_obj, "_strict_penetrations_cache", None)
+                    report = evaluate_grip(geometry_obj, penetrations=cached_hits)
+                    setattr(geometry_obj, "_default_grip_report_cache", report)
                 p_raw = getattr(report, "penetrations", None)
                 p_invalid = False
                 p_count: Optional[int] = None
@@ -661,12 +719,26 @@ def validate_tier0(
                     reasons.append(
                         f"Mesh self-penetration detected: {p_count} face pairs intersect"
                     )
+                if report.grip_length_m > 0.0 and all(math.isfinite(float(v)) for v in geom.cg_m):
+                    cg_x = float(geom.cg_m[0])
+                    gx_min, gx_max = float(report.grip_x_range_m[0]), float(report.grip_x_range_m[1])
+                    if cg_x < gx_min - 0.015 or cg_x > gx_max + 0.015:
+                        reasons.append(
+                            f"Post-ballast CG x={cg_x:.4f} m lies outside contiguous grip keel [{gx_min:.4f}, {gx_max:.4f}] m (cg-outside-grip)"
+                        )
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
-    # Post-ballast CG must remain physically inside the A4 nose envelope
-    if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
-        reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
+    # Post-ballast CG must remain physically inside the A4 3D envelope on all 3 axes (+/-0.15 m)
+    if (
+        not all(math.isfinite(float(v)) for v in geom.cg_m)
+        or abs(float(geom.cg_m[0])) > 0.15
+        or abs(float(geom.cg_m[1])) > 0.15
+        or abs(float(geom.cg_m[2])) > 0.15
+    ):
+        reasons.append(
+            f"CG ({geom.cg_m[0]:.4f}, {geom.cg_m[1]:.4f}, {geom.cg_m[2]:.4f}) m is non-finite or outside physical A4 envelope"
+        )
 
     return (len(reasons) == 0), reasons
 
@@ -687,6 +759,24 @@ class OrigamiAdapter:
     ) -> AircraftCandidate:
         """Compile a parametric config into a strictly validated AircraftCandidate."""
         cid = candidate_id or f"v3-cand-{uuid.uuid4().hex[:8]}"
+        nonfinite_reasons, range_reasons = _validate_config_params(config)
+        if nonfinite_reasons:
+            all_reasons = nonfinite_reasons + range_reasons
+            if raise_on_failure:
+                raise ValueError(f"Invalid config for {cid}: {'; '.join(all_reasons)}")
+            cand_bad = AircraftCandidate(
+                candidate_id=cid,
+                config=config,
+                step_count=0,
+                raw_genome=None,
+                geometry=None,
+            )
+            cand_bad.metadata["fold_failed"] = True
+            cand_bad.metadata["fold_error"] = "; ".join(nonfinite_reasons)
+            cand_bad.metadata["tier0_valid"] = False
+            cand_bad.metadata["tier0_reasons"] = all_reasons
+            return cand_bad
+
         steps = self.compiler.compile_steps(config)
         step_count = len(steps)
         genome = OrigamiGenome(
@@ -736,7 +826,8 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            raw_ballast_g = float(getattr(config.nose, "nose_ballast_g", 0.0))
+            ballast_g = raw_ballast_g if (math.isfinite(raw_ballast_g) and 0.0 <= raw_ballast_g <= 1.5) else 0.0
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
@@ -800,6 +891,14 @@ class OrigamiAdapter:
         )
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
+            pat_obj = getattr(geometry_obj, "pattern", None)
+            if pat_obj is not None:
+                candidate.metadata["max_elevon_edge_strain"] = float(
+                    getattr(pat_obj, "max_elevon_edge_strain", 0.0)
+                )
+            cg_layers = int(getattr(geometry_obj, "_grip_cg_layers", 0))
+            if cg_layers > 0:
+                candidate.metadata["grip_cg_layers"] = cg_layers
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True

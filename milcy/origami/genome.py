@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from milcy.origami.domain import (
-    LAYER_PITCH_M,
+    MIN_PAPER_GSM,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
     Crease,
@@ -241,6 +241,7 @@ class GenomeGeometry:
     chord_m: float
     total_area_m2: float
     max_layers: int
+    paper_gsm: float = 100.0
 
     def bounds(self) -> Tuple[Vec3, Vec3]:
         """Axis aligned bounds of the folded solid."""
@@ -338,6 +339,7 @@ class GripReport:
     penetrations: int
     wing_area_m2: float
     span_m: float
+    grip_cg_layers: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -951,9 +953,11 @@ def fold_genome(
                     )
                     for lk in pf.links
                 ]
-    layers = assign_layers(faces, _group_order(genome))
+    layers = assign_layers(faces, _group_order(genome), pattern=pattern)
 
-    areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
+    gsm_val = float(paper_gsm)
+    safe_gsm = max(gsm_val, MIN_PAPER_GSM) if math.isfinite(gsm_val) else MIN_PAPER_GSM
+    areal_density = safe_gsm * 1.0e-3  # g/m^2 -> kg/m^2
     total_area = sum(face.area_m2 for face in faces)
     mass = max(areal_density * total_area, 1.0e-9)
 
@@ -1047,6 +1051,7 @@ def fold_genome(
         chord_m=chord,
         total_area_m2=total_area,
         max_layers=layers.max_layers,
+        paper_gsm=safe_gsm,
     )
 
 
@@ -1203,16 +1208,20 @@ def _segments_cross(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3, eps: float) -> bool:
 def _separated_polygons(
     geometry: GenomeGeometry,
     alpha: float = 1.0,
+    pitch_m: Optional[float] = None,
 ) -> Dict[int, List[Vec3]]:
-    """The panel polygons with the layer stack separated.
+    """The panel polygons with the layer stack separated by physical paper thickness.
 
-    In the raw folded geometry the layers of a stack are exactly coplanar -
-    the paper is infinitely thin there.  The solid separates them by the
-    layer pitch, so the self-intersection test has to run on the separated
-    polygons, otherwise every legitimate stack would be reported as the
-    paper passing through itself.
+    Uses a single canonical physical paper thickness pitch derived from paper_gsm
+    so extract_airframe_geometry, evaluate_grip, and validate_tier0 agree identically.
     """
-    separation = LAYER_PITCH_M * max(alpha, 0.0)
+    if pitch_m is None:
+        gsm_raw = float(getattr(geometry, "paper_gsm", 100.0))
+        safe_gsm = max(gsm_raw, MIN_PAPER_GSM) if math.isfinite(gsm_raw) else MIN_PAPER_GSM
+        base_pitch = (safe_gsm * 1.0e-3) / 800.0
+    else:
+        base_pitch = max(float(pitch_m), 0.0)
+    separation = base_pitch * max(alpha, 0.0)
     polygons: Dict[int, List[Vec3]] = {}
     for face in geometry.faces:
         reference = geometry.layers.reference.get(face.fid, (0.0, 0.0, 1.0))
@@ -1293,6 +1302,18 @@ def detect_penetrations(
             if distance > radius[i] + radius[j] + tolerance:
                 continue
             if _panels_intersect(face_i, face_j, poly_i, poly_j, tolerance):
+                # When separated polygons are used, exclude artificial non-coplanar hinge-offset
+                # crossings if the exact unseparated 3D polygons (eps=1e-6) do not intersect.
+                if polygons is not None:
+                    ndot_raw = abs(
+                        face_i.normal[0] * face_j.normal[0]
+                        + face_i.normal[1] * face_j.normal[1]
+                        + face_i.normal[2] * face_j.normal[2]
+                    )
+                    if ndot_raw < 0.9999 and not _panels_intersect(
+                        face_i, face_j, face_i.poly3d, face_j.poly3d, tolerance
+                    ):
+                        continue
                 hits.append(
                     {
                         "face_a": int(face_i.fid),
@@ -1338,35 +1359,16 @@ def _panels_intersect(
     poly_b: Sequence[Vec3],
     tolerance: float,
 ) -> bool:
-    """Does one panel pass through the other?
+    """Exact 3D panel-panel intersection via Möller-Trumbore + coplanar SAT (zero shallow-angle blind spots)."""
+    from milcy.origami.geometry_utils import panels_intersect_3d
 
-    The unambiguous test is **containment**: a corner of one panel that lies
-    strictly inside the other panel means the paper of the first one is
-    inside the second one, which no pair of hands can produce.
-    """
-    for point in poly_a:
-        if _point_in_polygon3d(point, poly_b, face_b.normal, tolerance):
-            return True
-    for point in poly_b:
-        if _point_in_polygon3d(point, poly_a, face_a.normal, tolerance):
-            return True
-    # Test proper 3D edge-through-polygon piercing for non-parallel faces (catches X-crossings
-    # missed by vertex-containment alone while avoiding false positives on flat-stacked parallel plies).
-    n_a, n_b = len(poly_a), len(poly_b)
-    ndot = abs(
-        face_a.normal[0] * face_b.normal[0]
-        + face_a.normal[1] * face_b.normal[1]
-        + face_a.normal[2] * face_b.normal[2]
+    return panels_intersect_3d(
+        poly_a,
+        face_a.normal,
+        poly_b,
+        face_b.normal,
+        eps=max(float(tolerance), 1.0e-6),
     )
-    if ndot < 0.995:
-        pierce_tol = max(tolerance, 1.6e-3)
-        for i in range(n_a):
-            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, face_b.normal, pierce_tol):
-                return True
-        for j in range(n_b):
-            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, face_a.normal, pierce_tol):
-                return True
-    return False
 
 
 def _centroid(points: Sequence[Vec3]) -> Vec3:
@@ -1520,22 +1522,36 @@ def evaluate_grip(
     """
     limits = thresholds or GripThresholds()
     faces = geometry.faces
-    hits = (
-        list(penetrations)
-        if penetrations is not None
-        else detect_penetrations(
-            faces,
-            adjacent_panel_pairs(geometry.pattern),
-            polygons=_separated_polygons(geometry),
-        )
-    )
+    if penetrations is not None:
+        hits = list(penetrations)
+    else:
+        cached_hits = getattr(geometry, "_strict_penetrations_cache", None)
+        if cached_hits is not None:
+            hits = list(cached_hits)
+        else:
+            hits = detect_penetrations(
+                faces,
+                adjacent_panel_pairs(geometry.pattern),
+                polygons=_separated_polygons(geometry),
+            )
+            setattr(geometry, "_strict_penetrations_cache", hits)
 
     reasons: List[str] = []
     penalty = 0.0
 
     half_width = max(limits.grip_half_width_m, 1.0e-6)
-    central = [face for face in faces if abs(face.centroid3d[2]) <= half_width]
-    outer = [face for face in faces if abs(face.centroid3d[2]) > half_width]
+    # Only vertical keel walls (|n_z| >= 0.7) belong to the structural grip keel;
+    # horizontal wing panels (|n_z| ~ 0) are excluded from central keel layer counts.
+    central = [
+        face
+        for face in faces
+        if abs(face.centroid3d[2]) <= half_width and abs(face.normal[2]) >= 0.7
+    ]
+    outer = [
+        face
+        for face in faces
+        if abs(face.centroid3d[2]) > half_width or abs(face.normal[2]) < 0.7
+    ]
 
     # The stations of the central slab: the fore/aft extent of every panel.
     edges: set = set()
@@ -1553,6 +1569,7 @@ def evaluate_grip(
 
     stations = sorted(edges)
     grip_intervals: List[Tuple[float, float]] = []
+    station_layers: List[Tuple[float, float, int]] = []
     grip_height = 0.0
     grip_layers = 0
     for index in range(len(stations) - 1):
@@ -1565,32 +1582,73 @@ def evaluate_grip(
         ]
         if not covering:
             continue
-        layers = len(covering)
-        # Measure actual cross-section height at x = middle (not distant polygon vertices)
+        # Measure actual (x, y) cross-section intervals at x = middle for true vertical overlap count
+        y_events: List[Tuple[float, int]] = []
         ys: List[float] = []
         for face in covering:
             pts = face.poly3d
             n_pts = len(pts)
+            f_ys: List[float] = []
             for k in range(n_pts):
                 pa = pts[k]
                 pb = pts[(k + 1) % n_pts]
                 if abs(pa[0] - middle) <= 1.0e-9:
-                    ys.append(pa[1])
+                    f_ys.append(pa[1])
                 if (pa[0] < middle < pb[0]) or (pb[0] < middle < pa[0]):
                     t = (middle - pa[0]) / (pb[0] - pa[0])
-                    ys.append(pa[1] + t * (pb[1] - pa[1]))
-        if not ys:
-            ys = [point[1] for face in covering for point in face.poly3d]
-        height = max(ys) - min(ys)
-        if layers >= limits.min_grip_layers:
+                    f_ys.append(pa[1] + t * (pb[1] - pa[1]))
+            if len(f_ys) >= 2:
+                y_lo, y_hi = min(f_ys), max(f_ys)
+                if y_hi - y_lo > 1.0e-7:
+                    y_events.append((y_lo, 1))
+                    y_events.append((y_hi, -1))
+                    ys.append(y_lo)
+                    ys.append(y_hi)
+        layers = 0
+        height = 0.0
+        if y_events:
+            # Sweep-line max overlap along y (ends before starts at identical y)
+            # and maximum contiguous Y interval with cur_ov >= min_grip_layers (rejects vertical air gaps).
+            y_events.sort(key=lambda ev: (ev[0], ev[1]))
+            cur_ov = 0
+            valid_y_iv: List[Tuple[float, float]] = []
+            iv_start: Optional[float] = None
+            for y_pos, delta in y_events:
+                prev_ov = cur_ov
+                cur_ov += delta
+                if cur_ov > layers:
+                    layers = cur_ov
+                if prev_ov < limits.min_grip_layers <= cur_ov:
+                    iv_start = y_pos
+                elif prev_ov >= limits.min_grip_layers > cur_ov and iv_start is not None:
+                    if y_pos - iv_start > 1.0e-7:
+                        valid_y_iv.append((iv_start, y_pos))
+                    iv_start = None
+            if valid_y_iv:
+                merged_y: List[Tuple[float, float]] = []
+                for ys_lo, ys_hi in valid_y_iv:
+                    if merged_y and ys_lo - merged_y[-1][1] <= 1.0e-5:
+                        merged_y[-1] = (merged_y[-1][0], max(merged_y[-1][1], ys_hi))
+                    else:
+                        merged_y.append((ys_lo, ys_hi))
+                height = max(hi - lo for lo, hi in merged_y)
+        if layers >= limits.min_grip_layers and height > 1.0e-6:
             grip_intervals.append((start, end))
+            station_layers.append((start, end, layers))
             grip_height = max(grip_height, height)
             grip_layers = max(grip_layers, layers)
 
     if grip_intervals:
-        grip_x_min = min(interval[0] for interval in grip_intervals)
-        grip_x_max = max(interval[1] for interval in grip_intervals)
-        grip_length = sum(interval[1] - interval[0] for interval in grip_intervals)
+        # Merge touching intervals and measure ONLY the longest contiguous grip segment
+        merged_intervals: List[Tuple[float, float]] = []
+        for s_iv, e_iv in grip_intervals:
+            if merged_intervals and s_iv - merged_intervals[-1][1] <= 1.0e-5:
+                merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], e_iv))
+            else:
+                merged_intervals.append((s_iv, e_iv))
+        best_iv = max(merged_intervals, key=lambda iv: iv[1] - iv[0])
+        grip_x_min, grip_x_max = best_iv[0], best_iv[1]
+        grip_length = grip_x_max - grip_x_min
     else:
         grip_x_min = 0.0
         grip_x_max = 0.0
@@ -1634,6 +1692,15 @@ def evaluate_grip(
 
     valid = not reasons
     fitness = 1.0 / (1.0 + max(penalty, 0.0))
+    grip_cg_layers = 0
+    if station_layers:
+        cg_matches = [sl for s_lo, s_hi, sl in station_layers if s_lo - 1.0e-6 <= cg_x <= s_hi + 1.0e-6]
+        if cg_matches:
+            grip_cg_layers = int(min(cg_matches))
+        else:
+            nearest = min(station_layers, key=lambda item: min(abs(cg_x - item[0]), abs(cg_x - item[1])))
+            grip_cg_layers = int(nearest[2])
+
     return GripReport(
         valid=valid,
         reasons=reasons,
@@ -1648,6 +1715,7 @@ def evaluate_grip(
         penetrations=len(hits),
         wing_area_m2=float(geometry.wing_area_m2),
         span_m=float(geometry.span_m),
+        grip_cg_layers=int(grip_cg_layers),
     )
 
 

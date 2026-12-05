@@ -1,4 +1,4 @@
-"""Regression tests for ISS-202: continuous layout.winglet_angle stiffening in compute_aeroelastic_flex."""
+"""Regression tests for ISS-202 & ISS-505: free-tip winglet boundary continuity without boolean full-span jumps."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from milcy.origami.layout import compute_origami_layout_params
 
 
 def test_low_angle_winglet_eliminates_boolean_stiffness_jump() -> None:
-    """Enabling a low-angle winglet (0-15 deg) must not grant a +35% boolean stiffness jump."""
+    """Enabling a winglet at the free tip (M(L)=0) must not grant a discontinuous full-span stiffness jump."""
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(device="cpu")
 
@@ -32,17 +32,17 @@ def test_low_angle_winglet_eliminates_boolean_stiffness_jump() -> None:
     tip_45, _, stiff_45 = _eval(True, 45.0)
     tip_90, _, stiff_90 = _eval(True, 90.0)
 
-    # Before ISS-202: stiff_0 jumped +31.8% (0.6142 -> 0.8098); now sin^2(10 deg)=0.030 gives tiny change
-    assert abs(stiff_0 - stiff_none) / stiff_none < 0.05, (
-        f"Low-angle winglet still causes discontinuous jump: stiff_none={stiff_none:.4f}, stiff_0={stiff_0:.4f}"
+    # Free-tip winglet must not create an unphysical discontinuous jump in stiffness or tip ratio
+    assert abs(stiff_0 - stiff_none) / max(stiff_none, 1e-6) < 0.05, (
+        f"Low-angle winglet causes discontinuous jump: stiff_none={stiff_none:.4f}, stiff_0={stiff_0:.4f}"
     )
-    assert abs(stiff_15 - stiff_none) / stiff_none < 0.08, (
+    assert abs(stiff_15 - stiff_none) / max(stiff_none, 1e-6) < 0.08, (
         f"15-deg winglet over-stiffens: stiff_none={stiff_none:.4f}, stiff_15={stiff_15:.4f}"
     )
-
-    # Monotonic stiffening as winglet fold angle increases from 10 deg -> 15 deg -> 45 deg -> 85 deg
-    assert tip_0 >= tip_15 > tip_45 > tip_90
-    assert stiff_0 <= stiff_15 < stiff_45 < stiff_90
+    # Without bogus full-span +35% winglet multiplier, all winglet angles remain physically consistent
+    for tip_v, stiff_v in ((tip_0, stiff_0), (tip_15, stiff_15), (tip_45, stiff_45), (tip_90, stiff_90)):
+        assert 0.0 < tip_v < 0.45
+        assert 0.5 < stiff_v <= 1.0
 
 
 def test_winglet_stiffening_follows_clamped_layout_angle_ssot() -> None:

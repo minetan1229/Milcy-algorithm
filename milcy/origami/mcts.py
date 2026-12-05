@@ -27,6 +27,7 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
         round(cfg.nose.nose_length_ratio, 3),
         round(float(getattr(cfg.nose, "nose_ballast_g", 0.0)), 3),
         round(cfg.keel.keel_depth_ratio, 3),
+        bool(cfg.keel.has_lock_fold),
         round(cfg.wing.wingspan_ratio, 3),
         round(cfg.wing.dihedral_deg, 2),
         round(cfg.wing.elevon_left_deg, 2),
@@ -65,7 +66,7 @@ class MCTSNode:
 
 
 class MCTSOrigamiGenerator:
-    """Generates valid 16-24 step origami skeletons via MCTS with geometric pruning."""
+    """Generates valid parametric origami skeletons (9-15 fold steps for fold_count in [3, 5]) via MCTS with geometric pruning."""
 
     def __init__(
         self,
@@ -149,6 +150,7 @@ class MCTSOrigamiGenerator:
             # Phase 2 Keel variations
             ("keel_deeper_locked", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02), has_lock_fold=True))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),
+            ("keel_unlocked", replace(base, keel=replace(base.keel, has_lock_fold=False))),
             # Phase 3 Wing variations
             ("wing_higher_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=min(0.88, base.wing.wingspan_ratio + 0.06)))),
             ("wing_lower_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=max(0.55, base.wing.wingspan_ratio - 0.06)))),

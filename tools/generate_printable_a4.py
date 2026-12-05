@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import textwrap
 import sys
 from pathlib import Path
@@ -202,7 +203,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             "step": "⑧ & ⑨",
             "type": "山折り (Mountain)" if elevon >= 0.0 else "谷折り (Valley)",
             "title": f"エレボントリム（仕上げ反り {elevon}°）",
-            "desc": f"主翼後縁（後ろ端）の{'赤線' if elevon >= 0.0 else '青線'}⑧⑨を指先で約1〜2mm（{elevon}度）{'上向き' if elevon >= 0.0 else '下向き'}に反らせます。",
+            "desc": f"ハサミは使わず、主翼後縁の緑点線（連続カール帯）を指先で中央が約{elevon}度{'上向き' if elevon >= 0.0 else '下向き'}になるよう滑らかに反らせます（翼根・ウィングレット境界は反り0mmで連続）。",
         },
         {
             "step": "調整",
@@ -225,6 +226,150 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     return steps_out
 
 
+
+A4_WIDTH_MM: float = 210.0
+A4_HEIGHT_MM: float = 297.0
+A4_WIDTH_IN: float = A4_WIDTH_MM / 25.4
+A4_HEIGHT_IN: float = A4_HEIGHT_MM / 25.4
+
+
+def extract_unfolded_crease_segments(
+    pattern: Any,
+    genome: Any = None,
+) -> List[Tuple[str, Tuple[float, float], Tuple[float, float]]]:
+    """Extract exact flat-sheet UV crease segments directly from 3D compiled CreaseLinks via rot^T(p - trans)."""
+    from milcy.origami.compiler import SHEET_LENGTH_M, SHEET_WIDTH_M
+
+    key_to_label: Dict[str, str] = {}
+    if genome is not None and hasattr(genome, "steps"):
+        for idx_s, st in enumerate(genome.steps):
+            step_idx = int(getattr(st, "step_index", idx_s + 1))
+            lbl = str(getattr(st, "label", f"step{step_idx:02d}"))
+            key_to_label[f"step{step_idx:02d}"] = lbl
+            key_to_label[f"step{idx_s + 1:02d}"] = lbl
+            key_to_label[f"step{step_idx}"] = lbl
+            key_to_label[lbl] = lbl
+    for cr in getattr(pattern, "creases", ()):
+        if getattr(cr, "set_group", None):
+            key_to_label.setdefault(str(cr.key), str(cr.set_group))
+
+    raw: List[Tuple[str, Tuple[float, float], Tuple[float, float]]] = []
+    seen: set[Tuple[str, int, int, int, int]] = set()
+    for face in getattr(pattern, "faces", ()):
+        rot = getattr(face, "rot", None)
+        trans = getattr(face, "trans", None)
+        if rot is None or trans is None:
+            continue
+        for lk in getattr(face, "links", ()):
+            p0, p1 = lk.a, lk.b
+            x0_f = rot[0][0] * (p0[0] - trans[0]) + rot[1][0] * (p0[1] - trans[1]) + rot[2][0] * (p0[2] - trans[2])
+            z0_f = rot[0][2] * (p0[0] - trans[0]) + rot[1][2] * (p0[1] - trans[1]) + rot[2][2] * (p0[2] - trans[2])
+            x1_f = rot[0][0] * (p1[0] - trans[0]) + rot[1][0] * (p1[1] - trans[1]) + rot[2][0] * (p1[2] - trans[2])
+            z1_f = rot[0][2] * (p1[0] - trans[0]) + rot[1][2] * (p1[1] - trans[1]) + rot[2][2] * (p1[2] - trans[2])
+            u0 = z0_f / SHEET_WIDTH_M + 0.5
+            v0 = x0_f / SHEET_LENGTH_M + 0.5
+            u1 = z1_f / SHEET_WIDTH_M + 0.5
+            v1 = x1_f / SHEET_LENGTH_M + 0.5
+            if math.hypot((u1 - u0) * SHEET_WIDTH_M, (v1 - v0) * SHEET_LENGTH_M) < 1.0e-3:
+                continue
+            a = (max(0.0, min(1.0, float(u0))), max(0.0, min(1.0, float(v0))))
+            b = (max(0.0, min(1.0, float(u1))), max(0.0, min(1.0, float(v1))))
+            if (b[0], b[1]) < (a[0], a[1]):
+                a, b = b, a
+            lbl_out = key_to_label.get(str(lk.key), str(lk.key))
+            sig = (lbl_out, round(a[0] * 2000), round(a[1] * 2000), round(b[0] * 2000), round(b[1] * 2000))
+            if sig in seen:
+                continue
+            seen.add(sig)
+            raw.append((lbl_out, a, b))
+    return raw
+
+
+def _draw_calibration_bar_100mm(ax: Any, y_u: float = 0.075) -> None:
+    """Draw an exact 100.0 mm horizontal calibration scale bar on a 1:1 A4 [0,1]^2 axes."""
+    x_start = 0.05
+    x_end = x_start + (100.0 / A4_WIDTH_MM)
+    ax.plot([x_start, x_end], [y_u, y_u], color="#0f172a", linewidth=2.2, zorder=7)
+    for tick_mm in (0.0, 50.0, 100.0):
+        tx = x_start + (tick_mm / A4_WIDTH_MM)
+        ax.plot([tx, tx], [y_u - 0.006, y_u + 0.006], color="#0f172a", linewidth=1.6, zorder=7)
+    ax.text(
+        0.5 * (x_start + x_end),
+        y_u + 0.009,
+        "100 mm 校正スケール (1:1 等倍確認)",
+        fontsize=7.5,
+        fontweight="bold",
+        color="#0f172a",
+        ha="center",
+        va="bottom",
+        bbox=dict(boxstyle="round,pad=0.15", facecolor="#ffffff", edgecolor="#cbd5e1", alpha=0.9),
+        zorder=7,
+    )
+
+
+def _draw_unfolded_creases_on_axes(
+    ax: Any,
+    cand: Any,
+    cfg: ParametricOrigamiConfig,
+    badge_map: Dict[str, str],
+    lw_scale: float = 1.0,
+) -> None:
+    """Draw exact 3D-unfolded crease segments from _compile_pattern onto 1:1 A4 [0,1]^2 axes."""
+    genome = cand.raw_genome
+    step_by_key = {str(st.label).lower(): st for st in genome.steps}
+    folded_cache = getattr(cand, "_folded_cache", None)
+    pattern = folded_cache[1].pattern if (isinstance(folded_cache, tuple) and len(folded_cache) == 2 and hasattr(folded_cache[1], "pattern")) else None
+    unfolded_segs = extract_unfolded_crease_segments(pattern, genome=genome) if pattern is not None else []
+
+    if unfolded_segs:
+        # Group segments by crease_key so badges are placed once per crease at its longest segment midpoint
+        by_key: Dict[str, List[Tuple[Tuple[float, float], Tuple[float, float]]]] = {}
+        for ckey, p0, p1 in unfolded_segs:
+            by_key.setdefault(ckey, []).append((p0, p1))
+        for ckey, segs in by_key.items():
+            slabel = ckey.lower()
+            st = step_by_key.get(slabel)
+            step_mtn = bool(st.mountain) if st is not None else True
+            is_mtn, badge_num, _ = _resolve_step_crease_style(ckey, step_mtn, cfg.wing, badge_map=badge_map)
+            if "elevon" in slabel:
+                color = "#059669"
+                ls: Any = (0, (2, 2))
+                lw = 1.8 * lw_scale
+            else:
+                color = "#dc2626" if is_mtn else "#2563eb"
+                ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))
+                lw = (2.2 if ("body" in slabel or "wing" in slabel or "corner" in slabel) else 1.6) * lw_scale
+            longest_seg = max(segs, key=lambda ab: math.hypot(ab[1][0] - ab[0][0], ab[1][1] - ab[0][1]))
+            for p0, p1 in segs:
+                ax.plot([p0[0], p1[0]], [p0[1], p1[1]], color=color, linestyle=ls, linewidth=lw, zorder=3)
+            if badge_num:
+                mx = 0.5 * (longest_seg[0][0] + longest_seg[1][0])
+                my = 0.5 * (longest_seg[0][1] + longest_seg[1][1])
+                off_x = 0.02 if mx < 0.5 else -0.02
+                off_y = 0.012 if my > 0.5 else -0.012
+                ax.text(
+                    mx + off_x, my + off_y,
+                    badge_num,
+                    color="#ffffff",
+                    fontsize=9.0,
+                    fontweight="bold",
+                    ha="center",
+                    va="center",
+                    bbox=dict(boxstyle="circle,pad=0.25", facecolor=color, edgecolor="none", alpha=0.92),
+                    zorder=5,
+                )
+        return
+
+    # Fallback if pattern unavailable
+    for step in genome.steps:
+        p0, p1 = step.crease_line
+        slabel = str(step.label).lower()
+        is_mtn, badge_num, _ = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
+        color = "#059669" if "elevon" in slabel else ("#dc2626" if is_mtn else "#2563eb")
+        ls = (0, (2, 2)) if "elevon" in slabel else ((0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2)))
+        ax.plot([p0[0], p1[0]], [p0[1], p1[1]], color=color, linestyle=ls, linewidth=1.8 * lw_scale, zorder=3)
+
+
 def render_a4_printable_sheet(
     cand_data: Dict[str, Any],
     out_path: Path,
@@ -242,7 +387,7 @@ def render_a4_printable_sheet(
     if not isinstance(cfg_d, dict) or not cfg_d:
         raise ValueError("Candidate JSON is missing required 'config' dictionary")
     cid = cand_data.get("candidate_id", "map-elite-plane")
-    bench = cand_data.get("benchmark", {})
+    bench = cand_data.get("benchmark") or {}
     mid = bench.get("mid_speed", {})
     score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
 
@@ -252,157 +397,81 @@ def render_a4_printable_sheet(
     genome = cand.raw_genome
     instructions = build_folding_instructions(cand.to_dict())
 
-    # A4 dimensions in inches (210 x 297 mm)
-    # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
-    fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
+    # Exact A4 dimensions in inches (210.0 mm x 297.0 mm)
+    # Page 1: True 100% 1:1 scale A4 Printable Crease Pattern (exact [0,1]^2 == 210x297 mm)
+    fig = plt.figure(figsize=(A4_WIDTH_IN, A4_HEIGHT_IN), dpi=dpi)
+    ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.0)
+    ax.axis("off")
 
-    # True isotropic A4 aspect ratio (zero horizontal stretch: pw == ph)
-    margin_x = 0.08
-    pw = 1.0 - 2 * margin_x
-    ph = pw
-    margin_bottom = 0.06
-    ax = fig.add_axes([margin_x, margin_bottom, pw, ph])
-
-    # Sheet rectangle border (Simulates A4 paper boundary)
+    # Sheet rectangle border (exact A4 paper boundary 210mm x 297mm)
     sheet_rect = patches.Rectangle(
         (0, 0), 1, 1,
-        linewidth=2.5,
+        linewidth=2.0,
         edgecolor="#1e293b",
         facecolor="#fcfbf7",
         linestyle="-",
-        zorder=1
+        zorder=1,
     )
     ax.add_patch(sheet_rect)
 
-    # Grid / Cut lines
-    ax.plot([0, 1], [0, 0], color="#94a3b8", linestyle=":", linewidth=1)
-    ax.plot([0, 1], [1, 1], color="#94a3b8", linestyle=":", linewidth=1)
-    ax.plot([0, 0], [0, 1], color="#94a3b8", linestyle=":", linewidth=1)
-    ax.plot([1, 1], [0, 1], color="#94a3b8", linestyle=":", linewidth=1)
-
-    # Draw Creases with canonical mountain / valley styles, 1-to-1 Page 2 badges, and physical leading-edge clipping
+    # Draw exact 3D-unfolded crease segments directly from compiled CreaseLinks
     badge_map = _build_dynamic_badge_map(genome.steps)
-    collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
-    collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
-    for step in genome.steps:
-        p0, p1 = step.crease_line
-        slabel = str(step.label).lower()
-        if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
-        elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
-        # Coordinate map: u in [0, 1], v in [0, 1] where v=1 is nose
-        x0, y0 = p0[0], p0[1]
-        x1, y1 = p1[0], p1[1]
+    _draw_unfolded_creases_on_axes(ax, cand, cfg, badge_map=badge_map, lw_scale=1.0)
 
-        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
-        if "elevon" in slabel:
-            # Keep elevon fingertip-curl guide strictly inboard of winglet to avoid non-developable 90-deg crease crossing
-            wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-            wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
-            color = "#059669"  # Green = gentle fingertip curl (no sharp crease)
-            ls = (0, (2, 2))
-            lw = 1.8
-        else:
-            color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
-            ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
-            lw = 2.2 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.6
+    # 100 mm calibration scale bar for physical 1:1 verification after printing
+    _draw_calibration_bar_100mm(ax, y_u=0.075)
 
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
-
-        # Label badge
-        if badge_num:
-            mx = 0.5 * (x0 + x1)
-            my = 0.5 * (y0 + y1)
-            off_x = 0.022 if mx < 0.5 else -0.022
-            off_y = 0.015 if my > 0.5 else -0.015
-
-            ax.text(
-                mx + off_x, my + off_y,
-                badge_num,
-                color="#ffffff",
-                fontsize=9,
-                fontweight="bold",
-                ha="center",
-                va="center",
-                bbox=dict(boxstyle="circle,pad=0.25", facecolor=color, edgecolor="none", alpha=0.95),
-                zorder=5,
-            )
-
-    # Title & Headers outside paper area
-    fig.text(
-        0.5, 0.955,
-        "milcy 実機印刷用 A4 折り図テンプレート（型紙）",
-        fontsize=15,
+    # Title & Headers inside upper whitespace (without distorting 1:1 axes)
+    ax.text(
+        0.5, 0.968,
+        "milcy 実機印刷用 A4 折り図テンプレート（1:1 等倍 210×297mm）",
+        fontsize=11.5,
         fontweight="bold",
         ha="center",
-        color="#0f172a"
+        va="top",
+        color="#0f172a",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="#ffffff", edgecolor="#e2e8f0", alpha=0.88),
+        zorder=6,
     )
-    fig.text(
-        0.5, 0.932,
+    ax.text(
+        0.5, 0.942,
         f"機体ID: {cid} | 複合滑空スコア: {score:.4f} | 6DoF滞空時間: {mid.get('flight_time_s', 2.4):.2f}s | 飛行距離: {mid.get('distance_m', 4.5):.2f}m",
-        fontsize=9,
+        fontsize=8.0,
         ha="center",
-        color="#475569"
+        va="top",
+        color="#475569",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="#ffffff", edgecolor="none", alpha=0.82),
+        zorder=6,
     )
 
-    # Legend / Key at top inside paper
-    legend_box = dict(boxstyle="round,pad=0.5", facecolor="#ffffff", edgecolor="#cbd5e1", linewidth=1.2)
+    # Unified 3-color legend (100% consistent with Page 1-B and Page 2)
+    legend_box = dict(boxstyle="round,pad=0.4", facecolor="#ffffff", edgecolor="#cbd5e1", linewidth=1.1, alpha=0.92)
     ax.text(
-        0.5, 0.04,
-        "【線の見方】  赤の破線 ( - - - ) : 山折り (Mountain Fold)    ／    青の一点鎖線 ( - · - · ) : 谷折り (Valley Fold)\n"
-        "番号順（① → ② → ③ → ④胴体半分折り → ⑤主翼...）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
-        fontsize=8.5,
+        0.5, 0.036,
+        "【線の見方】  赤破線 (- - -) : 山折り  ／  青一点鎖線 (-·-·) : 谷折り  ／  緑点線 (····) : エレボン連続カール帯（ハサミ不要）\n"
+        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」で印刷し、上の100mm校正バーが実寸100mmであることを確認してください。",
+        fontsize=7.6,
         ha="center",
         va="center",
         color="#1e293b",
         fontweight="bold",
         bbox=legend_box,
-        zorder=6
+        zorder=6,
     )
 
     # Top Nose Arrow
     ax.annotate(
         "▲ 機首先端（前）",
-        xy=(0.5, 0.985),
-        xytext=(0.5, 0.94),
-        arrowprops=dict(facecolor="#0284c7", edgecolor="none", width=2, headwidth=7),
-        fontsize=9,
+        xy=(0.5, 0.994),
+        xytext=(0.5, 0.978),
+        arrowprops=dict(facecolor="#0284c7", edgecolor="none", width=1.8, headwidth=6),
+        fontsize=8.5,
         fontweight="bold",
         color="#0284c7",
         ha="center",
-        zorder=6
-    )
-
-    # Bottom Trailing Edge
-    ax.text(
-        0.5, 0.012,
-        "▼ 翼後縁（後ろ端）",
-        fontsize=8.5,
-        fontweight="bold",
-        color="#64748b",
-        ha="center",
-        zorder=6
-    )
-
-    # Clean up axis ticks
-    ax.set_xlim(-0.02, 1.02)
-    ax.set_ylim(-0.02, 1.02)
-    ax.axis("off")
-
-    # Footer notice
-    fig.text(
-        0.5, 0.025,
-        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」でプリントアウトしてご使用ください。",
-        fontsize=8,
-        ha="center",
-        color="#64748b"
+        zorder=7,
     )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -442,8 +511,8 @@ def render_a4_max_fullsize_sheet(
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     genome = cand.raw_genome
 
-    # Exact A4 dimensions (8.27 in x 11.69 in = 210mm x 297mm) at 300 DPI (2481 x 3507 px)
-    fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
+    # Exact A4 dimensions (210.0 mm x 297.0 mm) at 100% 1:1 full-bleed scale
+    fig = plt.figure(figsize=(A4_WIDTH_IN, A4_HEIGHT_IN), dpi=dpi)
     ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.0)
@@ -455,58 +524,10 @@ def render_a4_max_fullsize_sheet(
     # Outer border (Exact A4 paper edges)
     ax.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], color="#94a3b8", linestyle="-", linewidth=1.5, zorder=2)
 
-    # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and green inboard elevons
+    # Draw exact 3D-unfolded crease segments at 1:1 A4 scale + 100 mm calibration scale bar
     badge_map = _build_dynamic_badge_map(genome.steps)
-    collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
-    collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
-    wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-    wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
-    for step in genome.steps:
-        p0, p1 = step.crease_line
-        slabel = str(step.label).lower()
-        if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
-        elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
-        x0, y0 = p0[0], p0[1]
-        x1, y1 = p1[0], p1[1]
-
-        is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
-        if "elevon" in slabel:
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
-            color = "#059669"
-            ls = (0, (2, 2))
-            lw = 2.0
-        else:
-            color = "#dc2626" if is_mtn else "#2563eb"
-            ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
-            lw = 2.4 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.8
-
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
-
-        # Label badges on folds
-        if badge_num:
-            mx = 0.5 * (x0 + x1)
-            my = 0.5 * (y0 + y1)
-            off_x = 0.02 if mx < 0.5 else -0.02
-            off_y = 0.012 if my > 0.5 else -0.012
-
-            ax.text(
-                mx + off_x, my + off_y,
-                badge_num,
-                color="#ffffff",
-                fontsize=9.5,
-                fontweight="bold",
-                ha="center",
-                va="center",
-                bbox=dict(boxstyle="circle,pad=0.28", facecolor=color, edgecolor="none", alpha=0.92),
-                zorder=5,
-            )
+    _draw_unfolded_creases_on_axes(ax, cand, cfg, badge_map=badge_map, lw_scale=1.1)
+    _draw_calibration_bar_100mm(ax, y_u=0.055)
 
     # Orientation badges (unobtrusive at very edges)
     ax.text(
@@ -522,7 +543,7 @@ def render_a4_max_fullsize_sheet(
     )
     ax.text(
         0.5, 0.012,
-        "▼ 翼後縁 (TRAILING EDGE) | 最大A4原寸 (赤:山折り / 青:谷折り)",
+        "▼ 翼後縁 (TRAILING EDGE) | 1:1 A4原寸 (赤破線:山折り / 青一点鎖線:谷折り / 緑点線:エレボン連続カール)",
         fontsize=8.0,
         fontweight="bold",
         color="#64748b",

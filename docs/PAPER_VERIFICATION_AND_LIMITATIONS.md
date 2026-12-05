@@ -10,7 +10,7 @@
    - Stage 2 の 3D VLM（`milcy/aero/vlm.py`）は機体軸 `-X` 固定の後流（body-axis trailing wake）と Trefftz 面誘導抗力を用いて高速評価し、低アスペクト比・低レイノルズ数（$Re \approx 10^4\text{--}10^5$）の粘性・前縁剥離渦効果は `milcy/aero/aero_model.py`（SSOT）と `config/cfd_calibration.json` により補正します。
    - 動安定微係数（$C_{m_q}, C_{l_p}, C_{n_r}, C_{m_{\dot{\alpha}}}$）はストリップ理論と経験ベースライン（`milcy/aero/vlm.py`, `milcy/cfd/calibration.py`）に基づく近似であり、強制振動 CFD による直接同定ではないことを明記してください。
 2. **準静的空力弾性（Representatively Loaded Elastica）**
-   - `milcy/aero/benchmark.py` の `compute_aeroelastic_flex` は $10\text{ m/s}$ 射出時の代表荷重に対する非伸縮エラスティカ（Cosserat 追従荷重モデル、`milcy/aero/aeroelastic.py`）を用いて翼端たわみ比・実効上反角増加・投影翼幅短縮（foreshortening）による誘導抗力増加・剛性ペナルティを評価します。
+   - `milcy/aero/benchmark.py` の `compute_aeroelastic_assessment` / `compute_aeroelastic_flex` は $10\text{ m/s}$ 射出時の代表荷重に対する非伸縮エラスティカ（Cosserat 追従荷重モデル、`milcy/aero/aeroelastic.py`）を用いて翼端たわみ比・実効上反角増加・投影翼幅短縮（foreshortening）による誘導抗力増加を評価し、座屈・ねじれ発散・投擲時キール座屈は Stage 2/4 共通でハード失格化します。
    - 連成流体構造相互作用（FSI）や翼ねじり（空力弾性ウォッシュアウト）、テーパー翼の断面剛性分布は今後の拡張課題（Limitations）として明示してください。
 3. **評価ステージ分離とサロゲート利用**
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（CVaR/Minimax 的ゲート）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
@@ -60,6 +60,7 @@ python tools/run_paper_benchmarks.py \
 | Fine `(56×38×38, L5-6, 14層)` | 490,209 | 3.84 | 0.13450 | 0.03102 | -0.00373 |
 
 - Medium vs Fine の相対差は $C_D$ で **0.65%**（$\text{GCI}_{\text{fine}} = 2.52\%$）、$C_L$ で **1.74%**（$\text{GCI}_{\text{fine}} = 6.72\%$）。高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` も完全収束（$C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$）。
+- **検証限界（Limitations として明記必須）**: ピッチングモーメント係数 $C_m$ は値がゼロ近傍（$-0.00373$）のため **$\text{GCI}_{\text{fine}} = 107.15\%$** と大きな相対不確かさが残存しています。また、Medium→Fine の実効格子細分比が **$r_{21} = 1.1508 < 1.3$**（推奨値 $1.3$ 未満）であり、壁面平均 $y^+$ も **Medium $4.84$ / Fine $3.84$** と `kOmegaSSTLM` 遷移モデルの理想条件（$y^+ \lesssim 1$）を超過しています。$y^+ \lesssim 1$・$r_{21} \ge 1.3$ を満たす高解像度再計算および非定常強制振動 CFD による動安定微係数（$C_{m_q}, C_{l_p}, C_{n_r}$）同定は今後の課題です。
 
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
 - `0.4 mm`: $C_D = 0.02951, C_L = 0.13954, C_m = -0.00402$
@@ -73,7 +74,8 @@ python tools/run_paper_benchmarks.py \
   - $C_D$ RMSE: `0.0170` → **`0.0048`**（5-fold CV: `0.0052`）
   - $C_m$ RMSE: `0.0035` → **`0.0025`**（5-fold CV: `0.0028`）
   - $L/D$ Spearman $\rho$: `0.879` → **`0.932`**（5-fold CV: `0.932`）
-  - $C_m$ 符号一致率: `86.7%` → **`100.0%`**（未見機体ホールドアウト: `100.0%`, $C_D$ RMSE `0.0045`）
+  - $C_m$ 符号一致率: `86.7%` → **`100.0%`**（未見機体ホールドアウト `leave_one_airframe_out_holdout`: 符号一致率 `100.0%`, $C_D$ RMSE `0.0045`）
+  - **未見機体ホールドアウトの限界（Limitations として明記必須）**: 5 機体規模での Leave-One-Airframe-Out 評価では、$C_L$ RMSE は **`0.0118`**（Raw VLM `0.0109` より微増）、$L/D$ Spearman 相関は **`\rho = 0.500`** に留まります。校正係数の汎化性能評価にはさらなる機体数拡充と実機風洞・投射検証が必要です。
 - 同定パラメータ: `polhamus_kv = 1.135`、`cd0_form_offset = 0.0111`、`oswald_efficiency_cap = 0.597`、`x_ac_shift_c = +0.0140`。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)

@@ -20,7 +20,11 @@ def test_iss101_fold5_and_fold6_zero_non_slit_tearing() -> None:
             wing=ParametricWingSpec(has_winglet=False, elevon_left_deg=0.0, elevon_right_deg=0.0),
         )
         cand = adapter.compile_candidate(cfg_clean, candidate_id=f"iss101-fc{fc}-clean")
-        assert cand.metadata["tier0_valid"] is True
+        if fc <= 5:
+            assert cand.metadata["tier0_valid"] is True
+        else:
+            assert cand.metadata["tier0_valid"] is False
+            assert any("Gallivan" in r for r in cand.metadata["tier0_reasons"])
         assert cand.geometry is not None
         cgs[fc] = cand.geometry.cg_m[0]
         folded = cand._folded_cache[1]  # type: ignore[attr-defined]
@@ -59,10 +63,20 @@ def test_iss101_elevon_inboard_of_winglet_eliminates_winglet_crease_tear() -> No
         wl_min_z = min(abs(pt[2]) for f in folded.faces if f.group.startswith("winglet") for pt in f.poly3d)
         assert el_max_z <= wl_min_z + 1.0e-4
 
-        # Strict mode (allow_elevon_slit=False) still detects the documented rigid-polyhedron trim slit
-        ok_strict, worst_strict, _ = check_uncut_continuity(folded.pattern, allow_elevon_slit=False)
-        assert not ok_strict
-        assert worst_strict > 1.0e-3
+        # Strict uncut mode (allow_elevon_slit=False) must pass with < 0.1mm gap (ISS-502 continuous camber)
+        ok_strict, worst_strict, viols_strict = check_uncut_continuity(folded.pattern, allow_elevon_slit=False)
+        assert ok_strict, f"elevon={elev_deg} strict uncut continuity failed: {viols_strict}"
+        assert worst_strict < 1.0e-4
+
+        # Artificial 5mm tear on an elevon_l panel must be caught by strict continuity
+        torn_el = copy.deepcopy(folded)
+        el_face = next(f for f in torn_el.pattern.faces if f.group == "elevon_l")
+        etx, ety, etz = el_face.trans
+        el_face.trans = (etx, ety + 0.005, etz)
+        el_face.poly3d = [(p[0], p[1] + 0.005, p[2]) for p in el_face.poly3d]
+        ok_torn_el, worst_torn_el, _ = check_uncut_continuity(torn_el.pattern, allow_elevon_slit=False)
+        assert not ok_torn_el
+        assert worst_torn_el >= 0.004
 
 
 def test_iss101_check_uncut_continuity_detects_tear_and_runs_fast() -> None:

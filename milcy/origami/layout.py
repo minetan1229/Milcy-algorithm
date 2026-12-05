@@ -55,14 +55,33 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     wing_cfg = config.wing
     nose_cfg = config.nose
 
+    nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
+    taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
+    fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
+
     keel_depth_ratio = _clamp(float(keel_cfg.keel_depth_ratio), 0.05, 0.15)
-    keel_beta = _clamp(keel_depth_ratio * 40.0, 1.0, 15.0)
+    keel_beta_nom = _clamp(keel_depth_ratio * 40.0, 1.0, 15.0)
+    has_lock_fold = bool(getattr(keel_cfg, "has_lock_fold", True))
+    paper_gsm = _clamp(float(getattr(config, "paper_gsm", 100.0)), 40.0, 200.0)
+    # Without a dedicated mechanical Nakamura lock crease in the current grammar, even
+    # tightly-creased/nose-clamped keels (has_lock_fold=True) retain non-zero elastic
+    # residual spring-back scaling with fold stack and paper thickness (stronger clamping
+    # when fold_count >= 4 includes nose_lock); has_lock_fold=False opens at full spring-back.
+    base_spring_deg = 2.5 * max(1, fold_count - 2) * (paper_gsm / 100.0)
+    if has_lock_fold:
+        clamp_retention = 0.25 if fold_count >= 4 else 0.40
+        spring_back_deg = _clamp(clamp_retention * base_spring_deg, 0.5, 8.0)
+    else:
+        spring_back_deg = _clamp(base_spring_deg, 0.0, 20.0)
+    keel_beta = _clamp(keel_beta_nom + spring_back_deg, 1.0, 35.0)
     keel_offset_u = _clamp(float(keel_cfg.crease_offset_u), 0.48, 0.52)
 
     span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)
     keel_half_u = 0.5 - _clamp(0.30 + 0.18 * span_ratio, 0.30, 0.48)
     wing_u = _clamp(keel_offset_u - keel_half_u, 0.28, keel_offset_u - 0.02)
-    dihedral = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
+    dihedral_nom = _clamp(float(wing_cfg.dihedral_deg), -5.0, 15.0)
+    dihedral_loss_deg = 0.0 if has_lock_fold else 0.5 * spring_back_deg
+    dihedral = _clamp(dihedral_nom - dihedral_loss_deg, -15.0, 15.0)
     elevon_left = _clamp(float(wing_cfg.elevon_left_deg), -15.0, 15.0)
     elevon_right = _clamp(float(wing_cfg.elevon_right_deg), -15.0, 15.0)
     winglet_u = _clamp(0.115 * (1.0 - span_ratio * 0.15), 0.085, 0.125)
@@ -72,10 +91,6 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     body_angle = 180.0 - keel_beta
     body_half = body_angle * 0.5
     wing_angle = body_half - dihedral
-
-    nose_len = _clamp(float(nose_cfg.nose_length_ratio), 0.22, 0.55)
-    taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
-    fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
     # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
     eff_nose_v = _clamp(0.71 - 0.08 * nose_len - 0.04 * (taper - 0.65), 0.6465, 0.72)

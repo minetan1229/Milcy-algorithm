@@ -83,7 +83,10 @@ def test_finding01_nose_reinforce_stays_within_a4_width() -> None:
         assert cand.geometry is not None
         assert cand.geometry.wingspan_m <= 0.210
         ok, reasons = validate_tier0(cand)
-        assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        if fc <= 5:
+            assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        else:
+            assert not ok and any("Gallivan" in r for r in reasons), f"fold_count=6 at 100gsm must fail Gallivan: {reasons}"
 
 
 def test_finding02_ventral_keel_below_wing_root() -> None:
@@ -380,10 +383,10 @@ def test_finding18_roll_samples_crease_mm_mutate_sign_and_mcts_key() -> None:
     mm = st.to_dict()["crease_line_mm"]
     assert abs(mm[0][0] - 105.0) < 1.0e-6 and abs(mm[1][1] - 297.0) < 1.0e-6
 
-    # MCTS key ignores dead has_lock_fold while distinguishing live taper_ratio
+    # MCTS key distinguishes live has_lock_fold (spring-back model, ISS-507) as well as taper_ratio
     k1 = _config_key(ParametricOrigamiConfig(keel=ParametricKeelSpec(has_lock_fold=False)))
     k2 = _config_key(ParametricOrigamiConfig(keel=ParametricKeelSpec(has_lock_fold=True)))
-    assert k1 == k2
+    assert k1 != k2
     k_taper = _config_key(ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=0.45)))
     assert k_taper != k1
 
