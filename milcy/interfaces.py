@@ -55,6 +55,7 @@ class EvaluationMetric:
     max_abs_roll_deg: float = 0.0
     ground_skim_fraction: float = 0.0
     launch_altitude_m: float = LAUNCH_HEIGHT_M
+    landing_vy_mps: float = 0.0
 
     @property
     def deterministic_score(self) -> float:
@@ -71,6 +72,7 @@ class EvaluationMetric:
             and math.isfinite(self.ground_skim_fraction)
             and math.isfinite(self.speed_mps)
             and math.isfinite(self.launch_altitude_m)
+            and math.isfinite(self.landing_vy_mps)
         ):
             return 0.0
         if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0 or self.distance_m <= 0.0:
@@ -96,6 +98,14 @@ class EvaluationMetric:
         skim_penalty = math.exp(-3.0 * max(0.0, skim - 0.15))
         timeout_penalty = 0.85 if self.status == "timeout" else 1.0
 
+        vy_land = float(self.landing_vy_mps)
+        if vy_land >= -2.2:
+            landing_softness = 1.0
+        elif vy_land <= -4.0:
+            landing_softness = 0.25
+        else:
+            landing_softness = 1.0 - 0.75 * ((-2.2 - vy_land) / 1.8)
+
         return float(
             self.flight_time_s
             * math.sqrt(eff_ld)
@@ -106,6 +116,7 @@ class EvaluationMetric:
             * attitude_penalty
             * skim_penalty
             * timeout_penalty
+            * landing_softness
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -124,6 +135,7 @@ class EvaluationMetric:
             "bounce_count": self.bounce_count,
             "max_abs_roll_deg": self.max_abs_roll_deg,
             "ground_skim_fraction": self.ground_skim_fraction,
+            "landing_vy_mps": self.landing_vy_mps,
             "launch_altitude_m": self.launch_altitude_m,
             "deterministic_score": self.deterministic_score,
         }

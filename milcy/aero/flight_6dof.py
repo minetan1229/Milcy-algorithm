@@ -50,6 +50,7 @@ class FlightSummary:
     crashed: bool
     diverged: bool
     status: str
+    landing_vy_mps: float = 0.0
 
 
 def _rotation_body_to_world(phi: float, theta: float, psi: float) -> np.ndarray:
@@ -175,10 +176,17 @@ class LightweightFlight6DoF:
     _MAX_STEPS: int = 1_000_000
     """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
 
-    def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
+    def __init__(
+        self,
+        rho: float = 1.225,
+        gravity: float = 9.80665,
+        device: str = "auto",
+        enable_ground_effect: bool = True,
+    ) -> None:
         self.rho = float(rho)
         self.g = float(gravity)
         self.backend: ComputeBackend = resolve_backend(device)
+        self.enable_ground_effect: bool = bool(enable_ground_effect)
 
     def simulate_batch(
         self,
@@ -196,6 +204,7 @@ class LightweightFlight6DoF:
         seeds: Optional[Sequence[int]] = None,
         inertias_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
         inertia_products_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]] = None,
+        enable_ground_effect: Optional[bool] = None,
     ) -> List[FlightSummary]:
         """Integrate B 6-DoF flights simultaneously as (B, 13) quaternion tensors on CPU or CUDA GPU."""
         if isinstance(dt, (bool, np.bool_)):
@@ -226,6 +235,8 @@ class LightweightFlight6DoF:
         dt = dt_eff
         steps = int(math.ceil(raw_steps))
 
+        use_ge = self.enable_ground_effect if enable_ground_effect is None else bool(enable_ground_effect)
+
         if not self.backend.is_gpu and B <= self._SCALAR_FASTPATH_MAX_BATCH:
             return self._simulate_batch_cpu_scalar(
                 B=B,
@@ -243,6 +254,7 @@ class LightweightFlight6DoF:
                 seeds=seeds,
                 inertias_kg_m2=inertias_kg_m2,
                 inertia_products_kg_m2=inertia_products_kg_m2,
+                enable_ground_effect=use_ge,
             )
 
         xp = self.backend.xp
@@ -417,13 +429,22 @@ class LightweightFlight6DoF:
             sa, ca = xp.sin(alpha), xp.cos(alpha)
             # Dynamic low-Re cd0 scaling from each polar's reference speed
             cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
+            # Wieselsberger ground-effect induced-drag reduction k_GE = max(0.35, (16*h/b)^2 / (1 + (16*h/b)^2))
+            if use_ge:
+                h_ge = xp.maximum(state[:, 1], 0.01)
+                r_ge = 16.0 * h_ge / xp.maximum(b_ref, 0.02)
+                r_ge2 = r_ge * r_ge
+                k_ge = xp.maximum(0.35, r_ge2 / (1.0 + r_ge2))
+                induced_k_eff = induced_k * k_ge
+            else:
+                induced_k_eff = induced_k
             # SSOT calibrated attached-flow aerodynamics with CG-relative vortex lever arm
             cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
                 alpha=alpha,
                 cl_lin=cl0 + cl_alpha * alpha,
                 cm_lin=cm0 + cm_alpha * alpha,
                 cd0=cd0_dyn,
-                induced_k=induced_k,
+                induced_k=induced_k_eff,
                 polhamus_kv=polhamus_kv,
                 x_ac_rel=x_ac_rel,
                 polhamus_cm_coeff=polhamus_cm_arr,
@@ -545,6 +566,7 @@ class LightweightFlight6DoF:
         landed = xp.zeros(B, dtype=bool)
         crashed = xp.zeros(B, dtype=bool)
         diverged = xp.zeros(B, dtype=bool)
+        landing_vy = xp.zeros(B, dtype=xp.float64)
 
         deg_per_rad = 180.0 / math.pi
         # Dryden spatial turbulence length scales [m] for indoor/low-altitude paper airplanes
@@ -647,6 +669,7 @@ class LightweightFlight6DoF:
             hit_ground = still_ok & (alt <= 0.0)
             is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (roll_deg > 85.0) | (y[:, 4] < -4.0))
             is_land = hit_ground & (~is_crash)
+            landing_vy = xp.where(hit_ground, y[:, 4], landing_vy)
             crashed = crashed | is_crash
             landed = landed | is_land
             y[:, 1] = xp.where(hit_ground, 0.0, y[:, 1])
@@ -665,6 +688,7 @@ class LightweightFlight6DoF:
         land_h = self.backend.to_numpy(landed)
         crash_h = self.backend.to_numpy(crashed)
         div_h = self.backend.to_numpy(diverged)
+        land_vy_h = self.backend.to_numpy(landing_vy)
 
         summaries: List[FlightSummary] = []
         for i in range(B):
@@ -689,6 +713,7 @@ class LightweightFlight6DoF:
                     crashed=bool(crash_h[i]),
                     diverged=bool(div_h[i]),
                     status=st,
+                    landing_vy_mps=float(land_vy_h[i]),
                 )
             )
         return summaries
@@ -710,6 +735,7 @@ class LightweightFlight6DoF:
         seeds: Optional[Sequence[int]],
         inertias_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]],
         inertia_products_kg_m2: Optional[Sequence[Optional[Tuple[float, float, float]]]],
+        enable_ground_effect: bool = True,
     ) -> List[FlightSummary]:
         sqrt = math.sqrt
         sin = math.sin
@@ -861,8 +887,11 @@ class LightweightFlight6DoF:
             landed = False
             crashed = False
             diverged = False
+            landing_vy_s = 0.0
+            b_ge_safe = b_ref if b_ref > 0.02 else 0.02
 
             def _d(
+                spy: float,
                 svx: float, svy: float, svz: float,
                 sqw: float, sqx: float, sqy: float, sqz: float,
                 sp: float, sq: float, sr: float,
@@ -915,7 +944,17 @@ class LightweightFlight6DoF:
                     cl_lin_eff = cl_lin * sat_sc
                     cl_v = cl_v_raw * sat_sc
                     a_cl = -1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha)
-                    cd_a_ = cd0_d + ind_k * (cl_lin_eff * cl_lin_eff) + fabs(cl_v_raw * tan(a_cl))
+                    if enable_ground_effect:
+                        h_ge_s = spy if spy > 0.01 else 0.01
+                        r_ge_s = 16.0 * h_ge_s / b_ge_safe
+                        r_ge2_s = r_ge_s * r_ge_s
+                        k_ge_s = r_ge2_s / (1.0 + r_ge2_s)
+                        if k_ge_s < 0.35:
+                            k_ge_s = 0.35
+                        ind_k_eff = ind_k * k_ge_s
+                    else:
+                        ind_k_eff = ind_k
+                    cd_a_ = cd0_d + ind_k_eff * (cl_lin_eff * cl_lin_eff) + fabs(cl_v_raw * tan(a_cl))
                     cm_a_ = cm_lin * sat_sc + x_ac_v * cl_v
 
                 one_m_ws = 1.0 - ws
@@ -1018,10 +1057,10 @@ class LightweightFlight6DoF:
                 ld1 = alpha1 = vx1 = 0.0
                 px0, pz0 = px, pz
                 for sub_idx in range(n_sub):
-                    k1 = _d(vwx, vwy, vwz, qw, qx, qy, qz, p, q, r, wx, wy, wz, rg)
-                    k2 = _d(vwx + h * k1[3], vwy + h * k1[4], vwz + h * k1[5], qw + h * k1[6], qx + h * k1[7], qy + h * k1[8], qz + h * k1[9], p + h * k1[10], q + h * k1[11], r + h * k1[12], wx, wy, wz, rg)
-                    k3 = _d(vwx + h * k2[3], vwy + h * k2[4], vwz + h * k2[5], qw + h * k2[6], qx + h * k2[7], qy + h * k2[8], qz + h * k2[9], p + h * k2[10], q + h * k2[11], r + h * k2[12], wx, wy, wz, rg)
-                    k4 = _d(vwx + sdt * k3[3], vwy + sdt * k3[4], vwz + sdt * k3[5], qw + sdt * k3[6], qx + sdt * k3[7], qy + sdt * k3[8], qz + sdt * k3[9], p + sdt * k3[10], q + sdt * k3[11], r + sdt * k3[12], wx, wy, wz, rg)
+                    k1 = _d(py, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r, wx, wy, wz, rg)
+                    k2 = _d(py + h * k1[1], vwx + h * k1[3], vwy + h * k1[4], vwz + h * k1[5], qw + h * k1[6], qx + h * k1[7], qy + h * k1[8], qz + h * k1[9], p + h * k1[10], q + h * k1[11], r + h * k1[12], wx, wy, wz, rg)
+                    k3 = _d(py + h * k2[1], vwx + h * k2[3], vwy + h * k2[4], vwz + h * k2[5], qw + h * k2[6], qx + h * k2[7], qy + h * k2[8], qz + h * k2[9], p + h * k2[10], q + h * k2[11], r + h * k2[12], wx, wy, wz, rg)
+                    k4 = _d(py + sdt * k3[1], vwx + sdt * k3[3], vwy + sdt * k3[4], vwz + sdt * k3[5], qw + sdt * k3[6], qx + sdt * k3[7], qy + sdt * k3[8], qz + sdt * k3[9], p + sdt * k3[10], q + sdt * k3[11], r + sdt * k3[12], wx, wy, wz, rg)
                     if sub_idx == 0:
                         ld1, alpha1, vx1 = k1[13], k1[14], k1[15]
                     px += c6 * (k1[0] + 2.0 * (k2[0] + k3[0]) + k4[0])
@@ -1066,6 +1105,7 @@ class LightweightFlight6DoF:
                     steady_ld += 0.0 if ld1 < 0.0 else (25.0 if ld1 > 25.0 else ld1)
                 if py <= 0.0:
                     is_crash = vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0
+                    landing_vy_s = vwy
                     crashed = is_crash
                     landed = not is_crash
                     py = 0.0
@@ -1085,6 +1125,7 @@ class LightweightFlight6DoF:
                     crashed=crashed,
                     diverged=diverged,
                     status=("diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout"))),
+                    landing_vy_mps=landing_vy_s,
                 )
             )
         return summaries
@@ -1105,6 +1146,7 @@ class LightweightFlight6DoF:
         seed: int = 42,
         inertia_kg_m2: Optional[Tuple[float, float, float]] = None,
         inertia_products_kg_m2: Optional[Tuple[float, float, float]] = None,
+        enable_ground_effect: Optional[bool] = None,
     ) -> FlightSummary:
         """Single-trajectory wrapper delegating to vectorized ``simulate_batch``."""
         return self.simulate_batch(
@@ -1122,4 +1164,5 @@ class LightweightFlight6DoF:
             seeds=[seed],
             inertias_kg_m2=[inertia_kg_m2] if inertia_kg_m2 is not None else None,
             inertia_products_kg_m2=[inertia_products_kg_m2] if inertia_products_kg_m2 is not None else None,
+            enable_ground_effect=enable_ground_effect,
         )[0]
