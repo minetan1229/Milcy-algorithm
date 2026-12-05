@@ -146,10 +146,8 @@ def validate_crease_pattern_physics(
     """Audit a fold sequence for Gallivan thickness limits and flat-foldability."""
     reasons: List[str] = []
     thickness = paper_thickness_m(paper_gsm)
-    # Multi-axis origami nose folds (fold_count=5/6) tuck separate inner collar/flap layers
-    # rather than halving the entire stack again; cap effective sequential halvings at 5 for fold_count<=6.
-    eff_seq_folds = min(int(nose_fold_count), 5) if int(nose_fold_count) <= 6 else int(nose_fold_count)
-    required_len = gallivan_min_fold_length_m(thickness, eff_seq_folds)
+    n_seq_folds = max(0, int(nose_fold_count))
+    required_len = gallivan_min_fold_length_m(thickness, n_seq_folds)
     available_len = max(1.0e-4, float(nose_length_ratio) * SHEET_LENGTH_M)
     thickness_ok = required_len <= available_len
     if not thickness_ok:
@@ -159,7 +157,7 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 170.0]
+    flat_steps = [s for s in steps if abs(s.fold_angle_deg) >= 150.0]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
@@ -223,6 +221,15 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     uv_segments.append((mp0, mp1, eff_sense))
+            has_reflected_target = bool(s.group) and any(
+                poly.uv_affine_inv != id3 and poly.group in s.group for poly in kernel.polygons
+            )
+            if s.set_group_pair is None and s.group and not has_reflected_target:
+                finite_uv_segments.append((
+                    (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M),
+                    (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M),
+                    step_sense,
+                ))
             # Advance 2.5D kernel: symmetric crease-and-open folds (set_group_pair) split in place
             # so subsequent left/right bilateral nose folds do not miss the left half.
             if s.set_group_pair is not None:
@@ -270,7 +277,7 @@ def validate_crease_pattern_physics(
                     if move_v is not None:
                         refl_v = [_matvec3(refl, (vx, vy, 1.0))[:2] for vx, vy in move_v]
                         refl_v.reverse()
-                        moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), poly.group))
+                        moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), s.set_group or poly.group))
                 moved_local.sort(key=lambda item: item[0] if bool(s.mountain) else -item[0])
                 for rank, (_, verts, f_up, aff, grp) in enumerate(moved_local):
                     nz = (min_z - 1 - rank) if bool(s.mountain) else (max_z + 1 + rank)
@@ -286,8 +293,17 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+    except Exception as exc:
+        reasons.append(f"2.5D crease replay failed (fail-closed): {exc}")
+        return FoldabilityAuditResult(
+            flat_foldable_ok=False,
+            thickness_limit_ok=thickness_ok,
+            kawasaki_max_error_deg=180.0,
+            maekawa_violations=1,
+            required_length_m=required_len,
+            available_length_m=available_len,
+            reasons=tuple(reasons),
+        )
 
     vertex_merge_tol_m = 5.0e-4
 
