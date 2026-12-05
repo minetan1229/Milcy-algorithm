@@ -1,0 +1,162 @@
+{
+  "seed": 42,
+  "iterations": 48,
+  "pool_size": 13,
+  "baseline_params": {
+    "perturbation_weight": 0.25,
+    "stiffness_decay": 2.5,
+    "flight_time_exp": 1.0,
+    "ld_exp": 0.5,
+    "landing_penalty_slope": 0.75
+  },
+  "baseline_top3": {
+    "top1_id": "map-elite-0039",
+    "top3_ids": [
+      "map-elite-0039",
+      "map-elite-0046",
+      "map-elite-0037"
+    ],
+    "top3_mean_aspect_ratio": 0.9874602824185224,
+    "top3_mean_wing_loading_kg_m2": 0.25206707015426605,
+    "top3_mean_static_stability": 0.2769881173218631
+  },
+  "provenance": {
+    "git_commit_sha": "99d82aa3c7c37e3ff7689691747cea22efa1637b",
+    "python_version": "3.11.2",
+    "numpy_version": "2.1.3",
+    "scipy_version": "1.15.2",
+    "wall_time_s": 3.8447
+  },
+  "summary": {
+    "min_spearman_rho": 0.9395604395604396,
+    "mean_spearman_rho": 0.9840659340659341,
+    "min_kendall_tau": 0.8205128205128204,
+    "mean_kendall_tau": 0.9512820512820511,
+    "top1_retention_rate": 1.0,
+    "max_top3_aspect_ratio_drift": 0.05154629305578817,
+    "max_top3_wing_loading_drift": 0.022598377555483745,
+    "max_top3_static_stability_drift": 0.0702866481733121
+  },
+  "scenarios": {
+    "perturbation_weight_-20pct": {
+      "parameter": "perturbation_weight",
+      "baseline_value": 0.25,
+      "perturbed_value": 0.2,
+      "spearman_rho": 1.0,
+      "kendall_tau": 0.9999999999999998,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "perturbation_weight_+20pct": {
+      "parameter": "perturbation_weight",
+      "baseline_value": 0.25,
+      "perturbed_value": 0.3,
+      "spearman_rho": 1.0,
+      "kendall_tau": 0.9999999999999998,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "stiffness_decay_-20pct": {
+      "parameter": "stiffness_decay",
+      "baseline_value": 2.5,
+      "perturbed_value": 2.0,
+      "spearman_rho": 1.0,
+      "kendall_tau": 0.9999999999999998,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "stiffness_decay_+20pct": {
+      "parameter": "stiffness_decay",
+      "baseline_value": 2.5,
+      "perturbed_value": 3.0,
+      "spearman_rho": 0.9945054945054945,
+      "kendall_tau": 0.9743589743589742,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "flight_time_exp_-20pct": {
+      "parameter": "flight_time_exp",
+      "baseline_value": 1.0,
+      "perturbed_value": 0.8,
+      "spearman_rho": 0.9395604395604396,
+      "kendall_tau": 0.8205128205128204,
+      "top1_retained": true,
+      "top3_overlap_frac": 0.6666666666666666,
+      "top3_aspect_ratio_drift": 0.019835794208502344,
+      "top3_wing_loading_drift": 0.010919949387589084,
+      "top3_static_stability_drift": 0.030923564816757537
+    },
+    "flight_time_exp_+20pct": {
+      "parameter": "flight_time_exp",
+      "baseline_value": 1.0,
+      "perturbed_value": 1.2,
+      "spearman_rho": 0.967032967032967,
+      "kendall_tau": 0.8974358974358972,
+      "top1_retained": true,
+      "top3_overlap_frac": 0.6666666666666666,
+      "top3_aspect_ratio_drift": 0.05154629305578817,
+      "top3_wing_loading_drift": 0.022598377555483745,
+      "top3_static_stability_drift": 0.0702866481733121
+    },
+    "ld_exp_-20pct": {
+      "parameter": "ld_exp",
+      "baseline_value": 0.5,
+      "perturbed_value": 0.4,
+      "spearman_rho": 1.0,
+      "kendall_tau": 0.9999999999999998,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "ld_exp_+20pct": {
+      "parameter": "ld_exp",
+      "baseline_value": 0.5,
+      "perturbed_value": 0.6,
+      "spearman_rho": 1.0,
+      "kendall_tau": 0.9999999999999998,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "landing_penalty_slope_-20pct": {
+      "parameter": "landing_penalty_slope",
+      "baseline_value": 0.75,
+      "perturbed_value": 0.6000000000000001,
+      "spearman_rho": 0.9615384615384616,
+      "kendall_tau": 0.8974358974358972,
+      "top1_retained": true,
+      "top3_overlap_frac": 1.0,
+      "top3_aspect_ratio_drift": 0.0,
+      "top3_wing_loading_drift": 0.0,
+      "top3_static_stability_drift": 0.0
+    },
+    "landing_penalty_slope_+20pct": {
+      "parameter": "landing_penalty_slope",
+      "baseline_value": 0.75,
+      "perturbed_value": 0.8999999999999999,
+      "spearman_rho": 0.978021978021978,
+      "kendall_tau": 0.9230769230769229,
+      "top1_retained": true,
+      "top3_overlap_frac": 0.6666666666666666,
+      "top3_aspect_ratio_drift": 0.019835794208502344,
+      "top3_wing_loading_drift": 0.010919949387589084,
+      "top3_static_stability_drift": 0.030923564816757537
+    }
+  }
+}
