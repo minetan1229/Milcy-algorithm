@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from milcy.interfaces import (
     AircraftCandidate,
@@ -109,9 +109,15 @@ class NelderMeadTrimOptimizer:
         elevon: float,
         dihedral: float,
         base_candidate: AircraftCandidate,
+        eval_cache: Optional[Dict[Tuple[float, float], Tuple[float, AircraftCandidate]]] = None,
     ) -> Tuple[float, Tuple[float, float], AircraftCandidate]:
         """Evaluate projected (elevon, dihedral) and return (cost, feasible_pt, candidate)."""
         clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
+        cache_key = (round(clamped_e, 9), round(clamped_d, 9))
+        if eval_cache is not None and cache_key in eval_cache:
+            base_cost, cached_cand = eval_cache[cache_key]
+            return base_cost + barrier_penalty, (clamped_e, clamped_d), cached_cand
+
         new_wing = ParametricWingSpec(
             wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
             dihedral_deg=clamped_d,
@@ -135,6 +141,8 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
+            if eval_cache is not None:
+                eval_cache[cache_key] = (1.0, cand)
             return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
@@ -146,8 +154,11 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
+        base_cost = -score
+        if eval_cache is not None:
+            eval_cache[cache_key] = (base_cost, cand)
         # Keep barrier_penalty (0.0 strictly inside/on box, > 0.0 only for out-of-bounds reflections)
-        cost = -score + barrier_penalty
+        cost = base_cost + barrier_penalty
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -156,6 +167,7 @@ class NelderMeadTrimOptimizer:
         d_center: float,
         scale: float,
         base_candidate: AircraftCandidate,
+        eval_cache: Optional[Dict[Tuple[float, float], Tuple[float, AircraftCandidate]]] = None,
     ) -> List[Tuple[float, Tuple[float, float], AircraftCandidate]]:
         """Build a well-conditioned, strictly feasible 2D simplex inside the box."""
         e_lo, e_hi = self.elevon_bounds
@@ -176,10 +188,29 @@ class NelderMeadTrimOptimizer:
 
         pts = [p0, p1, p2]
         if hasattr(self.benchmark, "evaluate_batch"):
-            compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
+            compiled: List[
+                Tuple[
+                    float,
+                    Tuple[float, float],
+                    Tuple[float, float],
+                    Optional[float],
+                    AircraftCandidate,
+                    bool,
+                ]
+            ] = []
             valid_cands: List[AircraftCandidate] = []
+            pending_keys: Dict[Tuple[float, float], Tuple[AircraftCandidate, bool]] = {}
             for e_val, d_val in pts:
                 ce, cd_val, bpen = self._project(e_val, d_val)
+                cache_key = (round(ce, 9), round(cd_val, 9))
+                if eval_cache is not None and cache_key in eval_cache:
+                    cached_base_cost, cached_cand = eval_cache[cache_key]
+                    compiled.append((bpen, (ce, cd_val), cache_key, cached_base_cost, cached_cand, True))
+                    continue
+                if cache_key in pending_keys:
+                    pend_cand, pend_ok = pending_keys[cache_key]
+                    compiled.append((bpen, (ce, cd_val), cache_key, None, pend_cand, pend_ok))
+                    continue
                 new_wing = ParametricWingSpec(
                     wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
                     dihedral_deg=cd_val,
@@ -203,7 +234,8 @@ class NelderMeadTrimOptimizer:
                     cand.metadata["tier0_reasons"] = list(reasons)
                 else:
                     valid_cands.append(cand)
-                compiled.append((bpen, (ce, cd_val), cand, is_ok))
+                pending_keys[cache_key] = (cand, is_ok)
+                compiled.append((bpen, (ce, cd_val), cache_key, None, cand, is_ok))
             if valid_cands:
                 if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
                     for vc in valid_cands:
@@ -213,17 +245,23 @@ class NelderMeadTrimOptimizer:
                 else:
                     self.benchmark.evaluate_batch(valid_cands)
             simplex_out: List[Tuple[float, Tuple[float, float], AircraftCandidate]] = []
-            for bpen, pt_v, cand, is_ok in compiled:
+            for bpen, pt_v, cache_key, opt_base_cost, cand, is_ok in compiled:
+                if opt_base_cost is not None:
+                    simplex_out.append((opt_base_cost + bpen, pt_v, cand))
+                    continue
                 if not is_ok:
-                    simplex_out.append((1.0 + bpen, pt_v, cand))
+                    base_cost = 1.0
                 else:
                     bench = cand.benchmark
                     sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
-                    simplex_out.append((-sc + bpen, pt_v, cand))
+                    base_cost = -sc
+                if eval_cache is not None:
+                    eval_cache[cache_key] = (base_cost, cand)
+                simplex_out.append((base_cost + bpen, pt_v, cand))
             return simplex_out
-        c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
-        c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
-        c2, v2, cand2 = self._evaluate_point(p2[0], p2[1], base_candidate)
+        c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate, eval_cache=eval_cache)
+        c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate, eval_cache=eval_cache)
+        c2, v2, cand2 = self._evaluate_point(p2[0], p2[1], base_candidate, eval_cache=eval_cache)
         return [(c0, v0, cand0), (c1, v1, cand1), (c2, v2, cand2)]
 
     def optimize_trim(self, candidate: AircraftCandidate) -> TrimResult:
@@ -247,7 +285,8 @@ class NelderMeadTrimOptimizer:
             )
             else 0.0
         )
-        simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
+        eval_cache: Dict[Tuple[float, float], Tuple[float, AircraftCandidate]] = {}
+        simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate, eval_cache=eval_cache)
         # Only compare against orig_score when incoming benchmark matches current lattice fidelity
         # so Stage 2 (10x5) -> Stage 2.5 (12x6) improvements are never silently discarded.
         same_fidelity = True
@@ -261,10 +300,21 @@ class NelderMeadTrimOptimizer:
         e_analytical = e0
         if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
             try:
+                # Reuse simplex[0][2]'s already-cached VLM polar at (e0, d0) when config matches
+                polar_cand = candidate
+                if (
+                    simplex
+                    and simplex[0][2].geometry is not None
+                    and simplex[0][2].metadata.get("tier0_valid", False)
+                    and abs(float(candidate.config.wing.elevon_left_deg) - e0) <= 1.0e-12
+                    and abs(float(candidate.config.wing.elevon_right_deg) - e0) <= 1.0e-12
+                    and abs(float(candidate.config.wing.dihedral_deg) - d0) <= 1.0e-12
+                ):
+                    polar_cand = simplex[0][2]
                 polar = (
-                    self.benchmark.build_polar(candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
+                    self.benchmark.build_polar(polar_cand, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
                     if self.high_fidelity
-                    else self.benchmark.build_polar(candidate, speed_mps=8.0)
+                    else self.benchmark.build_polar(polar_cand, speed_mps=8.0)
                 )
                 if polar.valid:
                     # Estimate airframe-specific dCm0/d(elevon_deg) and dCL0/d(elevon_deg) from initial simplex
@@ -295,7 +345,7 @@ class NelderMeadTrimOptimizer:
                 e_analytical = e0
 
         if abs(e_analytical - e0) > 0.25:
-            c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate)
+            c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate, eval_cache=eval_cache)
             # Replace a d==d0 vertex so the 2D simplex never collapses collinearly
             same_d_indices = [idx for idx, item in enumerate(simplex) if abs(item[1][1] - d0) < 1.0e-6]
             target_idx = max(same_d_indices, key=lambda idx: simplex[idx][0]) if same_d_indices else len(simplex) - 1
@@ -351,7 +401,7 @@ class NelderMeadTrimOptimizer:
                 anchor = restart_anchors[restarts_used % len(restart_anchors)]
                 restarts_used += 1
                 simplex = self._build_simplex(
-                    anchor[0], anchor[1], scale=0.18, base_candidate=candidate
+                    anchor[0], anchor[1], scale=0.18, base_candidate=candidate, eval_cache=eval_cache
                 )
                 continue
 
@@ -360,7 +410,7 @@ class NelderMeadTrimOptimizer:
 
             r_e_raw = c_e + alpha * (c_e - worst_v[0])
             r_d_raw = c_d + alpha * (c_d - worst_v[1])
-            cost_r, v_r, cand_r = self._evaluate_point(r_e_raw, r_d_raw, candidate)
+            cost_r, v_r, cand_r = self._evaluate_point(r_e_raw, r_d_raw, candidate, eval_cache=eval_cache)
 
             if best_cost <= cost_r < second_worst_cost:
                 simplex[-1] = (cost_r, v_r, cand_r)
@@ -369,7 +419,7 @@ class NelderMeadTrimOptimizer:
             if cost_r < best_cost:
                 e_e_raw = c_e + gamma * (v_r[0] - c_e)
                 e_d_raw = c_d + gamma * (v_r[1] - c_d)
-                cost_e, v_e, cand_e = self._evaluate_point(e_e_raw, e_d_raw, candidate)
+                cost_e, v_e, cand_e = self._evaluate_point(e_e_raw, e_d_raw, candidate, eval_cache=eval_cache)
                 if cost_e < cost_r:
                     simplex[-1] = (cost_e, v_e, cand_e)
                 else:
@@ -380,7 +430,7 @@ class NelderMeadTrimOptimizer:
                 # Outside contraction (Lagarias et al. 1998): accept iff cost_con <= cost_r
                 con_e_raw = c_e + rho * (v_r[0] - c_e)
                 con_d_raw = c_d + rho * (v_r[1] - c_d)
-                cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate)
+                cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate, eval_cache=eval_cache)
                 if cost_con <= cost_r:
                     simplex[-1] = (cost_con, v_con, cand_con)
                     continue
@@ -388,7 +438,7 @@ class NelderMeadTrimOptimizer:
                 # Inside contraction: accept iff cost_con < worst_cost
                 con_e_raw = c_e + rho * (worst_v[0] - c_e)
                 con_d_raw = c_d + rho * (worst_v[1] - c_d)
-                cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate)
+                cost_con, v_con, cand_con = self._evaluate_point(con_e_raw, con_d_raw, candidate, eval_cache=eval_cache)
                 if cost_con < worst_cost:
                     simplex[-1] = (cost_con, v_con, cand_con)
                     continue
@@ -401,8 +451,8 @@ class NelderMeadTrimOptimizer:
                 best_v[0] + sigma * (simplex[2][1][0] - best_v[0]),
                 best_v[1] + sigma * (simplex[2][1][1] - best_v[1]),
             )
-            cost1_new, v1_new, cand1_new = self._evaluate_point(v1_raw[0], v1_raw[1], candidate)
-            cost2_new, v2_new, cand2_new = self._evaluate_point(v2_raw[0], v2_raw[1], candidate)
+            cost1_new, v1_new, cand1_new = self._evaluate_point(v1_raw[0], v1_raw[1], candidate, eval_cache=eval_cache)
+            cost2_new, v2_new, cand2_new = self._evaluate_point(v2_raw[0], v2_raw[1], candidate, eval_cache=eval_cache)
             simplex[1] = (cost1_new, v1_new, cand1_new)
             simplex[2] = (cost2_new, v2_new, cand2_new)
 

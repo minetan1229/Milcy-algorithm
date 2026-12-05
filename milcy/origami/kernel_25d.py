@@ -78,22 +78,14 @@ def make_reflection_matrix(
     nx, ny = -dy, dx
     dot_p0_n = px * nx + py * ny
 
-    r_phys: Mat3 = (
-        (1.0 - 2.0 * nx * nx, -2.0 * nx * ny, 2.0 * nx * dot_p0_n),
-        (-2.0 * nx * ny, 1.0 - 2.0 * ny * ny, 2.0 * ny * dot_p0_n),
+    # Direct closed form of S^{-1} R_phys S (algebraically identical, avoids two 3x3 matmuls)
+    off = -2.0 * nx * ny
+    t = 2.0 * dot_p0_n
+    return (
+        (1.0 - 2.0 * nx * nx, off * (h / w), (nx * t) / w),
+        (off * (w / h), 1.0 - 2.0 * ny * ny, (ny * t) / h),
         (0.0, 0.0, 1.0),
     )
-    scale: Mat3 = (
-        (w, 0.0, 0.0),
-        (0.0, h, 0.0),
-        (0.0, 0.0, 1.0),
-    )
-    scale_inv: Mat3 = (
-        (1.0 / w, 0.0, 0.0),
-        (0.0, 1.0 / h, 0.0),
-        (0.0, 0.0, 1.0),
-    )
-    return _matmul3(scale_inv, _matmul3(r_phys, scale))
 
 
 @dataclass
