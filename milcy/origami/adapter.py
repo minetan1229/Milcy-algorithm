@@ -236,9 +236,10 @@ def _compute_mesh_inertia_diag(
 def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = False) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
     """O(|E_links|) strict 3D seam continuity check along shared flat-sheet edges (zero slit exemptions)."""
     _ = allow_elevon_slit  # Retained in signature for caller compatibility; uncut continuity is always strictly enforced.
+    non_coplanar = int(getattr(pattern, "non_coplanar_cuts", 0) or 0)
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
-        return True, 0.0, []
+        return (non_coplanar == 0), 0.0, ([("non_coplanar_cut", "axis_mismatch", float(non_coplanar), 0.0)] if non_coplanar > 0 else [])
     by_id = {f.fid: idx for idx, f in enumerate(faces)}
     adj_pairs = list(adjacency) if adjacency is not None else adjacent_panel_pairs(pattern)
     direct = {(min(f.fid, lk.neighbour_fid), max(f.fid, lk.neighbour_fid)) for f in faces for lk in getattr(f, "links", ()) if lk.neighbour_fid >= 0}
@@ -305,6 +306,8 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
             if min_v_dist > thresh:
                 worst_gap = max(worst_gap, min_v_dist)
                 viols.append((gi, gj, 0.0, min_v_dist * 1000.0))
+    if non_coplanar > 0:
+        viols.append(("non_coplanar_cut", "axis_mismatch", float(non_coplanar), 0.0))
     return (len(viols) == 0), worst_gap, viols
 
 

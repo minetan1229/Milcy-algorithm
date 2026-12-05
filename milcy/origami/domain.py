@@ -396,6 +396,7 @@ class CreasePattern:
     faces: List[Face]
     nodes: List[HingeNode]
     creases: List[Crease]
+    non_coplanar_cuts: int = 0
 
     def face_by_id(self, fid: int) -> Optional[Face]:
         for face in self.faces:
@@ -547,6 +548,31 @@ def _compile_pattern(
     nodes: List[HingeNode] = []
     next_fid = 1
     next_nid = 0
+    non_coplanar_cuts = 0
+
+    def _dist_point_to_axis(pt: Vec3, ax_o: Vec3, ax_d: Vec3) -> float:
+        rel = _sub3(pt, ax_o)
+        proj = _dot3(rel, ax_d)
+        perp = _sub3(rel, _scale3(ax_d, proj))
+        return math.sqrt(_dot3(perp, perp))
+
+    def _point_to_poly_dist2(pt: Vec3, poly: Sequence[Vec3]) -> float:
+        best = float("inf")
+        n_p = len(poly)
+        for idx_e in range(n_p):
+            a = poly[idx_e]
+            b = poly[(idx_e + 1) % n_p]
+            ab = _sub3(b, a)
+            ab2 = _dot3(ab, ab)
+            if ab2 <= 1.0e-18:
+                d_v = _sub3(pt, a)
+            else:
+                t_e = max(0.0, min(1.0, _dot3(_sub3(pt, a), ab) / ab2))
+                d_v = _sub3(pt, _add3(a, _scale3(ab, t_e)))
+            d2 = _dot3(d_v, d_v)
+            if d2 < best:
+                best = d2
+        return best
 
     for crease in creases:
         # The reference piece owns the crease: it is the least folded piece
@@ -620,6 +646,8 @@ def _compile_pattern(
                         flat_fold_dir = 1.0 if mid_part > 0.0 else -1.0
 
         produced: List[Face] = []
+        # Map old_fid -> tuple of replacement Faces so surviving neighbors pick the geometrically adjacent half
+        split_map: Dict[int, Tuple[Face, Face]] = {}
         for face in faces:
             if crease.groups is not None and face.group not in crease.groups:
                 produced.append(face)
@@ -628,6 +656,12 @@ def _compile_pattern(
             if not plus or not minus or shared is None:
                 produced.append(face)
                 continue
+            # Non-coplanar cut guard: both shared-edge endpoints must lie on the 3D rotation axis
+            if (
+                _dist_point_to_axis(shared[0], origin, axis) > 1.0e-6
+                or _dist_point_to_axis(shared[1], origin, axis) > 1.0e-6
+            ):
+                non_coplanar_cuts += 1
             moved_group = crease.set_group or face.group
             if crease.side == 0:
                 # Symmetric crease: both halves move, each by half the angle.
@@ -668,6 +702,17 @@ def _compile_pattern(
                     next_fid += 1
                 if shared is not None and len(sym_children) == 2:
                     c_plus, c_minus = sym_children
+                    phi_p = _symmetric_phi(crease, True) * alpha
+                    phi_m = _symmetric_phi(crease, False) * alpha
+                    split_map[face.fid] = (c_plus, c_minus)
+                    for old_lk in face.links:
+                        mid_lk = _scale3(_add3(old_lk.a, old_lk.b), 0.5)
+                        if _point_to_poly_dist2(mid_lk, plus) <= _point_to_poly_dist2(mid_lk, minus):
+                            rp0, rp1 = _rotate_polygon(origin, axis, phi_p, [old_lk.a, old_lk.b])
+                            c_plus.links.append(CreaseLink(old_lk.key, rp0, rp1, old_lk.neighbour_fid))
+                        else:
+                            rp0, rp1 = _rotate_polygon(origin, axis, phi_m, [old_lk.a, old_lk.b])
+                            c_minus.links.append(CreaseLink(old_lk.key, rp0, rp1, old_lk.neighbour_fid))
                     c_plus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_minus.fid))
                     c_minus.links.append(CreaseLink(crease.key, shared[0], shared[1], c_plus.fid))
             else:
@@ -736,19 +781,50 @@ def _compile_pattern(
                     level=face.level,
                     role=face.role,
                     depth=face.depth,
-                    links=list(face.links),
+                    links=[],
                     stack_order=parent_s,
                     stack_normal=parent_sn,
                 )
                 next_fid += 1
                 produced.append(parent)
+                # Redistribute existing CreaseLinks between moving (child) and static (parent)
+                split_map[face.fid] = (child, parent)
+                for old_lk in face.links:
+                    mid_lk = _scale3(_add3(old_lk.a, old_lk.b), 0.5)
+                    if _point_to_poly_dist2(mid_lk, moving) < _point_to_poly_dist2(mid_lk, static):
+                        rp0, rp1 = _rotate_polygon(origin, axis, phi, [old_lk.a, old_lk.b])
+                        child.links.append(CreaseLink(old_lk.key, rp0, rp1, old_lk.neighbour_fid))
+                    else:
+                        parent.links.append(CreaseLink(old_lk.key, old_lk.a, old_lk.b, old_lk.neighbour_fid))
                 # Record the shared edge on both halves so the mesh builder can
                 # close the crease with a rolled fold.
                 child.links.append(CreaseLink(crease.key, shared[0], shared[1], parent.fid))
                 parent.links.append(CreaseLink(crease.key, shared[0], shared[1], child.fid))
+        if split_map:
+            for pf in produced:
+                if not pf.links:
+                    continue
+                updated_links: List[CreaseLink] = []
+                for lk in pf.links:
+                    pair = split_map.get(lk.neighbour_fid)
+                    if pair is not None:
+                        mid_lk = _scale3(_add3(lk.a, lk.b), 0.5)
+                        f_a, f_b = pair
+                        new_nb = f_a.fid if _point_to_poly_dist2(mid_lk, f_a.poly3d) <= _point_to_poly_dist2(mid_lk, f_b.poly3d) else f_b.fid
+                        updated_links.append(CreaseLink(lk.key, lk.a, lk.b, new_nb))
+                    else:
+                        updated_links.append(lk)
+                pf.links = updated_links
         faces = produced
 
-    return CreasePattern(key=key, label=label, faces=faces, nodes=nodes, creases=creases)
+    return CreasePattern(
+        key=key,
+        label=label,
+        faces=faces,
+        nodes=nodes,
+        creases=creases,
+        non_coplanar_cuts=non_coplanar_cuts,
+    )
 
 
 def fold_sequence(pattern: CreasePattern) -> List[Dict[str, Any]]:
@@ -1876,6 +1952,7 @@ def _compile_continuous_elevon_crease(
         return (pt[0] + scale * nx, pt[1] + scale * ny, pt[2] + scale * nz)
 
     produced: List[Face] = []
+    el_fid_remap: Dict[int, int] = {}
     for face, moving_opt, static_opt, shared_opt in splits:
         if moving_opt is None or static_opt is None or shared_opt is None:
             produced.append(face)
@@ -1908,6 +1985,7 @@ def _compile_continuous_elevon_crease(
             stack_normal=face.stack_normal,
         )
         next_fid += 1
+        el_fid_remap[face.fid] = parent.fid
         produced.append(parent)
 
         if abs(phi) < 1.0e-9:
@@ -1993,6 +2071,14 @@ def _compile_continuous_elevon_crease(
                     fa.links.append(CreaseLink(crease.key, shared_v[0], shared_v[1], fb.fid))
                     fb.links.append(CreaseLink(crease.key, shared_v[0], shared_v[1], fa.fid))
 
+    if el_fid_remap:
+        for pf in produced:
+            if not pf.links:
+                continue
+            pf.links = [
+                CreaseLink(lk.key, lk.a, lk.b, el_fid_remap.get(lk.neighbour_fid, lk.neighbour_fid))
+                for lk in pf.links
+            ]
     return produced, next_fid, next_nid
 
 
