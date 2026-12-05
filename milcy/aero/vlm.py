@@ -155,7 +155,8 @@ def _estimate_lateral_derivatives_full(
     b_ref = max(float(ref_span_m), 1.0e-3)
     cg_x, cg_y = float(cg_m[0]), float(cg_m[1])
 
-    tri_all, n_vec_all, n_mag_all, _ = _tri_cache if _tri_cache is not None else _triangulate_faces_with_groups(faces)
+    _tc = _tri_cache if _tri_cache is not None else _triangulate_faces_with_groups(faces)
+    tri_all, n_vec_all, n_mag_all = _tc[0], _tc[1], _tc[2]
     zones: dict[str, Tuple[np.ndarray, np.ndarray]] = {}
     if tri_all.shape[0] > 0:
         area_mask = (0.5 * n_mag_all) >= 1.0e-6
@@ -278,7 +279,8 @@ def extract_vlm_panels_from_faces(
     _tri_cache: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, List[str]]] = None,
 ) -> List[VLMPanel]:
     """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice."""
-    tri_all, n_vec_all, n_mag_all, _ = _tri_cache if _tri_cache is not None else _triangulate_faces_with_groups(faces)
+    _tc = _tri_cache if _tri_cache is not None else _triangulate_faces_with_groups(faces)
+    tri_all, n_vec_all, n_mag_all = _tc[0], _tc[1], _tc[2]
     if tri_all.shape[0] == 0:
         return []
     area_mask = (0.5 * n_mag_all) >= min_panel_area
@@ -1045,9 +1047,10 @@ class VLMSolver:
         _tri_cache: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, List[str]]] = None,
     ) -> float:
         """Deduplicated vertical keel/non-lifting surface projected area per span zone (SSOT with CFD calibration)."""
-        tri_all, n_vec_all, n_mag_all, face_groups = (
-            _tri_cache if _tri_cache is not None else _triangulate_faces_with_groups(faces)
-        )
+        if _tri_cache is not None and len(_tri_cache) == 4:
+            tri_all, n_vec_all, n_mag_all, face_groups = _tri_cache
+        else:
+            tri_all, n_vec_all, n_mag_all, face_groups = _triangulate_faces_with_groups(faces)
         vert_zones: dict[str, np.ndarray] = {}
         if tri_all.shape[0] > 0:
             not_wl = np.fromiter((not g.startswith("winglet") for g in face_groups), dtype=bool, count=len(face_groups))
