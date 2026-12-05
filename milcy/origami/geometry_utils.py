@@ -156,19 +156,48 @@ def panels_intersect_3d(
             return _coplanar_polys_strict_overlap(poly_a, poly_b, na, eps=eps)
         return False
 
-    # 2. Non-coplanar 3D penetration: segment vs triangle (both directions)
-    tris_a = _triangulate_convex(poly_a)
-    tris_b = _triangulate_convex(poly_b)
+    # 2. Non-coplanar 3D penetration: strict segment-through-convex-polygon interior test (both directions)
     pts_a = [np.asarray(p, dtype=np.float64) for p in poly_a]
     pts_b = [np.asarray(p, dtype=np.float64) for p in poly_b]
 
+    def _segment_pierces_poly_interior(
+        p0: np.ndarray, p1: np.ndarray, poly_pts: Sequence[np.ndarray], poly_n: np.ndarray
+    ) -> bool:
+        n_unit = poly_n / max(float(np.linalg.norm(poly_n)), 1.0e-12)
+        d0 = float(np.dot(p0 - poly_pts[0], n_unit))
+        d1 = float(np.dot(p1 - poly_pts[0], n_unit))
+        if not ((d0 > eps and d1 < -eps) or (d0 < -eps and d1 > eps)):
+            return False
+        t = d0 / (d0 - d1)
+        if not (eps < t < 1.0 - eps):
+            return False
+        hit = p0 + t * (p1 - p0)
+        # Strict interior check in the polygon's plane (excludes shared boundary vertices/edges)
+        sign_ref = 0.0
+        m = len(poly_pts)
+        for k in range(m):
+            va = poly_pts[k]
+            vb = poly_pts[(k + 1) % m]
+            edge = vb - va
+            elen = float(np.linalg.norm(edge))
+            if elen <= 1.0e-12:
+                continue
+            cross_n = float(np.dot(np.cross(edge, hit - va), n_unit)) / elen
+            if abs(cross_n) <= eps:
+                return False
+            if sign_ref == 0.0:
+                sign_ref = 1.0 if cross_n > 0.0 else -1.0
+            elif cross_n * sign_ref < 0.0:
+                return False
+        return sign_ref != 0.0
+
     for i in range(len(pts_a)):
         p0, p1 = pts_a[i], pts_a[(i + 1) % len(pts_a)]
-        if any(_segment_triangle_intersect(p0, p1, v0, v1, v2) for v0, v1, v2 in tris_b):
+        if _segment_pierces_poly_interior(p0, p1, pts_b, nb):
             return True
     for i in range(len(pts_b)):
         p0, p1 = pts_b[i], pts_b[(i + 1) % len(pts_b)]
-        if any(_segment_triangle_intersect(p0, p1, v0, v1, v2) for v0, v1, v2 in tris_a):
+        if _segment_pierces_poly_interior(p0, p1, pts_a, na):
             return True
     return False
 

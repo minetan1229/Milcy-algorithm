@@ -370,6 +370,8 @@ class Face:
     role: str = "panel"
     depth: int = 0
     links: List[CreaseLink] = field(default_factory=list)
+    stack_order: float = 0.0
+    stack_normal: Vec3 = (0.0, 1.0, 0.0)
 
 
 @dataclass
@@ -574,6 +576,49 @@ def _compile_pattern(
             )
             continue
 
+        # Pre-compute flat-fold physical stack reflection parameters (Justin non-crossing order)
+        ref_sn = reference.stack_normal
+        is_flat_fold = (crease.side != 0) and (abs(_signed_phi(crease) * alpha) >= 170.0)
+        flat_fold_dir = 1.0
+        flat_s_min = 0.0
+        flat_s_max = 0.0
+        flat_s_above: Optional[float] = None
+        flat_s_below: Optional[float] = None
+        if is_flat_fold:
+            phi_flat = _signed_phi(crease) * alpha
+            ref_plus, ref_minus, _ = _split_polygon_3d(reference.poly3d, origin, axis, side)
+            ref_mov = ref_plus if crease.side > 0 else ref_minus
+            if ref_mov:
+                c_mov = _poly3d_centroid(ref_mov)
+                c_step = _rotate_polygon(origin, axis, math.copysign(1.0, phi_flat), [c_mov])[0]
+                flat_fold_dir = 1.0 if _dot3(_sub3(c_step, c_mov), ref_sn) >= 0.0 else -1.0
+            ref_c = _poly3d_centroid(reference.poly3d)
+            part_vals: List[float] = []
+            other_vals: List[float] = []
+            for f_chk in faces:
+                if abs(_dot3(f_chk.stack_normal, ref_sn)) < PARALLEL_EPS:
+                    continue
+                if abs(_dot3(_sub3(_poly3d_centroid(f_chk.poly3d), ref_c), ref_sn)) > DEPTH_EPS:
+                    continue
+                s_al = f_chk.stack_order if _dot3(f_chk.stack_normal, ref_sn) >= 0.0 else -f_chk.stack_order
+                if crease.groups is None or f_chk.group in crease.groups:
+                    part_vals.append(s_al)
+                else:
+                    other_vals.append(s_al)
+            if part_vals:
+                flat_s_min = min(part_vals)
+                flat_s_max = max(part_vals)
+                above = [v for v in other_vals if v > flat_s_max + 1.0e-9]
+                below = [v for v in other_vals if v < flat_s_min - 1.0e-9]
+                flat_s_above = min(above) if above else None
+                flat_s_below = max(below) if below else None
+                # When folding a subset of layers (local pocket fold), fold toward the open exterior
+                # side away from the base sheet (s=0) so the fold never tucks into a closed earlier crease.
+                if other_vals:
+                    mid_part = 0.5 * (flat_s_min + flat_s_max)
+                    if abs(mid_part) > 1.0e-9:
+                        flat_fold_dir = 1.0 if mid_part > 0.0 else -1.0
+
         produced: List[Face] = []
         for face in faces:
             if crease.groups is not None and face.group not in crease.groups:
@@ -592,6 +637,8 @@ def _compile_pattern(
                         moved_group = crease.set_group_pair[0 if is_plus else 1]
                     phi = _symmetric_phi(crease, is_plus) * alpha
                     rot, trans = _apply_fold(face, origin, axis, phi)
+                    r_sym = _rot_axis_angle(axis, math.radians(phi))
+                    sn_sym = _unit3(_mat_apply(r_sym, face.stack_normal))
                     node = HingeNode(
                         nid=next_nid,
                         parent=face.parent,
@@ -613,6 +660,8 @@ def _compile_pattern(
                         level=max(face.level, crease.level),
                         role=crease.key,
                         depth=face.depth + 1,
+                        stack_order=face.stack_order,
+                        stack_normal=sn_sym,
                     )
                     sym_children.append(child_face)
                     produced.append(child_face)
@@ -626,6 +675,31 @@ def _compile_pattern(
                 static = minus if crease.side > 0 else plus
                 phi = _signed_phi(crease) * alpha
                 rot, trans = _apply_fold(face, origin, axis, phi)
+                if is_flat_fold:
+                    s_al = face.stack_order if _dot3(face.stack_normal, ref_sn) >= 0.0 else -face.stack_order
+                    parent_s = s_al
+                    parent_sn = ref_sn
+                    if flat_fold_dir > 0.0:
+                        if flat_s_above is not None:
+                            gap = flat_s_above - flat_s_max
+                            span = max(flat_s_max - flat_s_min, 1.0)
+                            child_s = flat_s_max + gap * (0.25 + 0.5 * (flat_s_max - s_al) / span)
+                        else:
+                            child_s = (2.0 * flat_s_max + 1.0) - s_al
+                    else:
+                        if flat_s_below is not None:
+                            gap = flat_s_min - flat_s_below
+                            span = max(flat_s_max - flat_s_min, 1.0)
+                            child_s = flat_s_min - gap * (0.25 + 0.5 * (s_al - flat_s_min) / span)
+                        else:
+                            child_s = (2.0 * flat_s_min - 1.0) - s_al
+                    child_sn = ref_sn
+                else:
+                    parent_s = face.stack_order
+                    parent_sn = face.stack_normal
+                    child_s = face.stack_order
+                    r_fold = _rot_axis_angle(axis, math.radians(phi))
+                    child_sn = _unit3(_mat_apply(r_fold, face.stack_normal))
                 node = HingeNode(
                     nid=next_nid,
                     parent=face.parent,
@@ -647,6 +721,8 @@ def _compile_pattern(
                     level=max(face.level, crease.level),
                     role=crease.key,
                     depth=face.depth + 1,
+                    stack_order=child_s,
+                    stack_normal=child_sn,
                 )
                 next_fid += 1
                 produced.append(child)
@@ -661,6 +737,8 @@ def _compile_pattern(
                     role=face.role,
                     depth=face.depth,
                     links=list(face.links),
+                    stack_order=parent_s,
+                    stack_normal=parent_sn,
                 )
                 next_fid += 1
                 produced.append(parent)
@@ -729,6 +807,8 @@ class FoldedFace:
     parent: Optional[int]
     centroid3d: Vec3
     area_m2: float
+    stack_order: float = 0.0
+    stack_normal: Vec3 = (0.0, 1.0, 0.0)
 
 
 def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
@@ -749,6 +829,8 @@ def _fold_faces(pattern: CreasePattern) -> List[FoldedFace]:
                 parent=face.parent,
                 centroid3d=_poly3d_centroid(face.poly3d),
                 area_m2=_poly3d_area(face.poly3d),
+                stack_order=face.stack_order,
+                stack_normal=face.stack_normal,
             )
         )
     return folded
@@ -817,14 +899,15 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
     max_ax = max(p[0] for p in a)
     min_bx = min(p[0] for p in b)
     max_bx = max(p[0] for p in b)
-    if max_ax < min_bx - 1e-9 or max_bx < min_ax - 1e-9:
+    eps = 1.0e-6
+    if max_ax <= min_bx + eps or max_bx <= min_ax + eps:
         return False
 
     min_ay = min(p[1] for p in a)
     max_ay = max(p[1] for p in a)
     min_by = min(p[1] for p in b)
     max_by = max(p[1] for p in b)
-    if max_ay < min_by - 1e-9 or max_by < min_ay - 1e-9:
+    if max_ay <= min_by + eps or max_by <= min_ay + eps:
         return False
 
     for poly in (a, b):
@@ -843,7 +926,7 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
             a_hi = max(p[0] * ax0 + p[1] * ax1 for p in a)
             b_lo = min(p[0] * ax0 + p[1] * ax1 for p in b)
             b_hi = max(p[0] * ax0 + p[1] * ax1 for p in b)
-            if a_hi < b_lo - 1e-9 or b_hi < a_lo - 1e-9:
+            if a_hi <= b_lo + eps or b_hi <= a_lo + eps:
                 return False
     return True
 
@@ -857,11 +940,251 @@ class LayerAssignment:
     max_layers: int
     has_cycle: bool = False
     cycle_face_count: int = 0
+    crease_trapping_violations: int = 0
+
+
+def _segment_strictly_pierces_convex_2d(
+    e0: Vec2,
+    e1: Vec2,
+    poly: Sequence[Vec2],
+    eps: float = 1.0e-5,
+) -> bool:
+    """Return True if open segment (e0, e1) has an interior sub-segment strictly inside 2D convex poly."""
+    if len(poly) < 3:
+        return False
+    dx = e1[0] - e0[0]
+    dy = e1[1] - e0[1]
+    seg_len = math.hypot(dx, dy)
+    if seg_len <= 1.0e-4:
+        return False
+    # Determine polygon winding sign
+    area2 = 0.0
+    n = len(poly)
+    for k in range(n):
+        p0, p1 = poly[k], poly[(k + 1) % n]
+        area2 += p0[0] * p1[1] - p1[0] * p0[1]
+    if abs(area2) <= 1.0e-12:
+        return False
+    sign = 1.0 if area2 > 0.0 else -1.0
+    # Cyrus-Beck clipping of segment against inward half-planes (with inward margin eps)
+    t_enter = 0.0
+    t_exit = 1.0
+    for k in range(n):
+        p0, p1 = poly[k], poly[(k + 1) % n]
+        ex = p1[0] - p0[0]
+        ey = p1[1] - p0[1]
+        elen = math.hypot(ex, ey)
+        if elen <= 1.0e-12:
+            continue
+        # Inward unit normal
+        nx = -sign * ey / elen
+        ny = sign * ex / elen
+        num = nx * (e0[0] - p0[0]) + ny * (e0[1] - p0[1]) - eps
+        den = nx * dx + ny * dy
+        if abs(den) <= 1.0e-12:
+            if num < 0.0:
+                return False
+        elif den > 0.0:
+            t_enter = max(t_enter, -num / den)
+        else:
+            t_exit = min(t_exit, -num / den)
+        if t_enter >= t_exit:
+            return False
+    return (t_exit - t_enter) * seg_len > 1.0e-4
+
+
+def _segments_overlap_or_cross_2d(
+    a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2, eps: float = 1.0e-5
+) -> bool:
+    """Return True if two 2D segments strictly cross or collinearly overlap by > 0.1 mm."""
+    def _cross(o: Vec2, p: Vec2, q: Vec2) -> float:
+        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+
+    d1 = _cross(a0, a1, b0)
+    d2 = _cross(a0, a1, b1)
+    d3 = _cross(b0, b1, a0)
+    d4 = _cross(b0, b1, a1)
+    la = math.hypot(a1[0] - a0[0], a1[1] - a0[1])
+    lb = math.hypot(b1[0] - b0[0], b1[1] - b0[1])
+    if la <= 1.0e-4 or lb <= 1.0e-4:
+        return False
+    if ((d1 > eps * la and d2 < -eps * la) or (d1 < -eps * la and d2 > eps * la)) and (
+        (d3 > eps * lb and d4 < -eps * lb) or (d3 < -eps * lb and d4 > eps * lb)
+    ):
+        return True
+    # Collinear overlap check
+    if abs(d1) <= eps * la and abs(d2) <= eps * la:
+        ux, uy = (a1[0] - a0[0]) / la, (a1[1] - a0[1]) / la
+        t0 = (b0[0] - a0[0]) * ux + (b0[1] - a0[1]) * uy
+        t1 = (b1[0] - a0[0]) * ux + (b1[1] - a0[1]) * uy
+        lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
+        return (hi - lo) > 1.0e-4
+    return False
+
+
+def check_justin_non_crossing(
+    faces: Sequence[FoldedFace],
+    pattern: Optional[CreasePattern],
+    layers: LayerAssignment,
+) -> List[Tuple[int, int, int]]:
+    """Verify Justin's theorem / Bern-Hayes non-crossing conditions in coplanar stacks.
+
+    Checks both:
+      1. Crease-trapping: for coplanar crease-linked pair (A, B) with crease edge E,
+         no third coplanar face C whose interior covers E may satisfy min(L_A, L_B) < L_C < max(L_A, L_B).
+      2. Alternating crossing creases: for two coplanar crease-linked pairs (A1, B1) and (A2, B2)
+         whose projected crease edges cross or overlap, their layer intervals must not alternate.
+
+    Returns list of violation tuples (fid_a, fid_b, fid_offender).
+    """
+    if pattern is None or not getattr(pattern, "faces", None):
+        return []
+    face_by_fid: Dict[int, FoldedFace] = {f.fid: f for f in faces}
+    pfaces = list(pattern.faces)
+    # Extract flat-sheet edge coordinates for every surviving pattern face so all crease-adjacent
+    # pairs (including faces whose original CreaseLink neighbour_fid was split later) are checked.
+    sheet_edges: Dict[int, List[Tuple[float, float, float, float, float, float, float, Vec3, Vec3]]] = {}
+    for pf in pfaces:
+        poly, r, t = pf.poly3d, pf.rot, pf.trans
+        if len(poly) < 2:
+            sheet_edges[pf.fid] = []
+            continue
+        pts2 = [
+            (
+                r[0][0] * (p[0] - t[0]) + r[1][0] * (p[1] - t[1]) + r[2][0] * (p[2] - t[2]),
+                r[0][2] * (p[0] - t[0]) + r[1][2] * (p[1] - t[1]) + r[2][2] * (p[2] - t[2]),
+            )
+            for p in poly
+        ]
+        m = len(pts2)
+        elist: List[Tuple[float, float, float, float, float, float, float, Vec3, Vec3]] = []
+        for k in range(m):
+            kn = (k + 1) % m
+            la = math.hypot(pts2[kn][0] - pts2[k][0], pts2[kn][1] - pts2[k][1])
+            if la > 1.0e-5:
+                elist.append((
+                    pts2[k][0], pts2[k][1], pts2[kn][0], pts2[kn][1],
+                    (pts2[kn][0] - pts2[k][0]) / la, (pts2[kn][1] - pts2[k][1]) / la, la,
+                    poly[k], poly[kn],
+                ))
+        sheet_edges[pf.fid] = elist
+
+    coplanar_creases: List[Tuple[int, int, Vec3, Vec3]] = []
+    n_pf = len(pfaces)
+    for i in range(n_pf):
+        pfa = pfaces[i]
+        fa = face_by_fid.get(pfa.fid)
+        if fa is None:
+            continue
+        ref = layers.reference.get(fa.fid, fa.normal)
+        edges_a = sheet_edges.get(pfa.fid, ())
+        for j in range(i + 1, n_pf):
+            pfb = pfaces[j]
+            fb = face_by_fid.get(pfb.fid)
+            if fb is None:
+                continue
+            if abs(_dot3(fa.normal, fb.normal)) < PARALLEL_EPS:
+                continue
+            if abs(_dot3(_sub3(fb.centroid3d, fa.centroid3d), ref)) > DEPTH_EPS:
+                continue
+            # Find shared collinear flat-sheet edge segment (crease between fa and fb)
+            found_seg: Optional[Tuple[Vec3, Vec3]] = None
+            for a0x, a0z, _, _, dx, dz, la, a3_0, a3_1 in edges_a:
+                for b0x, b0z, b1x, b1z, _, _, _, _, _ in sheet_edges.get(pfb.fid, ()):
+                    if abs(dx * (b0z - a0z) - dz * (b0x - a0x)) > 1.0e-5:
+                        continue
+                    if abs(dx * (b1z - a0z) - dz * (b1x - a0x)) > 1.0e-5:
+                        continue
+                    t0 = dx * (b0x - a0x) + dz * (b0z - a0z)
+                    t1 = dx * (b1x - a0x) + dz * (b1z - a0z)
+                    lo, hi = max(0.0, min(t0, t1)), min(la, max(t0, t1))
+                    if hi - lo > 5.0e-4:
+                        u0, u1 = lo / la, hi / la
+                        ea: Vec3 = (
+                            a3_0[0] + u0 * (a3_1[0] - a3_0[0]),
+                            a3_0[1] + u0 * (a3_1[1] - a3_0[1]),
+                            a3_0[2] + u0 * (a3_1[2] - a3_0[2]),
+                        )
+                        eb: Vec3 = (
+                            a3_0[0] + u1 * (a3_1[0] - a3_0[0]),
+                            a3_0[1] + u1 * (a3_1[1] - a3_0[1]),
+                            a3_0[2] + u1 * (a3_1[2] - a3_0[2]),
+                        )
+                        found_seg = (ea, eb)
+                        break
+                if found_seg is not None:
+                    break
+            if found_seg is not None:
+                coplanar_creases.append((fa.fid, fb.fid, found_seg[0], found_seg[1]))
+
+    if not coplanar_creases:
+        return []
+
+    violations: List[Tuple[int, int, int]] = []
+    # Cache 2D projections keyed by (fid, ref)
+    proj_cache: Dict[Tuple[int, Vec3], List[Vec2]] = {}
+
+    def _proj_face(fid: int, ref: Vec3) -> List[Vec2]:
+        key = (fid, ref)
+        if key not in proj_cache:
+            proj_cache[key] = _project_polygon(face_by_fid[fid].poly3d, ref)
+        return proj_cache[key]
+
+    # 1. Crease-trapping check
+    for fid_a, fid_b, ea, eb in coplanar_creases:
+        la = layers.index.get(fid_a, 0)
+        lb = layers.index.get(fid_b, 0)
+        lo_l, hi_l = (la, lb) if la < lb else (lb, la)
+        if hi_l - lo_l <= 1:
+            continue
+        fa = face_by_fid[fid_a]
+        ref = layers.reference.get(fid_a, fa.normal)
+        e2 = _project_polygon([ea, eb], ref)
+        for fc in faces:
+            if fc.fid == fid_a or fc.fid == fid_b:
+                continue
+            lc = layers.index.get(fc.fid, 0)
+            if not (lo_l < lc < hi_l):
+                continue
+            if abs(_dot3(fc.normal, ref)) < PARALLEL_EPS:
+                continue
+            if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), ref)) > DEPTH_EPS:
+                continue
+            if _segment_strictly_pierces_convex_2d(e2[0], e2[1], _proj_face(fc.fid, ref)):
+                violations.append((fid_a, fid_b, fc.fid))
+
+    # 2. Alternating crossing creases check
+    for i in range(len(coplanar_creases)):
+        a1, b1, ea1, eb1 = coplanar_creases[i]
+        l1_lo = min(layers.index.get(a1, 0), layers.index.get(b1, 0))
+        l1_hi = max(layers.index.get(a1, 0), layers.index.get(b1, 0))
+        fa1 = face_by_fid[a1]
+        ref1 = layers.reference.get(a1, fa1.normal)
+        e1_2d = _project_polygon([ea1, eb1], ref1)
+        for j in range(i + 1, len(coplanar_creases)):
+            a2, b2, ea2, eb2 = coplanar_creases[j]
+            if a1 in (a2, b2) or b1 in (a2, b2):
+                continue
+            l2_lo = min(layers.index.get(a2, 0), layers.index.get(b2, 0))
+            l2_hi = max(layers.index.get(a2, 0), layers.index.get(b2, 0))
+            if not ((l1_lo < l2_lo < l1_hi < l2_hi) or (l2_lo < l1_lo < l2_hi < l1_hi)):
+                continue
+            fa2 = face_by_fid[a2]
+            if abs(_dot3(fa2.normal, ref1)) < PARALLEL_EPS:
+                continue
+            if abs(_dot3(_sub3(fa2.centroid3d, fa1.centroid3d), ref1)) > DEPTH_EPS:
+                continue
+            e2_2d = _project_polygon([ea2, eb2], ref1)
+            if _segments_overlap_or_cross_2d(e1_2d[0], e1_2d[1], e2_2d[0], e2_2d[1]):
+                violations.append((a1, b1, a2))
+
+    return violations
 
 
 def assign_layers(
     faces: Sequence[FoldedFace],
     group_order: Optional[Dict[str, int]] = None,
+    pattern: Optional[CreasePattern] = None,
 ) -> LayerAssignment:
     """Order the folded faces into a stack and derive their layer index.
 
@@ -925,6 +1248,13 @@ def assign_layers(
             )
             if normal_dist > MAX_LAYER_STACK_GAP_M:
                 continue
+            # Keep opposite walls of the vertical keel V-groove (_l vs _r) in separate clusters
+            # so each keel wall separates outward away from the centerline even when crease_offset_u != 0.5.
+            if abs(fi.normal[2]) > 0.9:
+                gi_l, gi_r = fi.group.endswith("_l"), fi.group.endswith("_r")
+                gj_l, gj_r = fj.group.endswith("_l"), fj.group.endswith("_r")
+                if (gi_l and gj_r) or (gi_r and gj_l):
+                    continue
             union(i, j)
 
     clusters: Dict[int, List[int]] = {}
@@ -938,7 +1268,18 @@ def assign_layers(
             reference[faces[i].fid] = faces[i].normal
             continue
         lead = max(members, key=lambda i: faces[i].area_m2)
-        ref = faces[lead].normal
+        lead_face = faces[lead]
+        ref = (
+            lead_face.stack_normal
+            if abs(_dot3(lead_face.stack_normal, lead_face.normal)) >= PARALLEL_EPS
+            else lead_face.normal
+        )
+        # Orient vertical keel clusters outward away from centerline z=0 so physical
+        # thickness separation never pushes one keel wall across z=0 into the opposite wing.
+        if abs(ref[2]) > 0.9:
+            mean_z = sum(faces[i].centroid3d[2] for i in members) / len(members)
+            if abs(mean_z) > 1.0e-5 and mean_z * ref[2] < 0.0:
+                ref = (-ref[0], -ref[1], -ref[2])
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
@@ -977,13 +1318,18 @@ def assign_layers(
                     # higher rank. If ranks are equal, break the tie with the fold
                     # level and the face id so the order is deterministic and acyclic.
                     fa, fb = faces[a], faces[b]
-                    ra, rb = rank(fa), rank(fb)
-                    if ra != rb:
-                        below = ra < rb
-                    elif fa.level != fb.level:
-                        below = fa.level < fb.level
+                    sa = fa.stack_order if _dot3(fa.stack_normal, ref) >= 0.0 else -fa.stack_order
+                    sb = fb.stack_order if _dot3(fb.stack_normal, ref) >= 0.0 else -fb.stack_order
+                    if abs(sa - sb) > 1.0e-9:
+                        below = sa < sb
                     else:
-                        below = fa.fid < fb.fid
+                        ra, rb = rank(fa), rank(fb)
+                        if ra != rb:
+                            below = ra < rb
+                        elif fa.level != fb.level:
+                            below = fa.level < fb.level
+                        else:
+                            below = fa.fid < fb.fid
                 if below:
                     edges[a].append(b)
                     indegree[b] += 1
@@ -1013,14 +1359,42 @@ def assign_layers(
             longest[node] = value
             index[faces[node].fid] = value
 
+        # Keep non-overlapping coplanar pieces of the same physical sheet (identical stack_order) on the same layer
+        if not has_cycle:
+            sa_vals = {
+                i: (faces[i].stack_order if _dot3(faces[i].stack_normal, ref) >= 0.0 else -faces[i].stack_order)
+                for i in members
+            }
+            if len({round(v, 6) for v in sa_vals.values()}) > 1:
+                sheet_groups: Dict[Tuple[int, int], List[int]] = {}
+                for i in members:
+                    key = (round(depths[i] / max(DEPTH_EPS, 1.0e-6)), round(sa_vals[i] * 1.0e4))
+                    sheet_groups.setdefault(key, []).append(i)
+                for grp in sheet_groups.values():
+                    if len(grp) < 2:
+                        continue
+                    has_internal_overlap = any(
+                        overlaps.get((grp[a], grp[b]), False)
+                        for a in range(len(grp))
+                        for b in range(a + 1, len(grp))
+                    )
+                    if not has_internal_overlap:
+                        unified_l = max(longest[i] for i in grp)
+                        for i in grp:
+                            index[faces[i].fid] = unified_l
+
     max_layers = max(index.values()) + 1 if index else 0
-    return LayerAssignment(
+    result = LayerAssignment(
         index=index,
         reference=reference,
         max_layers=max_layers,
         has_cycle=has_cycle,
         cycle_face_count=cycle_face_count,
     )
+    if pattern is not None:
+        trapping = check_justin_non_crossing(faces, pattern, result)
+        result.crease_trapping_violations = len(trapping)
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -1530,6 +1904,8 @@ def _compile_continuous_elevon_crease(
             role=face.role,
             depth=face.depth,
             links=list(face.links),
+            stack_order=face.stack_order,
+            stack_normal=face.stack_normal,
         )
         next_fid += 1
         produced.append(parent)
@@ -1545,6 +1921,8 @@ def _compile_continuous_elevon_crease(
                 level=max(face.level, crease.level),
                 role=crease.key,
                 depth=face.depth + 1,
+                stack_order=face.stack_order,
+                stack_normal=face.stack_normal,
             )
             child_flat.links.append(CreaseLink(crease.key, shared_opt[0], shared_opt[1], parent.fid))
             parent.links.append(CreaseLink(crease.key, shared_opt[0], shared_opt[1], child_flat.fid))
@@ -1581,6 +1959,8 @@ def _compile_continuous_elevon_crease(
                     level=max(face.level, crease.level),
                     role=crease.key,
                     depth=face.depth + 1,
+                    stack_order=face.stack_order,
+                    stack_normal=face.stack_normal,
                 )
                 hinge_pts = [
                     pt for pt in tri_flat
@@ -1915,7 +2295,7 @@ def _build_face_skin(
     count = len(face.poly3d)
     # Packet camber only develops while the sheet is being folded, so it
     # scales with the fold progression and vanishes at the flat sheet.
-    camber = alpha * PACKET_CAMBER_M * (1.0 + layer)
+    camber = min(alpha * PACKET_CAMBER_M * (1.0 + layer), 0.4 * LAYER_AIR_GAP_M)
     segments = [(link.a, link.b) for link in links]
     for i in range(count):
         a = face.poly3d[i]
