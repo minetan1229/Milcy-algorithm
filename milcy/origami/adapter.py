@@ -470,8 +470,13 @@ def _validate_config_params(config: ParametricOrigamiConfig) -> Tuple[List[str],
     ballast = _check_finite("nose.nose_ballast_g", getattr(nose, "nose_ballast_g", None))
     fold_angles = getattr(nose, "fold_angles_deg", ())
     if fold_angles is not None:
-        for idx, ang in enumerate(fold_angles):
-            _check_finite(f"nose.fold_angles_deg[{idx}]", ang)
+        if not isinstance(fold_angles, (tuple, list)):
+            nonfinite_reasons.append(
+                f"Invalid non-sequence config field nose.fold_angles_deg: {fold_angles!r} (expected tuple or list)"
+            )
+        else:
+            for idx, ang in enumerate(fold_angles):
+                _check_finite(f"nose.fold_angles_deg[{idx}]", ang)
 
     _check_finite("keel.keel_depth_ratio", getattr(keel, "keel_depth_ratio", None))
     _check_finite("keel.lock_fold_angle_deg", getattr(keel, "lock_fold_angle_deg", None))

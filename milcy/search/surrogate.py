@@ -108,7 +108,7 @@ class RBFSurrogateModel:
             self._feas_xs = self._feas_xs[-self.max_samples :]
             self._feas_ys = self._feas_ys[-self.max_samples :]
         self._feas_dirty = True
-        if not feasible or not np.isfinite(score):
+        if not feasible or not np.isfinite(score) or abs(float(score)) > 1.0e6:
             return
         self._xs.append(feat)
         self._ys.append(float(score))
@@ -141,9 +141,10 @@ class RBFSurrogateModel:
             return True
         X = np.stack(self._xs, axis=0)
         y = np.asarray(self._ys, dtype=np.float64)
-        self._y_mean = float(np.mean(y))
+        y_mean = float(np.mean(y))
         y_std = float(np.std(y))
-        self._y_std = y_std if y_std > 1.0e-6 else 1.0
+        self._y_mean = y_mean if np.isfinite(y_mean) else 0.0
+        self._y_std = y_std if (np.isfinite(y_std) and y_std > 1.0e-6) else 1.0
         y_norm = (y - self._y_mean) / self._y_std
 
         K = self._kernel(X, X)
@@ -175,6 +176,8 @@ class RBFSurrogateModel:
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
         mu = self._y_mean + self._y_std * mu_norm
         std = self._y_std * np.sqrt(var_norm)
+        if not (np.all(np.isfinite(mu)) and np.all(np.isfinite(std))):
+            return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
         return mu, std
 
     def _predict_feasibility_from_features(self, Xq: np.ndarray) -> np.ndarray:
