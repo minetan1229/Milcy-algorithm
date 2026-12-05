@@ -294,9 +294,13 @@ class DeterministicFlightBenchmark:
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
             bool(getattr(candidate.config.keel, "has_lock_fold", True)),
         )
-        cache_key = (
+        layer_count = int(getattr(geom, "keel_layers", 4) or 4)
+        nose_thick_m = folded_nose_thickness_m(
+            paper_gsm=float(candidate.config.paper_gsm),
+            fold_count=int(layout.fold_count),
+        )
+        base_cache_key = (
             geom_key,
-            float(speed_mps),
             int(n_span),
             int(n_chord),
             self.vlm.calibration,
@@ -308,11 +312,22 @@ class DeterministicFlightBenchmark:
             float(geom.planform_area_m2 or geom.wing_area_m2),
             float(geom.chord_m),
             float(geom.wingspan_m),
-            int(getattr(geom, "keel_layers", 4) or 4),
+            layer_count,
+            float(nose_thick_m),
         )
-        cached = getattr(candidate, "_vlm_polar_cache", None)
-        if cached is not None and cached[0] == cache_key:
-            return cached[1]
+        cached_map = getattr(candidate, "_vlm_polar_cache", None)
+        if isinstance(cached_map, dict) and base_cache_key in cached_map:
+            base_polar, wet_ratio, cn_r_phys = cached_map[base_cache_key]
+            if abs(float(base_polar.ref_speed_mps) - float(speed_mps)) <= 1.0e-12:
+                return base_polar
+            return self.vlm.rescale_polar_for_speed(
+                base_polar,
+                speed_mps=float(speed_mps),
+                wet_ratio=wet_ratio,
+                layer_count=layer_count,
+                nose_thickness_m=nose_thick_m,
+                cn_r_phys=cn_r_phys,
+            )
 
         cached_fold = getattr(candidate, "_folded_cache", None)
         if (
@@ -338,13 +353,18 @@ class DeterministicFlightBenchmark:
             dihedral_deg=float(layout.dihedral),
             n_span=n_span,
             n_chord=n_chord,
-            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
-            nose_thickness_m=folded_nose_thickness_m(
-                paper_gsm=float(candidate.config.paper_gsm),
-                fold_count=int(layout.fold_count),
-            ),
+            layer_count=layer_count,
+            nose_thickness_m=nose_thick_m,
         )
-        setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
+        inv_pair = getattr(self.vlm, "_last_speed_invariants", None)
+        if isinstance(inv_pair, tuple) and len(inv_pair) == 2:
+            wet_r, cn_r_p = float(inv_pair[0]), float(inv_pair[1])
+            if not isinstance(cached_map, dict):
+                cached_map = {}
+            elif len(cached_map) >= 4:
+                cached_map.pop(next(iter(cached_map)))
+            cached_map[base_cache_key] = (polar, wet_r, cn_r_p)
+            setattr(candidate, "_vlm_polar_cache", cached_map)
         return polar
 
     @staticmethod
