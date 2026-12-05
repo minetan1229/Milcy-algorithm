@@ -66,9 +66,9 @@ class VLMPolar:
     cy_beta: float = -0.25     # Sideforce derivative (<0 opposes positive sideslip)
     cl_beta: Optional[float] = None  # Dihedral + vertical-surface roll-sideslip derivative
     polhamus_kv: float = 0.0         # Polhamus leading-edge vortex lift coefficient (low-AR delta)
-    cm_q: float = -0.95              # Pitch damping derivative (CFD-calibrated)
-    cl_p: float = -0.50              # Roll damping derivative (CFD-calibrated)
-    cn_r: float = -0.22              # Yaw damping derivative (CFD-calibrated)
+    cm_q: float = -0.95              # Pitch damping derivative (empirical/strip-theory baseline; uncalibrated by steady CFD)
+    cl_p: float = -0.50              # Roll damping derivative (empirical/strip-theory baseline; uncalibrated by steady CFD)
+    cn_r: float = -0.22              # Yaw damping derivative (empirical/strip-theory baseline; uncalibrated by steady CFD)
     ref_speed_mps: float = 8.0       # Reference speed at which cd0 was evaluated
     cd0_re_exp: float = 0.35         # Reynolds scaling exponent for dynamic cd0
     x_ac_shift_c: float = 0.0        # Calibrated aerodynamic center shift (synced with calibration.py)

@@ -66,7 +66,7 @@ class MCTSNode:
 
 
 class MCTSOrigamiGenerator:
-    """Generates valid 16-24 step origami skeletons via MCTS with geometric pruning."""
+    """Generates valid parametric origami skeletons (9-15 fold steps for fold_count in [3, 5]) via MCTS with geometric pruning."""
 
     def __init__(
         self,

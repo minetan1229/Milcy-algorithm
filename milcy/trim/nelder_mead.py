@@ -341,7 +341,7 @@ class NelderMeadTrimOptimizer:
                         cm_delta_e_per_deg=cm_de,
                         cl_delta_e_per_deg=cl_de,
                     )
-            except Exception:
+            except (ValueError, ZeroDivisionError, OverflowError):
                 e_analytical = e0
 
         if abs(e_analytical - e0) > 0.25:
