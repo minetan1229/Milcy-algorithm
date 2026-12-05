@@ -292,6 +292,7 @@ class DeterministicFlightBenchmark:
             float(getattr(candidate.config, "paper_gsm", 100.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
+            bool(getattr(candidate.config.keel, "has_lock_fold", True)),
         )
         cache_key = (
             geom_key,

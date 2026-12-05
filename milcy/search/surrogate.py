@@ -29,6 +29,13 @@ def extract_config_features(
     elevon_asym = abs(float(wing.elevon_left_deg) - float(wing.elevon_right_deg))
     has_winglet = bool(getattr(wing, "has_winglet", True))
     winglet_angle_feat = (float(wing.winglet_angle_deg) - 15.0) / 65.0 if has_winglet else 0.0
+    has_lock_fold = bool(getattr(keel, "has_lock_fold", True))
+    spring_back_deg = (
+        0.0
+        if has_lock_fold
+        else min(20.0, 2.5 * max(1.0, float(nose.fold_count) - 2.0) * (float(cfg.paper_gsm) / 100.0))
+    )
+    eff_dihedral_deg = float(wing.dihedral_deg) - 0.5 * spring_back_deg
     feats = [
         (float(nose.fold_count) - 3.0) / 2.0,
         float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
@@ -36,7 +43,7 @@ def extract_config_features(
         float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
         (float(keel.keel_depth_ratio) - 0.06) / 0.08,
         (float(wing.wingspan_ratio) - 0.55) / 0.33,
-        float(wing.dihedral_deg) / 8.0,
+        eff_dihedral_deg / 8.0,
         (elevon_mean + 4.0) / 12.0,
         elevon_asym / 12.0,
         1.0 if has_winglet else 0.0,

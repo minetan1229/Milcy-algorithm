@@ -392,6 +392,8 @@ def extract_airframe_geometry(
                 keel_height = float(report.grip_height_m)
                 keel_length = float(report.grip_length_m)
                 keel_layers = int(report.grip_layers)
+                if any(r in ("no-central-section", "no-grip", "grip-too-shallow", "grip-too-short") for r in report.reasons):
+                    fold_valid = False
             except Exception:
                 keel_height = 0.0
                 keel_length = 0.0
@@ -696,12 +698,26 @@ def validate_tier0(
                     reasons.append(
                         f"Mesh self-penetration detected: {p_count} face pairs intersect"
                     )
+                if report.grip_length_m > 0.0 and all(math.isfinite(float(v)) for v in geom.cg_m):
+                    cg_x = float(geom.cg_m[0])
+                    gx_min, gx_max = float(report.grip_x_range_m[0]), float(report.grip_x_range_m[1])
+                    if cg_x < gx_min - 0.015 or cg_x > gx_max + 0.015:
+                        reasons.append(
+                            f"Post-ballast CG x={cg_x:.4f} m lies outside contiguous grip keel [{gx_min:.4f}, {gx_max:.4f}] m (cg-outside-grip)"
+                        )
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
-    # Post-ballast CG must remain physically inside the A4 nose envelope
-    if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
-        reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
+    # Post-ballast CG must remain physically inside the A4 3D envelope on all 3 axes (+/-0.15 m)
+    if (
+        not all(math.isfinite(float(v)) for v in geom.cg_m)
+        or abs(float(geom.cg_m[0])) > 0.15
+        or abs(float(geom.cg_m[1])) > 0.15
+        or abs(float(geom.cg_m[2])) > 0.15
+    ):
+        reasons.append(
+            f"CG ({geom.cg_m[0]:.4f}, {geom.cg_m[1]:.4f}, {geom.cg_m[2]:.4f}) m is non-finite or outside physical A4 envelope"
+        )
 
     return (len(reasons) == 0), reasons
 
