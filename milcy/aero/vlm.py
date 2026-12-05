@@ -852,6 +852,38 @@ class VLMSolver:
         nose_thickness_m: float = 0.0,
     ) -> List[VLMPolar]:
         """Solve inviscid VLM once (batched 4-alpha LU + Trefftz matrix) and derive exact speed-specific polars."""
+        def _make_invalid_polars(n_panels: int = 0) -> List[VLMPolar]:
+            s_safe = float(ref_area_m2) if (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0) else 1e-4
+            c_safe = float(ref_chord_m) if (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0) else 1e-3
+            b_safe = float(ref_span_m) if (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0) else 1e-3
+            d_safe = float(dihedral_deg) if math.isfinite(float(dihedral_deg)) else 0.0
+            e_safe = float(elevon_deg) if math.isfinite(float(elevon_deg)) else 0.0
+            return [
+                VLMPolar(
+                    cl0=0.0, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0,
+                    cd0=0.4, induced_k=1.0, cl_max=0.0,
+                    stall_alpha_deg=10.0, panel_count=n_panels,
+                    ref_area_m2=max(s_safe, 1e-4), ref_chord_m=max(c_safe, 1e-3), ref_span_m=max(b_safe, 1e-3),
+                    static_margin_norm=0.0, dihedral_deg=d_safe,
+                    elevon_deg=e_safe,
+                    ref_speed_mps=float(spd) if (math.isfinite(float(spd)) and float(spd) > 0.0) else 0.0,
+                    valid=False,
+                )
+                for spd in speeds
+            ]
+
+        if (
+            not speeds
+            or not all(math.isfinite(float(spd)) and float(spd) > 0.0 for spd in speeds)
+            or len(cg_m) != 3
+            or not all(math.isfinite(float(v)) for v in cg_m)
+            or not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
+            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
+            or not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0)
+            or not (math.isfinite(float(elevon_deg)) and math.isfinite(float(dihedral_deg)) and math.isfinite(float(nose_thickness_m)))
+        ):
+            return _make_invalid_polars(0)
+
         panels = extract_vlm_panels_from_faces(
             faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord
         )
@@ -1004,6 +1036,15 @@ class VLMSolver:
         cl_p_strip = -2.0 * cl_alpha * (z_arm_sq / max(s_ref * b_ref * b_ref, 1.0e-7))
         cl_p_geom = float(np.clip(cl_p_strip * (abs(cal.cl_p_base) / 0.50) - 0.02, -0.80, -0.06))
         cl_roll0_val, cn_yaw0_val = float(np.mean(rolls)), float(np.mean(yaws))
+        if not all(
+            math.isfinite(float(v))
+            for v in (
+                cl0_cal, cl_alpha, cm0_cal, cm_alpha, induced_k, cl_max,
+                stall_alpha_deg, cl_roll0_val, cn_yaw0_val, cn_beta, cy_beta,
+                cl_beta, cm_q_geom, cl_p_geom, cm_alpha_dot_geom,
+            )
+        ):
+            return _make_invalid_polars(len(panels))
         cn_r_base_scale = abs(cal.cn_r_base) / 0.22
         out_polars: List[VLMPolar] = []
         for spd in speeds:

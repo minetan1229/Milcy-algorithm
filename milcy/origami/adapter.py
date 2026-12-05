@@ -491,6 +491,50 @@ def validate_tier0(
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
+    cfg = getattr(candidate, "config", None)
+    if cfg is not None:
+        cfg_fields = [
+            ("paper_gsm", getattr(cfg, "paper_gsm", None)),
+            ("grain_angle_deg", getattr(cfg, "grain_angle_deg", None)),
+        ]
+        nose_cfg = getattr(cfg, "nose", None)
+        if nose_cfg is not None:
+            cfg_fields.extend([
+                ("nose.nose_ballast_g", getattr(nose_cfg, "nose_ballast_g", None)),
+                ("nose.nose_length_ratio", getattr(nose_cfg, "nose_length_ratio", None)),
+                ("nose.taper_ratio", getattr(nose_cfg, "taper_ratio", None)),
+            ])
+        keel_cfg = getattr(cfg, "keel", None)
+        if keel_cfg is not None:
+            cfg_fields.extend([
+                ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", None)),
+                ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", None)),
+            ])
+        wing_cfg = getattr(cfg, "wing", None)
+        if wing_cfg is not None:
+            cfg_fields.extend([
+                ("wing.wingspan_ratio", getattr(wing_cfg, "wingspan_ratio", None)),
+                ("wing.dihedral_deg", getattr(wing_cfg, "dihedral_deg", None)),
+                ("wing.elevon_left_deg", getattr(wing_cfg, "elevon_left_deg", None)),
+                ("wing.elevon_right_deg", getattr(wing_cfg, "elevon_right_deg", None)),
+                ("wing.winglet_angle_deg", getattr(wing_cfg, "winglet_angle_deg", None)),
+            ])
+        for fname, fval in cfg_fields:
+            if fval is None or isinstance(fval, bool):
+                reasons.append(f"Invalid config parameter {fname}: {fval!r}")
+                continue
+            try:
+                fnum = float(fval)
+            except (TypeError, ValueError):
+                reasons.append(f"Invalid config parameter {fname}: {fval!r}")
+                continue
+            if not math.isfinite(fnum):
+                reasons.append(f"Non-finite config parameter {fname}: {fval!r}")
+                continue
+            if fname == "paper_gsm" and not (50.0 <= fnum <= 250.0):
+                reasons.append(f"paper_gsm {fnum:.2f} out of physical range [50.0, 250.0]")
+            elif fname == "nose.nose_ballast_g" and not (0.0 <= fnum <= 1.5):
+                reasons.append(f"nose_ballast_g {fnum:.3f} out of allowed range [0.0, 1.5]")
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -754,7 +798,8 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            raw_ballast_g = float(getattr(config.nose, "nose_ballast_g", 0.0))
+            ballast_g = max(0.0, min(1.5, raw_ballast_g)) if math.isfinite(raw_ballast_g) else 0.0
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
