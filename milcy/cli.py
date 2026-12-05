@@ -49,6 +49,9 @@ def run_pipeline(
     grid_bins: Optional[Tuple[int, int, int]] = None,
     grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
     use_surrogate: Optional[bool] = None,
+    perturbation_weight: Optional[float] = None,
+    use_mcts: bool = True,
+    use_trim: bool = True,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     cfg = _load_yaml_config(config_path)
@@ -78,11 +81,13 @@ def run_pipeline(
     out.mkdir(parents=True, exist_ok=True)
 
     adapter = OrigamiAdapter()
+    eff_pert_weight = float(bench_cfg.get("perturbation_weight", 0.25)) if perturbation_weight is None else float(perturbation_weight)
+    eff_use_surrogate = bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate)
     benchmark = DeterministicFlightBenchmark(
         duration_s=float(bench_cfg.get("duration_s", 6.0)),
         dt=float(bench_cfg.get("dt", 0.002)),
         device=device,
-        perturbation_weight=float(bench_cfg.get("perturbation_weight", 0.25)),
+        perturbation_weight=eff_pert_weight,
     )
     archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
     engine = MAPElitesEngine(
@@ -90,14 +95,15 @@ def run_pipeline(
         benchmark=benchmark,
         adapter=adapter,
         seed=seed,
-        use_surrogate=bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate),
+        use_surrogate=eff_use_surrogate,
         surrogate_oversample=int(surr_cfg.get("oversample", 3)),
         surrogate_ucb_kappa=float(surr_cfg.get("ucb_kappa", 0.5)),
         surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
     )
 
     # Stage 1 & 2: MCTS bootstrap + 3D MAP-Elites illumination (VLM + lightweight 6DoF)
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
+    if use_mcts and bootstrap_count > 0:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
     if hasattr(engine, 'run_batch_iterations') and batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
@@ -138,7 +144,8 @@ def run_pipeline(
 
     exported: list[Dict[str, Any]] = []
     for elite in elites:
-        trimmer.optimize_trim(elite)
+        if use_trim and trim_iterations > 0:
+            trimmer.optimize_trim(elite)
         if elite.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             elite.benchmark = benchmark.evaluate_high_fidelity(elite)
         rob = evaluator.evaluate(elite, seed=seed)
@@ -169,12 +176,32 @@ def run_pipeline(
             json.dumps(entry, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
+    archive_elites = archive.get_elites()
+    qd_score = float(
+        sum(max(0.0, float(c.benchmark.composite_score)) for c in archive_elites if c.benchmark is not None)
+    )
     summary = {
         "seed": seed,
         "backend": benchmark.sim.backend.name,
         "iterations": iterations,
-        "archive_elites": len(archive.get_elites()),
+        "archive_elites": len(archive_elites),
         "coverage": archive.coverage(),
+        "qd_score": qd_score,
+        "total_evaluations": int(archive.total_evaluations),
+        "rejected_evaluations": int(archive.rejected_evaluations),
+        "config_snapshot": {
+            "use_surrogate": eff_use_surrogate,
+            "use_mcts": bool(use_mcts),
+            "use_trim": bool(use_trim) and trim_iterations > 0,
+            "perturbation_weight": eff_pert_weight,
+            "grid_bins": list(bins),
+            "grid_ranges": [list(r) for r in ranges],
+            "batch_size": int(batch_size),
+            "bootstrap_count": int(bootstrap_count) if use_mcts else 0,
+            "mcts_iterations": int(mcts_iterations) if use_mcts else 0,
+            "trim_iterations": int(trim_iterations) if use_trim else 0,
+            "cfd_calibration_version": str(getattr(benchmark.vlm.calibration, "version", "")),
+        },
         "top_results": exported,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -193,6 +220,10 @@ def main() -> None:
     parser.add_argument("--trim-iterations", type=int, default=10)
     parser.add_argument("--bootstrap-count", type=int, default=5)
     parser.add_argument("--mcts-iterations", type=int, default=20)
+    parser.add_argument("--no-surrogate", action="store_true", help="Disable SAIL RBF surrogate pre-screening")
+    parser.add_argument("--no-mcts", action="store_true", help="Disable Stage 1 MCTS skeleton bootstrap")
+    parser.add_argument("--no-trim", action="store_true", help="Disable Stage 3 Nelder-Mead trim optimization")
+    parser.add_argument("--perturbation-weight", type=float, default=None, help="Override launch/aero perturbation weight")
     args = parser.parse_args()
 
     res = run_pipeline(
@@ -206,6 +237,10 @@ def main() -> None:
         config_path=args.config,
         device=args.device,
         batch_size=args.batch_size,
+        use_surrogate=False if args.no_surrogate else None,
+        perturbation_weight=args.perturbation_weight,
+        use_mcts=not args.no_mcts,
+        use_trim=not args.no_trim,
     )
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
