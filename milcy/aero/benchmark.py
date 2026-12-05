@@ -442,13 +442,17 @@ class DeterministicFlightBenchmark:
                 low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
                 mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
 
-                if low_m.diverged or mid_m.diverged:
+                if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
                         mid_speed=mid_m,
                         composite_score=0.0,
                         valid=False,
-                        rejection_reason="Flight diverged",
+                        rejection_reason=(
+                            "Flight diverged"
+                            if (low_m.diverged or mid_m.diverged)
+                            else "Flight crashed"
+                        ),
                     )
                     cand.benchmark = res
                 else:
@@ -661,13 +665,17 @@ class DeterministicFlightBenchmark:
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
-        if low_m.diverged or mid_m.diverged:
+        if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
             res_div = FlightBenchmarkResult(
                 low_speed=low_m,
                 mid_speed=mid_m,
                 composite_score=0.0,
                 valid=False,
-                rejection_reason="High-fidelity flight diverged",
+                rejection_reason=(
+                    "High-fidelity flight diverged"
+                    if (low_m.diverged or mid_m.diverged)
+                    else "High-fidelity flight crashed"
+                ),
             )
             candidate.benchmark = res_div
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
