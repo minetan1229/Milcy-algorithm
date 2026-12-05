@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple
+from typing import List, Sequence, Tuple, Optional
 
 from milcy.interfaces import (
     MAX_FOLD_STEPS,
@@ -140,15 +140,31 @@ def validate_crease_pattern_physics(
     paper_gsm: float = 100.0,
     nose_fold_count: int = 4,
     nose_length_ratio: float = 0.28,
+    actual_nose_length_m: Optional[float] = None,
 ) -> FoldabilityAuditResult:
-    """Audit a fold sequence for Gallivan thickness limits and flat-foldability."""
+    """Audit a fold sequence for physical paper-thickness bend limits and flat-foldability."""
     reasons: List[str] = []
     thickness = paper_thickness_m(paper_gsm)
-    # Multi-axis origami nose folds (fold_count=5/6) tuck separate inner collar/flap layers
-    # rather than halving the entire stack again; cap effective sequential halvings at 5 for fold_count<=6.
-    eff_seq_folds = min(int(nose_fold_count), 5) if int(nose_fold_count) <= 6 else int(nose_fold_count)
-    required_len = gallivan_min_fold_length_m(thickness, eff_seq_folds)
-    available_len = max(1.0e-4, float(nose_length_ratio) * SHEET_LENGTH_M)
+    n_fc = int(nose_fold_count)
+    if n_fc <= 4:
+        required_len = gallivan_min_fold_length_m(thickness, n_fc)
+    elif n_fc == 5:
+        # 5th fold (nose_reinforce) folds inner collar sub-layers rather than full 32-ply halving
+        g4 = gallivan_min_fold_length_m(thickness, 4)
+        g5 = gallivan_min_fold_length_m(thickness, 5)
+        required_len = g4 + 0.60 * (g5 - g4)
+    elif n_fc == 6:
+        # 6th fold (nose_tuck) adds local 16-ply tuck bend allowance without halving to 64 plies
+        g4 = gallivan_min_fold_length_m(thickness, 4)
+        g5 = gallivan_min_fold_length_m(thickness, 5)
+        required_len = g4 + 0.60 * (g5 - g4) + 0.5 * math.pi * thickness * 16.0
+    else:
+        required_len = gallivan_min_fold_length_m(thickness, n_fc)
+    if actual_nose_length_m is not None and math.isfinite(float(actual_nose_length_m)):
+        available_len = max(1.0e-4, float(actual_nose_length_m))
+    else:
+        # Respect layout.py eff_nose_v >= 0.6465 clamp so nose_length_ratio cannot fabricate phantom space
+        available_len = max(1.0e-4, min(float(nose_length_ratio), 1.0 - 0.6465) * SHEET_LENGTH_M)
     thickness_ok = required_len <= available_len
     if not thickness_ok:
         reasons.append(

@@ -306,6 +306,7 @@ class GripThresholds:
     min_grip_height_m: float = 0.008
     min_grip_length_m: float = 0.030
     min_grip_layers: int = 2
+    max_grip_layers: int = 20
     cg_tolerance_m: float = 0.015
     grip_half_width_m: float = 0.012
     max_penetrations: int = 0
@@ -1536,11 +1537,13 @@ def evaluate_grip(
     half_width = max(limits.grip_half_width_m, 1.0e-6)
     central = [face for face in faces if abs(face.centroid3d[2]) <= half_width]
     outer = [face for face in faces if abs(face.centroid3d[2]) > half_width]
+    central_vert = [face for face in central if abs(face.normal[2]) > 0.7]
+    keel_faces = central_vert if central_vert else central
 
-    # The stations of the central slab: the fore/aft extent of every panel.
+    # The stations of the vertical keel slab: the fore/aft extent of every vertical keel panel.
     edges: set = set()
     spans: List[Tuple[float, float, FoldedFace]] = []
-    for face in central:
+    for face in keel_faces:
         if not face.poly3d:
             continue
         xs = [point[0] for point in face.poly3d]
@@ -1565,20 +1568,37 @@ def evaluate_grip(
         ]
         if not covering:
             continue
-        layers = len(covering)
-        # Measure actual cross-section height at x = middle (not distant polygon vertices)
+        # Measure actual (x, y) cross-section intervals and true simultaneous ply overlap at x = middle
         ys: List[float] = []
+        y_events: List[Tuple[float, int]] = []
         for face in covering:
             pts = face.poly3d
             n_pts = len(pts)
+            f_ys: List[float] = []
             for k in range(n_pts):
                 pa = pts[k]
                 pb = pts[(k + 1) % n_pts]
                 if abs(pa[0] - middle) <= 1.0e-9:
-                    ys.append(pa[1])
+                    f_ys.append(pa[1])
                 if (pa[0] < middle < pb[0]) or (pb[0] < middle < pa[0]):
                     t = (middle - pa[0]) / (pb[0] - pa[0])
-                    ys.append(pa[1] + t * (pb[1] - pa[1]))
+                    f_ys.append(pa[1] + t * (pb[1] - pa[1]))
+            if f_ys:
+                ylo, yhi = min(f_ys), max(f_ys)
+                ys.extend((ylo, yhi))
+                if yhi - ylo > 1.0e-9:
+                    y_events.append((ylo, 1))
+                    y_events.append((yhi, -1))
+        if y_events:
+            y_events.sort(key=lambda ev: (ev[0], ev[1]))
+            cur_ply = 0
+            layers = 0
+            for _, delta in y_events:
+                cur_ply += delta
+                if cur_ply > layers:
+                    layers = cur_ply
+        else:
+            layers = len(covering)
         if not ys:
             ys = [point[1] for face in covering for point in face.poly3d]
         height = max(ys) - min(ys)
