@@ -20,7 +20,7 @@ from milcy.interfaces import (
     AirframeGeometry,
     ParametricOrigamiConfig,
 )
-from milcy.origami.domain import MAX_PAPER_GSM, MIN_PAPER_GSM, FoldedFace, Vec3
+from milcy.origami.domain import MAX_PAPER_GSM, MIN_PAPER_GSM, FoldedFace, Vec3, check_justin_non_crossing
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
@@ -58,9 +58,7 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
-    stack_clear = max(eps, 0.15e-3)
-    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
+    if (d0 >= -eps and d1 >= -eps) or (d0 <= eps and d1 <= eps):
         return False
     denom = d0 - d1
     if abs(denom) <= 1.0e-12:
@@ -82,91 +80,13 @@ def detect_strict_self_intersections(
     tolerance: float = 1.0e-6,
     polygons: Optional[Dict[int, List[Vec3]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Detect both vertex-containment and 3D edge-piercing-face (X-crossing) penetrations."""
-    hits = detect_penetrations(
+    """Unified strict 3D self-intersection detection (Möller-Trumbore + coplanar SAT, eps=1e-6)."""
+    return detect_penetrations(
         faces,
         adjacency=adjacency,
         tolerance=tolerance,
         polygons=polygons,
     )
-    seen_pairs = {
-        (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
-        for h in hits
-    }
-    adjacent = {
-        (min(int(a), int(b)), max(int(a), int(b)))
-        for a, b in (adjacency or ())
-    }
-
-    count = len(faces)
-    for i in range(count):
-        fi = faces[i]
-        pi = list(polygons.get(fi.fid, fi.poly3d)) if polygons is not None else list(fi.poly3d)
-        if len(pi) < 3:
-            continue
-        raw_pi = list(fi.poly3d)
-        for j in range(i + 1, count):
-            fj = faces[j]
-            pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
-            if pair_key in adjacent or pair_key in seen_pairs:
-                continue
-            pj = list(polygons.get(fj.fid, fj.poly3d)) if polygons is not None else list(fj.poly3d)
-            if len(pj) < 3:
-                continue
-
-            pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
-                        pierced = True
-                        break
-            # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
-            if pierced and polygons is not None:
-                raw_pj = list(fj.poly3d)
-                raw_pierced = any(
-                    _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
-                    for k in range(len(raw_pi))
-                ) or any(
-                    _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
-                    for k in range(len(raw_pj))
-                )
-                pierced = raw_pierced
-            if not pierced:
-                n_dot = abs(
-                    fi.normal[0] * fj.normal[0]
-                    + fi.normal[1] * fj.normal[1]
-                    + fi.normal[2] * fj.normal[2]
-                )
-                if n_dot > 0.99:
-                    from milcy.origami.genome import segments_cross
-
-                    # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
-                    edge_eps = max(float(tolerance), 1.0e-5)
-                    for ki in range(len(pi)):
-                        a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
-                        for kj in range(len(pj)):
-                            if segments_cross(a0, a1, pj[kj], pj[(kj + 1) % len(pj)], edge_eps):
-                                pierced = True
-                                break
-                        if pierced:
-                            break
-
-            if pierced:
-                seen_pairs.add(pair_key)
-                hits.append(
-                    {
-                        "face_a": int(fi.fid),
-                        "face_b": int(fj.fid),
-                        "group_a": fi.group,
-                        "group_b": fj.group,
-                        "type": "edge_piercing_face",
-                    }
-                )
-    return hits
 
 
 def _compute_true_silhouette_area_m2(
@@ -451,12 +371,17 @@ def extract_airframe_geometry(
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
-            sep_polys = separated_polygons(geometry_obj, alpha=0.30)
+            sep_polys = separated_polygons(geometry_obj, alpha=1.0)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
-            if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
-                fold_valid = False
+            if layers_info is not None:
+                if bool(getattr(layers_info, "has_cycle", False)):
+                    fold_valid = False
+                if int(getattr(layers_info, "crease_trapping_violations", 0)) > 0:
+                    fold_valid = False
+                if check_justin_non_crossing(faces, geometry_obj.pattern, layers_info):
+                    fold_valid = False
             if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
                 fold_valid = False
             try:

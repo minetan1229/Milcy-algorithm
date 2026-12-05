@@ -46,7 +46,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from milcy.origami.domain import (
-    LAYER_PITCH_M,
     MIN_PAPER_GSM,
     SHEET_LENGTH_M,
     SHEET_WIDTH_M,
@@ -242,6 +241,7 @@ class GenomeGeometry:
     chord_m: float
     total_area_m2: float
     max_layers: int
+    paper_gsm: float = 100.0
 
     def bounds(self) -> Tuple[Vec3, Vec3]:
         """Axis aligned bounds of the folded solid."""
@@ -952,7 +952,7 @@ def fold_genome(
                     )
                     for lk in pf.links
                 ]
-    layers = assign_layers(faces, _group_order(genome))
+    layers = assign_layers(faces, _group_order(genome), pattern=pattern)
 
     gsm_val = float(paper_gsm)
     safe_gsm = max(gsm_val, MIN_PAPER_GSM) if math.isfinite(gsm_val) else MIN_PAPER_GSM
@@ -1050,6 +1050,7 @@ def fold_genome(
         chord_m=chord,
         total_area_m2=total_area,
         max_layers=layers.max_layers,
+        paper_gsm=safe_gsm,
     )
 
 
@@ -1206,16 +1207,20 @@ def _segments_cross(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3, eps: float) -> bool:
 def _separated_polygons(
     geometry: GenomeGeometry,
     alpha: float = 1.0,
+    pitch_m: Optional[float] = None,
 ) -> Dict[int, List[Vec3]]:
-    """The panel polygons with the layer stack separated.
+    """The panel polygons with the layer stack separated by physical paper thickness.
 
-    In the raw folded geometry the layers of a stack are exactly coplanar -
-    the paper is infinitely thin there.  The solid separates them by the
-    layer pitch, so the self-intersection test has to run on the separated
-    polygons, otherwise every legitimate stack would be reported as the
-    paper passing through itself.
+    Uses a single canonical physical paper thickness pitch derived from paper_gsm
+    so extract_airframe_geometry, evaluate_grip, and validate_tier0 agree identically.
     """
-    separation = LAYER_PITCH_M * max(alpha, 0.0)
+    if pitch_m is None:
+        gsm_raw = float(getattr(geometry, "paper_gsm", 100.0))
+        safe_gsm = max(gsm_raw, MIN_PAPER_GSM) if math.isfinite(gsm_raw) else MIN_PAPER_GSM
+        base_pitch = (safe_gsm * 1.0e-3) / 800.0
+    else:
+        base_pitch = max(float(pitch_m), 0.0)
+    separation = base_pitch * max(alpha, 0.0)
     polygons: Dict[int, List[Vec3]] = {}
     for face in geometry.faces:
         reference = geometry.layers.reference.get(face.fid, (0.0, 0.0, 1.0))
@@ -1296,6 +1301,18 @@ def detect_penetrations(
             if distance > radius[i] + radius[j] + tolerance:
                 continue
             if _panels_intersect(face_i, face_j, poly_i, poly_j, tolerance):
+                # When separated polygons are used, exclude artificial non-coplanar hinge-offset
+                # crossings if the exact unseparated 3D polygons (eps=1e-6) do not intersect.
+                if polygons is not None:
+                    ndot_raw = abs(
+                        face_i.normal[0] * face_j.normal[0]
+                        + face_i.normal[1] * face_j.normal[1]
+                        + face_i.normal[2] * face_j.normal[2]
+                    )
+                    if ndot_raw < 0.9999 and not _panels_intersect(
+                        face_i, face_j, face_i.poly3d, face_j.poly3d, tolerance
+                    ):
+                        continue
                 hits.append(
                     {
                         "face_a": int(face_i.fid),
@@ -1341,35 +1358,16 @@ def _panels_intersect(
     poly_b: Sequence[Vec3],
     tolerance: float,
 ) -> bool:
-    """Does one panel pass through the other?
+    """Exact 3D panel-panel intersection via Möller-Trumbore + coplanar SAT (zero shallow-angle blind spots)."""
+    from milcy.origami.geometry_utils import panels_intersect_3d
 
-    The unambiguous test is **containment**: a corner of one panel that lies
-    strictly inside the other panel means the paper of the first one is
-    inside the second one, which no pair of hands can produce.
-    """
-    for point in poly_a:
-        if _point_in_polygon3d(point, poly_b, face_b.normal, tolerance):
-            return True
-    for point in poly_b:
-        if _point_in_polygon3d(point, poly_a, face_a.normal, tolerance):
-            return True
-    # Test proper 3D edge-through-polygon piercing for non-parallel faces (catches X-crossings
-    # missed by vertex-containment alone while avoiding false positives on flat-stacked parallel plies).
-    n_a, n_b = len(poly_a), len(poly_b)
-    ndot = abs(
-        face_a.normal[0] * face_b.normal[0]
-        + face_a.normal[1] * face_b.normal[1]
-        + face_a.normal[2] * face_b.normal[2]
+    return panels_intersect_3d(
+        poly_a,
+        face_a.normal,
+        poly_b,
+        face_b.normal,
+        eps=max(float(tolerance), 1.0e-6),
     )
-    if ndot < 0.995:
-        pierce_tol = max(tolerance, 1.6e-3)
-        for i in range(n_a):
-            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, face_b.normal, pierce_tol):
-                return True
-        for j in range(n_b):
-            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, face_a.normal, pierce_tol):
-                return True
-    return False
 
 
 def _centroid(points: Sequence[Vec3]) -> Vec3:
