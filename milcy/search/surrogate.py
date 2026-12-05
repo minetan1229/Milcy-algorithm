@@ -9,9 +9,10 @@ Physics guardrail:
 
 from __future__ import annotations
 
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
+from scipy.linalg import solve_triangular
 
 from milcy.interfaces import ParametricOrigamiConfig
 
@@ -104,7 +105,7 @@ class RBFSurrogateModel:
             # Retain top-25% elites plus most recent 75% to avoid FIFO forgetting of high-performing regions
             n_elite = max(1, self.max_samples // 4)
             ys_arr = np.asarray(self._ys, dtype=np.float64)
-            elite_idxs = set(int(i) for i in np.argsort(-ys_arr)[:n_elite])
+            elite_idxs = set(int(i) for i in np.argsort(-ys_arr, kind="stable")[:n_elite])
             keep_idxs = sorted(elite_idxs)
             for i in range(len(self._ys) - 1, -1, -1):
                 if len(keep_idxs) >= self.max_samples:
@@ -117,8 +118,11 @@ class RBFSurrogateModel:
         self._dirty = True
 
     def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        diff = a[:, None, :] - b[None, :, :]
-        sq_dist = np.sum(diff * diff, axis=-1)
+        aa = np.sum(a * a, axis=1, keepdims=True)
+        bb = aa.T if (a is b) else np.sum(b * b, axis=1, keepdims=True).T
+        sq_dist = np.maximum(aa + bb - 2.0 * (a @ b.T), 0.0)
+        if a is b:
+            np.fill_diagonal(sq_dist, 0.0)
         return np.exp(-0.5 * sq_dist / (self.length_scale * self.length_scale))
 
     def _fit_if_needed(self) -> bool:
@@ -141,15 +145,19 @@ class RBFSurrogateModel:
             K[np.diag_indices_from(K)] += 1.0e-2
             L = np.linalg.cholesky(K)
 
-        v = np.linalg.solve(L, y_norm)
-        alpha = np.linalg.solve(L.T, v)
+        v = solve_triangular(L, y_norm, lower=True, check_finite=False)
+        alpha = solve_triangular(L, v, lower=True, trans="T", check_finite=False)
         self._X_fit = X
         self._L = L
         self._alpha = alpha
         self._dirty = False
         return True
 
-    def predict(self, configs: Sequence[ParametricOrigamiConfig]) -> Tuple[np.ndarray, np.ndarray]:
+    def predict(
+        self,
+        configs: Sequence[ParametricOrigamiConfig],
+        _xq: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, np.ndarray]:
         """Return (mean_scores, std_scores) for candidate configurations."""
         n = len(configs)
         if n == 0:
@@ -157,23 +165,27 @@ class RBFSurrogateModel:
         if not self._fit_if_needed():
             return np.zeros(n, dtype=np.float64), np.ones(n, dtype=np.float64)
 
-        Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+        Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
         K_star = self._kernel(Xq, self._X_fit)  # (n, N)
         mu_norm = K_star @ self._alpha
-        v = np.linalg.solve(self._L, K_star.T)  # (N, n)
+        v = solve_triangular(self._L, K_star.T, lower=True, check_finite=False)  # (N, n)
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
         mu = self._y_mean + self._y_std * mu_norm
         std = self._y_std * np.sqrt(var_norm)
         return mu, std
 
-    def predict_feasibility(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
+    def predict_feasibility(
+        self,
+        configs: Sequence[ParametricOrigamiConfig],
+        _xq: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
         """Estimate P(feasible | x) via RBF Nadaraya-Watson with Beta(2, 1) prior smoothing."""
         n = len(configs)
         if n == 0:
             return np.empty((0,), dtype=np.float64)
         if not self._feas_xs:
             return np.ones(n, dtype=np.float64)
-        Xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+        Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
         Xf = np.stack(self._feas_xs, axis=0)
         yf = np.asarray(self._feas_ys, dtype=np.float64)
         W = self._kernel(Xq, Xf)  # (n, M)
@@ -196,11 +208,16 @@ class RBFSurrogateModel:
             return []
         if k >= n:
             return list(range(n))
-        mu, std = self.predict(configs)
+        if "predict" not in self.__dict__ and "predict_feasibility" not in self.__dict__:
+            xq = np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
+            mu, std = self.predict(configs, _xq=xq)
+            p_feas = self.predict_feasibility(configs, _xq=xq)
+        else:
+            mu, std = self.predict(configs)
+            p_feas = self.predict_feasibility(configs)
         ucb = mu + float(kappa) * std
-        p_feas = self.predict_feasibility(configs)
         # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
         ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
         acq = p_feas * ucb_pos
-        order = np.argsort(-acq)
+        order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]
