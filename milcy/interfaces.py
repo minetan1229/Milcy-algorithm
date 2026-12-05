@@ -257,26 +257,31 @@ class ParametricNoseSpec:
     """Phase 1: Nose multi-layer fold sequence parameters.
 
     Folds nose layers 3 to 6 times to shift CG forward and ensure tip rigidity.
+    Note: ``fold_angles_deg`` is deprecated/reserved for schema compatibility
+    and is not consumed by ``layout.py`` or ``compiler.py``.
     """
 
     fold_count: int = 4  # 3..6 folds
     taper_ratio: float = 0.65  # 0.4..0.85
     nose_length_ratio: float = 0.28  # fraction of sheet length
     nose_ballast_g: float = 0.0  # Optional physical nose ballast [g] (0.0 = pure paper, up to 1.5g clip)
-    fold_angles_deg: Tuple[float, ...] = (180.0, -180.0, 180.0, -180.0)
+    fold_angles_deg: Tuple[float, ...] = (180.0, -180.0, 180.0, -180.0)  # deprecated/reserved
 
 
 @dataclass(frozen=True)
 class ParametricKeelSpec:
-    """Phase 2: Keel depth & lock fold parameters.
+    """Phase 2: Keel depth & centerline offset parameters.
 
     Guarantees grip_thresholds (height >= 8mm, >= 2 layers) structurally.
+    Note: ``has_lock_fold``, ``lock_fold_angle_deg``, and ``keel_layers`` are
+    deprecated/reserved for schema compatibility and are not consumed by
+    ``layout.py`` or ``compiler.py``.
     """
 
     keel_depth_ratio: float = 0.08  # relative to length (~16-24mm)
-    has_lock_fold: bool = True
-    lock_fold_angle_deg: float = 180.0
-    keel_layers: int = 4
+    has_lock_fold: bool = True  # deprecated/reserved
+    lock_fold_angle_deg: float = 180.0  # deprecated/reserved
+    keel_layers: int = 4  # deprecated/reserved
     crease_offset_u: float = 0.5
 
 
