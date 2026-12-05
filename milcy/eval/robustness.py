@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import List, Optional
 
-from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
+from milcy.aero.benchmark import DeterministicFlightBenchmark, build_flexed_polar, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
 
@@ -40,7 +39,7 @@ class RobustnessEvaluator:
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 10 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
-        if candidate.metadata.get("tier0_valid") is False:
+        if candidate.metadata.get("tier0_valid") is not True:
             return RobustnessReport(
                 candidate_id=candidate.candidate_id,
                 dryden_survival_rate=0.0,
@@ -78,44 +77,56 @@ class RobustnessEvaluator:
                 details={"error": "degenerate_vlm_mesh"},
             )
 
-        tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
+        assess = self.benchmark.compute_aeroelastic_assessment(
             candidate, polar, speed_mps=10.0
         )
-        cl_beta_flex = (
-            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-            if polar.cl_beta is not None
-            else None
+        if assess.buckled:
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={
+                    "error": "aeroelastic_buckling",
+                    "panel_count": polar.panel_count,
+                    "aeroelastic_tip_ratio": assess.tip_ratio,
+                    "stiffness_factor": 0.0,
+                    "torsional_divergence_speed_mps": assess.torsional_divergence_speed_mps,
+                    "keel_buckling_safety_factor": assess.keel_buckling_safety_factor,
+                },
+            )
+        tip_ratio, flex_dih_deg, stiff_factor = (
+            assess.tip_ratio,
+            assess.dihedral_shift_deg,
+            assess.stiffness_factor,
         )
-        polar_flex = replace(
-            polar,
-            dihedral_deg=polar.dihedral_deg + flex_dih_deg,
-            cl_beta=cl_beta_flex,
-            cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
-        )
-        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch)
-        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0010)
-        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)
+        polar_flex = build_flexed_polar(polar, tip_ratio, flex_dih_deg)
+        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch) on flexed polar
+        polar_asym_pos = replace(polar_flex, cl_roll0=polar_flex.cl_roll0 + 0.0025, cn_yaw0=polar_flex.cn_yaw0 - 0.0010)
+        polar_asym_neg = replace(polar_flex, cl_roll0=polar_flex.cl_roll0 - 0.0025, cn_yaw0=polar_flex.cn_yaw0 + 0.0010)
         # Physics-scaled CG shift perturbations (+/- 4mm clip/fold shift):
         #   dCm_alpha = (dx_cg / c_ref) * CL_alpha,  dCm0 = (dx_cg / c_ref) * CL0
         dx_cg_m = 0.004
-        c_ref_safe = max(float(polar.ref_chord_m), 0.05)
-        d_cm_alpha = (dx_cg_m / c_ref_safe) * float(polar.cl_alpha)
-        d_cm0 = (dx_cg_m / c_ref_safe) * float(polar.cl0)
-        cm_a_aft = polar.cm_alpha + d_cm_alpha
-        cm_a_fwd = polar.cm_alpha - d_cm_alpha
-        sm_aft = -cm_a_aft / max(float(polar.cl_alpha), 0.2)
-        sm_fwd = -cm_a_fwd / max(float(polar.cl_alpha), 0.2)
+        c_ref_safe = max(float(polar_flex.ref_chord_m), 0.05)
+        d_cm_alpha = (dx_cg_m / c_ref_safe) * float(polar_flex.cl_alpha)
+        d_cm0 = (dx_cg_m / c_ref_safe) * float(polar_flex.cl0)
+        cm_a_aft = polar_flex.cm_alpha + d_cm_alpha
+        cm_a_fwd = polar_flex.cm_alpha - d_cm_alpha
+        sm_aft = -cm_a_aft / max(float(polar_flex.cl_alpha), 0.2)
+        sm_fwd = -cm_a_fwd / max(float(polar_flex.cl_alpha), 0.2)
         sm_aft_norm = float(max(0.0, min(1.0, sm_aft / 0.30))) if sm_aft > 0.0 else 0.0
         sm_fwd_norm = float(max(0.0, min(1.0, sm_fwd / 0.30))) if sm_fwd > 0.0 else 0.0
-        polar_cg_aft = replace(polar, cm_alpha=cm_a_aft, cm0=polar.cm0 + d_cm0, static_margin_norm=sm_aft_norm)
-        polar_cg_fwd = replace(polar, cm_alpha=cm_a_fwd, cm0=polar.cm0 - d_cm0, static_margin_norm=sm_fwd_norm)
+        polar_cg_aft = replace(polar_flex, cm_alpha=cm_a_aft, cm0=polar_flex.cm0 + d_cm0, static_margin_norm=sm_aft_norm)
+        polar_cg_fwd = replace(polar_flex, cm_alpha=cm_a_fwd, cm0=polar_flex.cm0 - d_cm0, static_margin_norm=sm_fwd_norm)
 
-        # Batch layout (16 flights):
+        # Batch layout (16 flights) — all flights use aeroelastically flexed polar_flex (SSOT with Stage 2):
         # [0..4]=Dryden(5, incl. vertical draft), [5..8]=LaunchJitter(4, incl. speed/pitch spread),
         # [9]=HighPitch(1), [10..11]=FoldAsymmetry(2), [12..13]=CGShift(2), [14..15]=CombinedDisturbance(2)
         polars = (
-            [polar] * 5
-            + [polar, polar, polar_flex, polar_flex]
+            [polar_flex] * 5
+            + [polar_flex, polar_flex, polar_flex, polar_flex]
             + [polar_flex]
             + [polar_asym_pos, polar_asym_neg]
             + [polar_cg_aft, polar_cg_fwd]
@@ -203,7 +214,7 @@ class RobustnessEvaluator:
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
-        ) * stab_gate
+        ) * stab_gate * stiff_factor
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),
@@ -217,6 +228,10 @@ class RobustnessEvaluator:
                 "cm_alpha": polar.cm_alpha,
                 "static_stability_factor": stab_gate,
                 "stiffness_factor": stiff_factor,
+                "aeroelastic_tip_ratio": float(tip_ratio),
+                "polar_flex_induced_k": float(polar_flex.induced_k),
+                "torsional_divergence_speed_mps": float(assess.torsional_divergence_speed_mps),
+                "keel_buckling_safety_factor": float(assess.keel_buckling_safety_factor),
                 "fold_asymmetry_score": float(fold_asym_score),
                 "cg_shift_score": float(cg_shift_score),
                 "combined_disturbance_score": float(combined_score),

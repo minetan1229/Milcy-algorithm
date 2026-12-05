@@ -2669,24 +2669,53 @@ def apply_aeroelastic(
     (§A-15, the physics stays one-directional).  Calling it therefore changes
     the geometry on purpose and only where the caller asks for it.
     """
-    if bend_deg == 0.0 and twist_deg == 0.0:
+    if (bend_deg == 0.0 and twist_deg == 0.0) or not mesh.positions:
         return mesh
     bend = math.radians(bend_deg)
     twist = math.radians(twist_deg)
+    xs = [p[0] for p in mesh.positions]
+    zs = [abs(p[2]) for p in mesh.positions]
+    semispan = max(zs) if zs else 0.0
+    if semispan < 1.0e-9:
+        return mesh
+    x_mid = 0.5 * (min(xs) + max(xs))
+    wing_ys = [
+        p[1]
+        for i, p in enumerate(mesh.positions)
+        if (float(mesh.elastic_weights[i]) if i < len(mesh.elastic_weights) else abs(p[2]) / semispan) > 0.0
+    ]
+    y_ref = (sum(wing_ys) / len(wing_ys)) if wing_ys else 0.0
     positions: List[Vec3] = []
-    for index, point in enumerate(mesh.positions):
-        elastic = mesh.elastic_weights[index]
-        chord = mesh.twist_weights[index]
-        normal = mesh.normals[index]
-        offset = elastic * elastic * bend * 0.25
-        lateral = elastic * chord * twist
-        positions.append(
-            (
-                point[0] + normal[0] * lateral,
-                point[1] + normal[1] * lateral + offset,
-                point[2] + normal[2] * lateral,
-            )
+    for index, (px, py, pz) in enumerate(mesh.positions):
+        elastic = (
+            float(mesh.elastic_weights[index])
+            if index < len(mesh.elastic_weights)
+            else abs(pz) / semispan
         )
+        if elastic <= 0.0:
+            positions.append((px, py, pz))
+            continue
+        # 1. Isometric chordwise section rotation (twist) about spanwise elastic axis x_mid
+        phi = elastic * twist
+        dx = px - x_mid
+        dy = py - y_ref
+        ct, st = math.cos(phi), math.sin(phi)
+        x1 = x_mid + dx * ct - dy * st
+        y1 = y_ref + dx * st + dy * ct
+        # 2. Isometric arc-length-preserving spanwise bending in the (z, y) plane
+        if abs(bend) > 1.0e-9:
+            sign_z = 1.0 if pz >= 0.0 else -1.0
+            s = abs(pz)
+            radius = semispan / bend
+            psi = s / radius
+            y_loc = y1 - y_ref
+            r_eff = radius - y_loc
+            z2 = sign_z * (r_eff * math.sin(psi))
+            y2 = y_ref + radius - r_eff * math.cos(psi)
+        else:
+            z2 = pz
+            y2 = y1
+        positions.append((x1, y2, z2))
     mesh.positions = positions
     return mesh
 
