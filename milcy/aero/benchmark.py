@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple
 
+from milcy.aero.aero_model import evaluate_attached_aero_scalar
 from milcy.aero.flight_6dof import FlightSummary, LightweightFlight6DoF
 from milcy.aero.vlm import VLMPolar, VLMSolver
 from milcy.interfaces import (
@@ -227,6 +228,87 @@ def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMe
     )
 
 
+def _solve_nonlinear_trim_alpha_rad(polar: VLMPolar) -> Optional[float]:
+    """Solve exact attached nonlinear pitching-moment equilibrium Cm(alpha) = 0 [rad].
+
+    Accounts for Polhamus leading-edge vortex pitch coupling via ``evaluate_attached_aero_scalar``.
+    Returns ``None`` when the polar is statically neutral/unstable (cm_alpha >= -1e-4).
+    """
+    cm_alpha = float(polar.cm_alpha)
+    if (not math.isfinite(cm_alpha)) or cm_alpha >= -1.0e-4:
+        return None
+    cl_alpha = float(polar.cl_alpha)
+    cl0 = float(polar.cl0)
+    cm0 = float(polar.cm0)
+    cd0 = float(polar.cd0)
+    induced_k = float(polar.induced_k)
+    polhamus_kv = float(polar.polhamus_kv)
+    polhamus_cm_coeff = float(polar.polhamus_cm_coeff)
+    cl_max = float(polar.cl_max)
+    x_ac_rel = cm_alpha / max(cl_alpha, 0.2)
+
+    alpha_lin = -cm0 / cm_alpha
+    if abs(polhamus_kv) <= 1.0e-12:
+        return float(alpha_lin) if math.isfinite(alpha_lin) else None
+
+    def _cm(alpha_rad: float) -> float:
+        _, _, _, cm_att = evaluate_attached_aero_scalar(
+            alpha=alpha_rad,
+            cl_lin=cl0 + cl_alpha * alpha_rad,
+            cm_lin=cm0 + cm_alpha * alpha_rad,
+            cd0=cd0,
+            induced_k=induced_k,
+            polhamus_kv=polhamus_kv,
+            x_ac_rel=x_ac_rel,
+            polhamus_cm_coeff=polhamus_cm_coeff,
+            cl_max=cl_max,
+        )
+        return float(cm_att)
+
+    lo_dom = -math.radians(30.0)
+    hi_dom = math.radians(45.0)
+    n_grid = 30
+    step = (hi_dom - lo_dom) / n_grid
+    best_bracket: Optional[Tuple[float, float, float, float]] = None
+    best_dist = float("inf")
+    prev_a = lo_dom
+    prev_f = _cm(prev_a)
+    if math.isfinite(prev_f) and abs(prev_f) <= 1.0e-12:
+        return prev_a
+    for idx in range(1, n_grid + 1):
+        cur_a = lo_dom + idx * step
+        cur_f = _cm(cur_a)
+        if not (math.isfinite(prev_f) and math.isfinite(cur_f)):
+            prev_a, prev_f = cur_a, cur_f
+            continue
+        if abs(cur_f) <= 1.0e-12:
+            return cur_a
+        if (prev_f > 0.0 and cur_f < 0.0) or (prev_f < 0.0 and cur_f > 0.0):
+            mid_a = 0.5 * (prev_a + cur_a)
+            dist = abs(mid_a - alpha_lin) if math.isfinite(alpha_lin) else abs(mid_a)
+            if dist < best_dist:
+                best_dist = dist
+                best_bracket = (prev_a, cur_a, prev_f, cur_f)
+        prev_a, prev_f = cur_a, cur_f
+
+    if best_bracket is None:
+        return float(alpha_lin) if math.isfinite(alpha_lin) else None
+
+    a_lo, a_hi, f_lo, _ = best_bracket
+    for _ in range(52):
+        a_mid = 0.5 * (a_lo + a_hi)
+        f_mid = _cm(a_mid)
+        if not math.isfinite(f_mid):
+            break
+        if abs(f_mid) <= 1.0e-12 or (a_hi - a_lo) <= 1.0e-12:
+            return float(a_mid)
+        if (f_lo > 0.0 and f_mid > 0.0) or (f_lo < 0.0 and f_mid < 0.0):
+            a_lo, f_lo = a_mid, f_mid
+        else:
+            a_hi = a_mid
+    return float(0.5 * (a_lo + a_hi))
+
+
 def stall_and_zoom_factor(
     polar: VLMPolar,
     low_max_alt_m: float,
@@ -238,9 +320,10 @@ def stall_and_zoom_factor(
     zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
     zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
     zoom_f = math.exp(-1.1 * zoom_low) * math.exp(-0.85 * zoom_mid)
-    # Trim angle of attack & stall margin check
-    if polar.cm_alpha < -1.0e-4:
-        alpha_trim_deg = math.degrees(-polar.cm0 / polar.cm_alpha)
+    # Trim angle of attack & stall margin check (exact nonlinear Polhamus Cm(alpha) = 0 equilibrium)
+    alpha_trim_rad = _solve_nonlinear_trim_alpha_rad(polar)
+    if alpha_trim_rad is not None and math.isfinite(alpha_trim_rad):
+        alpha_trim_deg = math.degrees(alpha_trim_rad)
         excess_trim = max(0.0, alpha_trim_deg - 8.5)
         stall_margin = float(polar.stall_alpha_deg) - alpha_trim_deg
         margin_deficit = max(0.0, 8.0 - stall_margin)
@@ -314,6 +397,7 @@ def _summary_to_metric(speed_mps: float, res: FlightSummary, launch_altitude_m: 
         max_abs_roll_deg=res.max_abs_roll_deg,
         ground_skim_fraction=res.ground_skim_fraction,
         launch_altitude_m=launch_altitude_m,
+        landing_vy_mps=res.landing_vy_mps,
     )
 
 
