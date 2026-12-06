@@ -928,7 +928,7 @@ def fold_genome(
     wing_ys = [pt[1] for f in faces if f.group in ("wing_l", "wing_r") for pt in f.poly3d]
     if body_ys and wing_ys:
         y_body_min = min(body_ys)
-        y_wing_root = min(wing_ys)
+        y_wing_root = max(body_ys)
         if y_body_min >= -1.0e-5 and y_wing_root > 1.0e-4:
             from dataclasses import replace as _dc_replace
 
@@ -941,6 +941,17 @@ def fold_genome(
                 )
                 for f in faces
             ]
+            for pf in pattern.faces:
+                pf.poly3d = [(p[0], p[1] - y_datum, p[2]) for p in pf.poly3d]
+                pf.trans = (pf.trans[0], pf.trans[1] - y_datum, pf.trans[2])
+                pf.links = [
+                    _dc_replace(
+                        lk,
+                        a=(lk.a[0], lk.a[1] - y_datum, lk.a[2]),
+                        b=(lk.b[0], lk.b[1] - y_datum, lk.b[2]),
+                    )
+                    for lk in pf.links
+                ]
     layers = assign_layers(faces, _group_order(genome))
 
     areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2

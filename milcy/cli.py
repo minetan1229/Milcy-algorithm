@@ -64,7 +64,7 @@ def run_pipeline(
         bins = (raw_bins[0], raw_bins[1], raw_bins[2])
     if grid_ranges is None:
         wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.18, 0.34])]
-        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.50])]
+        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.10, 0.65])]
         ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.75, 1.85])]
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (wl_raw[0], wl_raw[1]),

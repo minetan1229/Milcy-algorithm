@@ -27,6 +27,7 @@ from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
     point_in_polygon3d,
+    segments_cross,
     separated_polygons,
     adjacent_panel_pairs,
     detect_penetrations,
@@ -210,8 +211,6 @@ def detect_strict_self_intersections(
                             d_max = dk
                     if d_min > sep_thresh or d_max < -sep_thresh:
                         continue
-                    from milcy.origami.genome import segments_cross
-
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
                     for ki in range(len(pi)):
                         a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
@@ -887,22 +886,40 @@ def validate_tier0(
                 else:
                     geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                cached_rep = getattr(geometry_obj, "_tier0_grip_report_cache", None)
-                if cached_rep is not None:
-                    report = cached_rep
+                gc = getattr(candidate, "_tier0_grip_cache", None)
+                if (
+                    isinstance(gc, tuple)
+                    and len(gc) == 5
+                    and gc[0] == candidate.config
+                    and gc[1] is candidate.raw_genome
+                    and gc[2] is candidate.geometry
+                    and candidate.geometry is not None
+                    and int(candidate.geometry.penetrations) == gc[3]
+                ):
+                    p_raw = gc[4]
                 else:
-                    adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
-                    sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
-                    hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
-                    hits_t0.extend(
-                        detect_hinge_layer_penetrations(
-                            geometry_obj.pattern,
-                            geometry_obj.faces,
-                            getattr(geometry_obj, "layers", None),
+                    cached_rep = getattr(geometry_obj, "_tier0_grip_report_cache", None)
+                    if cached_rep is not None:
+                        report = cached_rep
+                    else:
+                        adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
+                        sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
+                        hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
+                        hits_t0.extend(
+                            detect_hinge_layer_penetrations(
+                                geometry_obj.pattern,
+                                geometry_obj.faces,
+                                getattr(geometry_obj, "layers", None),
+                            )
                         )
-                    )
-                    report = evaluate_grip(geometry_obj, penetrations=hits_t0)
-                p_raw = getattr(report, "penetrations", None)
+                        report = evaluate_grip(geometry_obj, penetrations=hits_t0)
+                    p_raw = getattr(report, "penetrations", None)
+                    if candidate.geometry is not None:
+                        setattr(
+                            candidate,
+                            "_tier0_grip_cache",
+                            (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw),
+                        )
                 p_invalid = False
                 p_count: Optional[int] = None
                 if p_raw is None or isinstance(p_raw, bool):

@@ -50,3 +50,25 @@ def test_calibration_holdout_all_five_metrics_and_deferred_tradeoffs_disclosed()
     assert "allow_elevon_slit=True" in doc
     assert "stl_export.py" in doc
     assert "[0.632, 1.210]" in doc
+
+
+def test_iss_509_pimple_and_asme_gci_disclosed_without_raw_tabs() -> None:
+    """PAPER_VERIFICATION_AND_LIMITATIONS.md must disclose OpenFOAM-v2512 pimple, ASME GCI, limitations, and have 0 tabs."""
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    assert "\t" not in doc, "Raw tab character found in PAPER_VERIFICATION_AND_LIMITATIONS.md"
+
+    vv = json.loads(VV_PATH.read_text(encoding="utf-8"))
+    gci_asme = vv["gci_asme_summary"]
+    assert f"{gci_asme['r32']:.4f}" in doc
+    assert f"{gci_asme['r21']:.4f}" in doc
+    assert f"{gci_asme['cl']['gci_fine_pct']:.2f}%" in doc
+    assert f"{gci_asme['cd']['gci_fine_pct']:.2f}%" in doc
+    assert f"{gci_asme['cm_pitch']['gci_fine_pct']:.2f}%" in doc
+
+    pimple = vv["cases"]["a12_pimple_unsteady"]
+    assert f"{pimple['cl']:.5f}" in doc
+    assert f"{pimple['cd']:.5f}" in doc
+    assert f"{pimple['cm_pitch']:.5f}" in doc
+    assert "mesh_ok=false" in doc
+    assert "1,359" in doc or "1359" in doc
+    assert "CSG" in doc

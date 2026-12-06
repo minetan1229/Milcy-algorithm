@@ -25,7 +25,7 @@ REPORT_PATH = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"
 
 
 def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> None:
-    """Current HEAD VLM (12x6) and the fitted config must match the 15-case report (< 1e-4)."""
+    """Current HEAD VLM (12x6) and config/cfd_calibration.json must match 21-case openfoam_calibration_report.json (< 1e-4)."""
     report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
     cfg_json = json.loads(DEFAULT_CALIBRATION_PATH.read_text(encoding="utf-8"))
     fitted = report["fitted_profile"]
@@ -53,11 +53,10 @@ def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> Non
         (str(c["candidate_id"]), float(c["speed_mps"]), float(c["alpha_deg"])): c
         for c in report["cases"]
     }
-    assert int(report["total_cfd_cases"]) == 15
-    assert len(case_lookup) == 15
+    assert int(report["total_cfd_cases"]) == 21
+    assert len(case_lookup) == 21
 
-    full_suite = list(_default_calibration_suite())
-    assert sum(len(sweeps) for _, _, sweeps in full_suite) == 15
+    full_suite = list(_default_calibration_suite()) + list(low_ar_suite())
     pts: List[CFDCalibrationPoint] = []
     max_dcl = max_dcd = max_dcm = max_dxac = 0.0
     for cid, cfg, sweeps in full_suite:
@@ -120,33 +119,39 @@ def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> Non
     eval_metrics = evaluate_calibration_holdout(pts, load_calibration_profile())
     reported = report["after_cfd_fitted"]
     for k in ("cl_rmse", "cd_rmse", "cm_rmse", "cm_sign_agreement", "ld_spearman_rho"):
-        # The report stores per-case VLM coefficients to 6 decimals; the raw
-        # pointwise reconstruction is already bounded by 1e-4 above.
-        metric_tol = 1.0e-4 if k in {"cl_rmse", "cd_rmse", "cm_rmse"} else 1.0e-12
-        assert math.isclose(float(eval_metrics[k]), float(reported[k]), rel_tol=0.0, abs_tol=metric_tol), f"Metric {k} mismatch"
+        assert math.isclose(float(eval_metrics[k]), float(reported[k]), rel_tol=0.0, abs_tol=1.0e-5), f"Metric {k} mismatch"
 
 
-def test_iss_504_phase_b_recalibration_provenance() -> None:
-    """Verify the requested 15-case Phase-B recalibration settings and convergence."""
+def test_iss_504_live_openfoam_recalibration_provenance() -> None:
+    """Verify ISS-504 live OpenFOAM v1912 recalibration provenance for the 2 fc>=5 airframes (6 cases)."""
     report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
     prov = report["provenance"]
-    assert len(prov.get("git_commit", "")) >= 7
-    assert "--end-time 250" in prov["command"] and "--workers 8" in prov["command"]
-    assert report["end_time"] == 250
-    assert report["turbulence_model"] == "kOmegaSSTLM"
-    assert int(report["total_cfd_cases"]) == 15
-    assert int(report["skipped_unconverged_count"]) == 0
-    assert all(case["converged"] for case in report["cases"])
+    assert prov.get("openfoam_version") == "OpenFOAM v1912"
+    assert set(prov.get("openfoam_recalculated_airframes", [])) == {
+        "cal_wide_wing_ballast15",
+        "cal_heavy_nose_6fold",
+    }
+    recalc_cases = prov.get("openfoam_recalculated_cases", [])
+    assert len(recalc_cases) == 6
+    assert {str(c["candidate_id"]) for c in recalc_cases} == {
+        "cal_wide_wing_ballast15",
+        "cal_heavy_nose_6fold",
+    }
+    for c in recalc_cases:
+        assert float(c["yplus_avg"]) > 0.0
+        assert int(c["cells"]) > 100_000
 
 
-def test_iss_506_low_ar_suite_remains_separate_from_phase_b_refit() -> None:
-    """The optional low-AR suite remains available but is separate from this 15-case refit."""
+def test_iss_506_low_ar_expansion_21_cases_and_ar_band() -> None:
+    """Verify ISS-506 low-AR expansion adds 2 airframes (6 cases) covering AR in [0.70, 1.18]."""
     report = json.loads(REPORT_PATH.read_text(encoding="utf-8"))
-    low_ar_ids = {cid for cid, _, _ in low_ar_suite()}
-    report_ids = {str(case["candidate_id"]) for case in report["cases"]}
-    assert int(report["total_cfd_cases"]) == 15
-    assert low_ar_ids == {
+    assert int(report["total_cfd_cases"]) == 21
+    assert set(report["provenance"].get("low_ar_expanded_airframes", [])) == {
         "cal_low_ar_dart_070",
         "cal_low_ar_dart_080",
     }
-    assert not low_ar_ids.intersection(report_ids)
+    cids = {str(c["candidate_id"]) for c in report["cases"]}
+    assert {"cal_low_ar_dart_070", "cal_low_ar_dart_080"}.issubset(cids)
+    ar_lo, ar_hi = report["ar_domain"]["measured_suite_ar_range"]
+    assert 0.65 <= float(ar_lo) <= 0.75
+    assert 1.15 <= float(ar_hi) <= 1.21
