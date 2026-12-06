@@ -1,0 +1,311 @@
+{
+  "airframe": "cal_balanced_ballast12",
+  "turbulence_model": "kOmegaSSTLM",
+  "provenance": {
+    "git_commit": "f14fe5c0d338c328374c75726a2436e6fd260b62",
+    "python_version": "3.12.3",
+    "numpy_version": "2.5.5",
+    "timestamp_utc": "2026-12-06T01:22:36.207552+00:00",
+    "command": "/tmp/milcy_phase_b_pimple_mpi.py",
+    "openfoam_version": "OpenFOAM-v2512",
+    "grid_execution_mpi_ranks": 1,
+    "pimple_execution_mpi_ranks": 8,
+    "openmpi_oversubscribe": true
+  },
+  "run_context": {
+    "end_time_simplefoam": 250,
+    "gci_alpha_deg": 12.0,
+    "pimple_alpha_deg": 12.0,
+    "pimple_end_time_s": 0.5,
+    "pimple_max_co": 5.0,
+    "grid_block_resolutions": {
+      "coarse": [
+        32,
+        22,
+        22
+      ],
+      "medium": [
+        48,
+        32,
+        32
+      ],
+      "fine": [
+        66,
+        44,
+        44
+      ]
+    }
+  },
+  "cases": {
+    "grid_coarse_phase_b": {
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        32,
+        22,
+        22
+      ],
+      "surf_levels": [
+        4,
+        5
+      ],
+      "n_layers": 8,
+      "cells": 52801,
+      "checkMesh": {
+        "cells": 52801,
+        "non_orthogonality": {
+          "max": 59.00769,
+          "avg": 8.595766
+        },
+        "max_skewness": 2.09538,
+        "mesh_ok": false
+      },
+      "checkMesh_details": {
+        "failed_check_count": 2,
+        "failure_messages": [
+          "***Cells with small determinant (< 0.001) found, number of cells: 699",
+          "***Concave cells (using face planes) found, number of cells: 3027",
+          "Failed 2 mesh checks."
+        ]
+      },
+      "wall_s": 68.0,
+      "yplus_min": 0.7940106,
+      "yplus_max": 49.62381,
+      "yplus_avg": 22.29119,
+      "cd": 0.08899965312698413,
+      "cl": 0.35896819698412696,
+      "cm_pitch": -0.03565349087301588,
+      "cm_roll": 6.105614809523809e-06,
+      "cm_yaw": 4.254470695238095e-05,
+      "samples": 63.0,
+      "cd_tail_std": 2.7623095954900666e-06,
+      "cl_tail_std": 1.1025079150265071e-05,
+      "converged": 1.0
+    },
+    "grid_medium_phase_b": {
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        48,
+        32,
+        32
+      ],
+      "surf_levels": [
+        5,
+        6
+      ],
+      "n_layers": 12,
+      "cells": 324570,
+      "checkMesh": {
+        "cells": 324570,
+        "non_orthogonality": {
+          "max": 64.76277,
+          "avg": 8.347628
+        },
+        "max_skewness": 2.185042,
+        "mesh_ok": false
+      },
+      "checkMesh_details": {
+        "failed_check_count": 2,
+        "failure_messages": [
+          "***Cells with small determinant (< 0.001) found, number of cells: 2867",
+          "***Concave cells (using face planes) found, number of cells: 21169",
+          "Failed 2 mesh checks."
+        ]
+      },
+      "wall_s": 446.0,
+      "yplus_min": 0.2119151,
+      "yplus_max": 30.05158,
+      "yplus_avg": 5.034599,
+      "cd": 0.08691971063461539,
+      "cl": 0.3512835730769231,
+      "cm_pitch": -0.031314302346153844,
+      "cm_roll": 1.47225715e-05,
+      "cm_yaw": -5.7987953903846164e-05,
+      "samples": 52.0,
+      "cd_tail_std": 2.601501334069329e-05,
+      "cl_tail_std": 9.157248672580232e-05,
+      "converged": 1.0
+    },
+    "grid_fine_phase_b": {
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        66,
+        44,
+        44
+      ],
+      "surf_levels": [
+        6,
+        7
+      ],
+      "n_layers": 14,
+      "cells": 1699780,
+      "checkMesh": {
+        "cells": 1699780,
+        "non_orthogonality": {
+          "max": 64.99809,
+          "avg": 15.0863
+        },
+        "max_skewness": 4.278099,
+        "mesh_ok": false
+      },
+      "checkMesh_details": {
+        "failed_check_count": 3,
+        "failure_messages": [
+          "***Max skewness = 4.278099, 1 highly skew faces detected which may impair the quality of the results",
+          "***Cells with small determinant (< 0.001) found, number of cells: 1411",
+          "***Concave cells (using face planes) found, number of cells: 104369",
+          "Failed 3 mesh checks."
+        ]
+      },
+      "wall_s": 4818.0,
+      "yplus_min": 0.01579808,
+      "yplus_max": 18.47625,
+      "yplus_avg": 5.07736,
+      "cd": 0.08704347365079365,
+      "cl": 0.35402622523809524,
+      "cm_pitch": -0.033244603428571426,
+      "cm_roll": 2.2750676317460315e-05,
+      "cm_yaw": 0.00010732122420634919,
+      "samples": 63.0,
+      "cd_tail_std": 2.6950618558239654e-05,
+      "cl_tail_std": 0.0001414570281360043,
+      "converged": 1.0
+    },
+    "a12_steady_simplefoam": {
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "cells": 324570,
+      "checkMesh": {
+        "cells": 324570,
+        "non_orthogonality": {
+          "max": 64.76277,
+          "avg": 8.347628
+        },
+        "max_skewness": 2.185042,
+        "mesh_ok": false
+      },
+      "checkMesh_details": {
+        "failed_check_count": 2,
+        "failure_messages": [
+          "***Cells with small determinant (< 0.001) found, number of cells: 2867",
+          "***Concave cells (using face planes) found, number of cells: 21169",
+          "Failed 2 mesh checks."
+        ]
+      },
+      "wall_s": 458.0,
+      "yplus_min": 0.2119151,
+      "yplus_max": 30.05158,
+      "yplus_avg": 5.034599,
+      "cd": 0.08691971063461539,
+      "cl": 0.3512835730769231,
+      "cm_pitch": -0.031314302346153844,
+      "cm_roll": 1.47225715e-05,
+      "cm_yaw": -5.7987953903846164e-05,
+      "samples": 52.0,
+      "cd_tail_std": 2.601501334069329e-05,
+      "cl_tail_std": 9.157248672580232e-05,
+      "converged": 1.0
+    },
+    "a12_pimple_unsteady": {
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "pimple_end_time": 0.5,
+      "pimple_max_co": 5.0,
+      "cells": 324570,
+      "checkMesh": {
+        "cells": 324570,
+        "non_orthogonality": {
+          "max": 64.76277,
+          "avg": 8.347628
+        },
+        "max_skewness": 2.185042,
+        "mesh_ok": false
+      },
+      "wall_s": 6660.99,
+      "yplus_min": 0.1723194,
+      "yplus_max": 30.07099,
+      "yplus_avg": 5.031091,
+      "cd": 0.08712155870763501,
+      "cl": 0.35247153505896955,
+      "cm_pitch": -0.03170256686840472,
+      "cm_roll": 1.7134853567970207e-05,
+      "cm_yaw": -7.387584301241464e-05,
+      "samples": 1611.0,
+      "cd_tail_std": 4.367652334153872e-06,
+      "cl_tail_std": 2.5044425119973667e-05,
+      "converged": 1.0,
+      "pimple_actual_end_time_s": 0.500063,
+      "pimple_end_time_overshoot_s": 6.3e-05
+    }
+  },
+  "gci_asme_summary": {
+    "r32": 1.8318,
+    "r21": 1.7366,
+    "cl": {
+      "coarse": 0.35896819698412696,
+      "medium": 0.3512835730769231,
+      "fine": 0.35402622523809524,
+      "r32": 1.8318450808355278,
+      "r21": 1.7365799392625139,
+      "e32": 0.007684623907203869,
+      "e21": -0.0027426521611721433,
+      "R": -0.35690128681523026,
+      "convergence_type": "oscillatory",
+      "p_obs": null,
+      "p_used": 2.0,
+      "Fs": 3.0,
+      "rel_diff_med_fine_pct": 0.7747,
+      "extrapolated_fine": 0.355387,
+      "gci_fine_pct": 1.153
+    },
+    "cd": {
+      "coarse": 0.08899965312698413,
+      "medium": 0.08691971063461539,
+      "fine": 0.08704347365079365,
+      "r32": 1.8318450808355278,
+      "r21": 1.7365799392625139,
+      "e32": 0.0020799424923687443,
+      "e21": -0.00012376301617826602,
+      "R": -0.05950309522130989,
+      "convergence_type": "oscillatory",
+      "p_obs": null,
+      "p_used": 2.0,
+      "Fs": 3.0,
+      "rel_diff_med_fine_pct": 0.1422,
+      "extrapolated_fine": 0.087105,
+      "gci_fine_pct": 0.2116
+    },
+    "cm_pitch": {
+      "coarse": -0.03565349087301588,
+      "medium": -0.031314302346153844,
+      "fine": -0.033244603428571426,
+      "r32": 1.8318450808355278,
+      "r21": 1.7365799392625139,
+      "e32": -0.004339188526862034,
+      "e21": 0.001930301082417582,
+      "R": -0.4448530112180942,
+      "convergence_type": "oscillatory",
+      "p_obs": null,
+      "p_used": 2.0,
+      "Fs": 3.0,
+      "rel_diff_med_fine_pct": 5.8064,
+      "extrapolated_fine": -0.034202,
+      "gci_fine_pct": 8.6417
+    }
+  },
+  "a12_steady_vs_pimple": {
+    "d_cl": 0.001188,
+    "d_cd": 0.000202,
+    "d_cm_pitch": -0.000388,
+    "pimple_cl_std": 2.5e-05,
+    "pimple_cd_std": 4e-06
+  },
+  "mesh_quality_warning": [
+    "grid_coarse_phase_b",
+    "grid_medium_phase_b",
+    "grid_fine_phase_b",
+    "a12_steady_simplefoam"
+  ]
+}
