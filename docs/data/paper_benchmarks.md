@@ -1,21 +1,21 @@
 # Milcy-algorithm Multi-Seed Ablation & Baseline Benchmark
 
-- **Git Commit:** `f14fe5c0d338` | **Seeds:** `[42, 43, 44, 45, 46, 47, 48, 49, 50, 51]` | **Iterations:** `60` | **Duration:** `6.0s`
+- **Git Commit:** `6c4c3c6247f7` | **Seeds:** `[42, 43, 44, 45, 46, 47, 48, 49, 50, 51]` | **Iterations:** `250` | **Duration:** `6.0s`
 - **Archive AR Range:** `[0.62, 1.25]` (aligned to portrait-A4 reachable AR `[0.632, 1.210]`)
 
 ## Reference Hand-Designed Baselines
 
 | Reference Design | Composite Score | Low-Speed Dist (m) | Mid-Speed Dist (m) | Stage-4 Robustness | Valid |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `ref_classic_dart` | 0.4685 | 5.15 | 11.02 | 0.2398 | 1 |
-| `ref_balanced_glider` | 0.9481 | 7.20 | 15.70 | 0.7643 | 1 |
-| `ref_wide_glider` | 0.4368 | 9.97 | 14.41 | 0.7350 | 1 |
+| `ref_classic_dart` | 0.4405 | 5.03 | 10.53 | 0.1794 | 1 |
+| `ref_balanced_glider` | 0.9963 | 6.96 | 15.52 | 0.7611 | 1 |
+| `ref_wide_glider` | 0.4517 | 9.71 | 14.40 | 0.7316 | 1 |
 
 ## Multi-Seed Ablation & Baseline Comparison
 
 | Variant | Best Score (mean +/- std) | QD Score (mean +/- std) | Stage-4 (mean) | Coverage | Phys Evals | Wall (s) | p_Holm (Best) | Cliff's d (Best) | A12 (Best) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 1.226 +/- 0.108 | 11.314 +/- 1.966 | 0.760 | 0.074 | 60.7 | 12.07 | - | - | - |
-| `no_surrogate` | 1.161 +/- 0.075 | 10.677 +/- 2.304 | 0.720 | 0.071 | 60.9 | 12.30 | 0.4859 | +0.380 | 0.690 |
-| `no_perturbation` | 1.237 +/- 0.104 | 11.269 +/- 1.744 | 0.757 | 0.071 | 60.3 | 6.60 | 0.9454 | -0.090 | 0.455 |
-| `random_search` | 1.259 +/- 0.112 | 16.136 +/- 1.329 | 0.664 | 0.161 | 60.7 | 11.17 | 0.9454 | -0.200 | 0.400 |
+| `full_milcy` | 1.380 +/- 0.071 | 25.261 +/- 3.852 | 0.673 | 0.128 | 242.9 | 22.46 | - | - | - |
+| `no_surrogate` | 1.379 +/- 0.093 | 26.056 +/- 2.656 | 0.667 | 0.140 | 240.6 | 22.77 | 1.0000 | +0.000 | 0.500 |
+| `no_perturbation` | 1.376 +/- 0.084 | 25.881 +/- 3.780 | 0.705 | 0.131 | 241.9 | 12.36 | 1.0000 | +0.000 | 0.500 |
+| `random_search` | 1.360 +/- 0.092 | 43.645 +/- 3.256 | 0.673 | 0.357 | 242.9 | 21.23 | 1.0000 | +0.220 | 0.610 |
