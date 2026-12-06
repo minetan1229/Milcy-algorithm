@@ -20,7 +20,8 @@ def test_default_calibration_is_live_openfoam_map_fitted() -> None:
     prof = load_calibration_profile()
     assert prof.source == "openfoam_parsimonious_map_fit"
     assert prof.cd0_form_offset >= 0.005
-    assert abs(prof.x_ac_shift_c) > 0.01
+    # Post-ISS-101/203 VLM agrees with OpenFOAM AC within 0.30%c (+0.00304c): verify non-zero & bounded
+    assert 0.0 < abs(prof.x_ac_shift_c) < 0.05
 
 
 def test_6dof_roll_yaw_cross_coupling_and_ref_speed_scaling() -> None:
