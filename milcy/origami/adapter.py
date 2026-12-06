@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import math
 import uuid
-import numpy as np
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from milcy.interfaces import (
@@ -258,47 +257,66 @@ def _compute_mesh_inertia_tensor(
     """
     if not faces or mass_kg <= 0.0:
         return None, None
-    cg = np.asarray(cg_m, dtype=float)
+    cgx = float(cg_m[0])
+    cgy = float(cg_m[1])
+    cgz = float(cg_m[2])
     tri_areas: List[float] = []
     tri_m2: List[Tuple[float, float, float, float, float, float]] = []
     for f in faces:
         poly = getattr(f, "poly3d", None)
         if not poly or len(poly) < 3:
             continue
-        arr = np.asarray(poly, dtype=float)
-        if arr.ndim != 2 or arr.shape[1] != 3:
+        if len(poly[0]) != 3:
             continue
-        v0 = arr[0] - cg
-        for k in range(1, len(arr) - 1):
-            v1 = arr[k] - cg
-            v2 = arr[k + 1] - cg
-            area = 0.5 * float(np.linalg.norm(np.cross(v1 - v0, v2 - v0)))
+        p0 = poly[0]
+        v0x = float(p0[0]) - cgx
+        v0y = float(p0[1]) - cgy
+        v0z = float(p0[2]) - cgz
+        for k in range(1, len(poly) - 1):
+            p1 = poly[k]
+            p2 = poly[k + 1]
+            v1x = float(p1[0]) - cgx
+            v1y = float(p1[1]) - cgy
+            v1z = float(p1[2]) - cgz
+            v2x = float(p2[0]) - cgx
+            v2y = float(p2[1]) - cgy
+            v2z = float(p2[2]) - cgz
+            e1x = v1x - v0x
+            e1y = v1y - v0y
+            e1z = v1z - v0z
+            e2x = v2x - v0x
+            e2y = v2y - v0y
+            e2z = v2z - v0z
+            cx = e1y * e2z - e1z * e2y
+            cy = e1z * e2x - e1x * e2z
+            cz = e1x * e2y - e1y * e2x
+            area = 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
             if area <= 1.0e-12:
                 continue
             # Exact second moments of a uniform triangle about cg
-            xx = (v0[0]*v0[0] + v1[0]*v1[0] + v2[0]*v2[0] + v0[0]*v1[0] + v1[0]*v2[0] + v2[0]*v0[0]) / 6.0
-            yy = (v0[1]*v0[1] + v1[1]*v1[1] + v2[1]*v2[1] + v0[1]*v1[1] + v1[1]*v2[1] + v2[1]*v0[1]) / 6.0
-            zz = (v0[2]*v0[2] + v1[2]*v1[2] + v2[2]*v2[2] + v0[2]*v1[2] + v1[2]*v2[2] + v2[2]*v0[2]) / 6.0
+            xx = (v0x*v0x + v1x*v1x + v2x*v2x + v0x*v1x + v1x*v2x + v2x*v0x) / 6.0
+            yy = (v0y*v0y + v1y*v1y + v2y*v2y + v0y*v1y + v1y*v2y + v2y*v0y) / 6.0
+            zz = (v0z*v0z + v1z*v1z + v2z*v2z + v0z*v1z + v1z*v2z + v2z*v0z) / 6.0
             xy = (
-                2.0 * (v0[0]*v0[1] + v1[0]*v1[1] + v2[0]*v2[1])
-                + v0[0]*v1[1] + v1[0]*v0[1]
-                + v1[0]*v2[1] + v2[0]*v1[1]
-                + v2[0]*v0[1] + v0[0]*v2[1]
+                2.0 * (v0x*v0y + v1x*v1y + v2x*v2y)
+                + v0x*v1y + v1x*v0y
+                + v1x*v2y + v2x*v1y
+                + v2x*v0y + v0x*v2y
             ) / 12.0
             xz = (
-                2.0 * (v0[0]*v0[2] + v1[0]*v1[2] + v2[0]*v2[2])
-                + v0[0]*v1[2] + v1[0]*v0[2]
-                + v1[0]*v2[2] + v2[0]*v1[2]
-                + v2[0]*v0[2] + v0[0]*v2[2]
+                2.0 * (v0x*v0z + v1x*v1z + v2x*v2z)
+                + v0x*v1z + v1x*v0z
+                + v1x*v2z + v2x*v1z
+                + v2x*v0z + v0x*v2z
             ) / 12.0
             yz = (
-                2.0 * (v0[1]*v0[2] + v1[1]*v1[2] + v2[1]*v2[2])
-                + v0[1]*v1[2] + v1[1]*v0[2]
-                + v1[1]*v2[2] + v2[1]*v1[2]
-                + v2[1]*v0[2] + v0[1]*v2[2]
+                2.0 * (v0y*v0z + v1y*v1z + v2y*v2z)
+                + v0y*v1z + v1y*v0z
+                + v1y*v2z + v2y*v1z
+                + v2y*v0z + v0y*v2z
             ) / 12.0
             tri_areas.append(area)
-            tri_m2.append((float(xx), float(yy), float(zz), float(xy), float(xz), float(yz)))
+            tri_m2.append((xx, yy, zz, xy, xz, yz))
     total_area = sum(tri_areas)
     if total_area <= 1.0e-12:
         return None, None

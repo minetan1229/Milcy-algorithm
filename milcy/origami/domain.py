@@ -1098,8 +1098,25 @@ def assign_layers(
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
+        proj_aabbs: Dict[int, Optional[Tuple[float, float, float, float]]] = {}
         for i in members:
-            projections[i] = _project_polygon(faces[i].poly3d, ref)
+            proj = _project_polygon(faces[i].poly3d, ref)
+            projections[i] = proj
+            if len(proj) >= 3:
+                min_x = max_x = proj[0][0]
+                min_y = max_y = proj[0][1]
+                for px, py in proj[1:]:
+                    if px < min_x:
+                        min_x = px
+                    elif px > max_x:
+                        max_x = px
+                    if py < min_y:
+                        min_y = py
+                    elif py > max_y:
+                        max_y = py
+                proj_aabbs[i] = (min_x, max_x, min_y, max_y)
+            else:
+                proj_aabbs[i] = None
         depths: Dict[int, float] = {}
         for i in members:
             face = faces[i]
@@ -1107,13 +1124,29 @@ def assign_layers(
             # This fixes the 180-degree fold layer ordering bug
             depths[i] = cluster_signed_depth(face.centroid3d, faces[lead].centroid3d, ref)
 
-        # 3. build the "A is below B" DAG.
+        # 3. build the "A is below B" DAG (symmetric upper-triangular overlap with AABB prefilter).
         overlaps: Dict[Tuple[int, int], bool] = {}
-        for a in members:
-            for b in members:
-                if a == b:
-                    continue
-                overlaps[(a, b)] = _convex_overlap(projections[a], projections[b])
+        n_members = len(members)
+        for ia in range(n_members):
+            a = members[ia]
+            box_a = proj_aabbs[a]
+            proj_a = projections[a]
+            for ib in range(ia + 1, n_members):
+                b = members[ib]
+                box_b = proj_aabbs[b]
+                if box_a is None or box_b is None:
+                    hit = False
+                elif (
+                    box_a[1] < box_b[0] - 1e-9
+                    or box_b[1] < box_a[0] - 1e-9
+                    or box_a[3] < box_b[2] - 1e-9
+                    or box_b[3] < box_a[2] - 1e-9
+                ):
+                    hit = False
+                else:
+                    hit = _convex_overlap(proj_a, projections[b])
+                overlaps[(a, b)] = hit
+                overlaps[(b, a)] = hit
         edges: Dict[int, List[int]] = {i: [] for i in members}
         indegree: Dict[int, int] = {i: 0 for i in members}
         for a in members:
