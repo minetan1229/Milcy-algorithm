@@ -97,11 +97,15 @@ def mutate_parametric_config(
         has_winglet=new_has_winglet,
     )
 
+    new_paper_gsm = parent.paper_gsm
+    if r.random() < mutation_rate:
+        new_paper_gsm = _clamp(parent.paper_gsm + r.gauss(0.0, 8.0), 75.0, 125.0)
+
     child = ParametricOrigamiConfig(
         nose=mutated_nose,
         keel=mutated_keel,
         wing=mutated_wing,
-        paper_gsm=parent.paper_gsm,
+        paper_gsm=new_paper_gsm,
         grain_angle_deg=parent.grain_angle_deg,
     )
     if child == parent:
@@ -176,3 +180,19 @@ def crossover_parametric_config(
         paper_gsm=parent_a.paper_gsm,
         grain_angle_deg=parent_a.grain_angle_deg if r.random() < 0.5 else parent_b.grain_angle_deg,
     )
+
+
+def sample_diverse_config(rng: Optional[random.Random] = None) -> ParametricOrigamiConfig:
+    """Sample a diverse valid-domain configuration for global QD archive coverage."""
+    r = rng or random.Random()
+    has_wl, el = bool(r.choice((False, True))), r.uniform(-2.0, 6.0)
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=r.choice((3, 4, 5)), taper_ratio=r.uniform(0.45, 0.85),
+                                nose_length_ratio=r.uniform(0.22, 0.40), nose_ballast_g=r.uniform(0.0, 1.5)),
+        keel=ParametricKeelSpec(keel_depth_ratio=r.uniform(0.06, 0.13)),
+        wing=ParametricWingSpec(wingspan_ratio=r.uniform(0.55, 0.88), dihedral_deg=r.uniform(0.0, 8.0),
+                                elevon_left_deg=el, elevon_right_deg=el, has_winglet=has_wl,
+                                winglet_angle_deg=r.uniform(20.0, 80.0) if has_wl else 0.0),
+        paper_gsm=r.uniform(75.0, 125.0),
+    )
+
