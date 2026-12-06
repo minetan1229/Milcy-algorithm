@@ -22,7 +22,7 @@ def test_iss603_init_stable_seed_passes_tier0_and_benchmark() -> None:
     bench = DeterministicFlightBenchmark()
     stable_cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
-        wing=ParametricWingSpec(wingspan_ratio=0.58, dihedral_deg=3.5, elevon_left_deg=1.0, elevon_right_deg=1.0),
+        wing=ParametricWingSpec(wingspan_ratio=0.58, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5),
         paper_gsm=80.0,
     )
     cand = adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed", include_macro=False)

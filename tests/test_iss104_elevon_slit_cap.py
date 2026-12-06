@@ -1,44 +1,59 @@
-"""Regression tests for ISS-104: cap elevon curl-slit gap at 7.0mm and honestly report elevon_slit_gap_mm."""
+"""Regression tests for ISS-104 / ISS-801: strict uncut elevon (0.0mm gap) and hard rejection of synthetic slits."""
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 
 from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
-from milcy.origami.adapter import OrigamiAdapter, check_uncut_continuity, validate_tier0
+from milcy.origami.adapter import (
+    OrigamiAdapter,
+    check_uncut_continuity,
+    extract_airframe_geometry,
+    validate_tier0,
+)
 from milcy.origami.genome import fold_genome
 
 
-def test_iss104_extreme_elevon_slit_15deg_hard_rejected_at_tier0() -> None:
-    """15 deg elevon (12.405mm 3D tear) must no longer bypass check_uncut_continuity or Tier 0."""
+def test_iss104_uncut_diagonal_elevon_zero_slit_gap_across_full_range() -> None:
+    """Under ISS-801 uncut diagonal elevon + 4-valent gusset, deflections in [-15, +15] deg pass Tier 0 with 0.0mm gap."""
     adapter = OrigamiAdapter()
     base = ParametricOrigamiConfig()
-    cfg15 = replace(
-        base,
-        nose=replace(base.nose, fold_count=3),
-        wing=replace(base.wing, elevon_left_deg=-15.0, elevon_right_deg=-15.0, has_winglet=True),
-    )
-    cand = adapter.compile_candidate(cfg15, candidate_id="el-neg15", include_macro=False)
-    ok, _ = validate_tier0(cand)
-    assert not ok
-    assert cand.metadata["elevon_slit_gap_mm"] > 12.0
-
-    geom = fold_genome(cand.raw_genome, paper_gsm=cfg15.paper_gsm)
-    ok_cont, worst_gap, viols = check_uncut_continuity(geom.pattern, allow_elevon_slit=True)
-    assert not ok_cont
-    assert worst_gap * 1000.0 > 12.0
-    assert len(viols) >= 2
-
-
-def test_iss104_small_angle_elevon_passes_and_records_honest_slit_gap_mm() -> None:
-    """Small elevon deflections (2 deg, 8 deg <= 7.0mm curl cap) pass Tier 0 and record honest elevon_slit_gap_mm."""
-    adapter = OrigamiAdapter()
-    for el, expected_lo, expected_hi in ((0.0, 0.0, 0.01), (2.0, 1.5, 1.8), (6.0, 4.8, 5.2)):
-        cfg = ParametricOrigamiConfig(
-            wing=ParametricWingSpec(elevon_left_deg=el, elevon_right_deg=el, has_winglet=True)
+    for el in (-15.0, -6.0, 0.0, 2.0, 6.0, 15.0):
+        cfg = replace(
+            base,
+            nose=replace(base.nose, fold_count=4),
+            wing=ParametricWingSpec(elevon_left_deg=el, elevon_right_deg=el, has_winglet=True),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"el-{el}", include_macro=False)
         ok, reasons = validate_tier0(cand)
-        assert ok, f"elevon={el} should pass Tier 0: {reasons}"
-        gap_mm = cand.metadata["elevon_slit_gap_mm"]
-        assert expected_lo <= gap_mm <= expected_hi, f"elevon={el}: unexpected elevon_slit_gap_mm={gap_mm}"
+        assert ok, f"elevon={el} should pass strict uncut Tier 0: {reasons}"
+        assert cand.metadata["elevon_slit_gap_mm"] == 0.0
+
+        geom = fold_genome(cand.raw_genome, paper_gsm=cfg.paper_gsm)
+        ok_cont, worst_gap, viols = check_uncut_continuity(geom.pattern)
+        assert ok_cont, f"elevon={el} failed default strict check_uncut_continuity: {viols}"
+        assert worst_gap < 1.0e-5
+
+
+def test_iss104_synthetic_elevon_slit_hard_rejected_by_default_and_tier0() -> None:
+    """Any synthetic elevon tear/slit must be hard-rejected by default check_uncut_continuity (allow_elevon_slit=False) and Tier 0."""
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(elevon_left_deg=6.0, elevon_right_deg=6.0, has_winglet=True)
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="el-synth-slit", include_macro=False)
+    folded = copy.deepcopy(cand._folded_cache[1])  # type: ignore[attr-defined]
+
+    target = next(f for f in folded.pattern.faces if f.group == "elevon_l")
+    tx, ty, tz = target.trans
+    target.trans = (tx, ty + 0.003, tz)
+    target.poly3d = [(p[0], p[1] + 0.003, p[2]) for p in target.poly3d]
+
+    ok_cont, worst_gap, viols = check_uncut_continuity(folded.pattern)
+    assert not ok_cont
+    assert worst_gap >= 0.0025
+    assert len(viols) >= 1
+
+    geom_torn = extract_airframe_geometry(folded, step_count=cand.step_count)
+    assert geom_torn.fold_valid is False

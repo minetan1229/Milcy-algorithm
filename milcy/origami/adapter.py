@@ -347,7 +347,7 @@ def _compute_mesh_inertia_diag(
 _ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
 
 
-def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True, max_elevon_slit_gap_m: float = 7.0e-3) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = False, max_elevon_slit_gap_m: float = 0.0) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
     """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
@@ -469,7 +469,7 @@ def extract_airframe_geometry(
                 or int(getattr(layers_info, "taco_tortilla_violations", 0)) > 0
             ):
                 fold_valid = False
-            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
+            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)[0]:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)

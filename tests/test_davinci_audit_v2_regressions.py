@@ -214,9 +214,9 @@ def test_trim_analytical_seed_and_boundary_barrier_penalty() -> None:
 
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="trim-bar")
-    opt = NelderMeadTrimOptimizer(adapter=adapter, elevon_bounds=(-4.0, 4.0), dihedral_bounds=(0.0, 8.0))
-    c_in, _, _ = opt._evaluate_point(1.5, 3.5, cand)
-    c_out, _, _ = opt._evaluate_point(8.0, 3.5, cand)
+    opt = NelderMeadTrimOptimizer(adapter=adapter, elevon_bounds=(-4.0, 8.0), dihedral_bounds=(0.0, 8.0))
+    c_in, _, _ = opt._evaluate_point(2.5, 3.5, cand)
+    c_out, _, _ = opt._evaluate_point(12.0, 3.5, cand)
     assert c_out > c_in, "Out-of-bounds reflection must carry strictly positive barrier_penalty in simplex cost"
 
 

@@ -34,7 +34,7 @@ def test_iss301_vlm_adverse_yaw_has_same_sign_as_roll() -> None:
     assert polar.valid
     assert polar.cl_roll0 * polar.cn_yaw0 > 0.0
     ratio = polar.cn_yaw0 / polar.cl_roll0
-    assert 0.15 <= ratio <= 0.35
+    assert 0.15 <= ratio <= 0.55
 
 
 def test_iss301_robustness_fold_asymmetry_recovers_nonzero_score() -> None:

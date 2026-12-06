@@ -174,7 +174,7 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    _NON_FLAT_3D_PREFIXES = ("wing_l", "wing_r", "winglet_l", "winglet_r", "elevon_l", "elevon_r")
+    _NON_FLAT_3D_PREFIXES = ("wing_l", "wing_r", "winglet_l", "winglet_r", "elevon_l", "elevon_r", "elevon_gusset_l", "elevon_gusset_r")
     _INFINITE_NOSE_LABELS = frozenset((
         "nose_reinforce_l", "nose_reinforce_r",
         "nose_tuck_l", "nose_tuck_r",
@@ -691,8 +691,7 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06)
-        if has_winglet_eff:
+        if p.has_winglet_eff:
             wing_creases.extend([
                 Crease(
                     key="winglet_l",
@@ -717,12 +716,11 @@ class ParametricOrigamiCompiler:
                     set_group="winglet_r",
                 ),
             ])
-        el_u_out = min(p.wing_u - 0.03, max(p.elevon_u_outer, p.winglet_u + 0.025)) if has_winglet_eff else p.elevon_u_outer
         wing_creases.extend([
             Crease(
                 key="elevon_l",
-                p0=(el_u_out, p.elevon_v),
-                p1=(p.wing_u - 0.005, p.elevon_v),
+                p0=p.elevon_l_crease[0],
+                p1=p.elevon_l_crease[1],
                 angle_deg=abs(p.elevon_left),
                 side=-1,
                 up=p.elevon_left >= 0,
@@ -732,8 +730,8 @@ class ParametricOrigamiCompiler:
             ),
             Crease(
                 key="elevon_r",
-                p0=(p.wing_r_nose + 0.005, p.elevon_v),
-                p1=(1.0 - el_u_out, p.elevon_v),
+                p0=p.elevon_r_crease[0],
+                p1=p.elevon_r_crease[1],
                 angle_deg=abs(p.elevon_right),
                 side=-1,
                 up=p.elevon_right >= 0,
@@ -742,6 +740,34 @@ class ParametricOrigamiCompiler:
                 set_group="elevon_r",
             ),
         ])
+        if p.elevon_gusset_l_crease is not None:
+            wing_creases.append(
+                Crease(
+                    key="elevon_gusset_l",
+                    p0=p.elevon_gusset_l_crease[0],
+                    p1=p.elevon_gusset_l_crease[1],
+                    angle_deg=p.elevon_gusset_l_angle_deg,
+                    side=-1,
+                    up=p.elevon_gusset_l_up,
+                    level=0,
+                    groups=("winglet_l",),
+                    set_group="elevon_gusset_l",
+                )
+            )
+        if p.elevon_gusset_r_crease is not None:
+            wing_creases.append(
+                Crease(
+                    key="elevon_gusset_r",
+                    p0=p.elevon_gusset_r_crease[0],
+                    p1=p.elevon_gusset_r_crease[1],
+                    angle_deg=p.elevon_gusset_r_angle_deg,
+                    side=-1,
+                    up=p.elevon_gusset_r_up,
+                    level=0,
+                    groups=("winglet_r",),
+                    set_group="elevon_gusset_r",
+                )
+            )
 
         if p.fold_count >= 5:
             # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame

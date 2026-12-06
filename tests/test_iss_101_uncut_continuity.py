@@ -55,14 +55,14 @@ def test_iss101_elevon_inboard_of_winglet_eliminates_winglet_crease_tear() -> No
         assert worst_gap < 1.0e-4
 
         # Elevon faces must not extend outboard of the winglet crease (no winglet-elevon overlap)
-        el_max_z = max(abs(pt[2]) for f in folded.faces if f.group.startswith("elevon") for pt in f.poly3d)
+        el_max_z = max(abs(pt[2]) for f in folded.faces if f.group in ("elevon_l", "elevon_r") for pt in f.poly3d)
         wl_min_z = min(abs(pt[2]) for f in folded.faces if f.group.startswith("winglet") for pt in f.poly3d)
         assert el_max_z <= wl_min_z + 1.0e-4
 
-        # Strict mode (allow_elevon_slit=False) still detects the documented rigid-polyhedron trim slit
-        ok_strict, worst_strict, _ = check_uncut_continuity(folded.pattern, allow_elevon_slit=False)
-        assert not ok_strict
-        assert worst_strict > 1.0e-3
+        # ISS-801: 4-valent gusset + diagonal elevon achieves strict uncut continuity (0.0mm gap)
+        ok_strict, worst_strict, viols_strict = check_uncut_continuity(folded.pattern, allow_elevon_slit=False)
+        assert ok_strict, f"elevon={elev_deg} strict uncut continuity failed: {viols_strict}"
+        assert worst_strict < 1.0e-5
 
 
 def test_iss101_check_uncut_continuity_detects_tear_and_runs_fast() -> None:
