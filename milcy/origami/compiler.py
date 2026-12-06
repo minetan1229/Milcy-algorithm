@@ -347,7 +347,8 @@ def validate_crease_pattern_physics(
                     if s.group and poly.group not in s.group:
                         next_polys.append(poly)
                         continue
-                    stay_v, move_v, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
+                    clip_dir = (-du, -dv) if getattr(s, "symmetry", "") == "right" else (du, dv)
+                    stay_v, move_v, cut_seg = kernel.clip_polygon(poly, (u0, v0), clip_dir)
                     if cut_seg is None:
                         next_polys.append(poly)
                         continue

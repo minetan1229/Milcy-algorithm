@@ -88,12 +88,15 @@ def test_iss102_corrupted_fc6_nose_reinforce_and_nose_tuck_rejected() -> None:
     for target, bad_line in (
         ("nose_reinforce_l", ((0.2, 0.5), (0.25, 0.55))),
         ("nose_tuck_l", ((0.25, 0.90), (0.30, 0.95))),
+        ("nose_reinforce_r", ((0.8, 0.5), (0.75, 0.55))),
+        ("nose_tuck_r", ((0.75, 0.90), (0.70, 0.95))),
     ):
-        bad_steps = [
-            replace(s, crease_line=bad_line, mountain=False) if s.label == target else s
-            for s in steps6
-        ]
-        res = validate_crease_pattern_physics(
-            bad_steps, paper_gsm=100.0, nose_fold_count=6, nose_length_ratio=0.35
-        )
-        assert res.flat_foldable_ok is False, f"Corrupted {target} should be rejected"
+        for mtn_flag in (False, True):
+            bad_steps = [
+                replace(s, crease_line=bad_line, mountain=mtn_flag) if s.label == target else s
+                for s in steps6
+            ]
+            res = validate_crease_pattern_physics(
+                bad_steps, paper_gsm=100.0, nose_fold_count=6, nose_length_ratio=0.35
+            )
+            assert res.flat_foldable_ok is False, f"Corrupted {target} (mtn={mtn_flag}) should be rejected"
