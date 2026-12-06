@@ -47,8 +47,17 @@ def test_iss711_buckled_aircraft_hard_rejected_in_stage4(
     assert rep.dryden_survival_rate == 0.0
     assert rep.jitter_robustness_score == 0.0
     assert rep.high_pitch_recovery_rate == 0.0
-    assert rep.details.get("error") == "aeroelastic_buckled"
-    assert float(rep.details["aeroelastic_tip_ratio"]) > 0.60
+    if gsm < 79.0:
+        # ISS-802: non-80gsm rejected at Tier 0; also verify aeroelastic gate directly when tier0 bypassed
+        assert rep.details.get("error") == "tier0_invalid"
+        cand.metadata["tier0_valid"] = True
+        rep_direct = rob.evaluate(cand)
+        assert rep_direct.overall_robustness_score == 0.0
+        assert rep_direct.details.get("error") == "aeroelastic_buckled"
+        assert float(rep_direct.details["aeroelastic_tip_ratio"]) > 0.60
+    else:
+        assert rep.details.get("error") == "aeroelastic_buckled"
+        assert float(rep.details["aeroelastic_tip_ratio"]) > 0.60
 
 
 def test_iss711_forged_nan_grain_angle_hard_rejected_in_stage4() -> None:

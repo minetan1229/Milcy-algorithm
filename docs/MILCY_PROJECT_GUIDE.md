@@ -694,7 +694,7 @@ plt.show()
     "nose": {"fold_count": 4, "taper_ratio": 0.62, "nose_length_ratio": 0.28},
     "keel": {"keel_depth_ratio": 0.095, "has_lock_fold": true, "keel_layers": 4},
     "wing": {"wingspan_ratio": 0.78, "dihedral_deg": 3.5, "elevon_left_deg": 1.2, "elevon_right_deg": 1.2, "has_winglet": true},
-    "paper_gsm": 100.0
+    "paper_gsm": 80.0
   },
   "geometry": {
     "mass_kg": 0.0048,

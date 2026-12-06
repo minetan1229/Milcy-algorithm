@@ -649,7 +649,7 @@ def repair_by_mutation(
     genome: OrigamiGenome,
     rng: Optional[random.Random] = None,
     max_attempts: int = 8,
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
 ) -> OrigamiGenome:
     """Repair an individual by repeated mutation until it passes the grip filter.
 
@@ -911,7 +911,7 @@ def _group_order(genome: OrigamiGenome) -> Dict[str, int]:
 def fold_genome(
     genome: OrigamiGenome,
     alpha: float = 1.0,
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
 ) -> GenomeGeometry:
     """Execute a fold programme and return the resulting solid.
 

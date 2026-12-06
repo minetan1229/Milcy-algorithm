@@ -562,10 +562,10 @@ def validate_tier0(
             if not math.isfinite(fnum):
                 reasons.append(f"Non-finite config parameter {fname}: {fval!r}")
                 continue
-            if fname == "paper_gsm" and not (50.0 <= fnum <= 250.0):
-                reasons.append(f"paper_gsm {fnum:.2f} out of physical range [50.0, 250.0]")
-            elif fname == "nose.nose_ballast_g" and not (0.0 <= fnum <= 1.5):
-                reasons.append(f"nose_ballast_g {fnum:.3f} out of allowed range [0.0, 1.5]")
+            if fname == "paper_gsm" and not (79.0 <= fnum <= 81.0):
+                reasons.append(f"paper_gsm {fnum:.2f} violates pure A4 80gsm standard [79.0, 81.0]")
+            elif fname == "nose.nose_ballast_g" and abs(fnum) > 1.0e-9:
+                reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
             elif fname == "nose.fold_count" and fnum != int(fnum):
                 reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
     if candidate.step_count < MIN_FOLD_STEPS:
@@ -731,7 +731,7 @@ def validate_tier0(
                 ):
                     geometry_obj = cached_fold[1]
                 else:
-                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
+                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
                 gc = getattr(candidate, "_tier0_grip_cache", None)
                 if isinstance(gc, tuple) and len(gc) == 5 and gc[0] == candidate.config and gc[1] is candidate.raw_genome and gc[2] is candidate.geometry and candidate.geometry is not None and int(candidate.geometry.penetrations) == gc[3]:

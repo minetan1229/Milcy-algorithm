@@ -53,12 +53,12 @@ def test_iss302_unclamped_fold_count_cannot_inflate_stiffness() -> None:
     bench = DeterministicFlightBenchmark()
 
     c6 = adapter.compile_candidate(
-        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6), paper_gsm=60.0),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6), paper_gsm=80.0),
         candidate_id="fc6",
         include_macro=False,
     )
     c30 = adapter.compile_candidate(
-        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=30), paper_gsm=60.0),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=30), paper_gsm=80.0),
         candidate_id="fc30",
         include_macro=False,
     )

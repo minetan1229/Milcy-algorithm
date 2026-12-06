@@ -14,13 +14,13 @@ def test_iss202_evaluate_grip_counts_true_vertical_xy_layers_not_28() -> None:
     adapter = OrigamiAdapter()
     expected = {3: 8, 4: 16, 5: 16, 6: 16}
     for fc, exp_layers in expected.items():
-        cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc), paper_gsm=100.0)
+        cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc), paper_gsm=80.0)
         cand = adapter.compile_candidate(cfg, candidate_id=f"fc{fc}", include_macro=False)
         ok, reasons = validate_tier0(cand)
-        assert ok, f"fc={fc} at 100gsm should pass Tier 0: {reasons}"
+        assert ok, f"fc={fc} at 80gsm should pass Tier 0: {reasons}"
         assert cand.geometry is not None
         assert cand.geometry.keel_layers == exp_layers
-        folded = fold_genome(cand.raw_genome, paper_gsm=100.0)
+        folded = fold_genome(cand.raw_genome, paper_gsm=80.0)
         grip = evaluate_grip(folded)
         assert grip.grip_layers == exp_layers
 

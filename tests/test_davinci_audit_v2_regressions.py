@@ -102,15 +102,15 @@ def test_fold_count_5_and_6_shift_cg_forward_and_generate_real_faces() -> None:
     """Finding 2: fc=5 and fc=6 must shift CG forward (not aft) and fc=6 must produce real nose_tuck faces."""
     adapter = OrigamiAdapter()
     c4 = adapter.compile_candidate(
-        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=4, nose_length_ratio=0.35, nose_ballast_g=1.2)),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=4, nose_length_ratio=0.35, nose_ballast_g=0.0)),
         candidate_id="fc4-check",
     )
     c5 = adapter.compile_candidate(
-        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.35, nose_ballast_g=1.2)),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.35, nose_ballast_g=0.0)),
         candidate_id="fc5-check",
     )
     c6 = adapter.compile_candidate(
-        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35, nose_ballast_g=1.2)),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35, nose_ballast_g=0.0)),
         candidate_id="fc6-check",
     )
     assert c4.metadata["tier0_valid"] is True
@@ -214,9 +214,9 @@ def test_trim_analytical_seed_and_boundary_barrier_penalty() -> None:
 
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="trim-bar")
-    opt = NelderMeadTrimOptimizer(adapter=adapter, elevon_bounds=(-4.0, 8.0), dihedral_bounds=(0.0, 8.0))
-    c_in, _, _ = opt._evaluate_point(8.0, 3.5, cand)
-    c_out, _, _ = opt._evaluate_point(12.0, 3.5, cand)
+    opt = NelderMeadTrimOptimizer(adapter=adapter, elevon_bounds=(-4.0, 4.0), dihedral_bounds=(0.0, 8.0))
+    c_in, _, _ = opt._evaluate_point(1.5, 3.5, cand)
+    c_out, _, _ = opt._evaluate_point(8.0, 3.5, cand)
     assert c_out > c_in, "Out-of-bounds reflection must carry strictly positive barrier_penalty in simplex cost"
 
 

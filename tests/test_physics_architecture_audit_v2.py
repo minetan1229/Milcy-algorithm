@@ -180,7 +180,7 @@ def test_calibration_skin_friction_preserved_and_spearman_ties() -> None:
 def test_grid_default_bounds_match_yaml_and_robustness_applies_stiffness() -> None:
     """MAPElitesGridArchive default ranges must match config/milcy_map_elites.yaml."""
     grid = MAPElitesGridArchive()
-    assert grid.ranges == ((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
+    assert grid.ranges == ((0.14, 0.24), (0.10, 0.65), (0.75, 1.85))
     ev = RobustnessEvaluator(benchmark=DeterministicFlightBenchmark(device="cpu"))
     cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="rob-check")
     rep = ev.evaluate(cand, seed=42)

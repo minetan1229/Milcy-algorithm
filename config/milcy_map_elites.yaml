@@ -1,10 +1,10 @@
 # Milcy-algorithm 3D MAP-Elites & VLM+6DoF configuration
-# Grid bounds calibrated to folded A4 100gsm origami (post collar-crease geometry fix)
+# Grid bounds calibrated to pure A4 80gsm no-ballast origami (post collar-crease geometry fix)
 # + 3D Mesh-Direct VLM descriptors.
 
 map_elites:
   bins: [6, 6, 6]
-  wing_loading_range: [0.18, 0.34]
+  wing_loading_range: [0.14, 0.24]
   stability_range: [0.10, 0.65]
   aspect_ratio_range: [0.75, 1.85]
 
