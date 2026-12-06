@@ -292,81 +292,105 @@ def extract_vlm_panels_from_faces(
     if (z_max - z_min) < 1e-3 or (x_max - x_min) < 1e-3:
         return []
 
-    # Pre-pack triangle X-Z bounds for fast vectorized point-in-triangle filtering
-    tri_arr = np.stack([t for t, _ in lifting_tris], axis=0)   # (T, 3, 3)
-    norm_arr = np.stack([n for _, n in lifting_tris], axis=0)  # (T, 3)
+    # Pre-filter valid triangles (preserving relative index order for exact argmax tie-breaking)
+    # and precompute barycentric coefficients once.
+    tri_arr_all = np.stack([t for t, _ in lifting_tris], axis=0)   # (T, 3, 3)
+    norm_arr_all = np.stack([n for _, n in lifting_tris], axis=0)  # (T, 3)
+    tx0_a, tz0_a = tri_arr_all[:, 0, 0], tri_arr_all[:, 0, 2]
+    tx1_a, tz1_a = tri_arr_all[:, 1, 0], tri_arr_all[:, 1, 2]
+    tx2_a, tz2_a = tri_arr_all[:, 2, 0], tri_arr_all[:, 2, 2]
+    dets_all = (tz1_a - tz2_a) * (tx0_a - tx2_a) + (tx2_a - tx1_a) * (tz0_a - tz2_a)
+    valid_det = np.abs(dets_all) >= 1e-12
+    if not np.any(valid_det):
+        return []
+    tri_arr = tri_arr_all[valid_det]
+    norm_arr = norm_arr_all[valid_det]
+    inv_dets = 1.0 / dets_all[valid_det]
     tx0, tz0 = tri_arr[:, 0, 0], tri_arr[:, 0, 2]
     tx1, tz1 = tri_arr[:, 1, 0], tri_arr[:, 1, 2]
     tx2, tz2 = tri_arr[:, 2, 0], tri_arr[:, 2, 2]
     ty0, ty1, ty2 = tri_arr[:, 0, 1], tri_arr[:, 1, 1], tri_arr[:, 2, 1]
-    dets = (tz1 - tz2) * (tx0 - tx2) + (tx2 - tx1) * (tz0 - tz2)
-    valid_det = np.abs(dets) >= 1e-12
-    safe_dets = np.where(valid_det, dets, 1.0)
+    c_ux = (tz1 - tz2) * inv_dets
+    c_uz = (tx2 - tx1) * inv_dets
+    c_vx = (tz2 - tz0) * inv_dets
+    c_vz = (tx0 - tx2) * inv_dets
 
-    def sample_surface(px: float, pz: float) -> Optional[Tuple[float, np.ndarray]]:
-        u = ((tz1 - tz2) * (px - tx2) + (tx2 - tx1) * (pz - tz2)) / safe_dets
-        v = ((tz2 - tz0) * (px - tx2) + (tx0 - tx2) * (pz - tz2)) / safe_dets
+    def _sample_batch(pxs: np.ndarray, pzs: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        dx = pxs[:, None] - tx2[None, :]
+        dz_b = pzs[:, None] - tz2[None, :]
+        u = dx * c_ux[None, :] + dz_b * c_uz[None, :]
+        v = dx * c_vx[None, :] + dz_b * c_vz[None, :]
         w = 1.0 - u - v
-        mask = valid_det & (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
-        if not np.any(mask):
-            return None
-        ys = u * ty0 + v * ty1 + w * ty2
-        idxs = np.nonzero(mask)[0]
-        best = idxs[int(np.argmax(ys[idxs]))]
-        return float(ys[best]), norm_arr[best]
+        mask = (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6)
+        has_hit = np.any(mask, axis=1)
+        ys = u * ty0[None, :] + v * ty1[None, :] + w * ty2[None, :]
+        ys_masked = np.where(mask, ys, -np.inf)
+        best_idx = np.argmax(ys_masked, axis=1)
+        best_y = ys_masked[np.arange(pxs.size), best_idx]
+        best_n = norm_arr[best_idx]
+        return has_hit, best_y, best_n
 
     elevon_rad = math.radians(float(elevon_deg))
     z_edges = np.linspace(z_min, z_max, n_span + 1)
     probe_xs = np.linspace(x_min, x_max, 81)
+    dx_probe = probe_xs[:, None] - tx2[None, :]  # (81, T)
+    u_x_part = dx_probe * c_ux[None, :]
+    v_x_part = dx_probe * c_vx[None, :]
 
-    # Pre-probe chord extents along shared spanwise stations z_edges so adjacent panels share
-    # identical bound-vortex endpoints (preserving Helmholtz vortex-filament continuity).
-    def _probe_chord_at_z(z_val: float) -> Optional[Tuple[float, float]]:
-        px = probe_xs[:, None]
-        u = ((tz1 - tz2)[None, :] * (px - tx2[None, :]) + (tx2 - tx1)[None, :] * (z_val - tz2[None, :])) / safe_dets[None, :]
-        v = ((tz2 - tz0)[None, :] * (px - tx2[None, :]) + (tx0 - tx2)[None, :] * (z_val - tz2[None, :])) / safe_dets[None, :]
+    def _probe_chords_batch(z_vals: np.ndarray) -> List[Optional[Tuple[float, float]]]:
+        dz_z = z_vals[:, None] - tz2[None, :]  # (Z, T)
+        u = u_x_part[None, :, :] + (dz_z * c_uz[None, :])[:, None, :]
+        v = v_x_part[None, :, :] + (dz_z * c_vz[None, :])[:, None, :]
         w = 1.0 - u - v
-        hit_any = np.any(valid_det[None, :] & (u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6), axis=1)
-        hit_xs = probe_xs[hit_any]
-        if hit_xs.size < 2:
-            return None
-        return float(hit_xs[-1]), float(hit_xs[0])  # (x_le, x_te)
+        hit_any = np.any((u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6), axis=2)  # (Z, 81)
+        out: List[Optional[Tuple[float, float]]] = []
+        for row_idx in range(z_vals.size):
+            hit_xs = probe_xs[hit_any[row_idx]]
+            if hit_xs.size < 2:
+                out.append(None)
+            else:
+                out.append((float(hit_xs[-1]), float(hit_xs[0])))
+        return out
 
     z_span = z_max - z_min
-    edge_chords: List[Optional[Tuple[float, float]]] = []
-    for j_e in range(n_span + 1):
-        z_probe = float(z_edges[j_e])
-        if j_e == 0:
-            z_probe = z_min + 1.0e-3 * z_span
-        elif j_e == n_span:
-            z_probe = z_max - 1.0e-3 * z_span
-        edge_chords.append(_probe_chord_at_z(z_probe))
+    z_edge_probes = z_edges.copy()
+    z_edge_probes[0] = z_min + 1.0e-3 * z_span
+    z_edge_probes[-1] = z_max - 1.0e-3 * z_span
+    z_mids = 0.5 * (z_edges[:-1] + z_edges[1:])
+    all_init_chords = _probe_chords_batch(np.concatenate([z_edge_probes, z_mids]))
+    edge_chords = all_init_chords[: n_span + 1]
+    mid_chords = list(all_init_chords[n_span + 1 :])
 
-    panels: List[VLMPanel] = []
+    alt_indices: List[int] = []
+    alt_zs: List[float] = []
     for j in range(n_span):
-        za = float(z_edges[j])
-        zb = float(z_edges[j + 1])
-        zm = 0.5 * (za + zb)
-        dz = zb - za
+        dz_j = float(z_edges[j + 1] - z_edges[j])
+        zm_j = float(z_mids[j])
+        mc = mid_chords[j]
+        if mc is None or (mc[0] - mc[1]) < 8.0e-3 or abs(zm_j) < 0.25 * dz_j:
+            eps_z = max(1.0e-3 * z_span, 0.10 * dz_j)
+            alt_indices.append(j)
+            alt_zs.extend((zm_j - eps_z, zm_j + eps_z))
+    if alt_zs:
+        alt_res = _probe_chords_batch(np.asarray(alt_zs, dtype=float))
+        for k_alt, j in enumerate(alt_indices):
+            cands_j = [c for c in (mid_chords[j], alt_res[2 * k_alt], alt_res[2 * k_alt + 1]) if c is not None]
+            if cands_j:
+                mid_chords[j] = (max(c[0] for c in cands_j), min(c[1] for c in cands_j))
 
-        mid_chord = _probe_chord_at_z(zm)
-        eps_z = max(1.0e-3 * z_span, 0.10 * dz)
-        if mid_chord is None or (mid_chord[0] - mid_chord[1]) < 8.0e-3 or abs(zm) < 0.25 * dz:
-            c_neg = _probe_chord_at_z(zm - eps_z)
-            c_pos = _probe_chord_at_z(zm + eps_z)
-            candidates = [c for c in (mid_chord, c_neg, c_pos) if c is not None]
-            if candidates:
-                mid_chord = (max(c[0] for c in candidates), min(c[1] for c in candidates))
-        if mid_chord is None:
+    panel_specs: List[Tuple[int, float, float, float, float, float, float, float, float, float]] = []
+    q_px: List[float] = []
+    q_pz: List[float] = []
+    for j in range(n_span):
+        mc = mid_chords[j]
+        if mc is None:
             continue
-        x_le_m, x_te_m = mid_chord
-        strip_chord = x_le_m - x_te_m
-        if strip_chord < 8.0e-3:
+        x_le_m, x_te_m = mc
+        if (x_le_m - x_te_m) < 8.0e-3:
             continue
-
-        # Share edge (x_le, x_te) with adjacent strips when valid; fall back to strip midpoint at tips
-        ec_a = edge_chords[j]
-        ec_b = edge_chords[j + 1]
+        za, zb = float(z_edges[j]), float(z_edges[j + 1])
+        zm, dz = 0.5 * (za + zb), zb - za
+        ec_a, ec_b = edge_chords[j], edge_chords[j + 1]
         x_le_a, x_te_a = ec_a if ec_a is not None else (x_le_m, x_te_m)
         x_le_b, x_te_b = ec_b if ec_b is not None else (x_le_m, x_te_m)
         if (x_le_a - x_te_a) < 4.0e-3:
@@ -390,21 +414,27 @@ def extract_vlm_panels_from_faces(
             x_qc_a = xf_a - 0.25 * (xf_a - xb_a)
             x_qc_b = xf_b - 0.25 * (xf_b - xb_b)
             x_tc = xf - 0.75 * dc
+            panel_specs.append((ic, xf, dc, x_qc_a, x_qc_b, x_tc, za, zb, zm, dz))
+            q_px.extend((xf - 0.25 * dc, xf - 0.50 * dc, x_tc, x_qc_a, x_qc_b))
+            q_pz.extend((zm, zm, zm, za_sample, zb_sample))
 
-            # 3-point chordwise anti-aliased surface sampling along strip midpoint
-            s_pts = [
-                sample_surface(xf - 0.25 * dc, zm),
-                sample_surface(xf - 0.50 * dc, zm),
-                sample_surface(x_tc, zm),
+    panels: List[VLMPanel] = []
+    if panel_specs:
+        hits_all, ys_all, ns_all = _sample_batch(np.asarray(q_px, dtype=float), np.asarray(q_pz, dtype=float))
+        el_start = 1.0 - max(0.05, min(0.50, float(elevon_chord_fraction)))
+        for p_idx, (ic, xf, dc, x_qc_a, x_qc_b, x_tc, za, zb, zm, dz) in enumerate(panel_specs):
+            base = 5 * p_idx
+            valid_s: List[Tuple[float, np.ndarray]] = [
+                (float(ys_all[base + k]), ns_all[base + k])
+                for k in (0, 1, 2)
+                if hits_all[base + k]
             ]
-            valid_s = [s for s in s_pts if s is not None]
             if not valid_s:
                 eps_z_s = max(1.0e-3 * z_span, 0.10 * dz)
-                for z_alt in (zm - eps_z_s, zm + eps_z_s):
-                    for x_alt in (xf - 0.25 * dc, xf - 0.50 * dc, x_tc):
-                        s_alt = sample_surface(x_alt, z_alt)
-                        if s_alt is not None:
-                            valid_s.append(s_alt)
+                fb_px = np.array([xf - 0.25 * dc, xf - 0.50 * dc, x_tc, xf - 0.25 * dc, xf - 0.50 * dc, x_tc], dtype=float)
+                fb_pz = np.array([zm - eps_z_s] * 3 + [zm + eps_z_s] * 3, dtype=float)
+                fb_h, fb_y, fb_n = _sample_batch(fb_px, fb_pz)
+                valid_s = [(float(fb_y[k]), fb_n[k]) for k in range(6) if fb_h[k]]
             if not valid_s:
                 continue
             yc = float(valid_s[-1][0])
@@ -414,29 +444,23 @@ def extract_vlm_panels_from_faces(
                 continue
             normal = (n_avg / n_norm).copy()
 
-            # Sample shared spanwise vertices only when normal matches the strip plane
-            # so steep folds/winglets cannot lift bound_a/bound_b away from collocation.
-            sa_pt = sample_surface(x_qc_a, za_sample)
-            sb_pt = sample_surface(x_qc_b, zb_sample)
             ny_safe = max(abs(float(normal[1])), 0.50)
             dy_dz = -float(normal[2]) / ny_safe
             dy_dx = -float(normal[0]) / ny_safe
             ya = (
-                float(sa_pt[0])
-                if (sa_pt is not None and float(np.dot(sa_pt[1], normal)) >= 0.85)
+                float(ys_all[base + 3])
+                if (hits_all[base + 3] and float(np.dot(ns_all[base + 3], normal)) >= 0.85)
                 else (yc + dy_dx * (x_qc_a - x_tc) + dy_dz * (za - zm))
             )
             yb = (
-                float(sb_pt[0])
-                if (sb_pt is not None and float(np.dot(sb_pt[1], normal)) >= 0.85)
+                float(ys_all[base + 4])
+                if (hits_all[base + 4] and float(np.dot(ns_all[base + 4], normal)) >= 0.85)
                 else (yc + dy_dx * (x_qc_b - x_tc) + dy_dz * (zb - zm))
             )
 
-            # True surface strip area dc * dz / |n_y| computed before elevon normal deflection
             area = dc * dz / ny_safe
             c_lo = float(ic) / float(n_chord)
             c_hi = float(ic + 1) / float(n_chord)
-            el_start = 1.0 - max(0.05, min(0.50, float(elevon_chord_fraction)))
             el_overlap = max(0.0, min(c_hi, 1.0) - max(c_lo, el_start)) / max(c_hi - c_lo, 1.0e-9)
             if abs(elevon_rad) > 1e-6 and el_overlap > 1e-6:
                 eff_el = elevon_rad * el_overlap
@@ -447,15 +471,11 @@ def extract_vlm_panels_from_faces(
                 normal = np.array([nx, ny, normal[2]], dtype=float)
                 normal = normal / max(float(np.linalg.norm(normal)), 1e-9)
 
-            bound_a = np.array([x_qc_a, ya, za], dtype=float)
-            bound_b = np.array([x_qc_b, yb, zb], dtype=float)
-            colloc = np.array([x_tc, yc, zm], dtype=float)
-
             panels.append(
                 VLMPanel(
-                    bound_a=bound_a,
-                    bound_b=bound_b,
-                    collocation=colloc,
+                    bound_a=np.array([x_qc_a, ya, za], dtype=float),
+                    bound_b=np.array([x_qc_b, yb, zb], dtype=float),
+                    collocation=np.array([x_tc, yc, zm], dtype=float),
                     normal=normal,
                     area=area,
                     chord=dc,
