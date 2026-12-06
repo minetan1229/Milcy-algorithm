@@ -328,7 +328,7 @@ def _compute_mesh_inertia_diag(
 _ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
 
 
-def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True, max_elevon_slit_gap_m: float = 7.0e-3) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
     """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
@@ -352,9 +352,13 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
         fi, fj = faces[i], faces[j]
         gi, gj = str(getattr(fi, "group", "")), str(getattr(fj, "group", ""))
         is_dir = (min(fid_i, fid_j), max(fid_i, fid_j)) in direct
-        if allow_elevon_slit and not is_dir and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
-            continue
-        ri, ti, rj, tj, thresh = fi.rot, fi.trans, fj.rot, fj.trans, (direct_link_max_gap_m if is_dir else max_gap_m)
+        is_slit_pair = (not is_dir) and (frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS)
+        ri, ti, rj, tj = fi.rot, fi.trans, fj.rot, fj.trans
+        thresh = (
+            direct_link_max_gap_m
+            if is_dir
+            else (max_elevon_slit_gap_m if (allow_elevon_slit and is_slit_pair) else max_gap_m)
+        )
         for a0x, a0z, _, _, dx, dz, la in face_edges[i]:
             for b0x, b0z, b1x, b1z, _, _, _ in face_edges[j]:
                 if abs(dx*(b0z-a0z)-dz*(b0x-a0x)) > 1.0e-5 or abs(dx*(b1z-a0z)-dz*(b1x-a0x)) > 1.0e-5:
@@ -364,7 +368,8 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
                 if hi - lo <= 5.0e-4:
                     continue
                 pm = max(math.sqrt(sum(((ri[c][0]*(a0x+s*dx)+ri[c][2]*(a0z+s*dz)+ti[c])-(rj[c][0]*(a0x+s*dx)+rj[c][2]*(a0z+s*dz)+tj[c]))**2 for c in (0, 1, 2))) for s in (lo, hi))
-                worst_gap = max(worst_gap, pm)
+                if not (allow_elevon_slit and is_slit_pair and pm <= thresh):
+                    worst_gap = max(worst_gap, pm)
                 if pm > thresh:
                     viols.append((gi, gj, (hi - lo) * 1000.0, pm * 1000.0))
     return (len(viols) == 0), worst_gap, viols
@@ -877,6 +882,19 @@ class OrigamiAdapter:
         )
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
+            if hasattr(geometry_obj, "pattern"):
+                _, _strict_gap_m, _strict_viols = check_uncut_continuity(
+                    geometry_obj.pattern, allow_elevon_slit=False
+                )
+                _slit_mm = max(
+                    (
+                        v[3]
+                        for v in _strict_viols
+                        if frozenset((v[0], v[1])) in _ELEVON_SLIT_PAIRS
+                    ),
+                    default=0.0,
+                )
+                candidate.metadata["elevon_slit_gap_mm"] = round(float(_slit_mm), 4)
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True
