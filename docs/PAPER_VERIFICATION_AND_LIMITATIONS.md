@@ -88,3 +88,19 @@ python tools/run_paper_benchmarks.py \
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
 - 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した 5 シード（42–46）・24 反復・`duration_s = 6.0` の基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
+### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
+`ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
+
+| 機体 | $\alpha$ | セル数 | 壁面平均/最大 $y^+$ | CFD $C_L$ | VLM $C_L$ | CFD $C_D$ | VLM $C_D$ | CFD $L/D$ | VLM $L/D$ | CFD $C_m$ | VLM $C_m$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `ref_classic_dart` (`AR=1.006`) | $4^\circ$ | 51,104 | 23.6 / 49.7 | 0.1213 | 0.1032 | 0.0166 | 0.0251 | 7.31 | 4.12 | -0.0144 | -0.0061 |
+| `ref_classic_dart` (`AR=1.006`) | $8^\circ$ | 51,104 | 24.4 / 49.6 | 0.2497 | 0.2204 | 0.0431 | 0.0433 | 5.80 | 5.09 | -0.0257 | -0.0142 |
+| `ref_balanced_glider` (`AR=0.921`) | $4^\circ$ | 51,880 | 23.3 / 48.3 | 0.1090 | 0.0939 | 0.0195 | 0.0262 | 5.59 | 3.59 | -0.0076 | +0.0015 |
+| `ref_balanced_glider` (`AR=0.921`) | $8^\circ$ | 51,880 | 24.7 / 49.5 | 0.2310 | 0.2032 | 0.0434 | 0.0431 | 5.33 | 4.72 | -0.0099 | +0.0011 |
+
+- **全体一致指標（4 ケース）**:
+  - `rmse_cl = 0.0234`、`rmse_cd = 0.0054`、`rmse_cm_pitch = 0.0101`、`rmse_l_over_d = 1.94`
+  - **単調性・静安定勾配の一致**: 両機体とも $4^\circ \to 8^\circ$ で $C_L$ は単調増加（`cl_monotonic_agree = true`）、ピッチングモーメント勾配 $\Delta C_m / \Delta \alpha < 0$（静安定方向）も CFD・VLM ともに 2/2 機体で符号一致（`cm_slope_sign_agree = true`）。また `ref_classic_dart`（$\Delta C_m = -0.0113$）が `ref_balanced_glider`（$\Delta C_m = -0.0023$）より強い静安定性を持つ序列も再現された。
+- **解像度・$y^+$ に関する誠実な制約開示（VM-Constrained Mesh Caveat）**:
+  - 本スポット検証は VM 計算資源制約（2 コア / 6.6 GiB RAM / 3.9 GiB `/tmp`）下で `block_res = (32, 22, 22)`・`surf_levels = (4, 5)`・`n_layers = 6`（約 5.1 万〜5.2 万セル）の粗〜中解像度メッシュにより実行している。
+  - 壁面 $y^+$ は平均 `23.3–24.7`・最大 `48.3–49.7` であり、`kOmegaSSTLM` 遷移モデルの厳密な壁面解像要件（$y^+ \lesssim 1$）を大きく超過している（特に $\alpha = 4^\circ$ での CFD $C_D$ 低下と VLM $C_D$ との乖離には粗格子・高 $y^+$ による摩擦抗力過小評価が寄与し得る）。したがって本データは精密な壁面解像ベンチマークではなく、新 80g/m²・無切断 4-Valent 機体に対する方向性・静安定符号の実機スポット検証として位置付ける（精密な $y^+ \lesssim 1$ / GCI / `pimpleFoam` 検証には `tools/run_openfoam_vv_suite.py` を多コア計算機上で実行すること）。

@@ -1,0 +1,300 @@
+{
+  "schema_version": "1.0",
+  "provenance": {
+    "generated_utc": "2026-12-06T09:39:30.072047+00:00",
+    "git_base_commit": "558f839",
+    "solver": "simpleFoam",
+    "openfoam_version": "Using: OpenFOAM- (1912) - visit www.openfoam.com",
+    "turbulence_model": "kOmegaSSTLM",
+    "end_time": 300,
+    "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+    "total_wall_s": 275.49,
+    "spec": {
+      "paper_gsm": 80.0,
+      "nose_ballast_g": 0.0,
+      "allow_elevon_slit": false,
+      "geometry_model": "4-valent-strict-uncut-gusset"
+    },
+    "mesh_resolution_caveat": "VM-constrained coarse-to-medium snappyHexMesh (block_res=[32,22,22], surf_levels=[4,5], n_layers=6) run single-rank within 6.6 GiB RAM / 3.9 GiB /tmp; surface y+ exceeds ideal kOmegaSSTLM wall-resolved target (y+<=1) and represents a live directional spot-verification rather than a converged DNS/LES benchmark."
+  },
+  "summary": {
+    "n_cases": 4,
+    "n_converged": 4,
+    "rmse_cl": 0.023394,
+    "rmse_cd": 0.005406,
+    "rmse_cm_pitch": 0.010064,
+    "rmse_l_over_d": 1.942118,
+    "sign_and_monotonicity": {
+      "ref_classic_dart": {
+        "cfd_dcl_4_to_8": 0.128421,
+        "vlm_dcl_4_to_8": 0.117187,
+        "cl_monotonic_agree": true,
+        "cfd_dcm_4_to_8": -0.011279,
+        "vlm_dcm_4_to_8": -0.00812,
+        "cm_slope_sign_agree": true
+      },
+      "ref_balanced_glider": {
+        "cfd_dcl_4_to_8": 0.122086,
+        "vlm_dcl_4_to_8": 0.109298,
+        "cl_monotonic_agree": true,
+        "cfd_dcm_4_to_8": -0.002318,
+        "vlm_dcm_4_to_8": -0.000409,
+        "cm_slope_sign_agree": true
+      }
+    }
+  },
+  "cases": [
+    {
+      "case_id": "ref_classic_dart_a4",
+      "candidate_id": "ref_classic_dart",
+      "paper_gsm": 80.0,
+      "nose_ballast_g": 0.0,
+      "allow_elevon_slit": false,
+      "tier0_passed": true,
+      "speed_mps": 8.0,
+      "alpha_deg": 4.0,
+      "reynolds": 145728.0,
+      "aspect_ratio": 1.0062,
+      "ref_area_m2": 0.023378,
+      "ref_chord_m": 0.27324,
+      "ref_span_m": 0.15337,
+      "cg_m": [
+        -0.010091,
+        -0.002811,
+        -0.0
+      ],
+      "mesh": {
+        "block_res": [
+          32,
+          22,
+          22
+        ],
+        "surf_levels": [
+          4,
+          5
+        ],
+        "n_layers": 6,
+        "cells": 51104,
+        "max_non_orthogonality": null,
+        "max_skewness": 2.802095,
+        "mesh_ok": false,
+        "mesh_wall_s": 5.69
+      },
+      "cfd": {
+        "cl": 0.121303,
+        "cd": 0.016598,
+        "l_over_d": 7.3085,
+        "cm_pitch": -0.014396,
+        "converged": true,
+        "cl_tail_std": 0.0,
+        "cd_tail_std": 0.0,
+        "yplus_min": 2.906795,
+        "yplus_max": 49.66253,
+        "yplus_avg": 23.5588,
+        "solve_wall_s": 43.21
+      },
+      "vlm_calibrated": {
+        "cl": 0.103184,
+        "cl_vortex": 0.00366,
+        "cd": 0.025069,
+        "l_over_d": 4.116,
+        "cm_pitch": -0.006057
+      },
+      "diff_vlm_minus_cfd": {
+        "d_cl": -0.018119,
+        "d_cd": 0.008471,
+        "d_l_over_d": -3.1925,
+        "d_cm_pitch": 0.008339
+      }
+    },
+    {
+      "case_id": "ref_classic_dart_a8",
+      "candidate_id": "ref_classic_dart",
+      "paper_gsm": 80.0,
+      "nose_ballast_g": 0.0,
+      "allow_elevon_slit": false,
+      "tier0_passed": true,
+      "speed_mps": 8.0,
+      "alpha_deg": 8.0,
+      "reynolds": 145728.0,
+      "aspect_ratio": 1.0062,
+      "ref_area_m2": 0.023378,
+      "ref_chord_m": 0.27324,
+      "ref_span_m": 0.15337,
+      "cg_m": [
+        -0.010091,
+        -0.002811,
+        -0.0
+      ],
+      "mesh": {
+        "block_res": [
+          32,
+          22,
+          22
+        ],
+        "surf_levels": [
+          4,
+          5
+        ],
+        "n_layers": 6,
+        "cells": 51104,
+        "max_non_orthogonality": null,
+        "max_skewness": 2.802095,
+        "mesh_ok": false,
+        "mesh_wall_s": 0.0
+      },
+      "cfd": {
+        "cl": 0.249724,
+        "cd": 0.043081,
+        "l_over_d": 5.7966,
+        "cm_pitch": -0.025675,
+        "converged": true,
+        "cl_tail_std": 0.0,
+        "cd_tail_std": 0.0,
+        "yplus_min": 3.053536,
+        "yplus_max": 49.57501,
+        "yplus_avg": 24.41679,
+        "solve_wall_s": 70.75
+      },
+      "vlm_calibrated": {
+        "cl": 0.220371,
+        "cl_vortex": 0.014464,
+        "cd": 0.043331,
+        "l_over_d": 5.0858,
+        "cm_pitch": -0.014177
+      },
+      "diff_vlm_minus_cfd": {
+        "d_cl": -0.029353,
+        "d_cd": 0.00025,
+        "d_l_over_d": -0.7108,
+        "d_cm_pitch": 0.011498
+      }
+    },
+    {
+      "case_id": "ref_balanced_glider_a4",
+      "candidate_id": "ref_balanced_glider",
+      "paper_gsm": 80.0,
+      "nose_ballast_g": 0.0,
+      "allow_elevon_slit": false,
+      "tier0_passed": true,
+      "speed_mps": 8.0,
+      "alpha_deg": 4.0,
+      "reynolds": 145728.0,
+      "aspect_ratio": 0.9207,
+      "ref_area_m2": 0.027421,
+      "ref_chord_m": 0.27324,
+      "ref_span_m": 0.15889,
+      "cg_m": [
+        -0.008523,
+        -0.000697,
+        0.0
+      ],
+      "mesh": {
+        "block_res": [
+          32,
+          22,
+          22
+        ],
+        "surf_levels": [
+          4,
+          5
+        ],
+        "n_layers": 6,
+        "cells": 51880,
+        "max_non_orthogonality": null,
+        "max_skewness": 2.635674,
+        "mesh_ok": false,
+        "mesh_wall_s": 9.85
+      },
+      "cfd": {
+        "cl": 0.108955,
+        "cd": 0.019486,
+        "l_over_d": 5.5914,
+        "cm_pitch": -0.007607,
+        "converged": true,
+        "cl_tail_std": 0.0,
+        "cd_tail_std": 0.0,
+        "yplus_min": 3.165024,
+        "yplus_max": 48.28082,
+        "yplus_avg": 23.30632,
+        "solve_wall_s": 75.17
+      },
+      "vlm_calibrated": {
+        "cl": 0.09393,
+        "cl_vortex": 0.003817,
+        "cd": 0.026194,
+        "l_over_d": 3.5859,
+        "cm_pitch": 0.001477
+      },
+      "diff_vlm_minus_cfd": {
+        "d_cl": -0.015025,
+        "d_cd": 0.006708,
+        "d_l_over_d": -2.0055,
+        "d_cm_pitch": 0.009084
+      }
+    },
+    {
+      "case_id": "ref_balanced_glider_a8",
+      "candidate_id": "ref_balanced_glider",
+      "paper_gsm": 80.0,
+      "nose_ballast_g": 0.0,
+      "allow_elevon_slit": false,
+      "tier0_passed": true,
+      "speed_mps": 8.0,
+      "alpha_deg": 8.0,
+      "reynolds": 145728.0,
+      "aspect_ratio": 0.9207,
+      "ref_area_m2": 0.027421,
+      "ref_chord_m": 0.27324,
+      "ref_span_m": 0.15889,
+      "cg_m": [
+        -0.008523,
+        -0.000697,
+        0.0
+      ],
+      "mesh": {
+        "block_res": [
+          32,
+          22,
+          22
+        ],
+        "surf_levels": [
+          4,
+          5
+        ],
+        "n_layers": 6,
+        "cells": 51880,
+        "max_non_orthogonality": null,
+        "max_skewness": 2.635674,
+        "mesh_ok": false,
+        "mesh_wall_s": 0.0
+      },
+      "cfd": {
+        "cl": 0.231041,
+        "cd": 0.043375,
+        "l_over_d": 5.3266,
+        "cm_pitch": -0.009925,
+        "converged": true,
+        "cl_tail_std": 0.0,
+        "cd_tail_std": 0.0,
+        "yplus_min": 2.841262,
+        "yplus_max": 49.48762,
+        "yplus_avg": 24.65804,
+        "solve_wall_s": 68.19
+      },
+      "vlm_calibrated": {
+        "cl": 0.203228,
+        "cl_vortex": 0.015084,
+        "cd": 0.043057,
+        "l_over_d": 4.72,
+        "cm_pitch": 0.001068
+      },
+      "diff_vlm_minus_cfd": {
+        "d_cl": -0.027813,
+        "d_cd": -0.000318,
+        "d_l_over_d": -0.6066,
+        "d_cm_pitch": 0.010993
+      }
+    }
+  ]
+}
