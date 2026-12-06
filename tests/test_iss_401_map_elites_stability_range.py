@@ -32,7 +32,9 @@ def test_map_elites_stability_range_ssot_across_yaml_grid_and_cli() -> None:
 
     bench_arch = _make_archive()
     assert bench_arch.bins == arch.bins
-    assert bench_arch.ranges == arch.ranges
+    assert bench_arch.ranges[0] == arch.ranges[0]
+    assert bench_arch.ranges[1] == arch.ranges[1]
+    assert bench_arch.ranges[2] == (0.62, 1.25)
 
 
 def test_map_elites_stability_axis_illuminates_multiple_bins_without_boundary_collapse() -> None:

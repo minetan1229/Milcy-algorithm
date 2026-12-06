@@ -252,7 +252,7 @@ class DeterministicFlightBenchmark:
         t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
-        # Winglet flange + multi-ply folded leading-edge root stiffening (only when winglet is actually folded)
+        # Winglet flange + multi-ply folded leading-edge root stiffening (continuous sin^2(angle) scaling)
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
         fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
@@ -376,7 +376,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
                 )
                 polar_trim_neg = replace(
                     polar_mid_flex,
@@ -384,7 +384,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 )
                 batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
                 batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
@@ -590,7 +590,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
                 ),
                 replace(
                     polar_mid_flex,
@@ -598,7 +598,7 @@ class DeterministicFlightBenchmark:
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
                 ),
             ])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])

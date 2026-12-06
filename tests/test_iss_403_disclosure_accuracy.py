@@ -1,0 +1,74 @@
+"""Regression tests for ISS-403: mechanical disclosure check on docs/PAPER_VERIFICATION_AND_LIMITATIONS.md."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DOC_PATH = REPO_ROOT / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md"
+VV_PATH = REPO_ROOT / "docs" / "data" / "cfd_vv_report.json"
+CAL_PATH = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"
+
+
+def test_vv_gci_cm_and_yplus_disclosed_without_cherry_picking() -> None:
+    """PAPER_VERIFICATION_AND_LIMITATIONS.md must disclose Cm GCI, r21<1.3, oscillatory CD, and y+ avg/max."""
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    vv = json.loads(VV_PATH.read_text(encoding="utf-8"))
+
+    # Cm grid dependence & GCI must not be omitted
+    cm_rel = f"{vv['gci_summary']['cm_pitch']['rel_diff_med_fine_pct']:.2f}%"
+    cm_gci = f"{vv['gci_summary']['cm_pitch']['gci_fine_pct']:.2f}%"
+    assert cm_rel in doc, f"Missing Cm relative diff {cm_rel} in {DOC_PATH}"
+    assert cm_gci in doc, f"Missing Cm GCI {cm_gci} in {DOC_PATH}"
+
+    # ASME V&V 20 / Roache GCI caveats: r21 < 1.3, assumed p=2.0, oscillatory CD
+    r21_str = f"{vv['gci_summary']['r21']:.4f}"
+    assert r21_str in doc, f"Missing r21={r21_str} disclosure"
+    assert "1.3" in doc and "p = 2.0" in doc
+    assert "-0.0688" in doc, "Missing oscillatory CD convergence ratio R=-0.0688"
+
+    # Fine-grid y+ avg and max must both be disclosed alongside kOmegaSSTLM y+<=1 non-attainment
+    fine = vv["cases"]["grid_fine"]
+    assert f"{fine['yplus_avg']:.2f}" in doc, "Missing Fine grid yplus_avg"
+    assert f"{fine['yplus_max']:.2f}" in doc, "Missing Fine grid yplus_max"
+
+
+def test_calibration_holdout_all_five_metrics_and_deferred_tradeoffs_disclosed() -> None:
+    """PAPER_VERIFICATION_AND_LIMITATIONS.md must disclose all 5 holdout metrics and isolated tradeoffs."""
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    cal = json.loads(CAL_PATH.read_text(encoding="utf-8"))
+    ho = cal["leave_one_airframe_out_holdout"]
+
+    assert f"{ho['cl_rmse']:.4f}" in doc, "Missing holdout cl_rmse"
+    assert f"{ho['cd_rmse']:.4f}" in doc, "Missing holdout cd_rmse"
+    assert f"{ho['cm_rmse']:.4f}" in doc, "Missing holdout cm_rmse"
+    assert f"{ho['ld_spearman_rho']:.3f}" in doc, "Missing holdout ld_spearman_rho"
+    assert f"{ho['cm_sign_agreement'] * 100.0:.1f}%" in doc, "Missing holdout cm_sign_agreement"
+
+    # Deferred tradeoffs (ISS-102 elevon slit, ISS-105 Part B multi-shell STL, ISS-404 portrait A4 AR ceiling)
+    assert "allow_elevon_slit=True" in doc
+    assert "stl_export.py" in doc
+    assert "[0.632, 1.210]" in doc
+
+
+def test_iss_509_pimple_and_asme_gci_disclosed_without_raw_tabs() -> None:
+    """PAPER_VERIFICATION_AND_LIMITATIONS.md must disclose OpenFOAM-v2512 pimple, ASME GCI, limitations, and have 0 tabs."""
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    assert "\t" not in doc, "Raw tab character found in PAPER_VERIFICATION_AND_LIMITATIONS.md"
+
+    vv = json.loads(VV_PATH.read_text(encoding="utf-8"))
+    gci_asme = vv["gci_asme_summary"]
+    assert f"{gci_asme['r32']:.4f}" in doc
+    assert f"{gci_asme['r21']:.4f}" in doc
+    assert f"{gci_asme['cl']['gci_fine_pct']:.2f}%" in doc
+    assert f"{gci_asme['cd']['gci_fine_pct']:.2f}%" in doc
+    assert f"{gci_asme['cm_pitch']['gci_fine_pct']:.2f}%" in doc
+
+    pimple = vv["cases"]["a12_pimple_unsteady"]
+    assert f"{pimple['cl']:.5f}" in doc
+    assert f"{pimple['cd']:.5f}" in doc
+    assert f"{pimple['cm_pitch']:.5f}" in doc
+    assert "mesh_ok=false" in doc
+    assert "1,359" in doc or "1359" in doc
+    assert "CSG" in doc

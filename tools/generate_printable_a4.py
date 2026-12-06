@@ -254,14 +254,10 @@ def render_a4_printable_sheet(
 
     # A4 dimensions in inches (210 x 297 mm)
     # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
-    fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
+    fig = plt.figure(figsize=(210.0 / 25.4, 297.0 / 25.4), dpi=dpi)
 
-    # True isotropic A4 aspect ratio (zero horizontal stretch: pw == ph)
-    margin_x = 0.08
-    pw = 1.0 - 2 * margin_x
-    ph = pw
-    margin_bottom = 0.06
-    ax = fig.add_axes([margin_x, margin_bottom, pw, ph])
+    # True 1:1 physical A4 scale: [0, 1] x [0, 1] maps directly to 210mm x 297mm
+    ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
 
     # Sheet rectangle border (Simulates A4 paper boundary)
     sheet_rect = patches.Rectangle(
@@ -391,9 +387,9 @@ def render_a4_printable_sheet(
         zorder=6
     )
 
-    # Clean up axis ticks
-    ax.set_xlim(-0.02, 1.02)
-    ax.set_ylim(-0.02, 1.02)
+    # Exact 1:1 physical sheet bounds [0, 1] x [0, 1] == 210mm x 297mm
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.0)
     ax.axis("off")
 
     # Footer notice

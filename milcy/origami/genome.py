@@ -922,7 +922,8 @@ def fold_genome(
     creases = genome_to_creases(genome)
     pattern = compile_creases(creases, genome.sheet, alpha, genome.key, genome.label)
     faces = _fold_faces(pattern)
-    # Normalize ventral-keel vertical datum so wing root sits at y=0 and ventral keel hangs at y <= 0
+    # Normalize ventral-keel vertical datum on folded.faces only (pattern.faces keeps raw fold
+    # transforms for uncut-continuity inverse mapping) so wing root sits at y=0 and keel at y <= 0
     body_ys = [pt[1] for f in faces if f.group in ("body_l", "body_r") for pt in f.poly3d]
     wing_ys = [pt[1] for f in faces if f.group in ("wing_l", "wing_r") for pt in f.poly3d]
     if body_ys and wing_ys:
@@ -1250,49 +1251,54 @@ def detect_penetrations(
         return list(face.poly3d)
 
     count = len(faces)
-    radius = [0.0] * count
-    centers: List[Vec3] = [(0.0, 0.0, 0.0)] * count
-    for index, face in enumerate(faces):
-        points = outline(face)
-        if not points:
-            radius[index] = 0.0
+    polys: List[List[Vec3]] = [outline(face) for face in faces]
+    # 3D AABB broad-phase with eps_box >= pierce_tol (1.6e-3) guarantees zero false negatives
+    # while tightly rejecting thin-sheet pairs separated out-of-plane.
+    eps_box = max(float(tolerance), 1.6e-3)
+    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
+    for index, points in enumerate(polys):
+        if len(points) < 3:
             continue
-        cx = sum(point[0] for point in points) / len(points)
-        cy = sum(point[1] for point in points) / len(points)
-        cz = sum(point[2] for point in points) / len(points)
-        centers[index] = (cx, cy, cz)
-        radius[index] = max(
-            math.sqrt(
-                (point[0] - cx) ** 2 + (point[1] - cy) ** 2 + (point[2] - cz) ** 2
-            )
-            for point in points
-        )
+        x0 = x1 = points[0][0]
+        y0 = y1 = points[0][1]
+        z0 = z1 = points[0][2]
+        for k in range(1, len(points)):
+            px, py, pz = points[k]
+            if px < x0:
+                x0 = px
+            elif px > x1:
+                x1 = px
+            if py < y0:
+                y0 = py
+            elif py > y1:
+                y1 = py
+            if pz < z0:
+                z0 = pz
+            elif pz > z1:
+                z1 = pz
+        aabbs[index] = (x0 - eps_box, x1 + eps_box, y0 - eps_box, y1 + eps_box, z0 - eps_box, z1 + eps_box)
 
     hits: List[Dict[str, Any]] = []
     for i in range(count):
-        face_i = faces[i]
-        poly_i = outline(face_i)
-        if len(poly_i) < 3:
+        bi = aabbs[i]
+        if bi is None:
             continue
-        ci = centers[i]
+        face_i = faces[i]
+        poly_i = polys[i]
+        fid_i = int(face_i.fid)
+        ix0, ix1, iy0, iy1, iz0, iz1 = bi
         for j in range(i + 1, count):
-            face_j = faces[j]
-            poly_j = outline(face_j)
-            if len(poly_j) < 3:
+            bj = aabbs[j]
+            if bj is None:
                 continue
-            fid_pair = (min(int(face_i.fid), int(face_j.fid)), max(int(face_i.fid), int(face_j.fid)))
+            if ix1 < bj[0] or bj[1] < ix0 or iy1 < bj[2] or bj[3] < iy0 or iz1 < bj[4] or bj[5] < iz0:
+                continue
+            face_j = faces[j]
+            fid_j = int(face_j.fid)
+            fid_pair = (fid_i, fid_j) if fid_i < fid_j else (fid_j, fid_i)
             if fid_pair in adjacent:
                 continue
-            # Cheap rejection on the bounding spheres using active (possibly separated) outlines.
-            cj = centers[j]
-            distance = math.sqrt(
-                (ci[0] - cj[0]) ** 2
-                + (ci[1] - cj[1]) ** 2
-                + (ci[2] - cj[2]) ** 2
-            )
-            if distance > radius[i] + radius[j] + tolerance:
-                continue
-            if _panels_intersect(face_i, face_j, poly_i, poly_j, tolerance):
+            if _panels_intersect(face_i, face_j, poly_i, polys[j], tolerance):
                 hits.append(
                     {
                         "face_a": int(face_i.fid),

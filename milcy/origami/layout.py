@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Tuple
 
 from milcy.interfaces import ParametricOrigamiConfig
-from milcy.origami.domain import collar_crease, corner_crease
+from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M, collar_crease, corner_crease, mirror_crease
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -47,6 +47,12 @@ class OrigamiLayoutParams:
     tip_v: float
     tip_v2: float
     tip_v3: float
+    nose_lock_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    nose_lock_r: Tuple[Tuple[float, float], Tuple[float, float]]
+    nose_reinforce_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    nose_reinforce_r: Tuple[Tuple[float, float], Tuple[float, float]]
+    nose_tuck_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    nose_tuck_r: Tuple[Tuple[float, float], Tuple[float, float]]
 
 
 def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLayoutParams:
@@ -107,6 +113,42 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     tip_v2 = _clamp(eff_nose_v - 0.02, 0.62, 0.70)
     tip_v3 = _clamp(eff_nose_v + 0.12, 0.76, 0.84)
 
+    # Canonical 3D-truth nose lock / reinforce / tuck creases (SSOT shared by compiler & 2.5D kernel)
+    from milcy.origami.compiler import _clip_line_to_unit_square, _segment_intersection_2d
+    from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
+
+    u_cl = _clamp(collar_l[0][0] + ((tip_v - collar_l[0][1]) / (collar_l[1][1] - collar_l[0][1])) * (collar_l[1][0] - collar_l[0][0]), 0.0, keel_offset_u - 1.0e-3)
+    u_cr = _clamp(collar_r[0][0] + ((tip_v - collar_r[0][1]) / (collar_r[1][1] - collar_r[0][1])) * (collar_r[1][0] - collar_r[0][0]), keel_offset_u + 1.0e-3, 1.0)
+    nose_lock_l = ((u_cl, tip_v), (keel_offset_u, tip_v))
+    nose_lock_r = ((u_cr, tip_v), (keel_offset_u, tip_v))
+
+    c_du, c_dv = collar_l[1][0] - collar_l[0][0], collar_l[1][1] - collar_l[0][1]
+    m_col = make_reflection_matrix(collar_l[0], (c_du, c_dv), SHEET_WIDTH_M, SHEET_LENGTH_M)
+    b5 = (keel_offset_u - 0.01, min(tip_v - 0.03, tip_v2 + 0.20))
+    rf_p0, rf_p1 = _clip_line_to_unit_square(matvec3(m_col, (b5[0], b5[1], 1.0))[:2], matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
+    hit_crn, pt_crn = _segment_intersection_2d(rf_p0, rf_p1, crease_l[0], crease_l[1])
+    nose_reinforce_l = (pt_crn if hit_crn else rf_p0, rf_p1)
+    if abs(keel_offset_u - 0.5) < 1.0e-9:
+        nose_reinforce_r = mirror_crease(nose_reinforce_l)
+    else:
+        cr_du, cr_dv = collar_r[0][0] - collar_r[1][0], collar_r[0][1] - collar_r[1][1]
+        m_col_r = make_reflection_matrix(collar_r[1], (cr_du, cr_dv), SHEET_WIDTH_M, SHEET_LENGTH_M)
+        b5r = (keel_offset_u + 0.01, min(tip_v - 0.03, tip_v2 + 0.20))
+        rfr0, rfr1 = _clip_line_to_unit_square(matvec3(m_col_r, (b5r[0] - 0.02 * cr_du, b5r[1] - 0.02 * cr_dv, 1.0))[:2], matvec3(m_col_r, (b5r[0], b5r[1], 1.0))[:2])
+        hit_crnr, pt_crnr = _segment_intersection_2d(rfr0, rfr1, crease_r[0], crease_r[1])
+        nose_reinforce_r = (rfr0, pt_crnr if hit_crnr else rfr1)
+
+    m_crn = make_reflection_matrix(crease_l[0], (crease_l[1][0] - crease_l[0][0], crease_l[1][1] - crease_l[0][1]), SHEET_WIDTH_M, SHEET_LENGTH_M)
+    b6 = (keel_offset_u - 0.02, eff_nose_v + 0.50 * (tip_v - eff_nose_v))
+    nose_tuck_l = _clip_line_to_unit_square(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2], matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
+    if abs(keel_offset_u - 0.5) < 1.0e-9:
+        nose_tuck_r = mirror_crease(nose_tuck_l)
+    else:
+        cr_du, cr_dv = collar_r[0][0] - collar_r[1][0], collar_r[0][1] - collar_r[1][1]
+        m_crn_r = make_reflection_matrix(crease_r[1], (crease_r[0][0] - crease_r[1][0], crease_r[0][1] - crease_r[1][1]), SHEET_WIDTH_M, SHEET_LENGTH_M)
+        b6r = (keel_offset_u + 0.02, eff_nose_v + 0.50 * (tip_v - eff_nose_v))
+        nose_tuck_r = _clip_line_to_unit_square(matvec3(m_crn_r, (b6r[0] - 0.02 * cr_du, b6r[1] - 0.02 * cr_dv, 1.0))[:2], matvec3(m_crn_r, (b6r[0], b6r[1], 1.0))[:2])
+
     return OrigamiLayoutParams(
         keel_depth_ratio=keel_depth_ratio,
         keel_beta=keel_beta,
@@ -138,6 +180,12 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         tip_v=tip_v,
         tip_v2=tip_v2,
         tip_v3=tip_v3,
+        nose_lock_l=nose_lock_l,
+        nose_lock_r=nose_lock_r,
+        nose_reinforce_l=nose_reinforce_l,
+        nose_reinforce_r=nose_reinforce_r,
+        nose_tuck_l=nose_tuck_l,
+        nose_tuck_r=nose_tuck_r,
     )
 
 
