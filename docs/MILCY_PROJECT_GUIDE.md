@@ -17,9 +17,9 @@
 |------|-----------|------------------------|
 | **探索目的** | 単一のグローバル最適解 | **行動空間全体を照明** (Illumination) する多様なエリート集団 |
 | **多様性の扱い** | 適応度関数へのペナルティ項やニッチングで事後的に確保 | **行動記述子 (Behavior Descriptor) グリッド** に明示的に配置・管理 |
-| **解の価値** | 「最良の 1 個」のみが価値を持つ | **1,000 個のニッチそれぞれの最良解** がすべて価値を持つ |
+| **解の価値** | 「最良の 1 個」のみが価値を持つ | **216 個のニッチそれぞれの最良解** がすべて価値を持つ |
 
-milcy では**「翼面荷重 (Wing Loading)」「静安定余裕 (Static Stability Margin)」「アスペクト比 (Aspect Ratio)」**の 3 次元行動空間を **10×10×10 = 1,000 ニッチ** のグリッドで離散化し、各ニッチに**「そのニッチで最高性能の機体」**を保存します。これにより、設計者は「長距離滑空向け」「安定性重視」「高機動」など、**目的に応じた多様な機体設計図を一度の探索で入手**できます。
+milcy では**「翼面荷重 (Wing Loading)」「静安定余裕 (Static Stability Margin)」「アスペクト比 (Aspect Ratio)」**の 3 次元行動空間を **6×6×6 = 216 ニッチ** のグリッドで離散化し、各ニッチに**「そのニッチで最高性能の機体」**を保存します。これにより、設計者は「長距離滑空向け」「安定性重視」「高機動」など、**目的に応じた多様な機体設計図を一度の探索で入手**できます。
 
 ### 1.2 パイプライン全体像
 
@@ -28,7 +28,7 @@ milcy パイプラインは **4 つのステージ** で構成されます。各
 ```mermaid
 flowchart TD
     %% Stage 1
-    subgraph S1 [Stage 1: 20工程パラメトリック折り紙文法 + MCTS]
+    subgraph S1 [Stage 1: 9〜17工程パラメトリック折り紙文法 + MCTS]
         S1A[パラメトリック設定<br/>ParametricOrigamiConfig] --> S1B[MCTS探索<br/>MCTSOrigamiGenerator]
         S1B --> S1C[折り紙ゲノム生成<br/>OrigamiGenome]
         S1C --> S1D[幾何コンパイル・Tier 0 検証<br/>OrigamiAdapter + fold_genome]
@@ -58,7 +58,7 @@ flowchart TD
         S4A --> S4B[射出摂動テスト<br/>roll±5°, yaw∓3°]
         S4B --> S4C[高ピッチ投射テスト<br/>launch 18° climb]
         S4C --> S4D[頑健性スコア算出<br/>RobustnessReport]
-        S4D --> S4E[成果物出力<br/>.obj .json .jsonl]
+        S4D --> S4E[成果物出力<br/>summary.json / elite_rank*.json]
     end
 
     %% Styling
@@ -79,11 +79,11 @@ flowchart TD
 ### 2.1 Stage 1: MCTS 折り紙文法と幾何生成
 
 **実装モジュール**: `milcy/origami/` (`milcy/origami/adapter.py`, `milcy/origami/compiler.py`, `milcy/origami/mcts.py`, `milcy/origami/kernel_25d.py`)  
-**互換エイリアス**: `geometry.milcy_origami`, `v3.origami`
+**データ契約正本**: `milcy/interfaces.py`
 
-#### 2.1.1 20工程パラメトリック折り紙文法
+#### 2.1.1 9〜17工程パラメトリック折り紙文法
 
-milcy では紙飛行機の折り工程を **3 フェーズ・計 20 ステップ** のパラメトリック文法で定義します。これは「任意の折り紙を生成する」のではなく、**「飛行可能な紙飛行機の構造を持つ折り紙のみを生成する」**ためのドメイン固有言語 (DSL) です。
+milcy では紙飛行機の折り工程を **3 フェーズ・9〜17 ステップ（`fold_count=3〜6`・ウィングレット有無で変動、Tier 0 許容 6〜24 ステップ）** のパラメトリック文法で定義します。これは「任意の折り紙を生成する」のではなく、**「飛行可能な紙飛行機の構造を持つ折り紙のみを生成する」**ためのドメイン固有言語 (DSL) です。
 
 | フェーズ | 役割 | パラメータ (ParametricOrigamiConfig) | 物理的意義 |
 |----------|------|--------------------------------------|------------|
@@ -104,10 +104,10 @@ milcy では紙飛行機の折り工程を **3 フェーズ・計 20 ステッ�
 
 `OrigamiAdapter.compile_candidate()` がパラメトリック設定を以下の流れで実体化します:
 
-1. `ParametricOrigamiCompiler` → 20 ステップの `FoldStep` 列 (OrigamiGenome)
+1. `ParametricOrigamiCompiler` → 9〜17 ステップの `FoldStep` 列 (OrigamiGenome)
 2. `fold_genome()` → 実際の折り紙物理シミュレーション (ヒンジツリー評価、層順序解決、メッシュ構築)
 3. `extract_airframe_geometry()` → 質量・慣性テンソル・翼面積・スパン・弦長・重心・竜骨寸法を抽出
-4. `validate_tier0()` → **ステップ数 16〜24**、**keel 高さ ≥ 8mm / 長さ ≥ 30mm / 層数 ≥ 2**、**自己貫通なし**を強制
+4. `validate_tier0()` → **ステップ数 6〜24（実コンパイル 9〜17 工程）**、**keel 高さ ≥ 8mm / 長さ ≥ 30mm / 層数 ≥ 2**、**自己貫通なし**を強制
 
 Tier 0 を通過した個体のみが `AircraftCandidate` として Stage 2 へ渡されます。
 
@@ -115,7 +115,7 @@ Tier 0 を通過した個体のみが `AircraftCandidate` として Stage 2 へ�
 
 ### 2.2 Stage 2: 3D MAP-Elites グリッドと 6DoF ベンチマーク
 
-**実装モジュール**: `optimization.map_elites` (`engine.py`, `grid.py`, `mutation.py`)
+**実装モジュール**: `milcy/search/` (`engine.py`, `grid.py`, `mutation.py`, `surrogate.py`)
 
 #### 2.2.1 行動記述子 (Behavior Descriptor) と 3D グリッド
 
@@ -133,11 +133,11 @@ class BehaviorDescriptor:
 
 | 次元 | ビン数 | 範囲 | 物理的意味 |
 |------|--------|------|------------|
-| Wing Loading | 10 | [0.118, 0.128] kg/m² | 軽量機〜重量機のスペクトル |
-| Static Stability | 10 | [0.70, 0.90] | わずかに不安定〜強安定 |
-| Aspect Ratio | 10 | [0.215, 0.255] | 低アスペクト比〜高アスペクト比 |
+| Wing Loading | 6 | [0.18, 0.34] kg/m² | 軽量機〜重量機のスペクトル |
+| Static Stability | 6 | [0.10, 0.65] | わずかに不安定〜強安定 |
+| Aspect Ratio | 6 | [0.75, 1.85] | 低アスペクト比〜高アスペクト比 |
 
-総ニッチ数 = **10 × 10 × 10 = 1,000**。各ニッチには「そのニッチで最高の composite_score を持つ機体」が 1 つだけ保存されます。
+総ニッチ数 = **6 × 6 × 6 = 216**。各ニッチには「そのニッチで最高の composite_score を持つ機体」が 1 つだけ保存されます。
 
 #### 2.2.2 決定論的 6DoF 水平ベンチマーク
 
@@ -151,7 +151,7 @@ class BehaviorDescriptor:
 | 風速 | 0.0 m/s | 環境ノイズの排除 |
 | 評価速度 | 6.0 m/s (低速), 10.0 m/s (中速) | 低速安定性と高速効率の両面評価 |
 | シミュレーション時間 | 6.0 s | 十分な滑空・着地観測 |
-| 積分時間刻み | ≤ 0.02 s | 数値安定性 |
+| 積分時間刻み | ≤ 0.002 s | RK4 数値安定性（`milcy/aero/flight_6dof.py`） |
 
 **評価指標 (EvaluationMetric)**: 各速度で以下を計測
 
@@ -180,7 +180,7 @@ Score = T_air × sqrt(max_ld_ratio) × steady_glide_fraction × stability
 3. **コンパイル & Tier 0**: `OrigamiAdapter` → `validate_tier0()` (不合格ならスキップ)
 4. **6DoF 評価**: `DeterministicFlightBenchmark.evaluate_candidate()`
 5. **グリッド挿入**: `MAPElitesGridArchive.add_candidate()` → ニッチ座標計算 → 現エリートより高スコアなら置換
-6. **進捗コールバック**: 覆蓋率・ベストスコア・ニッチ数を JSONL ストリーム出力
+6. **サマリー出力**: `summary.json` に `qd_score`・`coverage`・`total_evaluations`・`config_snapshot`・`top_results` を出力
 
 **タイブレーク規則**: 同一ニッチ・同スコアの場合、より新しい候補で置換 (探索の多様性維持)。
 
@@ -188,7 +188,7 @@ Score = T_air × sqrt(max_ld_ratio) × steady_glide_fraction × stability
 
 ### 2.3 Stage 3: Nelder-Mead による連続トリム最適化
 
-**実装モジュール**: `optimization.trim.nelder_mead` (`NelderMeadTrimOptimizer`)
+**実装モジュール**: `milcy/trim/nelder_mead.py` (`NelderMeadTrimOptimizer`)
 
 Stage 2 で発見された離散的エリートは、折り紙骨格 (Phase 1-2) は固定されたまま、**連続パラメータのみ**を局所最適化します。
 
@@ -210,9 +210,9 @@ Stage 2 で発見された離散的エリートは、折り紙骨格 (Phase 1-2)
 
 ### 2.4 Stage 4: Dryden 乱流下でのロバストネス検証とエクスポート
 
-**実装モジュール**: `optimization.eval.robustness` (`RobustnessEvaluator`)
+**実装モジュール**: `milcy/eval/robustness.py` (`RobustnessEvaluator`)
 
-実環境を模倣した 3 種類のストレステストを実施し、総合頑健性スコアを算出します。
+実環境を模倣した 6 系統・計 **16 フライト**（Dryden 乱流×5・射出ジッター×4・高ピッチ 18°×1・手折り左右非対称×2・CG シフト×2・複合外乱×2）の一括バッチストレステストを実施し、総合頑健性スコアを算出します。
 
 #### 2.4.1 テストシナリオ
 
@@ -232,13 +232,13 @@ overall = 0.4 × (1.0 if dryden_survived else 0.2)
 
 #### 2.4.3 成果物エクスポート
 
-上位 `top_k` (デフォルト 5) 機体について以下を出力:
+上位 `top_k` (デフォルト 3) 機体および探索サマリーを出力:
 
 | ファイル | 形式 | 内容 |
 |----------|------|------|
 | `elite_rank{N}_{id}.json` | JSON | 全メタデータ: 設定・幾何・ベンチマーク・トリム・頑健性レポート |
-| `elite_rank{N}_{id}.obj` | Wavefront OBJ | 実折り紙 3D メッシュ (頂点・法線・面・UV・層情報) |
-| `v3_search.jsonl` | JSON Lines | 全イテレーションの進捗ログ (覆蓋率・ベストスコア・ニッチ数・タイムスタンプ) |
+| `summary.json` | JSON | QD-Score・被覆率・総評価数・棄却数・`config_snapshot`・上位エリート一覧 |
+| *(補助 CLI)* | HTML / STL / A4 | `tools/view_milcy_elite.py`（3D HTML）・`tools/export_origami_stl.py`（STL）・`tools/generate_printable_a4.py`（A4 型紙） |
 
 ---
 
@@ -280,7 +280,7 @@ python -m milcy.cli \
   --seed 123 \
   --output-dir output/smoke \
   --top-k 1 \
-  --trim-iter 5
+  --trim-iterations 5
 ```
 
 **期待される出力例**:
@@ -293,8 +293,8 @@ python -m milcy.cli \
   Random Seed           : 123
   Search Iterations     : 5
   Mutation Rate         : 0.35
-  Grid Bins             : (10, 10, 10) (1000 niches)
-  Grid Ranges           : ((0.118, 0.128), (0.7, 0.9), (0.215, 0.255))
+  Grid Bins             : (6, 6, 6) (216 niches)
+  Grid Ranges           : ((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
   Benchmark Duration    : 6.0s
   Trim Optimization     : 5 iterations
   Output Directory      : /path/to/output/smoke
@@ -320,7 +320,7 @@ python -m milcy.cli \
 
 ======================================================================
   ALL V3 STAGES COMPLETED SUCCESSFULLY
-  Search Log        : /path/to/output/smoke/v3_search.jsonl
+  Summary JSON      : /path/to/output/smoke/summary.json
 ======================================================================
 ```
 
@@ -337,7 +337,7 @@ python -m milcy.cli \
 map_elites:
   bins: [6, 6, 6]
   wing_loading_range: [0.18, 0.34]
-  stability_range: [0.00, 0.50]
+  stability_range: [0.10, 0.65]
   aspect_ratio_range: [0.75, 1.85]
 
 benchmark:
@@ -376,13 +376,13 @@ surrogate:
 
 | 目的 | wing_loading_range | stability_range | aspect_ratio_range |
 |------|-------------------|-----------------|-------------------|
-| **デフォルト (バランス)** | [0.118, 0.128] | [0.70, 0.90] | [0.215, 0.255] |
+| **デフォルト (バランス)** | [0.18, 0.34] | [0.10, 0.65] | [0.75, 1.85] |
 | **長距離滑空重視** | [0.08, 0.15] (広め) | [0.65, 0.85] (やや不安定許容) | [0.25, 0.35] (高AR重視) |
 | **室内・低速飛行重視** | [0.10, 0.18] (軽量寄り) | [0.75, 0.95] (安定重視) | [0.15, 0.25] (低AR許容) |
 | **高機動・曲技重視** | [0.12, 0.20] (重量寄り) | [0.60, 0.80] (不安定許容) | [0.20, 0.30] |
 
 **ビン数 (`bins`)**:
-- `[10,10,10]` = 1,000 ニッチ (標準・高速)
+- `[6,6,6]` = 216 ニッチ (現行デフォルト・A4 折り紙空間に校正済み)
 - `[15,15,15]` = 3,375 ニッチ (高解像度・メモリ/時間↑)
 - `[8,8,8]` = 512 ニッチ (超高速・粗い照明)
 
@@ -393,7 +393,7 @@ surrogate:
 | `low_speed_mps` | 6.0 | これより低いとスタール判定が増え、スコアが 0 埋めになるリスク |
 | `mid_speed_mps` | 10.0 | 高速すぎると構造破壊・発散が増える。8〜12 程度が安全 |
 | `duration_s` | 6.0 | 短すくと着地前で打ち切り。長すくと計算コスト↑。5〜8 秒推奨 |
-| `dt_max` | 0.02 | 固定ステップ RK4 等の上限。小さいほど精密・遅い |
+| `dt` | 0.002 | RK4 時間刻み上限（`<= 0.002 s` 固定） |
 
 #### `trim` セクション
 
@@ -424,13 +424,17 @@ python -m milcy.cli [OPTIONS]
 
 | 引数 | 短縮形 | 型 | デフォルト | 説明 |
 |------|--------|-----|------------|------|
-| `--algorithm` / `--pipeline` | - | str | "milcy" | アルゴリズム識別子 (milcy/milkcy/v3/map_elites) |
+| `--device` / `--batch-size` | - | str / int | `auto` / `8` | 計算バックエンド (`auto\|cpu\|cuda`)・バッチサイズ |
 | `--config` | - | str | 自動検出 | 設定 YAML パス (未指定時: デフォルトは `config/milcy_map_elites.yaml`) |
 | `--iterations` | - | int | 設定値 | MAP-Elites 照明イテレーション数 |
 | `--seed` | - | int | 設定値 | 乱数シード (None なら設定値) |
 | `--output-dir` | - | str | 設定値 | 成果物出力ディレクトリ |
 | `--top-k` | - | int | 設定値 | トリム・エクスポート対象の上位エリート数 |
-| `--trim-iter` | - | int | 設定値 | Nelder-Mead 最大反復回数 |
+| `--trim-iterations` | - | int | `10` | Nelder-Mead 最大反復回数 |
+| `--no-surrogate` | - | flag | `False` | SAIL RBF サロゲート事前スクリーニングを無効化 |
+| `--no-mcts` | - | flag | `False` | Stage 1 MCTS を無効化しランダム非 MCTS ブートストラップを使用 |
+| `--no-trim` | - | flag | `False` | Stage 3 Nelder-Mead トリム最適化を無効化 |
+| `--perturbation-weight` | - | float | `0.25` | 射出・空力摂動ワーストケース重みを上書き (`[0.0, 1.0]`) |
 
 ### 5.2 典型的な実行シナリオ
 
@@ -442,7 +446,7 @@ python -m milcy.cli \
   --seed 42 \
   --output-dir output/debug \
   --top-k 1 \
-  --trim-iter 10
+  --trim-iterations 10
 ```
 - 所要時間: 約 30〜60 秒
 - 用途: コード変更後の動作確認、パラメータ感度チェック
@@ -456,7 +460,7 @@ python -m milcy.cli \
   --seed 2024 \
   --output-dir output/experiment_20241122 \
   --top-k 5 \
-  --trim-iter 25
+  --trim-iterations 25
 ```
 - 所要時間: 約 10〜20 分 (CPU コア数に依存)
 - 期待覆蓋率: 15〜30% (1,000 ニッチ中 150〜300 埋まり)
@@ -472,7 +476,7 @@ python -m milcy.cli \
   --seed 42 \
   --output-dir output/overnight_$(date +%Y%m%d) \
   --top-k 10 \
-  --trim-iter 30
+  --trim-iterations 30
 ```
 - 所要時間: 数時間〜半日
 - 期待覆蓋率: 40〜60% 以上
@@ -486,18 +490,18 @@ CLI を介さず、自前の実験スクリプトや Jupyter Notebook からパ�
 """カスタム実験スクリプト例: 複数シードで並列実行し、統計を取る"""
 import json
 from pathlib import Path
-from optimization.cli import run_pipeline
+from milcy.cli import run_pipeline
 
 # 共通設定
 BASE_CONFIG = {
     "iterations": 500,
     "top_k": 5,
     "trim_iterations": 25,
-    "grid_bins": (10, 10, 10),
+    "grid_bins": (6, 6, 6),
     "grid_ranges": (
-        (0.118, 0.128),
-        (0.70, 0.90),
-        (0.215, 0.255),
+        (0.18, 0.34),
+        (0.10, 0.65),
+        (0.75, 1.85),
     ),
     "benchmark_duration_s": 6.0,
     "bootstrap_count": 8,
@@ -522,17 +526,16 @@ for seed in seeds:
         **BASE_CONFIG
     )
     
-    # 生成された JSONL から最終統計を抽出
-    jsonl_path = out_dir / "v3_search.jsonl"
-    if jsonl_path.exists():
-        with open(jsonl_path) as f:
-            lines = [json.loads(l) for l in f]
-        last = lines[-1]
+    # 生成された summary.json から QD-Score・被覆率を抽出
+    summary_path = out_dir / "summary.json"
+    if summary_path.exists():
+        s = json.loads(summary_path.read_text(encoding="utf-8"))
         results_summary.append({
             "seed": seed,
-            "final_coverage_pct": last["coverage_pct"],
-            "final_niches": last["niches_filled"],
-            "best_score": last["best_score"],
+            "final_coverage_pct": s["coverage"] * 100.0,
+            "final_niches": s["archive_elites"],
+            "qd_score": s["qd_score"],
+            "best_score": s["top_results"][0]["composite_score"] if s["top_results"] else 0.0,
         })
 
 # サマリー保存
@@ -550,19 +553,19 @@ for r in results_summary:
 """ステージごとに分解して実行・介入する上級者向け例"""
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.mcts import MCTSOrigamiGenerator
-from optimization.map_elites.engine import MAPElitesEngine
-from optimization.map_elites.grid import MAPElitesGridArchive
-from optimization.trim.nelder_mead import NelderMeadTrimOptimizer
-from optimization.eval.robustness import RobustnessEvaluator
-from physics.benchmark.benchmark import DeterministicFlightBenchmark
-from core.interfaces import ParametricOrigamiConfig
+from milcy.search.engine import MAPElitesEngine
+from milcy.search.grid import MAPElitesGridArchive
+from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+from milcy.eval.robustness import RobustnessEvaluator
+from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.interfaces import ParametricOrigamiConfig
 
 # 1. アダプタ・ベンチマーク初期化
 adapter = OrigamiAdapter()
 benchmark = DeterministicFlightBenchmark(duration_s=6.0)
 grid = MAPElitesGridArchive(
-    bins=(10, 10, 10),
-    ranges=((0.118, 0.128), (0.70, 0.90), (0.215, 0.255))
+    bins=(6, 6, 6),
+    ranges=((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
 )
 
 # 2. MCTS で初期骨格生成 (カスタムパラメータで)
@@ -614,16 +617,16 @@ for i, elite in enumerate(elites, 1):
 
 ```
 output/milcy/
-├── v3_search.jsonl           # 探索全イテレーションのストリームログ (JSON Lines)
+├── summary.json              # QD-Score・評価数・config_snapshot・上位エリート一覧
 ├── elite_rank1_<id>.json     # エリート #1 の全メタデータ
-├── elite_rank1_<id>.obj      # エリート #1 の 3D メッシュ (Wavefront OBJ)
+├── elite_rank2_<id>.json     # エリート #2 の全メタデータ
 ├── elite_rank2_<id>.json
 ├── elite_rank2_<id>.obj
 ├── ...
 └── elite_rankN_<id>.json/.obj
 ```
 
-### 6.2 探索ログ (`v3_search.jsonl`) の読み方と分析
+### 6.2 探索サマリー (`summary.json`) の読み方と分析
 
 各行は 1 イテレーションのスナップショットです:
 
@@ -645,7 +648,7 @@ import matplotlib.pyplot as plt
 
 # ログ読み込み
 data = []
-with open("output/milcy/v3_search.jsonl") as f:
+with open("output/milcy/summary.json") as f:  # QD-Score・config_snapshot・top_results を収録
     for line in f:
         data.append(json.loads(line))
 
@@ -841,11 +844,11 @@ animate();
 **診断コマンド**: 現在のグリッド状態を可視化
 
 ```python
-from optimization.map_elites.grid import MAPElitesGridArchive
-from optimization.cli import _load_yaml_config
+from milcy.search.grid import MAPElitesGridArchive
+from milcy.cli import _load_yaml_config
 
 cfg = _load_yaml_config("config/milcy_map_elites.yaml")
-grid_cfg = cfg["grid"]
+grid_cfg = cfg["map_elites"]
 grid = MAPElitesGridArchive(
     bins=tuple(grid_cfg["bins"]),
     ranges=(
@@ -882,8 +885,8 @@ for i, name in enumerate(["WingLoading", "Stability", "AspectRatio"]):
 # NelderMeadTrimOptimizer 内部のシンプレックス履歴を取得するには改造が必要
 # 簡易版: 手動でグリッドサーチして地形を確認
 import numpy as np
-from optimization.trim.nelder_mead import NelderMeadTrimOptimizer
-from optimization.cli import run_pipeline  # ここで候補を取得
+from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+from milcy.cli import run_pipeline  # ここで候補を取得
 
 # 取得したエリートで 2D グリッド評価
 elevons = np.linspace(-4, 8, 25)
@@ -928,15 +931,15 @@ search:
   map_elites_iterations: 30
   mutation_rate: 0.3
 grid:
-  bins: [8, 8, 8]
-  wing_loading_range: [0.118, 0.128]
-  stability_range: [0.70, 0.90]
-  aspect_ratio_range: [0.215, 0.255]
+  bins: [6, 6, 6]
+  wing_loading_range: [0.18, 0.34]
+  stability_range: [0.10, 0.65]
+  aspect_ratio_range: [0.75, 1.85]
 benchmark:
   low_speed_mps: 6.0
   mid_speed_mps: 10.0
   duration_s: 4.0
-  dt_max: 0.02
+  dt: 0.002
   launch_height_m: 1.5
 trim:
   enabled: true
@@ -994,7 +997,7 @@ python -m milcy.cli --config config/milcy_map_elites.yaml --iterations 20 --trim
 | ファイル | クラス/関数 | 役割 |
 | :--- | :--- | :--- |
 | `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer`, `estimate_analytical_trim_elevon_deg` | 解析トリム初期解付き有界 Nelder-Mead 最適化 |
-| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復の 10 フライト一括評価 |
+| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Dryden 乱流・射出ジッター・高ピッチ回復・非対称・CG シフト・複合外乱の 16 フライト一括評価 |
 | `milcy/cfd/stl_export.py` | `export_candidate_to_stl`, `export_faces_to_stl` | 水密薄肉 3D STL エクスポータ |
 | `milcy/cfd/openfoam_case.py` | `generate_openfoam_case`, `parse_openfoam_force_coeffs` | OpenFOAM `kOmegaSSTLM` ケース生成・空力係数パーサ |
 | `milcy/cfd/calibration.py` | `CFDCalibrationProfile`, `fit_parsimonious_cfd_calibration` | CFD-to-VLM 4 パラメータ校正・K-fold/ホールドアウト検証 |
@@ -1023,19 +1026,17 @@ python -m milcy.cli --iterations 100 --seed 42 --output-dir output/run1
 python -m milcy.cli --config config/milcy_map_elites.yaml --iterations 200
 
 # 3. デバッグ用高速実行
-python -m milcy.cli --iterations 20 --trim-iter 5 --top-k 1 --output-dir output/debug
+python -m milcy.cli --iterations 20 --trim-iterations 5 --top-k 1 --output-dir output/debug
 
 # 4. 既存出力ディレクトリで再開不可 (現状は未対応: 全ステージ再実行)
 
 # 5. 出力結果の簡易確認
 ls -la output/milcy/
-head -5 output/milcy/v3_search.jsonl
+cat output/milcy/summary.json | head -25
 python -c "
 import json
-with open('output/milcy/v3_search.jsonl') as f:
-    for line in f:
-        d=json.loads(line)
-        print(f'Iter {d[\"iteration\"]:4d}: Niches={d[\"niches_filled\"]:3d} Cov={d[\"coverage_pct\"]:5.1f}% Best={d[\"best_score\"]:.3f}')
+d = json.load(open('output/milcy/summary.json'))
+print(f'Elites={d[\"archive_elites\"]} Cov={d[\"coverage\"]*100:.1f}% QD-Score={d[\"qd_score\"]:.3f} Evals={d[\"total_evaluations\"]}')
 "
 
 # 6. エリート JSON の主要指標抽出
@@ -1061,4 +1062,4 @@ python -m pytest tests -q
 
 **文書バージョン**: 1.0  
 **対応コードベース**: milcy Algorithm (formerly v3 pipeline)  
-**最終更新**: 2026-11-22
+**最終更新**: 2026-12-06

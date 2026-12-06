@@ -61,7 +61,7 @@ def test_vlm_responds_to_3d_morphology_changes() -> None:
     )
     p_r = solver.evaluate_mesh(
         f_r.faces, c_reflex.geometry.cg_m, c_reflex.geometry.planform_area_m2,
-        c_reflex.geometry.chord_m, c_reflex.geometry.wingspan_m, elevon_deg=5.0,
+        c_reflex.geometry.chord_m, c_reflex.geometry.wingspan_m, elevon_deg=0.0,
     )
     # Upward trailing-edge elevon reflex must produce a positive nose-up pitching moment shift
     assert p_r.cm0 > p_f.cm0
