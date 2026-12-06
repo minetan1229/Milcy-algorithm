@@ -437,7 +437,10 @@ def extract_airframe_geometry(
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
-            adj = adjacent_panel_pairs(geometry_obj.pattern)
+            adj = getattr(geometry_obj, "_cached_adj_pairs", None)
+            if adj is None:
+                adj = adjacent_panel_pairs(geometry_obj.pattern)
+                setattr(geometry_obj, "_cached_adj_pairs", adj)
             sep_polys = separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
@@ -685,7 +688,10 @@ def validate_tier0(
             genome = candidate.raw_genome
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
-                    adj = adjacent_panel_pairs(genome.pattern)
+                    adj = getattr(genome, "_cached_adj_pairs", None)
+                    if adj is None:
+                        adj = adjacent_panel_pairs(genome.pattern)
+                        setattr(genome, "_cached_adj_pairs", adj)
                     sep = separated_polygons(genome)
                     hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
                 else:
@@ -709,8 +715,16 @@ def validate_tier0(
                 if isinstance(gc, tuple) and len(gc) == 5 and gc[0] == candidate.config and gc[1] is candidate.raw_genome and gc[2] is candidate.geometry and candidate.geometry is not None and int(candidate.geometry.penetrations) == gc[3]:
                     p_raw = gc[4]
                 else:
-                    report = evaluate_grip(geometry_obj)
-                    p_raw = getattr(report, "penetrations", None)
+                    cached_adj = getattr(geometry_obj, "_cached_adj_pairs", None)
+                    if cached_adj is None:
+                        cached_adj = adjacent_panel_pairs(geometry_obj.pattern)
+                        setattr(geometry_obj, "_cached_adj_pairs", cached_adj)
+                    p_hits = detect_penetrations(
+                        geometry_obj.faces,
+                        adjacency=cached_adj,
+                        polygons=separated_polygons(geometry_obj),
+                    )
+                    p_raw = len(p_hits)
                     if candidate.geometry is not None:
                         setattr(candidate, "_tier0_grip_cache", (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw))
                 p_invalid = False
@@ -884,7 +898,9 @@ class OrigamiAdapter:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
             if hasattr(geometry_obj, "pattern"):
                 _, _strict_gap_m, _strict_viols = check_uncut_continuity(
-                    geometry_obj.pattern, allow_elevon_slit=False
+                    geometry_obj.pattern,
+                    adjacency=getattr(geometry_obj, "_cached_adj_pairs", None),
+                    allow_elevon_slit=False,
                 )
                 _slit_mm = max(
                     (
