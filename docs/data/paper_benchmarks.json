@@ -1,14 +1,19 @@
 {
-  "git_commit": "ab6fdd7",
+  "git_commit": "36353a1",
   "cfd_calibration_version": "1.3-openfoam-4param-map",
   "seeds": [
     42,
     43,
     44,
     45,
-    46
+    46,
+    47,
+    48,
+    49,
+    50,
+    51
   ],
-  "iterations": 24,
+  "iterations": 150,
   "bootstrap_count": 3,
   "mcts_iterations": 12,
   "batch_size": 4,
@@ -58,411 +63,636 @@
   "summary": {
     "full_milcy": {
       "best_score": {
-        "mean": 0.6506544179797851,
-        "std": 0.01915067894803302,
-        "median": 0.6488458103913631,
-        "iqr": 0.02297452410250156
+        "mean": 0.8099611803386628,
+        "std": 0.09605662737388196,
+        "median": 0.8145700421756855,
+        "iqr": 0.12514357019034728
       },
       "qd_score": {
-        "mean": 2.405615349468553,
-        "std": 0.4374363611780361,
-        "median": 2.431270414707646,
-        "iqr": 0.5578213613805643
+        "mean": 4.852116263743804,
+        "std": 1.2778625486647668,
+        "median": 4.984522455819031,
+        "iqr": 1.8122729063732157
       },
       "coverage": {
-        "mean": 0.021296296296296296,
-        "std": 0.00414086662499961,
-        "median": 0.018518518518518517,
+        "mean": 0.034722222222222224,
+        "std": 0.006637596656668693,
+        "median": 0.034722222222222224,
         "iqr": 0.004629629629629629
       },
       "top_robustness_score": {
-        "mean": 0.47293314034290346,
-        "std": 0.2562967352742022,
-        "median": 0.31286734334732436,
-        "iqr": 0.44194782147718914
+        "mean": 0.5826672698155921,
+        "std": 0.17920073794771582,
+        "median": 0.6671718871074299,
+        "iqr": 0.1767557400150307
       },
       "total_evaluations": {
-        "mean": 26.2,
-        "std": 0.4472135954999579,
-        "median": 26.0,
-        "iqr": 0.0
+        "mean": 147.4,
+        "std": 3.238655413730965,
+        "median": 148.0,
+        "iqr": 2.25
       }
     },
     "no_surrogate": {
       "best_score": {
-        "mean": 0.6385257521976595,
-        "std": 0.05690548898428641,
-        "median": 0.6499804460629551,
-        "iqr": 0.06381416663618011
+        "mean": 0.761595924986148,
+        "std": 0.06157645749240028,
+        "median": 0.7425019799242705,
+        "iqr": 0.07310334465423407
       },
       "qd_score": {
-        "mean": 1.8760296343902378,
-        "std": 0.6333703127887527,
-        "median": 1.789342312877955,
-        "iqr": 0.8376795609151821
+        "mean": 4.261865951163491,
+        "std": 1.2075073429499459,
+        "median": 3.8320582088575588,
+        "iqr": 1.961838532527266
       },
       "coverage": {
-        "mean": 0.01574074074074074,
-        "std": 0.00414086662499961,
-        "median": 0.018518518518518517,
-        "iqr": 0.004629629629629629
+        "mean": 0.030092592592592587,
+        "std": 0.008238486305579716,
+        "median": 0.027777777777777776,
+        "iqr": 0.011574074074074077
       },
       "top_robustness_score": {
-        "mean": 0.5838682544071119,
-        "std": 0.23882091195321395,
-        "median": 0.7376663910558804,
-        "iqr": 0.38278438947844085
+        "mean": 0.5745352441815046,
+        "std": 0.1870547050339409,
+        "median": 0.6707189818961521,
+        "iqr": 0.3225306801892638
       },
       "total_evaluations": {
-        "mean": 26.6,
-        "std": 0.5477225575051661,
-        "median": 27.0,
-        "iqr": 1.0
+        "mean": 148.6,
+        "std": 1.6465452046971292,
+        "median": 148.5,
+        "iqr": 2.75
       },
-      "mannwhitney_p_vs_full_best": 1.0,
-      "mannwhitney_p_vs_full_qd": 0.2222222222222222,
-      "mannwhitney_p_vs_full_robustness": 0.42063492063492064
+      "mannwhitney_p_vs_full_best": 0.27303633975118835,
+      "mannwhitney_p_vs_full_qd": 0.24132159301718004,
+      "mannwhitney_p_vs_full_robustness": 0.5707503880581739
     },
     "no_perturbation": {
       "best_score": {
-        "mean": 0.6506544179797851,
-        "std": 0.01915067894803302,
-        "median": 0.6488458103913631,
-        "iqr": 0.02297452410250156
+        "mean": 0.8321449958674751,
+        "std": 0.11048097106389229,
+        "median": 0.8164365164938121,
+        "iqr": 0.16727862479229683
       },
       "qd_score": {
-        "mean": 2.2883001713772346,
-        "std": 0.39025365430991343,
-        "median": 2.227383293681608,
-        "iqr": 0.2104697242051703
+        "mean": 4.708924219334174,
+        "std": 1.3747530876040015,
+        "median": 4.657627732438325,
+        "iqr": 1.7327972361958786
       },
       "coverage": {
-        "mean": 0.02037037037037037,
-        "std": 0.00414086662499961,
-        "median": 0.018518518518518517,
-        "iqr": 0.0
+        "mean": 0.0324074074074074,
+        "std": 0.009512984572482987,
+        "median": 0.032407407407407406,
+        "iqr": 0.012731481481481483
       },
       "top_robustness_score": {
-        "mean": 0.47293314034290346,
-        "std": 0.2562967352742022,
-        "median": 0.31286734334732436,
-        "iqr": 0.44194782147718914
+        "mean": 0.6379041448349365,
+        "std": 0.14688727964322776,
+        "median": 0.6999907050624576,
+        "iqr": 0.05747514460415315
       },
       "total_evaluations": {
-        "mean": 26.2,
-        "std": 0.4472135954999579,
-        "median": 26.0,
-        "iqr": 0.0
+        "mean": 149.6,
+        "std": 1.577621275493231,
+        "median": 150.0,
+        "iqr": 2.0
       },
-      "mannwhitney_p_vs_full_best": 1.0,
-      "mannwhitney_p_vs_full_qd": 0.5283593272709488,
-      "mannwhitney_p_vs_full_robustness": 1.0
+      "mannwhitney_p_vs_full_best": 0.762282125586337,
+      "mannwhitney_p_vs_full_qd": 0.9097218891455553,
+      "mannwhitney_p_vs_full_robustness": 0.28973706282213785
     },
     "no_mcts": {
       "best_score": {
-        "mean": 0.6857099273665632,
-        "std": 0.11269920985388782,
-        "median": 0.6549139484458564,
-        "iqr": 0.11764212753781378
+        "mean": 0.8940641234157374,
+        "std": 0.09259364819250879,
+        "median": 0.9254487060064254,
+        "iqr": 0.09779537164763552
       },
       "qd_score": {
-        "mean": 1.8283766730592084,
-        "std": 0.8322279064342915,
-        "median": 1.7294128067653252,
-        "iqr": 0.48264951764274144
+        "mean": 5.694710765493473,
+        "std": 1.3834184387895456,
+        "median": 5.546813246728619,
+        "iqr": 1.9372568830023704
       },
       "coverage": {
-        "mean": 0.018518518518518517,
-        "std": 0.005670115145331431,
-        "median": 0.018518518518518517,
-        "iqr": 0.004629629629629629
+        "mean": 0.038425925925925926,
+        "std": 0.008466584397743952,
+        "median": 0.041666666666666664,
+        "iqr": 0.008101851851851853
       },
       "top_robustness_score": {
-        "mean": 0.6360634495628801,
-        "std": 0.18377067964758345,
-        "median": 0.7162251806961946,
-        "iqr": 0.06488719181861624
+        "mean": 0.6779216652257073,
+        "std": 0.08241698744396375,
+        "median": 0.7103242873074227,
+        "iqr": 0.0308608006716955
       },
       "total_evaluations": {
-        "mean": 25.0,
-        "std": 0.0,
-        "median": 25.0,
-        "iqr": 0.0
+        "mean": 148.4,
+        "std": 2.5473297566057065,
+        "median": 149.0,
+        "iqr": 2.0
       },
-      "mannwhitney_p_vs_full_best": 1.0,
-      "mannwhitney_p_vs_full_qd": 0.15079365079365079,
-      "mannwhitney_p_vs_full_robustness": 0.42063492063492064
+      "mannwhitney_p_vs_full_best": 0.03763531378731424,
+      "mannwhitney_p_vs_full_qd": 0.21229383619233155,
+      "mannwhitney_p_vs_full_robustness": 0.12122450301291662
     },
     "random_search": {
       "best_score": {
-        "mean": 0.6597441253309264,
-        "std": 0.016632175608963306,
-        "median": 0.6585253222577725,
-        "iqr": 0.018368923244029278
+        "mean": 0.6820733545382632,
+        "std": 0.02254913359004528,
+        "median": 0.6776474797217528,
+        "iqr": 0.0357832140886869
       },
       "qd_score": {
-        "mean": 1.997788862105389,
-        "std": 0.5122461828091645,
-        "median": 2.195016920083756,
-        "iqr": 0.5643575006680854
+        "mean": 3.1496195561477554,
+        "std": 0.3486581332412759,
+        "median": 3.1133485363910696,
+        "iqr": 0.2829995874923168
       },
       "coverage": {
-        "mean": 0.017592592592592594,
-        "std": 0.003873426048768868,
-        "median": 0.018518518518518517,
-        "iqr": 0.004629629629629629
+        "mean": 0.024537037037037034,
+        "std": 0.0022363235719428144,
+        "median": 0.023148148148148147,
+        "iqr": 0.0034722222222222238
       },
       "top_robustness_score": {
-        "mean": 0.5632890370652235,
-        "std": 0.24251697569668712,
-        "median": 0.7198060468299641,
-        "iqr": 0.44569424382439
+        "mean": 0.5849037445480924,
+        "std": 0.18178878766051407,
+        "median": 0.6920904555666206,
+        "iqr": 0.28473246892978143
       },
       "total_evaluations": {
-        "mean": 26.2,
-        "std": 1.30384048104053,
-        "median": 27.0,
-        "iqr": 1.0
+        "mean": 147.5,
+        "std": 2.4608038433722332,
+        "median": 147.0,
+        "iqr": 1.75
       },
-      "mannwhitney_p_vs_full_best": 0.42063492063492064,
-      "mannwhitney_p_vs_full_qd": 0.15079365079365079,
-      "mannwhitney_p_vs_full_robustness": 1.0
+      "mannwhitney_p_vs_full_best": 0.0028272720911168077,
+      "mannwhitney_p_vs_full_qd": 0.00579535854433471,
+      "mannwhitney_p_vs_full_robustness": 0.6231762238821174
     }
   },
   "runs": {
     "full_milcy": [
       {
-        "best_score": 0.6796135953518417,
-        "qd_score": 2.431270414707646,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.7484639166775047,
+        "best_score": 0.8133056368981867,
+        "qd_score": 5.429663419497656,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.6235781919889642,
         "seed": 42.0
       },
       {
-        "best_score": 0.6328309045027537,
-        "qd_score": 2.822732455536701,
-        "coverage": 0.027777777777777776,
-        "elites": 6.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.30651609520031553,
+        "best_score": 0.8158344474531843,
+        "qd_score": 6.709992981471478,
+        "coverage": 0.046296296296296294,
+        "elites": 10.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.6927166585650643,
         "seed": 43.0
       },
       {
-        "best_score": 0.6488458103913631,
-        "qd_score": 2.7852046550621723,
-        "coverage": 0.023148148148148147,
-        "elites": 5.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.24128944572979458,
+        "best_score": 0.6743722986428174,
+        "qd_score": 3.7831647688348053,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.24112320186457903,
         "seed": 44.0
       },
       {
-        "best_score": 0.6345036277752327,
-        "qd_score": 1.7614859283546365,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.7555289007595781,
+        "best_score": 0.7352787941696917,
+        "qd_score": 4.298503067909109,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 140.0,
+        "top_robustness_score": 0.48799169942674386,
         "seed": 45.0
       },
       {
-        "best_score": 0.6574781518777343,
-        "qd_score": 2.227383293681608,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.31286734334732436,
+        "best_score": 0.6855993913200708,
+        "qd_score": 2.69078129573076,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.29920111686233813,
         "seed": 46.0
+      },
+      {
+        "best_score": 0.8686577620718583,
+        "qd_score": 5.822475193469577,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.7147446226379093,
+        "seed": 47.0
+      },
+      {
+        "best_score": 0.7611770358240063,
+        "qd_score": 3.585857978923417,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 144.0,
+        "top_robustness_score": 0.6424999939627877,
+        "seed": 48.0
+      },
+      {
+        "best_score": 0.8616144128788954,
+        "qd_score": 5.37653726228533,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.7006198639214182,
+        "seed": 49.0
+      },
+      {
+        "best_score": 0.9303321869860731,
+        "qd_score": 6.231679019963183,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.7323535686740436,
+        "seed": 50.0
+      },
+      {
+        "best_score": 0.9534398371418449,
+        "qd_score": 4.592507649352731,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.6918437802520722,
+        "seed": 51.0
       }
     ],
     "no_surrogate": [
       {
-        "best_score": 0.67988571169646,
-        "qd_score": 2.4007800349010657,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.3740755316777422,
+        "best_score": 0.7281158830323672,
+        "qd_score": 3.562160806892288,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.3862407599483549,
         "seed": 42.0
       },
       {
-        "best_score": 0.6945705692006882,
-        "qd_score": 2.593206296329796,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.7376663910558804,
+        "best_score": 0.7877413869785759,
+        "qd_score": 5.757288275555419,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.7313971821965144,
         "seed": 43.0
       },
       {
-        "best_score": 0.5521204889679141,
-        "qd_score": 1.0337190538564895,
-        "coverage": 0.009259259259259259,
-        "elites": 2.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.7740709237510061,
+        "best_score": 0.7430956977942096,
+        "qd_score": 3.291970175888509,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.46342779716373106,
         "seed": 44.0
       },
       {
-        "best_score": 0.6160715450602798,
-        "qd_score": 1.789342312877955,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.7568599211561831,
+        "best_score": 0.7419082620543314,
+        "qd_score": 4.10195561082283,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.7483044715265849,
         "seed": 45.0
       },
       {
-        "best_score": 0.6499804460629551,
-        "qd_score": 1.5631004739858836,
-        "coverage": 0.013888888888888888,
-        "elites": 3.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.2766685043947475,
+        "best_score": 0.794354997130857,
+        "qd_score": 5.637289611651084,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.7430967193218467,
         "seed": 46.0
+      },
+      {
+        "best_score": 0.8859760169655655,
+        "qd_score": 6.157148722405438,
+        "coverage": 0.046296296296296294,
+        "elites": 10.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.695664152864472,
+        "seed": 47.0
+      },
+      {
+        "best_score": 0.6836401691024451,
+        "qd_score": 3.391479374415177,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.3017328398759745,
+        "seed": 48.0
+      },
+      {
+        "best_score": 0.7167590389072811,
+        "qd_score": 3.4559568403351135,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.7180812511763078,
+        "seed": 49.0
+      },
+      {
+        "best_score": 0.708459462114986,
+        "qd_score": 2.697529834932606,
+        "coverage": 0.018518518518518517,
+        "elites": 4.0,
+        "total_evaluations": 146.0,
+        "top_robustness_score": 0.31163345681342725,
+        "seed": 50.0
+      },
+      {
+        "best_score": 0.8259083357808622,
+        "qd_score": 4.565880258736455,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 149.0,
+        "top_robustness_score": 0.6457738109278323,
+        "seed": 51.0
       }
     ],
     "no_perturbation": [
       {
-        "best_score": 0.6796135953518417,
-        "qd_score": 2.428472439422404,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.7484639166775047,
+        "best_score": 0.8020537864076044,
+        "qd_score": 4.869337182559525,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.7317257149428577,
         "seed": 42.0
       },
       {
-        "best_score": 0.6328309045027537,
-        "qd_score": 2.822732455536701,
-        "coverage": 0.027777777777777776,
-        "elites": 6.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.30651609520031553,
+        "best_score": 0.9323732531851999,
+        "qd_score": 6.59244779209136,
+        "coverage": 0.046296296296296294,
+        "elites": 10.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.7081376298728431,
         "seed": 43.0
       },
       {
-        "best_score": 0.6488458103913631,
-        "qd_score": 2.2180027152172337,
+        "best_score": 0.696961924550712,
+        "qd_score": 2.595682186034941,
         "coverage": 0.018518518518518517,
         "elites": 4.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.24128944572979458,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.3225047621339737,
         "seed": 44.0
       },
       {
-        "best_score": 0.6345036277752327,
-        "qd_score": 1.7449099530282262,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.7555289007595781,
+        "best_score": 0.8083279395315209,
+        "qd_score": 4.392734817789923,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 149.0,
+        "top_robustness_score": 0.7350519271941274,
         "seed": 45.0
       },
       {
-        "best_score": 0.6574781518777343,
-        "qd_score": 2.227383293681608,
+        "best_score": 0.7164301680597146,
+        "qd_score": 3.8576181190860854,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.7206052343909035,
+        "seed": 46.0
+      },
+      {
+        "best_score": 0.835925648301545,
+        "qd_score": 6.363567439849088,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 149.0,
+        "top_robustness_score": 0.724696541628833,
+        "seed": 47.0
+      },
+      {
+        "best_score": 0.7206257074267842,
+        "qd_score": 2.7992483387248566,
         "coverage": 0.018518518518518517,
         "elites": 4.0,
-        "total_evaluations": 26.0,
-        "top_robustness_score": 0.31286734334732436,
-        "seed": 46.0
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.408896037636895,
+        "seed": 48.0
+      },
+      {
+        "best_score": 0.8245450934561032,
+        "qd_score": 5.862045042471425,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.6646072302819647,
+        "seed": 49.0
+      },
+      {
+        "best_score": 1.0307666006137228,
+        "qd_score": 5.310642992417422,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.6709725900148957,
+        "seed": 50.0
+      },
+      {
+        "best_score": 0.9534398371418449,
+        "qd_score": 4.445918282317126,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.6918437802520722,
+        "seed": 51.0
       }
     ],
     "no_mcts": [
       {
-        "best_score": 0.6132552295627998,
-        "qd_score": 1.190568782885209,
-        "coverage": 0.009259259259259259,
-        "elites": 2.0,
-        "total_evaluations": 25.0,
-        "top_robustness_score": 0.3133043459730781,
+        "best_score": 0.7364153547146668,
+        "qd_score": 3.550438204147284,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 142.0,
+        "top_robustness_score": 0.48614877474439117,
         "seed": 42.0
       },
       {
-        "best_score": 0.5717751248664749,
-        "qd_score": 1.247208057637518,
-        "coverage": 0.023148148148148147,
-        "elites": 5.0,
-        "total_evaluations": 25.0,
-        "top_robustness_score": 0.6630213077762296,
+        "best_score": 0.8690873708814676,
+        "qd_score": 5.15319457736157,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.7351736716576787,
         "seed": 43.0
       },
       {
-        "best_score": 0.6549139484458564,
-        "qd_score": 1.7298575752802594,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 25.0,
-        "top_robustness_score": 0.7598579137740528,
+        "best_score": 0.7358944042068241,
+        "qd_score": 3.882579199699428,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.6895785057122455,
         "seed": 44.0
       },
       {
-        "best_score": 0.7308973571006135,
-        "qd_score": 1.7294128067653252,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 25.0,
-        "top_robustness_score": 0.7279084995948458,
+        "best_score": 0.9465324054069321,
+        "qd_score": 5.940431916095668,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.7123355443320414,
         "seed": 45.0
       },
       {
-        "best_score": 0.8577079768570717,
-        "qd_score": 3.2448361427277304,
-        "coverage": 0.023148148148148147,
-        "elites": 5.0,
-        "total_evaluations": 25.0,
-        "top_robustness_score": 0.7162251806961946,
+        "best_score": 0.9795913720469898,
+        "qd_score": 7.0321101191371636,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.6952813845791487,
         "seed": 46.0
+      },
+      {
+        "best_score": 0.9043650066059186,
+        "qd_score": 5.007901813610282,
+        "coverage": 0.037037037037037035,
+        "elites": 8.0,
+        "total_evaluations": 150.0,
+        "top_robustness_score": 0.7194063954591063,
+        "seed": 47.0
+      },
+      {
+        "best_score": 0.8686510171207148,
+        "qd_score": 7.519696041584645,
+        "coverage": 0.046296296296296294,
+        "elites": 10.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.7381268335996558,
+        "seed": 48.0
+      },
+      {
+        "best_score": 0.9632257140541444,
+        "qd_score": 6.824371873781234,
+        "coverage": 0.041666666666666664,
+        "elites": 9.0,
+        "total_evaluations": 149.0,
+        "top_robustness_score": 0.7226845696478537,
+        "seed": 49.0
+      },
+      {
+        "best_score": 0.9676653982600033,
+        "qd_score": 6.996186252144137,
+        "coverage": 0.05092592592592592,
+        "elites": 11.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.7083130302828039,
+        "seed": 50.0
+      },
+      {
+        "best_score": 0.9692131908597135,
+        "qd_score": 5.040197657373321,
+        "coverage": 0.032407407407407406,
+        "elites": 7.0,
+        "total_evaluations": 149.0,
+        "top_robustness_score": 0.572167942242148,
+        "seed": 51.0
       }
     ],
     "random_search": [
       {
         "best_score": 0.6544107088248577,
-        "qd_score": 2.616288360754626,
-        "coverage": 0.023148148148148147,
-        "elites": 5.0,
-        "total_evaluations": 26.0,
+        "qd_score": 3.1819038691833677,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 143.0,
         "top_robustness_score": 0.7488390008563149,
         "seed": 42.0
       },
       {
-        "best_score": 0.6585253222577725,
-        "qd_score": 1.3200138853628682,
-        "coverage": 0.013888888888888888,
-        "elites": 3.0,
-        "total_evaluations": 24.0,
-        "top_robustness_score": 0.30314475703192495,
+        "best_score": 0.6777491259236996,
+        "qd_score": 3.843180782226007,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 145.0,
+        "top_robustness_score": 0.3385666698724536,
         "seed": 43.0
       },
       {
-        "best_score": 0.672779632068887,
-        "qd_score": 1.6466338218288041,
-        "coverage": 0.013888888888888888,
-        "elites": 3.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.7198060468299641,
+        "best_score": 0.7131080709399084,
+        "qd_score": 2.8273252611162203,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.43821748874005806,
         "seed": 44.0
       },
       {
         "best_score": 0.6775458335198059,
-        "qd_score": 2.2109913224968896,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 27.0,
+        "qd_score": 3.08696101451956,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 147.0,
         "top_robustness_score": 0.29287087486294383,
         "seed": 45.0
       },
       {
-        "best_score": 0.6354591299833089,
-        "qd_score": 2.195016920083756,
-        "coverage": 0.018518518518518517,
-        "elites": 4.0,
-        "total_evaluations": 27.0,
-        "top_robustness_score": 0.7517845057449697,
+        "best_score": 0.6576412570134245,
+        "qd_score": 2.7174360185283595,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.45790595953627017,
         "seed": 46.0
+      },
+      {
+        "best_score": 0.6634319534332378,
+        "qd_score": 3.0959048216090554,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.7499986811698436,
+        "seed": 47.0
+      },
+      {
+        "best_score": 0.7140175616621485,
+        "qd_score": 3.6110844943742766,
+        "coverage": 0.027777777777777776,
+        "elites": 6.0,
+        "total_evaluations": 148.0,
+        "top_robustness_score": 0.6953147885974835,
+        "seed": 48.0
+      },
+      {
+        "best_score": 0.6745919673768577,
+        "qd_score": 2.832089822952225,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 151.0,
+        "top_robustness_score": 0.6888661225357577,
+        "seed": 49.0
+      },
+      {
+        "best_score": 0.7098918086713135,
+        "qd_score": 3.169517225795398,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 147.0,
+        "top_robustness_score": 0.7365152210828856,
+        "seed": 50.0
+      },
+      {
+        "best_score": 0.6783452580173779,
+        "qd_score": 3.1307922511730837,
+        "coverage": 0.023148148148148147,
+        "elites": 5.0,
+        "total_evaluations": 149.0,
+        "top_robustness_score": 0.7019426382269133,
+        "seed": 51.0
       }
     ]
   }
