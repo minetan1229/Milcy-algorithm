@@ -287,6 +287,27 @@ def render_a4_printable_sheet(
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
+        if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
+            dx_n, dy_n = p1[0] - p0[0], p1[1] - p0[1]
+            if abs(dx_n) > 1.0e-9 or abs(dy_n) > 1.0e-9:
+                u_min, u_max = (0.0, 0.5) if slabel.endswith("_l") else (0.5, 1.0)
+                t_hits: list[float] = []
+                if abs(dx_n) > 1.0e-9:
+                    for ub in (u_min, u_max):
+                        t_v = (ub - p0[0]) / dx_n
+                        yv = p0[1] + t_v * dy_n
+                        if -1.0e-6 <= yv <= 1.0 + 1.0e-6:
+                            t_hits.append(t_v)
+                if abs(dy_n) > 1.0e-9:
+                    for vb in (0.0, 1.0):
+                        t_v = (vb - p0[1]) / dy_n
+                        xv = p0[0] + t_v * dx_n
+                        if u_min - 1.0e-6 <= xv <= u_max + 1.0e-6:
+                            t_hits.append(t_v)
+                if len(t_hits) >= 2:
+                    t_lo, t_hi = min(t_hits), max(t_hits)
+                    p0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(0.0, min(1.0, p0[1] + t_lo * dy_n)))
+                    p1 = (max(0.0, min(1.0, p0[0] + (t_hi - t_lo) * dx_n)), max(0.0, min(1.0, p0[1] + (t_hi - t_lo) * dy_n)))
         if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
             p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
         elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
@@ -464,6 +485,27 @@ def render_a4_max_fullsize_sheet(
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
+        if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
+            dx_n, dy_n = p1[0] - p0[0], p1[1] - p0[1]
+            if abs(dx_n) > 1.0e-9 or abs(dy_n) > 1.0e-9:
+                u_min, u_max = (0.0, 0.5) if slabel.endswith("_l") else (0.5, 1.0)
+                t_hits: list[float] = []
+                if abs(dx_n) > 1.0e-9:
+                    for ub in (u_min, u_max):
+                        t_v = (ub - p0[0]) / dx_n
+                        yv = p0[1] + t_v * dy_n
+                        if -1.0e-6 <= yv <= 1.0 + 1.0e-6:
+                            t_hits.append(t_v)
+                if abs(dy_n) > 1.0e-9:
+                    for vb in (0.0, 1.0):
+                        t_v = (vb - p0[1]) / dy_n
+                        xv = p0[0] + t_v * dx_n
+                        if u_min - 1.0e-6 <= xv <= u_max + 1.0e-6:
+                            t_hits.append(t_v)
+                if len(t_hits) >= 2:
+                    t_lo, t_hi = min(t_hits), max(t_hits)
+                    p0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(0.0, min(1.0, p0[1] + t_lo * dy_n)))
+                    p1 = (max(0.0, min(1.0, p0[0] + (t_hi - t_lo) * dx_n)), max(0.0, min(1.0, p0[1] + (t_hi - t_lo) * dy_n)))
         if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
             p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
         elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:

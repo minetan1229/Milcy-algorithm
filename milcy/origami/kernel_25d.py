@@ -438,15 +438,23 @@ def compile_macro_origami(
         )
     )
 
+    # 2. Exact Single Source of Truth: compile 3D fold steps first so fc=5,6 macros share exact geometry
+    fold_steps = ParametricOrigamiCompiler().compile_steps(config)
+    step_by_label = {str(s.label): s for s in fold_steps}
+
     if p.fold_count >= 5:
-        m_col = make_reflection_matrix(
-            p.collar_l[0],
-            (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
-            SHEET_WIDTH_M,
-            SHEET_LENGTH_M,
-        )
-        rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
-        rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
+        rf_step = step_by_label.get("nose_reinforce_l")
+        if rf_step is not None:
+            rf_p0, rf_p1 = rf_step.crease_line
+        else:
+            m_col = make_reflection_matrix(
+                p.collar_l[0],
+                (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            rf_p0 = _matvec3(m_col, (0.46, p.tip_v2, 1.0))[:2]
+            rf_p1 = _matvec3(m_col, (0.49, p.tip_v2, 1.0))[:2]
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
@@ -461,14 +469,18 @@ def compile_macro_origami(
         )
 
     if p.fold_count >= 6:
-        m_crn = make_reflection_matrix(
-            p.crease_l[0],
-            (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
-            SHEET_WIDTH_M,
-            SHEET_LENGTH_M,
-        )
-        tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
-        tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
+        tk_step = step_by_label.get("nose_tuck_l")
+        if tk_step is not None:
+            tk_p0, tk_p1 = tk_step.crease_line
+        else:
+            m_crn = make_reflection_matrix(
+                p.crease_l[0],
+                (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
+                SHEET_WIDTH_M,
+                SHEET_LENGTH_M,
+            )
+            tk_p0 = _matvec3(m_crn, (0.46, p.tip_v3, 1.0))[:2]
+            tk_p1 = _matvec3(m_crn, (0.49, p.tip_v3, 1.0))[:2]
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
@@ -482,6 +494,4 @@ def compile_macro_origami(
             )
         )
 
-    # 2. Exact Single Source of Truth: reuse ParametricOrigamiCompiler.compile_steps
-    fold_steps = ParametricOrigamiCompiler().compile_steps(config)
     return macro_steps, fold_steps
