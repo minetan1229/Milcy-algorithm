@@ -225,6 +225,29 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     return steps_out
 
 
+def _format_benchmark_subtitle(cid: str, cand_data: Dict[str, Any]) -> str:
+    """Format Page 1 benchmark subtitle without fabricated fallback numbers."""
+    bench = cand_data.get("benchmark") if isinstance(cand_data.get("benchmark"), dict) else {}
+    mid = bench.get("mid_speed") if isinstance(bench.get("mid_speed"), dict) else {}
+    score_raw = bench.get("composite_score", cand_data.get("composite_score"))
+    ft_raw = mid.get("flight_time_s")
+    dist_raw = mid.get("distance_m")
+    score_s = f"{float(score_raw):.4f}" if isinstance(score_raw, (int, float)) else "N/A"
+    ft_s = f"{float(ft_raw):.2f}s" if isinstance(ft_raw, (int, float)) else "N/A"
+    dist_s = f"{float(dist_raw):.2f}m" if isinstance(dist_raw, (int, float)) else "N/A"
+    return f"機体ID: {cid} | 複合滑空スコア: {score_s} | 6DoF滞空時間: {ft_s} | 飛行距離: {dist_s}"
+
+
+def _build_tuning_tip_text(dihedral_deg: float) -> str:
+    """Build Page 2 aerodynamic tuning tips aligned with aircraft dihedral and 0-deg launch spec."""
+    return (
+        "1. 後縁トリム（エレボン）: 急降下（機首から落ちる）する場合は後ろ端を0.5mmずつ上に反らせてください。\n"
+        "   逆に失速（頭を上げて波打つ）する場合は、反りを少し戻して平らにします。\n"
+        f"2. 上反角の維持: 投げる前に正面から見て主翼が水平より約 {float(dihedral_deg):.1f}度 上がったV字形状（本機体設定値）であることを確認してください。\n"
+        "3. 投げ方: シミュレーション基準（水平 0° 射出）を目安に、力任せに投げず水平に滑らかに押し出すようにリリースし、実機の癖に応じて微調整します。"
+    )
+
+
 def render_a4_printable_sheet(
     cand_data: Dict[str, Any],
     out_path: Path,
@@ -242,9 +265,7 @@ def render_a4_printable_sheet(
     if not isinstance(cfg_d, dict) or not cfg_d:
         raise ValueError("Candidate JSON is missing required 'config' dictionary")
     cid = cand_data.get("candidate_id", "map-elite-plane")
-    bench = cand_data.get("benchmark", {})
-    mid = bench.get("mid_speed", {})
-    score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
+    subtitle_text = _format_benchmark_subtitle(cid, cand_data)
 
     cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
@@ -253,7 +274,7 @@ def render_a4_printable_sheet(
     instructions = build_folding_instructions(cand.to_dict())
 
     # A4 dimensions in inches (210 x 297 mm)
-    # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
+    # Page 1: Reference Preview Sheet (84% scaled preview; 1:1 full-size sheet is exported as *_max_fullsize.png)
     fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
 
     # True isotropic A4 aspect ratio (zero horizontal stretch: pw == ph)
@@ -359,7 +380,7 @@ def render_a4_printable_sheet(
     # Title & Headers outside paper area
     fig.text(
         0.5, 0.955,
-        "milcy 実機印刷用 A4 折り図テンプレート（型紙）",
+        "milcy A4 折り図テンプレート（84%縮小・参照用プレビュー）",
         fontsize=15,
         fontweight="bold",
         ha="center",
@@ -367,7 +388,7 @@ def render_a4_printable_sheet(
     )
     fig.text(
         0.5, 0.932,
-        f"機体ID: {cid} | 複合滑空スコア: {score:.4f} | 6DoF滞空時間: {mid.get('flight_time_s', 2.4):.2f}s | 飛行距離: {mid.get('distance_m', 4.5):.2f}m",
+        subtitle_text,
         fontsize=9,
         ha="center",
         color="#475569"
@@ -378,7 +399,7 @@ def render_a4_printable_sheet(
     ax.text(
         0.5, 0.04,
         "【線の見方】  赤の破線 ( - - - ) : 山折り (Mountain Fold)    ／    青の一点鎖線 ( - · - · ) : 谷折り (Valley Fold)\n"
-        "番号順（① → ② → ③ → ④胴体半分折り → ⑤主翼...）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
+        "丸番号バッジ（① → ② → ...）と併出力される Page 2 折り手順マニュアルに従って順に折ってください。",
         fontsize=8.5,
         ha="center",
         va="center",
@@ -420,7 +441,7 @@ def render_a4_printable_sheet(
     # Footer notice
     fig.text(
         0.5, 0.025,
-        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」でプリントアウトしてご使用ください。",
+        "※本シートは参照用プレビュー（84%縮小表示）です。実機製作・1:1 原寸印刷は併出力される *_max_fullsize.png を等倍（倍率100%・フチなし）で印刷してください。",
         fontsize=8,
         ha="center",
         color="#64748b"
@@ -711,19 +732,15 @@ def render_a4_step_manual(
 
     tip_ax.text(
         0.03, 0.80,
-        "【航空力学の極意】最長滑空のためのプロの投擲＆微調整テクニック",
+        "【機体調整ガイド】滑空テストのための投擲＆微調整ポイント",
         fontsize=10.5,
         fontweight="bold",
         color="#0369a1",
         zorder=2
     )
 
-    tip_text = (
-        "1. 後縁トリム（エレボン）: 急降下（機首から落ちる）する場合は後ろ端を0.5mmずつ上に反らせてください。\n"
-        "   逆に失速（頭を上げて波打つ）する場合は、反りを少し戻して平らにします。\n"
-        "2. 上反角の維持: 投げる前に正面から見て主翼が水平より約3〜4度だけ上がったV字形状であることを確認してください。\n"
-        "3. 投げ方: 力任せに投げず、水平からやや上向き（5度程度）に向けて滑らかに押し出すようにリリースします。"
-    )
+    cfg_p2 = ParametricOrigamiConfig.from_dict(cand_data.get("config", {}))
+    tip_text = _build_tuning_tip_text(cfg_p2.wing.dihedral_deg)
     tip_ax.text(
         0.03, 0.38,
         tip_text,

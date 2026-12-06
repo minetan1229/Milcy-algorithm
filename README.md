@@ -6,7 +6,7 @@
 
 ## アーキテクチャ
 
-1. **Stage 1: 16〜24 工程パラメトリック折り紙文法 + MCTS (`milcy/origami/`)**
+1. **Stage 1: 6〜24 工程パラメトリック折り紙文法 + MCTS (`milcy/origami/`)**
    - 折り紙展開図から 3D メッシュ (`FoldedFace.poly3d`) を構築し、川崎・前川定理、Gallivan 紙厚限界、把持部、自己貫通制約（Tier 0）を検証します。
 2. **Stage 2: 3D メッシュ直接 VLM + 軽量 6DoF + 3D MAP-Elites (`milcy/aero/`, `milcy/search/`)**
    - `milcy/aero/vlm.py`: 折りたたまれた 3D ポリゴン群を直接馬蹄渦パネルへ変換し、ウィングレット・上反角・エレボン・キール・重心位置から $C_L(\alpha), C_{Di}(\alpha), C_m(\alpha)$ および横・方向安定微係数を直接算出します（`config/cfd_calibration.json` による OpenFOAM 校正を適用）。
@@ -15,7 +15,7 @@
 3. **Stage 3: Nelder-Mead 局所トリム最適化 (`milcy/trim/`)**
    - 上位エリートのエレボン角・上反角を解析トリム初期解から連続最適化します。
 4. **Stage 4: 多次元頑健性ストレステスト (`milcy/eval/`)**
-   - Dryden 乱流、射出ロール/ヨー摂動、高ピッチ投射からの回復性能を 10 フライト一括バッチで評価します。
+   - Dryden 乱流、射出ロール/ヨー摂動、高ピッチ投射からの回復性能を 16 フライト一括バッチで評価します。
 5. **CFD 校正・STL 出力 (`milcy/cfd/`, `config/cfd_calibration.json`)**
    - `milcy/cfd/stl_export.py` / `openfoam_case.py` / `calibration.py`: 薄肉 STL 生成、OpenFOAM `kOmegaSSTLM` ケース生成、VLM 4 パラメータ校正とホールドアウト検証を行います。
 
