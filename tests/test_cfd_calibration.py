@@ -116,8 +116,44 @@ def test_huber_cfd_calibration_fitter_improves_fit_and_rank_correlation() -> Non
     assert metrics["cm_rmse"] < 1e-3
     assert metrics["ld_spearman_rho"] >= 0.99
     assert metrics["cm_sign_agreement"] == 1.0
-    holdout = evaluate_calibration_holdout(pts, fitted)
+    holdout_pts = []
+    for idx, (ar, alpha) in enumerate([(0.72, 5.0), (0.90, 3.0), (0.95, 9.0), (1.15, 7.0)]):
+        raw_cl = 1.6 * ar / (ar + 1.0) * math.radians(alpha)
+        raw_cd = 0.015 + (raw_cl ** 2) / (math.pi * ar)
+        raw_cm = -0.04 * math.radians(alpha)
+        dummy_h = CFDCalibrationPoint(
+            candidate_id=f"h{idx}",
+            ar=ar,
+            speed_mps=8.0,
+            alpha_deg=alpha,
+            vlm_cl=raw_cl,
+            vlm_cd=raw_cd,
+            vlm_cm=raw_cm,
+            cfd_cl=0.0,
+            cfd_cd=0.0,
+            cfd_cm=0.0,
+        )
+        tcl, tcd, tcm = _predict_point(dummy_h, true_prof)
+        holdout_pts.append(
+            CFDCalibrationPoint(
+                candidate_id=f"h{idx}",
+                ar=ar,
+                speed_mps=8.0,
+                alpha_deg=alpha,
+                vlm_cl=raw_cl,
+                vlm_cd=raw_cd,
+                vlm_cm=raw_cm,
+                cfd_cl=tcl,
+                cfd_cd=tcd,
+                cfd_cm=tcm,
+            )
+        )
+    holdout = evaluate_calibration_holdout(holdout_pts, fitted)
+    assert holdout["cl_rmse"] < 1e-3
+    assert holdout["cd_rmse"] < 1e-3
+    assert holdout["cm_rmse"] < 1e-3
     assert holdout["ld_spearman_rho"] >= 0.99
+    assert holdout["cm_sign_agreement"] == 1.0
 
 
 def test_calibrated_vlm_fixes_low_ar_overprediction_and_cd0_floor_lock() -> None:

@@ -13,7 +13,7 @@
 ```text
 [Stage 1: milcy/origami/]
   ParametricOrigamiConfig (機首・キール・主翼・ノーズバラスト)
-    -> 16〜24工程 OrigamiGenome + 2.5D/3D 折り畳みメッシュ (FoldedFace.poly3d)
+    -> 9〜17工程（Tier 0 許容 6〜24工程）OrigamiGenome + 2.5D/3D 折り畳みメッシュ (FoldedFace.poly3d)
     -> Tier 0 物理ゲート (川崎・前川定理 / Gallivan 紙厚限界 / 3D 自己貫通 / キール把持)
     -> MCTS (UCB1-Tuned) による初期骨格シード生成
         |
@@ -22,7 +22,7 @@
   VLMSolver (構造化スパン×コード格子, 馬蹄渦 AIC + 後流ダウンウォッシュ, CPU/CUDA)
     -> VLMPolar キャッシュ (CL, CDi, Cm, Cl0, Cn0, 静安定余裕)
     -> LightweightFlight6DoF.simulate_batch (エネルギー受動 RK4, dt<=0.002s, 低速6m/s・中速10m/s)
-    -> 3D MAP-Elites (翼面荷重 × 静安定余裕 × アスペクト比, 6×6×6 グリッド)
+    -> 3D MAP-Elites (翼面荷重 [0.18,0.34] × 静安定余裕 [0.10,0.65] × アスペクト比 [0.75,1.85], 6×6×6 = 216 ニッチ)
         |
         v
 [Stage 3: milcy/trim/]
@@ -30,7 +30,7 @@
         |
         v
 [Stage 4: milcy/eval/ -> tools/]
-  RobustnessEvaluator (Dryden 乱流×5 + 射出ジッター×4 + 高ピッチ18°回復×1 = 10フライト一括バッチ)
+  RobustnessEvaluator (Dryden 乱流×5 + 射出ジッター×4 + 高ピッチ18°回復×1 + 手折り非対称×2 + CGシフト×2 + 複合外乱×2 = 16フライト一括バッチ)
     -> summary.json / elite_rank*.json
     -> tools/view_milcy_elite.py (Three.js 3Dビューア) / tools/generate_printable_a4.py (印刷用A4展開図)
 ```
@@ -47,9 +47,9 @@
 | `milcy/aero/benchmark.py` | `DeterministicFlightBenchmark` | 無風水平射出ベンチマーク、ポーラキャッシュ、バッチ評価 |
 | `milcy/search/` | `MAPElitesEngine`, `MAPElitesGridArchive`, `mutate_parametric_config` | 3D 行動空間アーカイブ、島モデル / バッチ探索、パラメトリック変異 |
 | `milcy/trim/nelder_mead.py` | `NelderMeadTrimOptimizer` | 有界 Nelder-Mead シンプレックス法（停滞時リスタート付き） |
-| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Stage 4 10 フライト一括頑健性評価 |
+| `milcy/eval/robustness.py` | `RobustnessEvaluator` | Stage 4 16 フライト一括頑健性評価 |
 | `milcy/cfd/` | `export_candidate_to_stl`, `generate_openfoam_case`, `fit_parsimonious_cfd_calibration` | 薄肉 STL 出力、OpenFOAM `kOmegaSSTLM` ケース生成、VLM 校正（`config/cfd_calibration.json`） |
-| `milcy/cli.py` | `run_pipeline`, `main` | CLI エントリーポイント・`config/milcy_map_elites.yaml` 読込・JSON 出力 |
+| `milcy/cli.py` | `run_pipeline`, `main` | CLI エントリーポイント・`summary.json`（`qd_score` / `config_snapshot`）・アブレーション CLI フラグ（`--no-surrogate`/`--no-mcts`/`--no-trim`/`--perturbation-weight`） |
 | `tools/` | `view_milcy_elite.py`, `tools/generate_printable_a4.py`, `export_origami_stl.py`, `calibrate_from_openfoam.py`, `verify_elites_with_cfd.py` | 3D HTML ビューア、A4 印刷展開図、STL/CFD 校正・スポット監査 CLI |
 
 ### 物理・数値の不変条件（AGENTS.md 準拠）

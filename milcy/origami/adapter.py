@@ -901,7 +901,7 @@ def validate_tier0(
                     cached_rep = getattr(geometry_obj, "_tier0_grip_report_cache", None)
                     if cached_rep is not None:
                         report = cached_rep
-                    else:
+                    elif hasattr(geometry_obj, "faces") and hasattr(geometry_obj, "pattern"):
                         adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
                         sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
                         hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
@@ -913,6 +913,8 @@ def validate_tier0(
                             )
                         )
                         report = evaluate_grip(geometry_obj, penetrations=hits_t0)
+                    else:
+                        report = evaluate_grip(geometry_obj)
                     p_raw = getattr(report, "penetrations", None)
                     if candidate.geometry is not None:
                         setattr(
@@ -1104,6 +1106,9 @@ class OrigamiAdapter:
         )
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
+            if geometry is not None and not fold_failed and hasattr(geometry_obj, "faces") and hasattr(geometry_obj, "pattern"):
+                pen_i = int(geometry.penetrations)
+                setattr(candidate, "_tier0_grip_cache", (config, genome, geometry, pen_i, pen_i))
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True
