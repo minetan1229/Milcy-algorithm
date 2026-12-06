@@ -20,6 +20,7 @@ Navigation Guide:
 from __future__ import annotations
 
 import math
+import numpy as np
 from dataclasses import dataclass
 from typing import List, Sequence, Tuple, Optional
 
@@ -182,6 +183,52 @@ def validate_crease_pattern_physics(
     def _is_intentional_3d_step(st: FoldStep) -> bool:
         lbl = str(st.label or "").lower()
         return any(lbl.startswith(pref) for pref in _NON_FLAT_3D_PREFIXES)
+
+    for st in steps:
+        vals_to_check: List[object] = [getattr(st, "fold_angle_deg", None)]
+        cl = getattr(st, "crease_line", None)
+        if not isinstance(cl, (tuple, list)) or len(cl) != 2:
+            reasons.append(f"Invalid crease_line structure at step {getattr(st, 'step_index', '?')}")
+            return FoldabilityAuditResult(
+                flat_foldable_ok=False,
+                thickness_limit_ok=thickness_ok,
+                kawasaki_max_error_deg=180.0,
+                maekawa_violations=1,
+                required_length_m=required_len,
+                available_length_m=available_len,
+                reasons=tuple(reasons),
+            )
+        for pt in cl:
+            if not isinstance(pt, (tuple, list)) or len(pt) != 2:
+                reasons.append(f"Invalid crease_line endpoint at step {getattr(st, 'step_index', '?')}")
+                return FoldabilityAuditResult(
+                    flat_foldable_ok=False,
+                    thickness_limit_ok=thickness_ok,
+                    kawasaki_max_error_deg=180.0,
+                    maekawa_violations=1,
+                    required_length_m=required_len,
+                    available_length_m=available_len,
+                    reasons=tuple(reasons),
+                )
+            vals_to_check.extend((pt[0], pt[1]))
+        for v_chk in vals_to_check:
+            bad_val = v_chk is None or isinstance(v_chk, (bool, np.bool_))
+            if not bad_val:
+                try:
+                    bad_val = not math.isfinite(float(v_chk))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    bad_val = True
+            if bad_val:
+                reasons.append(f"Non-finite or bool fold step value {v_chk!r} at step {getattr(st, 'step_index', '?')}")
+                return FoldabilityAuditResult(
+                    flat_foldable_ok=False,
+                    thickness_limit_ok=thickness_ok,
+                    kawasaki_max_error_deg=180.0,
+                    maekawa_violations=1,
+                    required_length_m=required_len,
+                    available_length_m=available_len,
+                    reasons=tuple(reasons),
+                )
 
     # Defect 4: Audit all near-flat steps (>= 135 deg) excluding intentional 3D wing/winglet/elevon folds,
     # and separately check degree-1/degree-3 tearing topologies across all non-3D steps (> 1 deg).

@@ -200,10 +200,10 @@ class LightweightFlight6DoF:
         if B == 0:
             return []
 
-        if not (math.isfinite(float(dt)) and float(dt) > 0.0):
-            raise ValueError(f"Invalid dt={dt!r}: must be finite and > 0")
-        if not (math.isfinite(float(duration_s)) and float(duration_s) > 0.0):
-            raise ValueError(f"Invalid duration_s={duration_s!r}: must be finite and > 0")
+        if isinstance(dt, (bool, np.bool_)) or not (math.isfinite(float(dt)) and float(dt) > 0.0):
+            raise ValueError(f"Invalid dt={dt!r}: must be finite non-bool and > 0")
+        if isinstance(duration_s, (bool, np.bool_)) or not (math.isfinite(float(duration_s)) and float(duration_s) > 0.0):
+            raise ValueError(f"Invalid duration_s={duration_s!r}: must be finite non-bool and > 0")
 
         pitches_in = launch_pitches_deg if launch_pitches_deg is not None else [0.0] * B
         rolls_in = launch_rolls_deg if launch_rolls_deg is not None else [0.0] * B
