@@ -244,6 +244,7 @@ def validate_crease_pattern_physics(
 
         kernel = Sequential2DOrigamiKernel()
         id3 = identity3()
+        step_refls: dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = {}
         for s in flat_steps:
             u0, v0 = float(s.crease_line[0][0]), float(s.crease_line[0][1])
             u1, v1 = float(s.crease_line[1][0]), float(s.crease_line[1][1])
@@ -256,29 +257,53 @@ def validate_crease_pattern_physics(
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
             # Check all reflected layers (including even-bounce face_up=True layers) whose cut overlaps this segment
+            work_u0, work_v0, work_du, work_dv = u0, v0, du, dv
+            if is_inf_nose:
+                lbl_s = str(s.label or "")
+                ref_key = (
+                    ("collar_l" if lbl_s.endswith("_l") else "collar_r")
+                    if lbl_s.startswith("nose_reinforce")
+                    else ("corner_l" if lbl_s.endswith("_l") else "corner_r")
+                )
+                ref_m = step_refls.get(ref_key)
+                if ref_m is not None:
+                    wp0 = _matvec3(ref_m, (u0, v0, 1.0))[:2]
+                    wp1 = _matvec3(ref_m, (u1, v1, 1.0))[:2]
+                    work_u0, work_v0 = wp0[0], wp0[1]
+                    work_du, work_dv = wp1[0] - wp0[0], wp1[1] - wp0[1]
             for poly in list(kernel.polygons):
-                if poly.uv_affine_inv == id3:
+                if is_inf_nose:
+                    if s.group and poly.group not in s.group:
+                        continue
+                    _, _, w_cut = kernel.clip_polygon(poly, (work_u0, work_v0), (work_du, work_dv))
+                    if w_cut is None:
+                        continue
+                    uv0 = poly.to_uv(w_cut[0])
+                    uv1 = poly.to_uv(w_cut[1])
+                    mp0 = (uv0[0] * SHEET_WIDTH_M, uv0[1] * SHEET_LENGTH_M)
+                    mp1 = (uv1[0] * SHEET_WIDTH_M, uv1[1] * SHEET_LENGTH_M)
+                    if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
+                        continue
+                    eff_sense = step_sense if poly.face_up else -step_sense
+                    uv_segments.append((mp0, mp1, eff_sense))
                     continue
-                if is_inf_nose and s.group and poly.group not in s.group:
+                if poly.uv_affine_inv == id3:
                     continue
                 _, _, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                 if cut_seg is None:
                     continue
                 cu0, cv0 = cut_seg[0]
                 cu1, cv1 = cut_seg[1]
-                if is_inf_nose:
-                    p_a, p_b = (cu0, cv0), (cu1, cv1)
-                else:
-                    if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
-                        continue
-                    # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
-                    t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
-                    t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
-                    ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
-                    if tb - ta <= 1.0e-3:
-                        continue
-                    p_a = (u0 + ta * du, v0 + ta * dv)
-                    p_b = (u0 + tb * du, v0 + tb * dv)
+                if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
+                    continue
+                # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
+                t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
+                ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
+                if tb - ta <= 1.0e-3:
+                    continue
+                p_a = (u0 + ta * du, v0 + ta * dv)
+                p_b = (u0 + tb * du, v0 + tb * dv)
                 uv0 = poly.to_uv(p_a)
                 uv1 = poly.to_uv(p_b)
                 mp0 = (uv0[0] * SHEET_WIDTH_M, uv0[1] * SHEET_LENGTH_M)
@@ -312,11 +337,16 @@ def validate_crease_pattern_physics(
                 kernel.execute_fold((u0, v0), (du, dv), mountain=bool(s.mountain))
             else:
                 refl = make_reflection_matrix((u0, v0), (du, dv), kernel.sheet_width_m, kernel.sheet_length_m)
+                if s.label:
+                    step_refls[str(s.label)] = refl
                 max_z = max((p.z_index for p in kernel.polygons), default=0)
                 min_z = min((p.z_index for p in kernel.polygons), default=0)
                 next_polys: List[FoldedPolygon2D] = []
                 moved_local = []
                 for poly in kernel.polygons:
+                    if s.group and poly.group not in s.group:
+                        next_polys.append(poly)
+                        continue
                     stay_v, move_v, cut_seg = kernel.clip_polygon(poly, (u0, v0), (du, dv))
                     if cut_seg is None:
                         next_polys.append(poly)
@@ -341,7 +371,8 @@ def validate_crease_pattern_physics(
                     if move_v is not None:
                         refl_v = [_matvec3(refl, (vx, vy, 1.0))[:2] for vx, vy in move_v]
                         refl_v.reverse()
-                        moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), poly.group))
+                        moved_grp = str(s.set_group) if s.set_group else poly.group
+                        moved_local.append((poly.z_index, refl_v, not poly.face_up, _matmul3(poly.uv_affine_inv, refl), moved_grp))
                 moved_local.sort(key=lambda item: item[0] if bool(s.mountain) else -item[0])
                 for rank, (_, verts, f_up, aff, grp) in enumerate(moved_local):
                     nz = (min_z - 1 - rank) if bool(s.mountain) else (max_z + 1 + rank)

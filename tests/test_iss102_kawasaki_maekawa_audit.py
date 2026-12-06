@@ -72,3 +72,28 @@ def test_iss102_symmetric_all_mountain_unlabeled_vertex_rejected_by_maekawa() ->
     )
     assert res.flat_foldable_ok is False
     assert res.maekawa_violations >= 1
+
+
+def test_iss102_corrupted_fc6_nose_reinforce_and_nose_tuck_rejected() -> None:
+    """Defect 3 (REV-102): corrupted 5th/6th fold lines must be replayed on collar_l/flap_l and rejected."""
+    from dataclasses import replace
+
+    from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
+    from milcy.origami.compiler import ParametricOrigamiCompiler
+
+    comp = ParametricOrigamiCompiler()
+    cfg6 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35))
+    steps6 = comp.compile_steps(cfg6)
+
+    for target, bad_line in (
+        ("nose_reinforce_l", ((0.2, 0.5), (0.25, 0.55))),
+        ("nose_tuck_l", ((0.25, 0.90), (0.30, 0.95))),
+    ):
+        bad_steps = [
+            replace(s, crease_line=bad_line, mountain=False) if s.label == target else s
+            for s in steps6
+        ]
+        res = validate_crease_pattern_physics(
+            bad_steps, paper_gsm=100.0, nose_fold_count=6, nose_length_ratio=0.35
+        )
+        assert res.flat_foldable_ok is False, f"Corrupted {target} should be rejected"
