@@ -421,17 +421,17 @@ def compile_macro_origami(
 
     if abs(p.elevon_left - p.elevon_right) > 0.25:
         el_desc = (
-            f"エレボントリム（左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
+            f"後縁斜めリフレックス折り（無切断・左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
         )
     else:
-        el_desc = f"エレボントリム（主翼後縁を指先で約1〜2mm反らせる {elevon:.1f}°）"
+        el_desc = f"後縁斜めリフレックス折り（無切断・主翼後縁を斜め折り線で {elevon:.1f}° 反らせる）"
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
             name="elevon_reflex_trim",
             fold_type="bilateral_symmetric",
-            line_p0=(p.elevon_u_outer, p.elevon_v),
-            line_p1=(p.wing_u, p.elevon_v),
+            line_p0=p.elevon_l_crease[0],
+            line_p1=p.elevon_l_crease[1],
             angle_deg=abs(elevon),
             mountain=(elevon >= 0.0),
             desc=el_desc,
@@ -491,6 +491,20 @@ def compile_macro_origami(
                 angle_deg=180.0,
                 mountain=True,
                 desc="機首内側タック折り（6段目・最大前方質量集中）",
+            )
+        )
+
+    if p.elevon_gusset_l_crease is not None:
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="elevon_gusset_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=p.elevon_gusset_l_crease[0],
+                line_p1=p.elevon_gusset_l_crease[1],
+                angle_deg=p.elevon_gusset_l_angle_deg,
+                mountain=p.elevon_gusset_l_up,
+                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{p.elevon_gusset_l_angle_deg:.1f}°）",
             )
         )
 

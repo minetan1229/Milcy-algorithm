@@ -291,8 +291,8 @@ class ParametricWingSpec:
 
     wingspan_ratio: float = 0.58
     dihedral_deg: float = 3.5  # positive = V-shape stability
-    elevon_left_deg: float = 1.0  # trailing edge upward trim
-    elevon_right_deg: float = 1.0
+    elevon_left_deg: float = 2.5  # trailing edge upward trim (uncut diagonal elevon)
+    elevon_right_deg: float = 2.5
     winglet_angle_deg: float = 45.0
     has_winglet: bool = True
 

@@ -39,11 +39,11 @@ def test_elevon_crease_includes_winglet_group_to_prevent_tip_tear() -> None:
         if s.label == "elevon_l":
             assert s.group == ("wing_l",)
             if wl_l is not None:
-                assert s.crease_line[0][0] > wl_l.crease_line[0][0]
+                assert s.crease_line[0][0] >= wl_l.crease_line[0][0] - 1.0e-9
         else:
             assert s.group == ("wing_r",)
             if wl_r is not None:
-                assert s.crease_line[1][0] < wl_r.crease_line[0][0]
+                assert s.crease_line[1][0] <= wl_r.crease_line[0][0] + 1.0e-9
 
 
 def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
