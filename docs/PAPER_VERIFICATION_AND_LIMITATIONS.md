@@ -13,7 +13,7 @@
    - `milcy/aero/benchmark.py` の `compute_aeroelastic_flex` は $10\text{ m/s}$ 射出時の代表荷重に対する非伸縮エラスティカ（Cosserat 追従荷重モデル、`milcy/aero/aeroelastic.py`）を用いて翼端たわみ比・実効上反角増加・投影翼幅短縮（foreshortening）による誘導抗力増加・剛性ペナルティを評価します。
    - 連成流体構造相互作用（FSI）や翼ねじり（空力弾性ウォッシュアウト）、テーパー翼の断面剛性分布は今後の拡張課題（Limitations）として明示してください。
 3. **評価ステージ分離とサロゲート利用**
-   - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（CVaR/Minimax 的ゲート）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
+   - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（対称 $\Delta C_{m0}=\pm 0.005$・重み $w=0.25$ のパレート最適 CVaR/Minimax ゲート、`TO-004`）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
    - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
 
 ## 2. CFD 数値検証（Verification）チェックリスト
@@ -35,11 +35,11 @@ python tools/run_paper_benchmarks.py \
   --output-dir output/paper_benchmarks
 ```
 
-`full_milcy` / `no_surrogate` / `no_perturbation` / `random_search` および定番手設計ベースライン 3 機体の平均・標準偏差・中央値・IQR・Mann-Whitney U 検定結果が `paper_benchmarks.json` および `paper_benchmarks.md` へ出力されます。
+`full_milcy` / `no_surrogate` / `no_perturbation` / `no_mcts` / `random_search` および定番手設計ベースライン 3 機体の平均・標準偏差・中央値・IQR・Mann-Whitney U 検定結果が `paper_benchmarks.json` および `paper_benchmarks.md` へ出力されます。
 
 ## 4. A4 実機 Sim-to-Real 検証プロトコル
 
-`tools/generate_printable_a4.py` により出力した A4 展開図（同一紙種・例: 100 gsm 上質紙、繊維目方向 `grain_angle_deg` を統一）を用い、以下の手順で実機検証を実施してください。
+`tools/prepare_field_test_kit.py --prepare`（内部で `tools/generate_printable_a4.py` を呼び出し）により出力した 1:1 原寸 A4 展開図（純粋 A4 標準コピー用紙 `80 g/m²`・繊維目縦目 `grain_angle_deg = 0°`・完全無バラスト `0.0 g`・無切断 4-Valent ガセット折り線 `gap = 0.000 mm`）を用い、以下の手順で実機検証を実施し、計測 CSV を `tools/prepare_field_test_kit.py --analyze` で集計してください。
 
 1. **比較機体（最低 5 機体）**: Milcy 発見エリート上位 3 機体 + 定番手設計ベースライン 2 機体（クラシックダーツ、標準グライダー）。
 2. **投射条件**: 屋内無風環境（体育館等）、投射高さ $1.5\text{ m}$、水平投射（簡易ゴムカタパルトまたは一定初速ランチャー推奨）、各機体 $N \ge 10$ 回投射。
@@ -87,4 +87,4 @@ python tools/run_paper_benchmarks.py \
 - 同定パラメータ: `polhamus_kv = 1.135`、`cd0_form_offset = 0.0111`、`oswald_efficiency_cap = 0.597`、`x_ac_shift_c = +0.0140`。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-- 5 シード（42–46）、24 反復での基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
+- 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した 5 シード（42–46）・24 反復・`duration_s = 6.0` の基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
