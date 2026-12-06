@@ -21,19 +21,19 @@ def test_iss721_pert_a_recovers_positive_worst_score_and_nondegenerate_ratio() -
     configs = [
         ParametricOrigamiConfig(),
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=1.2),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=4.0, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.09),
+            wing=ParametricWingSpec(wingspan_ratio=0.55, dihedral_deg=4.0, elevon_left_deg=1.0, elevon_right_deg=1.0, has_winglet=True),
         ),
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.58, nose_length_ratio=0.28, nose_ballast_g=1.0),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.72, dihedral_deg=4.5, elevon_left_deg=2.0, elevon_right_deg=2.0, has_winglet=True),
+            wing=ParametricWingSpec(wingspan_ratio=0.57, dihedral_deg=4.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=True),
         ),
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.72, nose_length_ratio=0.30, nose_ballast_g=1.1),
+            nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.82, dihedral_deg=5.0, elevon_left_deg=3.0, elevon_right_deg=3.0, has_winglet=True),
+            wing=ParametricWingSpec(wingspan_ratio=0.60, dihedral_deg=3.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=True),
         ),
     ]
 

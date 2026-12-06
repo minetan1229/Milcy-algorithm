@@ -33,7 +33,7 @@ from milcy.origami.genome import (
 
 def genome_to_aircraft_config(
     geometry: GenomeGeometry,
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
     base: Optional[Any] = None,
     wingspan_m: Optional[float] = None,
 ) -> Any:

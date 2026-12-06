@@ -138,7 +138,7 @@ def _segment_intersection_2d(
 
 def validate_crease_pattern_physics(
     steps: Sequence[FoldStep],
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
     nose_fold_count: int = 4,
     nose_length_ratio: float = 0.28,
     actual_nose_length_m: Optional[float] = None,

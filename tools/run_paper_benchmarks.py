@@ -46,40 +46,46 @@ from milcy.search.mutation import mutate_parametric_config
 
 
 def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
-    """Return reproducible, Tier-0-valid hand-designed reference paper-airplane baselines."""
+    """Return reproducible, Tier-0-valid pure A4 80gsm no-ballast hand-designed reference baselines."""
     return {
         "ref_classic_dart": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=1.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.07),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.09),
             wing=ParametricWingSpec(
-                wingspan_ratio=0.62,
-                dihedral_deg=2.5,
-                elevon_left_deg=1.5,
-                elevon_right_deg=1.5,
-                has_winglet=False,
+                wingspan_ratio=0.55,
+                dihedral_deg=4.0,
+                elevon_left_deg=1.0,
+                elevon_right_deg=1.0,
+                winglet_angle_deg=45.0,
+                has_winglet=True,
             ),
+            paper_gsm=80.0,
         ),
         "ref_balanced_glider": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=1.2),
+            nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
             wing=ParametricWingSpec(
-                wingspan_ratio=0.78,
-                dihedral_deg=4.0,
-                elevon_left_deg=2.5,
-                elevon_right_deg=2.5,
+                wingspan_ratio=0.62,
+                dihedral_deg=3.5,
+                elevon_left_deg=1.5,
+                elevon_right_deg=1.5,
+                winglet_angle_deg=45.0,
                 has_winglet=True,
             ),
+            paper_gsm=80.0,
         ),
         "ref_wide_glider": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=1.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+            nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.07),
             wing=ParametricWingSpec(
-                wingspan_ratio=0.88,
-                dihedral_deg=5.0,
-                elevon_left_deg=3.0,
-                elevon_right_deg=3.0,
+                wingspan_ratio=0.56,
+                dihedral_deg=4.5,
+                elevon_left_deg=1.0,
+                elevon_right_deg=1.0,
+                winglet_angle_deg=55.0,
                 has_winglet=True,
             ),
+            paper_gsm=80.0,
         ),
     }
 

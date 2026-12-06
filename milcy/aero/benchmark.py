@@ -177,7 +177,7 @@ class DeterministicFlightBenchmark:
         layout = compute_origami_layout_params(candidate.config)
         geom_key = (
             layout,
-            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
         )
@@ -250,7 +250,7 @@ class DeterministicFlightBenchmark:
         semispan = max(0.5 * float(geom.wingspan_m), 1.0e-3)
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
-        raw_gsm = float(getattr(candidate.config, "paper_gsm", 100.0))
+        raw_gsm = float(getattr(candidate.config, "paper_gsm", 80.0))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         if not (math.isfinite(raw_gsm) and raw_gsm > 0.0 and math.isfinite(grain_deg)):
             return 1.0, 30.0, 0.0
@@ -547,7 +547,7 @@ class DeterministicFlightBenchmark:
         layout = compute_origami_layout_params(candidate.config)
         geom_key = (
             layout,
-            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
         )

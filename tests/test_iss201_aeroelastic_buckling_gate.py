@@ -12,7 +12,7 @@ def test_iss201_buckled_and_excessive_deflection_wings_hard_rejected() -> None:
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark()
 
-    # 60gsm wide-span fc=3 completely buckles (tip_ratio == 1.0)
+    # 60gsm is rejected at Tier 0 (ISS-802) AND compute_aeroelastic_flex directly reports buckling (tip_ratio == 1.0)
     cfg_buck = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=3),
         wing=ParametricWingSpec(wingspan_ratio=0.88, has_winglet=False),
@@ -22,7 +22,9 @@ def test_iss201_buckled_and_excessive_deflection_wings_hard_rejected() -> None:
     r_buck = bench.evaluate_candidate(c_buck)
     assert not r_buck.valid
     assert r_buck.composite_score == 0.0
-    assert c_buck.metadata["vlm_polar"]["aeroelastic_tip_ratio"] == 1.0
+    p_buck = bench.build_polar(c_buck)
+    tip_buck, _, _ = bench.compute_aeroelastic_flex(c_buck, p_buck, speed_mps=10.0)
+    assert tip_buck == 1.0
 
     hf_buck = bench.evaluate_high_fidelity(c_buck)
     assert not hf_buck.valid

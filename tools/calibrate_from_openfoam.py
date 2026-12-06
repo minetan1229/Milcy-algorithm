@@ -61,7 +61,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
         (
             "cal_balanced_ballast12",
             ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=1.2),
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.08),
                 wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=3.5, elevon_left_deg=2.0, elevon_right_deg=2.0),
             ),
@@ -70,7 +70,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
         (
             "cal_wide_wing_ballast15",
             ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.70, nose_length_ratio=0.32, nose_ballast_g=1.5),
+                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.70, nose_length_ratio=0.32, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.09),
                 wing=ParametricWingSpec(wingspan_ratio=0.86, dihedral_deg=4.5, elevon_left_deg=4.0, elevon_right_deg=4.0),
             ),
@@ -79,7 +79,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
         (
             "cal_dart_narrow_no_winglet",
             ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.26, nose_ballast_g=1.0),
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.26, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.07),
                 wing=ParametricWingSpec(wingspan_ratio=0.62, dihedral_deg=2.0, elevon_left_deg=0.0, elevon_right_deg=0.0, has_winglet=False),
             ),
@@ -88,7 +88,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
         (
             "cal_glider_high_ar",
             ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=0.8),
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.08),
                 wing=ParametricWingSpec(wingspan_ratio=0.88, dihedral_deg=5.0, elevon_left_deg=3.0, elevon_right_deg=3.0, winglet_angle_deg=55.0),
             ),
@@ -97,7 +97,7 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
         (
             "cal_heavy_nose_6fold",
             ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.60, nose_length_ratio=0.34, nose_ballast_g=1.4),
+                nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.60, nose_length_ratio=0.34, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.10),
                 wing=ParametricWingSpec(wingspan_ratio=0.70, dihedral_deg=3.0, elevon_left_deg=1.5, elevon_right_deg=1.5),
             ),
