@@ -2,13 +2,15 @@
 """Reproducible multi-seed ablation & baseline benchmark suite for academic evaluation.
 
 Runs controlled multi-seed comparisons across:
-  - full_milcy:        MAP-Elites + SAIL RBF/GP surrogate + perturbation worst-case gate
+  - full_milcy:        MAP-Elites + SAIL RBF/GP surrogate + perturbation worst-case gate + MCTS bootstrap
   - no_surrogate:      MAP-Elites without SAIL surrogate pre-screening
   - no_perturbation:   MAP-Elites without Stage 2 worst-case perturbation gate (perturbation_weight=0)
-  - random_search:     Uniform random parametric mutations with identical evaluation budget
+  - no_mcts:           MAP-Elites without MCTS bootstrap (mcts_iterations=0)
+  - random_search:     Uniform random parametric mutations with explicit evaluation-count reporting
 Plus fixed reference hand-designed baselines (standard dart, balanced glider, wide-wing glider).
 
-Outputs JSON and Markdown summary tables with mean, std, median, IQR, and Mann-Whitney U
+Outputs JSON and Markdown summary tables with provenance metadata, exact physical evaluation
+counts, Stage 4 RobustnessEvaluator scores, mean, std, median, IQR, and Mann-Whitney U
 p-values (via scipy.stats) comparing each ablation/baseline against `full_milcy`.
 """
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
@@ -28,6 +31,8 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.cfd.calibration import load_calibration_profile
+from milcy.eval.robustness import RobustnessEvaluator
 from milcy.interfaces import (
     ParametricKeelSpec,
     ParametricNoseSpec,
@@ -41,22 +46,40 @@ from milcy.search.mutation import mutate_parametric_config
 
 
 def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
-    """Return reproducible hand-designed reference paper-airplane baselines."""
+    """Return reproducible, Tier-0-valid hand-designed reference paper-airplane baselines."""
     return {
         "ref_classic_dart": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=1.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.07),
-            wing=ParametricWingSpec(wingspan_ratio=0.62, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=False),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.62,
+                dihedral_deg=2.5,
+                elevon_left_deg=1.5,
+                elevon_right_deg=1.5,
+                has_winglet=False,
+            ),
         ),
         "ref_balanced_glider": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=1.2),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.78,
+                dihedral_deg=4.0,
+                elevon_left_deg=2.5,
+                elevon_right_deg=2.5,
+                has_winglet=True,
+            ),
         ),
         "ref_wide_glider": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=1.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.88, dihedral_deg=5.0, elevon_left_deg=3.0, elevon_right_deg=3.0, has_winglet=True),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.88,
+                dihedral_deg=5.0,
+                elevon_left_deg=3.0,
+                elevon_right_deg=3.0,
+                has_winglet=True,
+            ),
         ),
     }
 
@@ -65,16 +88,61 @@ def _make_archive() -> MAPElitesGridArchive:
     return MAPElitesGridArchive()
 
 
+def _get_git_commit() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
+class _CountingBenchmarkProxy:
+    """Thin proxy counting exact physical benchmark evaluations without altering physics."""
+
+    def __init__(self, inner: DeterministicFlightBenchmark) -> None:
+        self._inner = inner
+        self.eval_count: int = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def evaluate_candidate(self, candidate: Any) -> Any:
+        self.eval_count += 1
+        return self._inner.evaluate_candidate(candidate)
+
+    def evaluate_batch(self, candidates: Sequence[Any]) -> Any:
+        self.eval_count += len(candidates)
+        return self._inner.evaluate_batch(candidates)
+
+
+def _evaluate_top_robustness(
+    best_candidate: Any,
+    robustness_eval: RobustnessEvaluator,
+    seed: int,
+) -> float:
+    if best_candidate is None or best_candidate.benchmark is None or not best_candidate.benchmark.valid:
+        return 0.0
+    rep = robustness_eval.evaluate(best_candidate, seed=seed)
+    return float(rep.overall_robustness_score)
+
+
 def _run_random_search(
     iterations: int,
     seed: int,
     eval_benchmark: DeterministicFlightBenchmark,
+    robustness_eval: RobustnessEvaluator,
 ) -> Dict[str, float]:
-    """Random-search baseline under identical archive and evaluation budget."""
+    """Random-search baseline under identical archive and explicit evaluation counting."""
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
     base = ParametricOrigamiConfig()
+    eval_count = 0
     for idx in range(iterations):
         cfg = mutate_parametric_config(base, mutation_rate=0.85, rng=rng)
         cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
@@ -82,16 +150,20 @@ def _run_random_search(
         if not ok:
             continue
         eval_benchmark.evaluate_candidate(cand)
+        eval_count += 1
         archive.add_candidate(cand)
     elites = archive.get_elites()
     best = archive.get_global_best()
     best_score = float(best.benchmark.composite_score) if (best and best.benchmark and best.benchmark.valid) else 0.0
     qd_score = float(sum(e.benchmark.composite_score for e in elites if e.benchmark and e.benchmark.valid))
+    top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
     return {
         "best_score": best_score,
         "qd_score": qd_score,
         "coverage": float(archive.coverage()),
         "elites": float(len(elites)),
+        "total_evaluations": float(eval_count),
+        "top_robustness_score": top_rob,
     }
 
 
@@ -103,27 +175,35 @@ def _run_variant(
     mcts_iterations: int,
     batch_size: int,
     eval_benchmark: DeterministicFlightBenchmark,
+    robustness_eval: RobustnessEvaluator,
 ) -> Dict[str, float]:
     if variant == "random_search":
-        return _run_random_search(iterations=iterations + bootstrap_count, seed=seed, eval_benchmark=eval_benchmark)
+        return _run_random_search(
+            iterations=iterations + bootstrap_count,
+            seed=seed,
+            eval_benchmark=eval_benchmark,
+            robustness_eval=robustness_eval,
+        )
 
     use_surrogate = variant != "no_surrogate"
     train_pert = 0.0 if variant == "no_perturbation" else 0.25
-    train_bench = DeterministicFlightBenchmark(
+    eff_mcts = 0 if variant == "no_mcts" else int(mcts_iterations)
+    train_bench_raw = DeterministicFlightBenchmark(
         duration_s=eval_benchmark.duration_s,
         dt=eval_benchmark.dt,
         device=eval_benchmark.device,
         perturbation_weight=train_pert,
     )
+    train_bench = _CountingBenchmarkProxy(train_bench_raw)
     archive = _make_archive()
     engine = MAPElitesEngine(
         archive=archive,
         adapter=OrigamiAdapter(),
-        benchmark=train_bench,
+        benchmark=train_bench,  # type: ignore[arg-type]
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
+    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=eff_mcts)
     if batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
@@ -133,12 +213,21 @@ def _run_variant(
     elites = archive.get_elites()
     if train_pert != eval_benchmark.perturbation_weight and elites:
         eval_benchmark.evaluate_batch(elites)
-    scores = [float(e.benchmark.composite_score) for e in elites if e.benchmark and e.benchmark.valid]
+    valid_elites = [e for e in elites if e.benchmark and e.benchmark.valid]
+    scores = [float(e.benchmark.composite_score) for e in valid_elites if e.benchmark is not None]
+    best = max(
+        valid_elites,
+        key=lambda e: float(e.benchmark.composite_score) if e.benchmark is not None else -1.0,
+        default=None,
+    )
+    top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
     return {
         "best_score": max(scores) if scores else 0.0,
         "qd_score": float(sum(scores)),
         "coverage": float(archive.coverage()),
         "elites": float(len(elites)),
+        "total_evaluations": float(train_bench.eval_count),
+        "top_robustness_score": top_rob,
     }
 
 
@@ -159,25 +248,33 @@ def run_paper_benchmarks(
     bootstrap_count: int = 3,
     mcts_iterations: int = 12,
     batch_size: int = 4,
-    duration_s: float = 4.0,
-    variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "random_search"),
+    duration_s: float = 6.0,
+    variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "no_mcts", "random_search"),
     output_dir: Path | None = None,
 ) -> Dict[str, Any]:
     """Execute multi-seed ablation & reference baseline benchmark suite."""
     from scipy.stats import mannwhitneyu
 
     eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
+    robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=0.002, device="cpu")
     adapter = OrigamiAdapter()
 
     ref_results: Dict[str, Dict[str, float]] = {}
     for name, cfg in reference_hand_designs().items():
         cand = adapter.compile_candidate(cfg, candidate_id=name)
+        tier0_ok, tier0_reasons = validate_tier0(cand)
+        if not tier0_ok:
+            raise AssertionError(f"Reference design '{name}' failed validate_tier0: {tier0_reasons}")
         res = eval_bench.evaluate_candidate(cand)
+        if not res.valid:
+            raise AssertionError(f"Reference design '{name}' failed benchmark evaluation")
+        rob = robustness_eval.evaluate(cand, seed=int(seeds[0]) if seeds else 42)
         ref_results[name] = {
-            "composite_score": float(res.composite_score) if res.valid else 0.0,
+            "composite_score": float(res.composite_score),
             "low_distance_m": float(res.low_speed.distance_m),
             "mid_distance_m": float(res.mid_speed.distance_m),
-            "valid": 1.0 if res.valid else 0.0,
+            "robustness_score": float(rob.overall_robustness_score),
+            "valid": 1.0,
         }
 
     per_variant_runs: Dict[str, List[Dict[str, float]]] = {v: [] for v in variants}
@@ -191,6 +288,7 @@ def run_paper_benchmarks(
                 mcts_iterations=mcts_iterations,
                 batch_size=batch_size,
                 eval_benchmark=eval_bench,
+                robustness_eval=robustness_eval,
             )
             run_metrics["seed"] = float(s)
             per_variant_runs[v].append(run_metrics)
@@ -198,27 +296,42 @@ def run_paper_benchmarks(
     summary: Dict[str, Any] = {}
     ref_best = [r["best_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_qd = [r["qd_score"] for r in per_variant_runs.get("full_milcy", [])]
+    ref_rob = [r["top_robustness_score"] for r in per_variant_runs.get("full_milcy", [])]
     for v, runs in per_variant_runs.items():
         bests = [r["best_score"] for r in runs]
         qds = [r["qd_score"] for r in runs]
         covs = [r["coverage"] for r in runs]
+        robs = [r["top_robustness_score"] for r in runs]
+        evals = [r["total_evaluations"] for r in runs]
         entry: Dict[str, Any] = {
             "best_score": _summarize_values(bests),
             "qd_score": _summarize_values(qds),
             "coverage": _summarize_values(covs),
+            "top_robustness_score": _summarize_values(robs),
+            "total_evaluations": _summarize_values(evals),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
             _, p_best = mannwhitneyu(ref_best, bests, alternative="two-sided")
             _, p_qd = mannwhitneyu(ref_qd, qds, alternative="two-sided")
+            _, p_rob = mannwhitneyu(ref_rob, robs, alternative="two-sided")
             entry["mannwhitney_p_vs_full_best"] = float(p_best)
             entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
+            entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
         summary[v] = entry
 
+    ref_archive = _make_archive()
+    cal_prof = load_calibration_profile()
     report: Dict[str, Any] = {
+        "git_commit": _get_git_commit(),
+        "cfd_calibration_version": str(getattr(cal_prof, "version", "unknown")),
         "seeds": [int(s) for s in seeds],
         "iterations": int(iterations),
         "bootstrap_count": int(bootstrap_count),
+        "mcts_iterations": int(mcts_iterations),
+        "batch_size": int(batch_size),
         "duration_s": float(duration_s),
+        "grid_bins": list(ref_archive.bins),
+        "grid_ranges": [list(r) for r in ref_archive.ranges],
         "reference_hand_designs": ref_results,
         "summary": summary,
         "runs": per_variant_runs,
@@ -232,19 +345,60 @@ def run_paper_benchmarks(
         md_lines = [
             "# Milcy-algorithm Multi-Seed Ablation & Baseline Benchmark",
             "",
-            f"Seeds: {list(seeds)} | Iterations: {iterations} | Duration: {duration_s}s",
+            (
+                f"Commit: `{report['git_commit']}` | CFD Calibration: `{report['cfd_calibration_version']}` "
+                f"| Seeds: {list(seeds)} | Iterations: {iterations} | Duration: {duration_s}s "
+                f"| Batch: {batch_size} | MCTS: {mcts_iterations} | Grid: {report['grid_bins']}"
+            ),
             "",
-            "| Variant | Best Score (mean +/- std) | QD Score (mean +/- std) | Coverage (mean) | p-val vs full (Best) |",
-            "| :--- | :---: | :---: | :---: | :---: |",
+            "## Variant Comparison (Stage 2 + Stage 4 Robustness)",
+            "",
+            (
+                "| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) "
+                "| QD Score (mean +/- std; med / IQR) | Coverage (mean) "
+                "| Stage 4 Robustness (mean +/- std; med / IQR) "
+                "| p-val vs full (Best / QD / Rob) |"
+            ),
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
         for v in variants:
             sv = summary[v]
-            p_str = f"{sv['mannwhitney_p_vs_full_best']:.4f}" if "mannwhitney_p_vs_full_best" in sv else "-"
+            if "mannwhitney_p_vs_full_best" in sv:
+                p_str = (
+                    f"{sv['mannwhitney_p_vs_full_best']:.4f} / "
+                    f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
+                    f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
+                )
+            else:
+                p_str = "-"
+            bs = sv["best_score"]
+            qd = sv["qd_score"]
+            rb = sv["top_robustness_score"]
             md_lines.append(
-                f"| `{v}` | {sv['best_score']['mean']:.3f} +/- {sv['best_score']['std']:.3f} "
-                f"| {sv['qd_score']['mean']:.3f} +/- {sv['qd_score']['std']:.3f} "
-                f"| {sv['coverage']['mean']:.3f} | {p_str} |"
+                f"| `{v}` | {sv['total_evaluations']['mean']:.1f} "
+                f"| {bs['mean']:.3f} +/- {bs['std']:.3f} ({bs['median']:.3f} / {bs['iqr']:.3f}) "
+                f"| {qd['mean']:.3f} +/- {qd['std']:.3f} ({qd['median']:.3f} / {qd['iqr']:.3f}) "
+                f"| {sv['coverage']['mean']:.3f} "
+                f"| {rb['mean']:.3f} +/- {rb['std']:.3f} ({rb['median']:.3f} / {rb['iqr']:.3f}) "
+                f"| {p_str} |"
             )
+
+        md_lines.extend(
+            [
+                "",
+                "## Hand-Designed Reference Baselines (Tier-0 Validated)",
+                "",
+                "| Reference Design | Tier 0 Valid | Composite Score | Low Speed Dist (m) | Mid Speed Dist (m) | Stage 4 Robustness |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
+        for name, rr in ref_results.items():
+            md_lines.append(
+                f"| `{name}` | {'YES' if rr['valid'] >= 0.5 else 'NO'} "
+                f"| {rr['composite_score']:.4f} | {rr['low_distance_m']:.2f} "
+                f"| {rr['mid_distance_m']:.2f} | {rr['robustness_score']:.4f} |"
+            )
+
         (output_dir / "paper_benchmarks.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     return report
 
@@ -256,10 +410,16 @@ def main() -> None:
     parser.add_argument("--bootstrap-count", type=int, default=3)
     parser.add_argument("--mcts-iterations", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--duration-s", type=float, default=4.0)
+    parser.add_argument("--duration-s", type=float, default=6.0)
+    parser.add_argument(
+        "--variants",
+        type=str,
+        default="full_milcy,no_surrogate,no_perturbation,no_mcts,random_search",
+    )
     parser.add_argument("--output-dir", type=str, default="output/paper_benchmarks")
     args = parser.parse_args()
     seed_list = [int(tok.strip()) for tok in args.seeds.split(",") if tok.strip()]
+    variant_list = [tok.strip() for tok in args.variants.split(",") if tok.strip()]
     rep = run_paper_benchmarks(
         seeds=seed_list,
         iterations=args.iterations,
@@ -267,6 +427,7 @@ def main() -> None:
         mcts_iterations=args.mcts_iterations,
         batch_size=args.batch_size,
         duration_s=args.duration_s,
+        variants=variant_list,
         output_dir=Path(args.output_dir),
     )
     print(json.dumps(rep["summary"], indent=2, ensure_ascii=False))
