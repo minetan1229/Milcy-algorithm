@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import numpy as np
 import textwrap
 import sys
 from pathlib import Path
@@ -225,16 +227,25 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     return steps_out
 
 
-def _format_benchmark_subtitle(cid: str, cand_data: Dict[str, Any]) -> str:
+def _is_finite_real_number(val: Any) -> bool:
+    return (
+        isinstance(val, (int, float, np.number))
+        and not isinstance(val, (bool, np.bool_))
+        and math.isfinite(float(val))
+    )
+
+
+def _format_benchmark_subtitle(cid: str, cand_data: Any) -> str:
     """Format Page 1 benchmark subtitle without fabricated fallback numbers."""
-    bench = cand_data.get("benchmark") if isinstance(cand_data.get("benchmark"), dict) else {}
+    data = cand_data if isinstance(cand_data, dict) else {}
+    bench = data.get("benchmark") if isinstance(data.get("benchmark"), dict) else {}
     mid = bench.get("mid_speed") if isinstance(bench.get("mid_speed"), dict) else {}
-    score_raw = bench.get("composite_score", cand_data.get("composite_score"))
+    score_raw = bench.get("composite_score", data.get("composite_score"))
     ft_raw = mid.get("flight_time_s")
     dist_raw = mid.get("distance_m")
-    score_s = f"{float(score_raw):.4f}" if isinstance(score_raw, (int, float)) else "N/A"
-    ft_s = f"{float(ft_raw):.2f}s" if isinstance(ft_raw, (int, float)) else "N/A"
-    dist_s = f"{float(dist_raw):.2f}m" if isinstance(dist_raw, (int, float)) else "N/A"
+    score_s = f"{float(score_raw):.4f}" if _is_finite_real_number(score_raw) else "N/A"
+    ft_s = f"{float(ft_raw):.2f}s" if _is_finite_real_number(ft_raw) else "N/A"
+    dist_s = f"{float(dist_raw):.2f}m" if _is_finite_real_number(dist_raw) else "N/A"
     return f"機体ID: {cid} | 複合滑空スコア: {score_s} | 6DoF滞空時間: {ft_s} | 飛行距離: {dist_s}"
 
 

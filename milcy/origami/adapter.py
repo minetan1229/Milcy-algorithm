@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import uuid
+import numpy as np
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from milcy.interfaces import (
@@ -529,6 +530,7 @@ def validate_tier0(
         nose_cfg = getattr(cfg, "nose", None)
         if nose_cfg is not None:
             cfg_fields.extend([
+                ("nose.fold_count", getattr(nose_cfg, "fold_count", None)),
                 ("nose.nose_ballast_g", getattr(nose_cfg, "nose_ballast_g", None)),
                 ("nose.nose_length_ratio", getattr(nose_cfg, "nose_length_ratio", None)),
                 ("nose.taper_ratio", getattr(nose_cfg, "taper_ratio", None)),
@@ -549,7 +551,7 @@ def validate_tier0(
                 ("wing.winglet_angle_deg", getattr(wing_cfg, "winglet_angle_deg", None)),
             ])
         for fname, fval in cfg_fields:
-            if fval is None or isinstance(fval, bool):
+            if fval is None or isinstance(fval, (bool, np.bool_)):
                 reasons.append(f"Invalid config parameter {fname}: {fval!r}")
                 continue
             try:
@@ -564,6 +566,8 @@ def validate_tier0(
                 reasons.append(f"paper_gsm {fnum:.2f} out of physical range [50.0, 250.0]")
             elif fname == "nose.nose_ballast_g" and not (0.0 <= fnum <= 1.5):
                 reasons.append(f"nose_ballast_g {fnum:.3f} out of allowed range [0.0, 1.5]")
+            elif fname == "nose.fold_count" and fnum != int(fnum):
+                reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -632,7 +636,7 @@ def validate_tier0(
     pen_raw = getattr(geom, "penetrations", None)
     pen_count: Optional[int] = None
     pen_invalid = False
-    if pen_raw is None or isinstance(pen_raw, bool):
+    if pen_raw is None or isinstance(pen_raw, (bool, np.bool_)):
         pen_invalid = True
     else:
         try:
@@ -668,7 +672,7 @@ def validate_tier0(
         }
         dims_ok = True
         for name, val in dims.items():
-            if val is None or isinstance(val, bool):
+            if val is None or isinstance(val, (bool, np.bool_)):
                 dims_ok = False
                 reasons.append(f"Invalid {name} value: {val!r}")
                 continue
@@ -747,7 +751,7 @@ def validate_tier0(
                         setattr(candidate, "_tier0_grip_cache", (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw))
                 p_invalid = False
                 p_count: Optional[int] = None
-                if p_raw is None or isinstance(p_raw, bool):
+                if p_raw is None or isinstance(p_raw, (bool, np.bool_)):
                     p_invalid = True
                 else:
                     try:
