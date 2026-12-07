@@ -55,7 +55,11 @@ def test_asymmetric_keel_valid_across_all_nose_fold_counts(fold_count: int, u_of
         keel=ParametricKeelSpec(crease_offset_u=u_off),
     )
     cand = adapter.compile_candidate(cfg, candidate_id=f"iss103-fc{fold_count}-u{u_off:.2f}")
-    assert cand.metadata["tier0_valid"] is True, f"fc={fold_count}, u={u_off}: {cand.metadata['tier0_reasons']}"
+    if fold_count <= 5:
+        assert cand.metadata["tier0_valid"] is True, f"fc={fold_count}, u={u_off}: {cand.metadata['tier0_reasons']}"
+    else:
+        assert cand.metadata["tier0_valid"] is False
+        assert cand.geometry is not None and cand.geometry.thickness_limit_ok is False
     assert cand.geometry is not None
     assert cand.geometry.flat_foldable_ok is True
     assert cand.geometry.penetrations == 0

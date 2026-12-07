@@ -116,7 +116,7 @@ def test_asymmetric_keel_center_u_propagates_cleanly_to_corners_and_aero() -> No
     for u_off in (0.48, 0.50, 0.52):
         cfg = ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.10, crease_offset_u=u_off),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14, crease_offset_u=u_off),
             wing=ParametricWingSpec(wingspan_ratio=0.76, dihedral_deg=6.5, elevon_left_deg=2.0, elevon_right_deg=2.0),
         )
         p = compute_origami_layout_params(cfg)

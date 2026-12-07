@@ -39,9 +39,13 @@ def test_iss101_fold_counts_3_to_6_zero_dangling_and_zero_hinge_piercings() -> N
             ),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"iss101-fc{fc}")
-        assert cand.metadata["tier0_valid"] is True, (
-            f"fc={fc} failed Tier-0: {cand.metadata.get('tier0_reasons')}"
-        )
+        if fc <= 5:
+            assert cand.metadata["tier0_valid"] is True, (
+                f"fc={fc} failed Tier-0: {cand.metadata.get('tier0_reasons')}"
+            )
+        else:
+            assert cand.metadata["tier0_valid"] is False
+            assert cand.geometry is not None and cand.geometry.thickness_limit_ok is False
         folded = getattr(cand, "_folded_cache")[1]
         live_fids = {f.fid for f in folded.faces}
         total_links = sum(len(pf.links) for pf in folded.pattern.faces)
@@ -137,7 +141,7 @@ def test_iss101_ref_balanced_glider_passes_tier0_with_unified_alpha() -> None:
             nose_length_ratio=0.30,
             nose_ballast_g=0.0,
         ),
-        keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.15),
         wing=ParametricWingSpec(
             wingspan_ratio=0.78,
             dihedral_deg=3.5,

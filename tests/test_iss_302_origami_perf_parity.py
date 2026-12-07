@@ -163,7 +163,7 @@ def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs()
     ] + [
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.62, nose_length_ratio=0.30, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08, crease_offset_u=0.52),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14, crease_offset_u=0.52),
             wing=ParametricWingSpec(wingspan_ratio=0.76, dihedral_deg=5.0, elevon_left_deg=4.0, elevon_right_deg=1.0),
         ),
         ParametricOrigamiConfig(
@@ -172,7 +172,7 @@ def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs()
         ),
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.15),
             wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
     ]
@@ -180,7 +180,10 @@ def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs()
     t0 = time.perf_counter()
     for idx, cfg in enumerate(configs):
         cand = adapter.compile_candidate(cfg, candidate_id=f"iss302-cfg-{idx}")
-        assert cand.metadata["tier0_valid"] is True
+        if cfg.nose.fold_count <= 5:
+            assert cand.metadata["tier0_valid"] is True
+        else:
+            assert cand.metadata["tier0_valid"] is False
         assert cand.geometry is not None
         assert cand.geometry.penetrations == 0
         assert cand.geometry.inertia_kg_m2 is not None

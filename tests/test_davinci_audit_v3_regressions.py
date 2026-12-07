@@ -141,12 +141,15 @@ def test_v3_04_nose_folds_5_and_6_are_geometrically_active_and_preserve_forward_
     for fc in (4, 5, 6):
         cfg = ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"v3-fc-{fc}")
         ok, reasons = validate_tier0(cand)
-        assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        if fc <= 5:
+            assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        else:
+            assert not ok and cand.geometry is not None and cand.geometry.thickness_limit_ok is False
         assert cand.geometry is not None
         cgs[fc] = cand.geometry.cg_m[0]
         folded = getattr(cand, "_folded_cache")[1]

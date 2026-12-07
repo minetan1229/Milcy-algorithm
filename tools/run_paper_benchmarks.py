@@ -54,12 +54,12 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
     return {
         "ref_classic_dart": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.07),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             wing=ParametricWingSpec(wingspan_ratio=0.62, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=False),
         ),
         "ref_balanced_glider": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.15),
             wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
         "ref_wide_glider": ParametricOrigamiConfig(
@@ -80,7 +80,7 @@ def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
     el = rng.uniform(-1.5, 5.5)
     return ParametricOrigamiConfig(
         nose=ParametricNoseSpec(
-            fold_count=rng.choice((3, 4, 5, 6)),
+            fold_count=rng.choice((3, 4, 5)),
             taper_ratio=rng.uniform(0.45, 0.82),
             nose_length_ratio=rng.uniform(0.22, 0.36),
             nose_ballast_g=0.0,

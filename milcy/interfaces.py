@@ -273,7 +273,7 @@ class ParametricKeelSpec:
     Guarantees grip_thresholds (height >= 8mm, >= 2 layers) structurally.
     """
 
-    keel_depth_ratio: float = 0.08  # relative to length (~16-24mm)
+    keel_depth_ratio: float = 0.14  # V-keel depth/angle ratio (accommodates 14-layer nose stack)
     has_lock_fold: bool = True
     lock_fold_angle_deg: float = 180.0
     keel_layers: int = 4

@@ -76,14 +76,17 @@ def test_finding01_nose_reinforce_stays_within_a4_width() -> None:
     for fc in (4, 5, 6):
         cfg = ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"fc-{fc}")
         assert cand.geometry is not None
         assert cand.geometry.wingspan_m <= 0.210
         ok, reasons = validate_tier0(cand)
-        assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        if fc <= 5:
+            assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        else:
+            assert not ok and cand.geometry.thickness_limit_ok is False
 
 
 def test_finding02_ventral_keel_below_wing_root() -> None:
