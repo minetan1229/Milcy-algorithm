@@ -161,7 +161,7 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
             e_vlm = 0.85
     else:
         cf_blasius = 1.328 / math.sqrt(max(float(pt.reynolds), 5.0e3))
-        cd0_blasius = 2.0 * cf_blasius * 2.0
+        cd0_blasius = 2.0 * cf_blasius
         cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * 0.85 * ar), cd0_blasius)
         e_vlm = 0.85
 

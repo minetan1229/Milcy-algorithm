@@ -181,7 +181,7 @@ def test_bill003_calibration_fallback_blasius_floor_and_chaos06_rejection(tmp_pa
         reynolds=1.0e5, vlm_cd0=None, vlm_cdi=None,
     )
     _, pred_cd, _ = _predict_point(pt, prof)
-    blasius_floor = 2.0 * (1.328 / math.sqrt(1.0e5)) * 2.0
+    blasius_floor = 2.0 * (1.328 / math.sqrt(1.0e5))
     assert pred_cd > blasius_floor, f"Fallback cd collapsed below Blasius floor: {pred_cd} <= {blasius_floor}"
 
     # CHAOS-06: negative drag offset, oswald_efficiency_cap=1000, NaN, non-dict
@@ -202,3 +202,72 @@ def test_bill003_calibration_fallback_blasius_floor_and_chaos06_rejection(tmp_pa
     # Also verify VLMSolver allows cl_max down to 0.25 (not floored at 0.55)
     solver = VLMSolver(device="cpu", calibration=CFDCalibrationProfile(low_ar_cl_alpha_blend=1.0, polhamus_kv=0.0))
     assert solver.calibration.polhamus_kv == 0.0
+
+
+def test_bill003_cd0_perturbation_scales_split_components_and_shortens_flight() -> None:
+    """replace(p, cd0=p.cd0 * 1.20) must strictly shorten 6DoF flight distance in both scalar and vector paths."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(paper_gsm=80.0, nose=ParametricNoseSpec(fold_count=4, nose_length_ratio=0.35)),
+        candidate_id="cd0-pert-check",
+        include_macro=False,
+    )
+    assert cand.geometry is not None
+    p_base = bench.build_polars_multi_speed(cand)[0]
+    assert p_base.cd0_friction_ref is not None and p_base.cd0_form_ref is not None
+    # Mutate ONLY cd0 without touching cd0_friction_ref / cd0_form_ref
+    p_pert = replace(p_base, cd0=p_base.cd0 * 1.20)
+
+    sim = LightweightFlight6DoF(device="cpu")
+    s_base_sc = sim.simulate(p_base, mass_kg=cand.geometry.mass_kg, launch_speed_mps=6.0, duration_s=3.0)
+    s_pert_sc = sim.simulate(p_pert, mass_kg=cand.geometry.mass_kg, launch_speed_mps=6.0, duration_s=3.0)
+    assert s_pert_sc.distance_m < s_base_sc.distance_m - 0.1, (
+        f"Scalar 6DoF ignored cd0*1.20 perturbation: base={s_base_sc.distance_m}, pert={s_pert_sc.distance_m}"
+    )
+
+    old_cap = sim._SCALAR_FASTPATH_MAX_BATCH
+    try:
+        sim._SCALAR_FASTPATH_MAX_BATCH = 0
+        s_base_vec = sim.simulate(p_base, mass_kg=cand.geometry.mass_kg, launch_speed_mps=6.0, duration_s=3.0)
+        s_pert_vec = sim.simulate(p_pert, mass_kg=cand.geometry.mass_kg, launch_speed_mps=6.0, duration_s=3.0)
+    finally:
+        sim._SCALAR_FASTPATH_MAX_BATCH = old_cap
+    assert s_pert_vec.distance_m < s_base_vec.distance_m - 0.1, (
+        f"Vector 6DoF ignored cd0*1.20 perturbation: base={s_base_vec.distance_m}, pert={s_pert_vec.distance_m}"
+    )
+    assert math.isclose(s_pert_sc.distance_m, s_pert_vec.distance_m, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def test_bill003_calibration_fallback_21_openfoam_cases_cd_rmse_non_regression() -> None:
+    """21-case OpenFOAM fallback (vlm_cd0=None, vlm_cdi=None) with 2*cf_blasius must keep cd_rmse <= 0.0045."""
+    from milcy.cfd.calibration import evaluate_calibration_holdout
+
+    report_path = Path(__file__).resolve().parent.parent / "docs" / "data" / "openfoam_calibration_report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    prof = load_calibration_profile()
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id=str(c["candidate_id"]),
+            ar=float(c["ar"]),
+            speed_mps=float(c["speed_mps"]),
+            alpha_deg=float(c["alpha_deg"]),
+            vlm_cl=float(c["vlm_cl"]),
+            vlm_cd=float(c["vlm_cd"]),
+            vlm_cm=float(c["vlm_cm"]),
+            cfd_cl=float(c["cfd_cl"]),
+            cfd_cd=float(c["cfd_cd"]),
+            cfd_cm=float(c["cfd_cm"]),
+            reynolds=float(c.get("reynolds", 1.0e5)),
+            layer_count=int(c.get("layer_count", 4)),
+            nose_thickness_m=float(c.get("nose_thickness_m", 0.0)),
+            ref_chord_m=float(c.get("ref_chord_m", 0.25)),
+            vlm_cd0=None,
+            vlm_cdi=None,
+            vlm_x_ac_rel=float(c["vlm_x_ac_rel"]) if c.get("vlm_x_ac_rel") is not None else None,
+        )
+        for c in report["cases"]
+    ]
+    assert len(pts) == 21
+    metrics = evaluate_calibration_holdout(pts, prof)
+    assert metrics["cd_rmse"] <= 0.0045, f"Fallback cd_rmse regressed: {metrics['cd_rmse']:.6f} > 0.0045"

@@ -490,6 +490,8 @@ class DeterministicFlightBenchmark:
                 polar_drag_stall = replace(
                     polar_low,
                     cd0=polar_low.cd0 * 1.20,
+                    cd0_friction_ref=(polar_low.cd0_friction_ref * 1.20) if polar_low.cd0_friction_ref is not None else None,
+                    cd0_form_ref=(polar_low.cd0_form_ref * 1.20) if polar_low.cd0_form_ref is not None else None,
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.015,
@@ -500,6 +502,8 @@ class DeterministicFlightBenchmark:
                 polar_trim_pos = replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
+                    cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
+                    cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
@@ -508,6 +512,8 @@ class DeterministicFlightBenchmark:
                 polar_trim_neg = replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
+                    cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
+                    cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
@@ -719,6 +725,8 @@ class DeterministicFlightBenchmark:
                 replace(
                     polar_low,
                     cd0=polar_low.cd0 * 1.20,
+                    cd0_friction_ref=(polar_low.cd0_friction_ref * 1.20) if polar_low.cd0_friction_ref is not None else None,
+                    cd0_form_ref=(polar_low.cd0_form_ref * 1.20) if polar_low.cd0_form_ref is not None else None,
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.015,
@@ -728,6 +736,8 @@ class DeterministicFlightBenchmark:
                 replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
+                    cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
+                    cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
@@ -736,6 +746,8 @@ class DeterministicFlightBenchmark:
                 replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
+                    cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
+                    cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.015,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,

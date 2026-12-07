@@ -253,6 +253,11 @@ class LightweightFlight6DoF:
         cd0_form_arr = xp.asarray(
             [float(getattr(p, "cd0_form_ref", 0.0) or 0.0) for p in polars], dtype=xp.float64
         )
+        split_sum_arr = cd0_fric_arr + cd0_form_arr
+        has_split_cd0 = has_split_cd0 & (split_sum_arr > 1.0e-9)
+        split_scale_arr = xp.where(has_split_cd0, cd0 / xp.maximum(split_sum_arr, 1.0e-9), 1.0)
+        cd0_fric_arr = cd0_fric_arr * split_scale_arr
+        cd0_form_arr = cd0_form_arr * split_scale_arr
         ar_arr = xp.maximum((b_ref * b_ref) / xp.maximum(s_ref, 1.0e-6), 0.2)
         cn90_arr = xp.minimum(1.98, 1.05 + 0.12 * ar_arr)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
@@ -402,7 +407,7 @@ class LightweightFlight6DoF:
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
             # Dynamic low-Re cd0 scaling: split laminar friction (~V^-0.50) & form (~V^-cd0_re_exp) down to Re~1e4
-            v_ratio_re = xp.clip(ref_speed_arr / xp.maximum(safe_speed, 0.5), 0.40, 5.0)
+            v_ratio_re = xp.clip(ref_speed_arr / xp.maximum(safe_speed, 0.5), 0.40, 8.0)
             cd0_split = xp.maximum(
                 cd0_fric_arr * xp.sqrt(v_ratio_re) + cd0_form_arr * (v_ratio_re ** cd0_re_exp_arr),
                 0.008,
@@ -684,6 +689,13 @@ class LightweightFlight6DoF:
             _cform_ref = getattr(pol, "cd0_form_ref", None)
             has_split_i = (_cf_ref is not None) and (_cform_ref is not None)
             cd0_fric_i, cd0_form_i = (float(_cf_ref), float(_cform_ref)) if (_cf_ref is not None and _cform_ref is not None) else (0.0, 0.0)
+            _split_sum_i = cd0_fric_i + cd0_form_i
+            if has_split_i and _split_sum_i > 1.0e-9:
+                _split_sc_i = cd0 / _split_sum_i
+                cd0_fric_i *= _split_sc_i
+                cd0_form_i *= _split_sc_i
+            else:
+                has_split_i = False
             sm_p, im00, im01, im02, im10, im11, im12, im20, im21, im22, ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22 = (0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))), float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2]), float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2]), float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2]), float(Ii[0, 0]), float(Ii[0, 1]), float(Ii[0, 2]), float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2]), float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
             lp_c, lq_c, lr_c, wp_c, wy_c, (px, py, pz, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r) = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00), 0.25 * rho * s_ref * c_ref * c_ref * (fabs(cm_q) + fabs(cm_ad)) * fabs(ii22), 0.25 * rho * s_ref * b_ref * b_ref * fabs(cn_r) * fabs(ii11), half_rho_s * c_ref * fabs(cm_a) * fabs(ii22), half_rho_s * b_ref * fabs(cn_b) * fabs(ii11), (float(v) for v in y0_np[i])
             lam_dt_coeff = (float("nan") if (isnan(lp_c) or isnan(lq_c) or isnan(lr_c) or isnan(wp_c) or isnan(wy_c)) else float("inf")) if not isfinite(lp_c * 0.0 + lq_c * 0.0 + lr_c * 0.0 + wp_c * 0.0 + wy_c * 0.0) else max(lp_c, lq_c, lr_c, sqrt(wp_c), sqrt(wy_c)) * dt
@@ -700,7 +712,7 @@ class LightweightFlight6DoF:
                 s_re = 0.5 if s_spd < 0.5 else s_spd
                 vr_raw = ref_v / s_re
                 if has_split_i:
-                    vr_c = 0.40 if vr_raw < 0.40 else (5.0 if vr_raw > 5.0 else vr_raw)
+                    vr_c = 0.40 if vr_raw < 0.40 else (8.0 if vr_raw > 8.0 else vr_raw)
                     cd0_d_r = cd0_fric_i * sqrt(vr_c) + cd0_form_i * (vr_c ** cd0_e)
                     cd0_d = 0.008 if cd0_d_r < 0.008 else cd0_d_r
                 else:
