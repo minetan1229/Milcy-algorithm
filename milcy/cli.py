@@ -87,9 +87,9 @@ def run_pipeline(
         raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
         bins = (raw_bins[0], raw_bins[1], raw_bins[2])
     if grid_ranges is None:
-        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.18, 0.34])]
+        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.14, 0.28])]
         st_raw = [float(x) for x in me_cfg.get("stability_range", [0.10, 0.65])]
-        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.75, 1.85])]
+        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.62, 1.25])]
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (wl_raw[0], wl_raw[1]),
             (st_raw[0], st_raw[1]),
@@ -110,7 +110,7 @@ def run_pipeline(
         device=device,
         perturbation_weight=eff_pert_weight,
     )
-    archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
+    archive = MAPElitesGridArchive(bins=bins, ranges=ranges, reject_out_of_bounds=True)
     engine = MAPElitesEngine(
         archive=archive,
         benchmark=benchmark,
@@ -190,8 +190,15 @@ def run_pipeline(
         }
         exported.append(entry)
 
-    # Re-sort descending after trim optimization so rank order matches final composite_score
-    exported.sort(key=lambda e: (float(e.get("composite_score", 0.0)), float(e.get("robustness_score", 0.0))), reverse=True)
+    # Re-sort descending after trim optimization factoring in robustness_score
+    exported.sort(
+        key=lambda e: (
+            float(e.get("composite_score", 0.0))
+            * (0.5 + 0.5 * max(0.0, min(1.0, float(e.get("robustness_score", 0.0))))),
+            float(e.get("robustness_score", 0.0)),
+        ),
+        reverse=True,
+    )
 
     # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):

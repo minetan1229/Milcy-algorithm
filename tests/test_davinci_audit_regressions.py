@@ -343,7 +343,7 @@ def test_finding14_15_17_search_surrogate_trim_and_score_guards() -> None:
     assert top == [1]
 
     # Finding 17b: Archive tie-breaker cannot ratchet cell score downward below peak - eps
-    archive = MAPElitesGridArchive(min_improvement_eps=1.0e-4)
+    archive = MAPElitesGridArchive(min_improvement_eps=1.0e-4, reject_out_of_bounds=False)
     adapter = OrigamiAdapter()
     base_c = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="ratchet-0")
     assert base_c.geometry is not None

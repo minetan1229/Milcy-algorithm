@@ -155,8 +155,9 @@ class MAPElitesEngine:
             valid, _ = self.adapter.validate_tier0(candidate)
             if valid:
                 self.benchmark.evaluate_candidate(candidate)
-                obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
-                self.surrogate.observe(candidate.config, obs_score)
+                bench_ok = bool(candidate.benchmark and candidate.benchmark.valid and math.isfinite(candidate.benchmark.composite_score) and candidate.benchmark.composite_score > 0.0)
+                obs_score = float(candidate.benchmark.composite_score) if (bench_ok and candidate.benchmark is not None) else 0.0
+                self.surrogate.observe(candidate.config, obs_score, feasible=bench_ok)
                 self.archive.add_candidate(candidate)
                 if candidate.descriptor is not None and candidate.benchmark is not None and candidate.benchmark.valid:
                     self._update_island(idx % self.num_islands, candidate)
@@ -256,8 +257,9 @@ class MAPElitesEngine:
                 continue
 
             self.benchmark.evaluate_candidate(candidate)
-            obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
-            self.surrogate.observe(candidate.config, obs_score)
+            bench_ok = bool(candidate.benchmark and candidate.benchmark.valid and math.isfinite(candidate.benchmark.composite_score) and candidate.benchmark.composite_score > 0.0)
+            obs_score = float(candidate.benchmark.composite_score) if (bench_ok and candidate.benchmark is not None) else 0.0
+            self.surrogate.observe(candidate.config, obs_score, feasible=bench_ok)
             improved = self.archive.add_candidate(candidate)
             self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
 
@@ -316,11 +318,15 @@ class MAPElitesEngine:
             pool_n = step_n * self.surrogate_oversample if use_sail else step_n
             proposals: List[Tuple[ParametricOrigamiConfig, int, Optional[Tuple[int, int, int]]]] = []
             adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
+            explore_prob = 0.45 - 0.25 * (float(done) / float(max(1, iterations - 1)))
             for k in range(pool_n):
                 eval_idx = done + k
                 island_idx = eval_idx % self.num_islands
                 parent_bin, parent = self._select_parent_curiosity(island_idx)
                 if parent is None:
+                    continue
+                if self.rng.random() < explore_prob:
+                    proposals.append((sample_diverse_config(self.rng), island_idx, parent_bin))
                     continue
                 base_cfg = parent.config
                 if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
@@ -386,8 +392,9 @@ class MAPElitesEngine:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
                 for island_idx, parent_bin, c in batch_items:
-                    obs_score = c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0
-                    self.surrogate.observe(c.config, obs_score)
+                    bench_ok = bool(c.benchmark and c.benchmark.valid and math.isfinite(c.benchmark.composite_score) and c.benchmark.composite_score > 0.0)
+                    obs_score = float(c.benchmark.composite_score) if (bench_ok and c.benchmark is not None) else 0.0
+                    self.surrogate.observe(c.config, obs_score, feasible=bench_ok)
                     improved = self.archive.add_candidate(c)
                     self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
                     self._update_island(island_idx, c)

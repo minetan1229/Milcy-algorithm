@@ -57,8 +57,8 @@ class NelderMeadTrimOptimizer:
         adapter: Optional[OrigamiAdapter] = None,
         benchmark: Optional[DeterministicFlightBenchmark] = None,
         max_iter: int = 20,
-        elevon_bounds: Tuple[float, float] = (-5.0, 10.0),
-        dihedral_bounds: Tuple[float, float] = (0.0, 10.0),
+        elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
+        dihedral_bounds: Tuple[float, float] = (0.0, 8.0),
         max_restarts: int = 2,
         cost_tol: float = 1.0e-4,
         param_tol: float = 5.0e-2,
@@ -485,7 +485,7 @@ class NelderMeadTrimOptimizer:
                 candidate.benchmark = p0_cand.benchmark
                 if isinstance(candidate.metadata.get("vlm_polar"), dict):
                     candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
-            reported_score = orig_score if same_fidelity else initial_score
+            reported_score = initial_score
         else:
             reported_elevon = clamped_best_elevon
             reported_dihedral = clamped_best_dihedral

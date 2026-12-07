@@ -29,12 +29,14 @@ class MAPElitesGridArchive:
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (0.14, 0.28),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
             (0.10, 0.65),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
-            (0.75, 1.85),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
+            (0.62, 1.25),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
         ),
         min_improvement_eps: float = 1.0e-4,
-        reject_out_of_bounds: bool = False,
+        reject_out_of_bounds: bool = True,
         use_planform_bd: bool = True,
     ) -> None:
+        if len(bins) != 3 or any(isinstance(b, bool) or not isinstance(b, int) or b <= 0 for b in bins):
+            raise ValueError(f"bins must be a 3-tuple of positive integers, got {bins!r}")
         self.bins = bins
         self.ranges = ranges
         self.min_improvement_eps = float(min_improvement_eps)
@@ -88,6 +90,13 @@ class MAPElitesGridArchive:
             return False
         if bench.mid_speed.crashed or bench.mid_speed.diverged:
             return False
+        vlm_meta = candidate.metadata.get("vlm_polar")
+        if isinstance(vlm_meta, dict) and "perturbation_worst_score" in vlm_meta:
+            try:
+                if float(vlm_meta["perturbation_worst_score"]) <= 0.0:
+                    return False
+            except (TypeError, ValueError):
+                return False
         if candidate.metadata.get("tier0_valid") is not True:
             return False
         if not (MIN_FOLD_STEPS <= candidate.step_count <= MAX_FOLD_STEPS):

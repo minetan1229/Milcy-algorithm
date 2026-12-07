@@ -189,7 +189,7 @@ def sample_diverse_config(rng: Optional[random.Random] = None) -> ParametricOrig
     has_wl, el = bool(r.choice((False, True))), r.uniform(0.5, 6.0)
     return ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=r.choice((3, 4, 5)), taper_ratio=r.uniform(0.45, 0.85),
-                                nose_length_ratio=r.uniform(0.22, 0.40), nose_ballast_g=0.0),
+                                nose_length_ratio=r.uniform(0.22, 0.42), nose_ballast_g=0.0),
         keel=ParametricKeelSpec(keel_depth_ratio=r.uniform(0.06, 0.13)),
         wing=ParametricWingSpec(wingspan_ratio=r.uniform(0.55, 0.88), dihedral_deg=r.uniform(0.0, 8.0),
                                 elevon_left_deg=el, elevon_right_deg=el, has_winglet=has_wl,
