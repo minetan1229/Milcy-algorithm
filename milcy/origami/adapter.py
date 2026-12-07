@@ -555,10 +555,7 @@ def detect_hinge_layer_penetrations(
     return hits
 
 
-_ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
-
-
-def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = False) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
     """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
@@ -582,8 +579,6 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
         fi, fj = faces[i], faces[j]
         gi, gj = str(getattr(fi, "group", "")), str(getattr(fj, "group", ""))
         is_dir = (min(fid_i, fid_j), max(fid_i, fid_j)) in direct
-        if allow_elevon_slit and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
-            continue
         ri, ti, rj, tj, thresh = fi.rot, fi.trans, fj.rot, fj.trans, (direct_link_max_gap_m if is_dir else max_gap_m)
         for a0x, a0z, _, _, dx, dz, la in face_edges[i]:
             for b0x, b0z, b1x, b1z, _, _, _ in face_edges[j]:
@@ -673,7 +668,7 @@ def extract_airframe_geometry(
             penetrations_count = len(strict_hits)
             if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
                 fold_valid = False
-            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
+            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)[0]:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)

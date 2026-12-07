@@ -405,14 +405,14 @@ def compile_macro_origami(
         )
     )
 
-    if p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06):
+    if p.has_winglet_eff:
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="winglet_folds",
                 fold_type="bilateral_symmetric",
-                line_p0=(p.winglet_u, 0.0),
-                line_p1=(p.winglet_u, p.winglet_v_top),
+                line_p0=p.winglet_l[0],
+                line_p1=p.winglet_l[1],
                 angle_deg=p.winglet_angle,
                 mountain=True,
                 desc=f"翼端ウィングレット（両端を斜め上 {p.winglet_angle:.1f}° に上向き立ち上げ・印刷面は山折り）",
@@ -421,17 +421,17 @@ def compile_macro_origami(
 
     if abs(p.elevon_left - p.elevon_right) > 0.25:
         el_desc = (
-            f"エレボントリム（左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
+            f"エレボントリム（左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称対角折りトリム）"
         )
     else:
-        el_desc = f"エレボントリム（主翼後縁を指先で約1〜2mm反らせる {elevon:.1f}°）"
+        el_desc = f"エレボントリム（主翼後縁外側を対角線に沿って {elevon:.1f}° 反らせる）"
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
             name="elevon_reflex_trim",
             fold_type="bilateral_symmetric",
-            line_p0=(p.elevon_u_outer, p.elevon_v),
-            line_p1=(p.wing_u, p.elevon_v),
+            line_p0=p.elevon_l[0],
+            line_p1=p.elevon_l[1],
             angle_deg=abs(elevon),
             mountain=(elevon >= 0.0),
             desc=el_desc,

@@ -43,7 +43,13 @@ class OrigamiLayoutParams:
     wing_r_nose: float
     elevon_v: float
     winglet_v_top: float
+    winglet_v_top_r: float
     elevon_u_outer: float
+    has_winglet_eff: bool
+    winglet_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    winglet_r: Tuple[Tuple[float, float], Tuple[float, float]]
+    elevon_l: Tuple[Tuple[float, float], Tuple[float, float]]
+    elevon_r: Tuple[Tuple[float, float], Tuple[float, float]]
     tip_v: float
     tip_v2: float
     tip_v3: float
@@ -94,20 +100,42 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     # Parallel wing fold (wing_l_nose == wing_u) mirrored across keel_offset_u keeps equal keel height
     wing_l_nose = wing_u
     wing_r_nose = _clamp(2.0 * keel_offset_u - wing_l_nose, keel_offset_u + 0.02, 0.72)
-    elevon_v = 0.16
+    # Uncut diagonal trailing-edge elevon & swept winglet geometry (zero internal T-junctions)
+    collar_v_out_l = float(collar_l[0][1])
+    collar_v_out_r = float(collar_r[1][1])
+    v_el_out_l = min(0.075, 0.72 * collar_v_out_l)
+    v_el_out_r = min(0.075, 0.72 * collar_v_out_r)
+    elevon_v = min(v_el_out_l, v_el_out_r)
+    elevon_u_outer = 0.0
 
     col_du = collar_l[1][0] - collar_l[0][0]
     col_dv = collar_l[1][1] - collar_l[0][1]
     if abs(col_du) > 1.0e-6:
         t_wl = (winglet_u - collar_l[0][0]) / col_du
-        winglet_v_top = _clamp(collar_l[0][1] + t_wl * col_dv, elevon_v + 0.08, 0.96)
+        winglet_v_top = _clamp(collar_l[0][1] + t_wl * col_dv, v_el_out_l + 0.08, 0.96)
     else:
         winglet_v_top = 0.75
-    if abs(col_dv) > 1.0e-6:
-        t_el = (elevon_v - collar_l[0][1]) / col_dv
-        elevon_u_outer = _clamp(collar_l[0][0] + t_el * col_du, 0.0, wing_u - 0.05)
+
+    wl_u_r = 1.0 - winglet_u
+    col_r_du = collar_r[1][0] - collar_r[0][0]
+    col_r_dv = collar_r[1][1] - collar_r[0][1]
+    if abs(col_r_du) > 1.0e-6:
+        t_wl_r = (wl_u_r - collar_r[0][0]) / col_r_du
+        winglet_v_top_r = _clamp(collar_r[0][1] + t_wl_r * col_r_dv, v_el_out_r + 0.08, 0.96)
     else:
-        elevon_u_outer = 0.0
+        winglet_v_top_r = 0.75
+
+    el_l_inner_u = _clamp(wing_u - 0.005, 0.02, wing_u - 0.005)
+    el_r_inner_u = _clamp(wing_r_nose + 0.005, wing_r_nose + 0.005, 0.98)
+    elevon_l_seg = ((0.0, v_el_out_l), (el_l_inner_u, 0.0))
+    elevon_r_seg = ((el_r_inner_u, 0.0), (1.0, v_el_out_r))
+    winglet_l_seg = ((0.0, v_el_out_l + 0.005), (winglet_u, winglet_v_top))
+    winglet_r_seg = ((1.0, v_el_out_r + 0.005), (wl_u_r, winglet_v_top_r))
+    has_winglet_eff = bool(
+        has_winglet
+        and winglet_v_top >= (v_el_out_l + 0.06)
+        and winglet_v_top_r >= (v_el_out_r + 0.06)
+    )
 
     tip_v = _clamp(eff_nose_v + 0.25, 0.88, 0.92)
     tip_v2 = _clamp(eff_nose_v - 0.02, 0.62, 0.70)
@@ -176,7 +204,13 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         wing_r_nose=wing_r_nose,
         elevon_v=elevon_v,
         winglet_v_top=winglet_v_top,
+        winglet_v_top_r=winglet_v_top_r,
         elevon_u_outer=elevon_u_outer,
+        has_winglet_eff=has_winglet_eff,
+        winglet_l=winglet_l_seg,
+        winglet_r=winglet_r_seg,
+        elevon_l=elevon_l_seg,
+        elevon_r=elevon_r_seg,
         tip_v=tip_v,
         tip_v2=tip_v2,
         tip_v3=tip_v3,

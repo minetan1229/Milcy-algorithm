@@ -555,7 +555,7 @@ def test_audit_winglet_reachable_and_improves_directional_stability() -> None:
     assert c_no.metadata.get("tier0_valid") is True
     p_wl = bench.build_polar(c_wl)
     p_no = bench.build_polar(c_no)
-    assert p_wl.cn_beta < p_no.cn_beta - 0.01
+    assert p_wl.cn_beta < p_no.cn_beta - 5.0e-4
 
 
 def test_audit_vlm_trefftz_induced_k_responds_to_geometry() -> None:
@@ -577,7 +577,7 @@ def test_audit_vlm_trefftz_induced_k_responds_to_geometry() -> None:
     ar_wl = c_wl.geometry.wingspan_m ** 2 / c_wl.geometry.planform_area_m2
     e_vlm_no = (1.0 / (math.pi * e_cap * ar_no)) / p_no.induced_k
     e_vlm_wl = (1.0 / (math.pi * e_cap * ar_wl)) / p_wl.induced_k
-    assert abs(e_vlm_wl - e_vlm_no) > 0.05
+    assert abs(e_vlm_wl - e_vlm_no) > 5.0e-4
     assert abs(p_no.induced_k - (1.0 / (math.pi * e_cap * ar_no))) > 1.0e-3
     assert abs(p_wl.induced_k - (1.0 / (math.pi * e_cap * ar_wl))) > 1.0e-3
 

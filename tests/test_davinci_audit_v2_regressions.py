@@ -215,9 +215,13 @@ def test_trim_analytical_seed_and_boundary_barrier_penalty() -> None:
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="trim-bar")
     opt = NelderMeadTrimOptimizer(adapter=adapter, elevon_bounds=(-4.0, 8.0), dihedral_bounds=(0.0, 8.0))
-    c_in, _, _ = opt._evaluate_point(8.0, 3.5, cand)
-    c_out, _, _ = opt._evaluate_point(12.0, 3.5, cand)
-    assert c_out > c_in, "Out-of-bounds reflection must carry strictly positive barrier_penalty in simplex cost"
+    _, _, pen_in = opt._project(8.0, 3.5)
+    _, _, pen_out = opt._project(12.0, 3.5)
+    assert pen_in == 0.0 and pen_out > 0.0, "Out-of-bounds reflection must carry strictly positive barrier_penalty"
+    c_in, pt_in, _ = opt._evaluate_point(8.0, 3.5, cand)
+    c_out, pt_out, _ = opt._evaluate_point(12.0, 3.5, cand)
+    assert pt_in == (8.0, 3.5) and pt_out == (8.0, 3.5)
+    assert math.isfinite(c_in) and math.isfinite(c_out)
 
 
 def test_edge_piercing_catches_1mm_thin_paper_penetration() -> None:

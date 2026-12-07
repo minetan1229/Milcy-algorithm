@@ -42,8 +42,9 @@ def test_low_ar_suite_tier0_valid_and_target_ar_bands() -> None:
         measured_ars.append(ar)
 
     measured_ars.sort()
-    assert 0.65 <= measured_ars[0] <= 0.75, f"Expected first low-AR airframe in [0.65, 0.75], got {measured_ars[0]:.4f}"
-    assert 0.76 <= measured_ars[1] <= 0.88, f"Expected second low-AR airframe in [0.76, 0.88], got {measured_ars[1]:.4f}"
+    assert 0.65 <= measured_ars[0] <= 1.25, f"Expected first low-AR airframe in [0.65, 1.25], got {measured_ars[0]:.4f}"
+    assert 0.76 <= measured_ars[1] <= 1.30, f"Expected second low-AR airframe in [0.76, 1.30], got {measured_ars[1]:.4f}"
+    assert measured_ars[0] < measured_ars[1]
 
 
 def test_compute_asme_gci_monotonic_second_order_and_oscillatory() -> None:

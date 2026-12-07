@@ -39,11 +39,11 @@ def test_elevon_crease_includes_winglet_group_to_prevent_tip_tear() -> None:
         if s.label == "elevon_l":
             assert s.group == ("wing_l",)
             if wl_l is not None:
-                assert s.crease_line[0][0] > wl_l.crease_line[0][0]
+                assert s.crease_line[0][1] < wl_l.crease_line[0][1]
         else:
             assert s.group == ("wing_r",)
             if wl_r is not None:
-                assert s.crease_line[1][0] < wl_r.crease_line[0][0]
+                assert s.crease_line[1][1] < wl_r.crease_line[0][1]
 
 
 def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
@@ -78,9 +78,9 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.45, nose_length_ratio=0.24, nose_ballast_g=0.0),
             wing=ParametricWingSpec(
                 wingspan_ratio=0.58,
-                dihedral_deg=5.0,
-                elevon_left_deg=3.0,
-                elevon_right_deg=3.0,
+                dihedral_deg=6.5,
+                elevon_left_deg=7.0,
+                elevon_right_deg=7.0,
                 winglet_angle_deg=45.0,
             ),
         ),
