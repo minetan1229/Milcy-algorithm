@@ -20,7 +20,10 @@ def test_iss101_fold5_and_fold6_zero_non_slit_tearing() -> None:
             wing=ParametricWingSpec(has_winglet=False, elevon_left_deg=0.0, elevon_right_deg=0.0),
         )
         cand = adapter.compile_candidate(cfg_clean, candidate_id=f"iss101-fc{fc}-clean")
-        assert cand.metadata["tier0_valid"] is True
+        if fc <= 5:
+            assert cand.metadata["tier0_valid"] is True
+        else:
+            assert cand.metadata["tier0_valid"] is False and any("Gallivan" in r for r in cand.metadata["tier0_reasons"])
         assert cand.geometry is not None
         cgs[fc] = cand.geometry.cg_m[0]
         folded = cand._folded_cache[1]  # type: ignore[attr-defined]

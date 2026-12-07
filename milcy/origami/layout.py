@@ -63,6 +63,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
 
     keel_depth_ratio = _clamp(float(keel_cfg.keel_depth_ratio), 0.05, 0.15)
     keel_beta = _clamp(keel_depth_ratio * 40.0, 1.0, 15.0)
+    if not bool(getattr(keel_cfg, 'has_lock_fold', True)):
+        keel_beta = _clamp(keel_beta + 4.0, 1.0, 15.0)
     keel_offset_u = _clamp(float(keel_cfg.crease_offset_u), 0.48, 0.52)
 
     span_ratio = _clamp(float(wing_cfg.wingspan_ratio), 0.5, 0.9)

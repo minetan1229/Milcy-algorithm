@@ -249,6 +249,9 @@ def render_a4_printable_sheet(
     cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
+    t0_valid, t0_reasons = adapter.validate_tier0(cand)
+    if not t0_valid or not cand.metadata.get("tier0_valid", False):
+        raise ValueError(f"Candidate {cid!r} failed Tier-0 validation: {'; '.join(t0_reasons or cand.metadata.get('tier0_reasons', []))}")
     genome = cand.raw_genome
     instructions = build_folding_instructions(cand.to_dict())
 
@@ -342,7 +345,7 @@ def render_a4_printable_sheet(
     )
     fig.text(
         0.5, 0.932,
-        f"機体ID: {cid} | 複合滑空スコア: {score:.4f} | 6DoF滞空時間: {mid.get('flight_time_s', 2.4):.2f}s | 飛行距離: {mid.get('distance_m', 4.5):.2f}m",
+        f"機体ID: {cid} | 用紙: A4 {cfg.paper_gsm:.1f}g/m² | 複合滑空スコア: {score:.4f} | 6DoF滞空時間: {mid.get('flight_time_s', 2.4):.2f}s | 飛行距離: {mid.get('distance_m', 4.5):.2f}m",
         fontsize=9,
         ha="center",
         color="#475569"
@@ -721,8 +724,12 @@ def main():
         print(f"[!] Error: JSON file {json_path} not found.")
         return 1
 
-    cand_data = load_candidate_data(json_path)
-    render_a4_printable_sheet(cand_data, out_path, include_manual_page=True, dpi=args.dpi)
+    try:
+        cand_data = load_candidate_data(json_path)
+        render_a4_printable_sheet(cand_data, out_path, include_manual_page=True, dpi=args.dpi)
+    except Exception as exc:
+        print(f"[!] Error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

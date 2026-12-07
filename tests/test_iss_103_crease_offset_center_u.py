@@ -45,7 +45,7 @@ def test_crease_offset_cg_z_antisymmetry_and_center_invariance() -> None:
     assert abs(cg_z[0.49] + cg_z[0.51]) < 1.0e-6
 
 
-@pytest.mark.parametrize("fold_count", [3, 4, 5, 6])
+@pytest.mark.parametrize("fold_count", [3, 4, 5])
 @pytest.mark.parametrize("u_off", [0.48, 0.52])
 def test_asymmetric_keel_valid_across_all_nose_fold_counts(fold_count: int, u_off: float) -> None:
     """3- to 6-fold nose configurations must remain flat-foldable and uncut-continuous at extreme keel offsets."""

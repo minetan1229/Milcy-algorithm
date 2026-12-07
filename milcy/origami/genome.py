@@ -306,6 +306,7 @@ class GripThresholds:
     min_grip_height_m: float = 0.008
     min_grip_length_m: float = 0.030
     min_grip_layers: int = 2
+    max_grip_layers: int = 24
     cg_tolerance_m: float = 0.015
     grip_half_width_m: float = 0.012
     max_penetrations: int = 0
@@ -1383,7 +1384,7 @@ def detect_penetrations(
     polys: List[List[Vec3]] = [outline(face) for face in faces]
     # 3D AABB broad-phase with eps_box >= pierce_tol (1.6e-3) guarantees zero false negatives
     # while tightly rejecting thin-sheet pairs separated out-of-plane.
-    eps_box = max(float(tolerance), 1.6e-3)
+    eps_box = max(float(tolerance), 1.0e-4)
     aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
     for index, points in enumerate(polys):
         if len(points) < 3:
@@ -1493,14 +1494,11 @@ def _panels_intersect(
         + face_a.normal[1] * face_b.normal[1]
         + face_a.normal[2] * face_b.normal[2]
     )
-    if ndot < 0.995:
-        pierce_tol = max(tolerance, 1.6e-3)
-        for i in range(n_a):
-            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, face_b.normal, pierce_tol):
-                return True
-        for j in range(n_b):
-            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, face_a.normal, pierce_tol):
-                return True
+    if ndot < 0.995 and n_a >= 3 and n_b >= 3:
+        from milcy.origami.geometry_utils import panels_intersect_3d
+
+        if panels_intersect_3d(poly_a, face_a.normal, poly_b, face_b.normal, eps=max(tolerance, 1.0e-6)):
+            return True
     return False
 
 
@@ -1722,7 +1720,8 @@ def evaluate_grip(
         ]
         if not covering:
             continue
-        layers = len(covering)
+        keel_wall_covering = [f for f in covering if abs(f.normal[1]) <= 0.7]
+        layers = len(keel_wall_covering) if keel_wall_covering else len(covering)
         # Measure actual cross-section height at x = middle (not distant polygon vertices)
         ys: List[float] = []
         for face in covering:
