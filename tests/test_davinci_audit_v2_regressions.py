@@ -100,7 +100,7 @@ def test_calibration_predict_point_matches_vlm_induced_k_and_vertical_wetted() -
 
 def test_fold_count_5_and_6_shift_cg_forward_and_generate_real_faces() -> None:
     """Finding 2: fc=5 and fc=6 must shift CG forward (not aft) and fc=6 must produce real nose_tuck faces."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     c4 = adapter.compile_candidate(
         ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=4, nose_length_ratio=0.35, nose_ballast_g=1.2)),
         candidate_id="fc4-check",

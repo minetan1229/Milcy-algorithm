@@ -26,7 +26,7 @@ def test_low_ar_suite_tier0_valid_and_target_ar_bands() -> None:
     suite = low_ar_suite()
     assert len(suite) == 2
 
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     measured_ars = []
     for cid, cfg, sweeps in suite:
         assert len(sweeps) == 3

@@ -18,6 +18,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from milcy.interfaces import (
     MAX_FOLD_STEPS,
     MIN_FOLD_STEPS,
+    PURE_A4_GSM_MAX,
+    PURE_A4_GSM_MIN,
+    PURE_A4_SHEET_AREA_M2,
     AircraftCandidate,
     AirframeGeometry,
     ParametricOrigamiConfig,
@@ -120,7 +123,7 @@ def detect_strict_self_intersections(
 
     count = len(faces)
     polys: List[Sequence[Tuple[float, float, float]]] = [
-        (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
+        (polygons.get(f.fid, f.poly3d) if (polygons is not None and f.group not in ("elevon_l", "elevon_r")) else f.poly3d) for f in faces
     ]
     eps_box = max(float(tolerance), 1.6e-3)
     aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
@@ -558,7 +561,7 @@ def detect_hinge_layer_penetrations(
 _ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
 
 
-def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = False) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
     """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
@@ -723,12 +726,61 @@ def extract_airframe_geometry(
     )
 
 
+def _parse_finite_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
+    strict_pure_a4: bool = True,
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
+
+    cfg = getattr(candidate, "config", None)
+    parsed_gsm: Optional[float] = None
+    if cfg is not None:
+        raw_gsm = getattr(cfg, "paper_gsm", None)
+        parsed_gsm = _parse_finite_float(raw_gsm)
+        if parsed_gsm is None:
+            reasons.append(f"Non-finite or invalid paper_gsm: {raw_gsm!r}")
+        elif parsed_gsm < 20.0 or parsed_gsm > 400.0:
+            reasons.append(
+                f"Out-of-range paper_gsm: {parsed_gsm:.3f} g/m^2 (physical bounds [20.0, 400.0])"
+            )
+        elif strict_pure_a4 and not (PURE_A4_GSM_MIN <= parsed_gsm <= PURE_A4_GSM_MAX):
+            reasons.append(
+                f"Pure A4 paper_gsm violation: {parsed_gsm:.2f} g/m^2 outside [{PURE_A4_GSM_MIN:.1f}, {PURE_A4_GSM_MAX:.1f}]"
+            )
+
+        raw_ballast = getattr(getattr(cfg, "nose", None), "nose_ballast_g", 0.0)
+        parsed_ballast = _parse_finite_float(raw_ballast)
+        if parsed_ballast is None:
+            reasons.append(f"Non-finite or invalid nose_ballast_g: {raw_ballast!r}")
+        elif parsed_ballast < 0.0 or parsed_ballast > 1.5:
+            reasons.append(
+                f"Out-of-range nose_ballast_g: {parsed_ballast:.4f} g (must be in [0.0, 1.5])"
+            )
+        elif strict_pure_a4 and abs(parsed_ballast) > 1.0e-9:
+            reasons.append(
+                f"Pure A4 zero-ballast violation: nose_ballast_g={parsed_ballast:.4f} g != 0.0"
+            )
+
+        raw_grain = getattr(cfg, "grain_angle_deg", 0.0)
+        parsed_grain = _parse_finite_float(raw_grain)
+        if parsed_grain is None:
+            reasons.append(f"Non-finite or invalid grain_angle_deg: {raw_grain!r}")
+        elif strict_pure_a4 and abs(parsed_grain) > 1.0e-9:
+            reasons.append(
+                f"Pure A4 long-grain violation: grain_angle_deg={parsed_grain:.2f} deg != 0.0"
+            )
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -844,6 +896,13 @@ def validate_tier0(
         if dims_ok:
             if not (float(dims["mass_kg"]) > 0.0):
                 reasons.append("Degenerate mass_kg (must be > 0)")
+            elif strict_pure_a4 and parsed_gsm is not None and (PURE_A4_GSM_MIN <= parsed_gsm <= PURE_A4_GSM_MAX):
+                expected_mass_kg = PURE_A4_SHEET_AREA_M2 * parsed_gsm * 1.0e-3
+                if abs(float(dims["mass_kg"]) - expected_mass_kg) > 1.0e-5:
+                    reasons.append(
+                        f"Pure A4 mass mismatch: mass_kg={float(dims['mass_kg']) * 1000.0:.4f}g "
+                        f"!= expected {expected_mass_kg * 1000.0:.4f}g"
+                    )
             if not (float(dims["wing_area_m2"]) > 0.0):
                 reasons.append("Degenerate wing_area_m2 (must be > 0)")
             if not (float(dims["wingspan_m"]) > 0.0):
@@ -884,7 +943,8 @@ def validate_tier0(
                 ):
                     geometry_obj = cached_fold[1]
                 else:
-                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
+                    safe_fold_gsm = parsed_gsm if (parsed_gsm is not None and parsed_gsm > 0.0) else 80.0
+                    geometry_obj = fold_genome(genome, paper_gsm=safe_fold_gsm)
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
                 gc = getattr(candidate, "_tier0_grip_cache", None)
                 if (
@@ -980,8 +1040,13 @@ def _deterministic_candidate_id(config: ParametricOrigamiConfig) -> str:
 class OrigamiAdapter:
     """Bridges parametric configs to OrigamiGenome and strictly audited folded geometry."""
 
-    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None) -> None:
+    def __init__(
+        self,
+        compiler: Optional[ParametricOrigamiCompiler] = None,
+        strict_pure_a4: bool = True,
+    ) -> None:
         self.compiler = compiler or ParametricOrigamiCompiler()
+        self.strict_pure_a4 = bool(strict_pure_a4)
 
     def compile_candidate(
         self,
@@ -1022,9 +1087,11 @@ class OrigamiAdapter:
         else:
             clamped_nose_length_ratio = 0.22
 
+        raw_gsm_val = _parse_finite_float(getattr(config, "paper_gsm", None))
+        safe_gsm_val = raw_gsm_val if (raw_gsm_val is not None and raw_gsm_val >= 20.0) else 80.0
         foldability = validate_crease_pattern_physics(
             steps=steps,
-            paper_gsm=config.paper_gsm,
+            paper_gsm=safe_gsm_val,
             nose_fold_count=clamped_nose_fold_count,
             nose_length_ratio=clamped_nose_length_ratio,
         )
@@ -1035,14 +1102,15 @@ class OrigamiAdapter:
         fold_error = None
 
         try:
-            geometry_obj = fold_genome(genome, paper_gsm=config.paper_gsm)
+            geometry_obj = fold_genome(genome, paper_gsm=safe_gsm_val)
             geometry = extract_airframe_geometry(
                 geometry_obj,
                 step_count=step_count,
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            raw_bal_val = _parse_finite_float(getattr(config.nose, "nose_ballast_g", 0.0))
+            ballast_g = max(0.0, min(1.5, raw_bal_val)) if raw_bal_val is not None else 0.0
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
@@ -1114,7 +1182,7 @@ class OrigamiAdapter:
             candidate.metadata["fold_failed"] = True
             candidate.metadata["fold_error"] = fold_error
 
-        valid, reasons = validate_tier0(candidate)
+        valid, reasons = validate_tier0(candidate, strict_pure_a4=self.strict_pure_a4)
         if fold_failed:
             valid = False
             reasons.append(f"Fold engine failed for {cid}: {fold_error}")
@@ -1146,6 +1214,8 @@ class OrigamiAdapter:
         self,
         candidate: AircraftCandidate,
         thresholds: Optional[GripThresholds] = None,
+        strict_pure_a4: Optional[bool] = None,
     ) -> Tuple[bool, List[str]]:
         """Validate candidate against Tier 0 filters."""
-        return validate_tier0(candidate, thresholds=thresholds)
+        strict = self.strict_pure_a4 if strict_pure_a4 is None else bool(strict_pure_a4)
+        return validate_tier0(candidate, thresholds=thresholds, strict_pure_a4=strict)

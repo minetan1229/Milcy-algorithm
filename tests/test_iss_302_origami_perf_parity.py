@@ -153,7 +153,7 @@ def test_iss302_aabb_broadphase_zero_false_negatives_on_piercing_and_crossings()
 
 def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs() -> None:
     """compile_candidate and scanline silhouette area must match reference across fc=3..6, asym, winglet."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     configs = [
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=fc, taper_ratio=0.62, nose_length_ratio=0.35, nose_ballast_g=0.0),

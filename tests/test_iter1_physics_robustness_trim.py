@@ -53,7 +53,7 @@ def test_6dof_roll_yaw_cross_coupling_and_ref_speed_scaling() -> None:
 
 def test_stage4_robustness_covers_fold_asymmetry_cg_shift_and_combined() -> None:
     """Stage 4 must evaluate 16 flights including fold asymmetry, CG shift, and combined disturbances."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
     cand = adapter.compile_candidate(
@@ -72,7 +72,7 @@ def test_stage4_robustness_covers_fold_asymmetry_cg_shift_and_combined() -> None
 
 def test_nelder_mead_nondegenerate_simplex_and_geometry_serialization(tmp_path: Path) -> None:
     """Trim must preserve non-degenerate simplex, sync macro_steps, serialize nose_tip_x_m, and export clean STL."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     trimmer = NelderMeadTrimOptimizer(
         adapter=adapter, benchmark=bench, max_iter=4, high_fidelity=True, n_span=12, n_chord=6

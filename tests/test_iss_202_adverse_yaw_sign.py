@@ -23,9 +23,10 @@ def _build_ref_glider(
     elevon_right_deg: float = 1.2,
     candidate_id: str = "iss-202-ref",
 ) -> AircraftCandidate:
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     return adapter.compile_candidate(
         ParametricOrigamiConfig(
+            paper_gsm=100.0,
             nose=ParametricNoseSpec(
                 fold_count=3,
                 taper_ratio=0.62,
@@ -69,7 +70,7 @@ def test_stage4_robustness_uses_same_sign_adverse_yaw_perturbations() -> None:
     """Stage 4 fold-asymmetry and combined perturbations must inject same-sign adverse yaw."""
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     ev = RobustnessEvaluator(benchmark=bench, duration_s=2.0, device="cpu", n_span=12, n_chord=6)
-    cand = _build_ref_glider(elevon_left_deg=2.0, elevon_right_deg=2.0, candidate_id="iss-202-stage4")
+    cand = _build_ref_glider(elevon_left_deg=6.0, elevon_right_deg=6.0, candidate_id="iss-202-stage4")
 
     captured: List[List[VLMPolar]] = []
     orig_simulate_batch = ev.sim.simulate_batch

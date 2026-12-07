@@ -438,6 +438,9 @@ def validate_crease_pattern_physics(
 class ParametricOrigamiCompiler:
     """Compiles high-level parametric aircraft configs into 16-24 FoldStep sequences."""
 
+    def __init__(self, allow_elevon_slit: bool = False) -> None:
+        self.allow_elevon_slit = bool(allow_elevon_slit)
+
     def compile_steps(self, config: ParametricOrigamiConfig) -> List[FoldStep]:
         """Compile the configuration into an ordered list of 16-24 FoldStep objects."""
         p = compute_origami_layout_params(config)
@@ -585,23 +588,25 @@ class ParametricOrigamiCompiler:
                 key="elevon_l",
                 p0=(el_u_out, p.elevon_v),
                 p1=(p.wing_u - 0.005, p.elevon_v),
-                angle_deg=abs(p.elevon_left),
+                angle_deg=abs(p.elevon_left) if self.allow_elevon_slit else 0.0,
                 side=-1,
                 up=p.elevon_left >= 0,
                 level=0,
                 groups=("wing_l",),
                 set_group="elevon_l",
+                residual_deg=0.0 if self.allow_elevon_slit else p.elevon_left,
             ),
             Crease(
                 key="elevon_r",
                 p0=(p.wing_r_nose + 0.005, p.elevon_v),
                 p1=(1.0 - el_u_out, p.elevon_v),
-                angle_deg=abs(p.elevon_right),
+                angle_deg=abs(p.elevon_right) if self.allow_elevon_slit else 0.0,
                 side=-1,
                 up=p.elevon_right >= 0,
                 level=0,
                 groups=("wing_r",),
                 set_group="elevon_r",
+                residual_deg=0.0 if self.allow_elevon_slit else p.elevon_right,
             ),
         ])
 

@@ -19,7 +19,7 @@ from milcy.trim.nelder_mead import NelderMeadTrimOptimizer, estimate_analytical_
 
 def test_vlm_coarse_and_fine_cm0_polarity_agree() -> None:
     """Eliminating the hardcoded -15 deg trailing-edge flap must keep 8x4 and 12x6 cm0 aligned."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(nose_ballast_g=1.2),
@@ -35,7 +35,7 @@ def test_vlm_coarse_and_fine_cm0_polarity_agree() -> None:
 
 def test_aeroelastic_flex_updates_cl_beta_and_hf_syncs_descriptor() -> None:
     """High-fidelity evaluation must sync candidate.descriptor and preserve valid metadata."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(nose_ballast_g=1.4),
@@ -52,7 +52,7 @@ def test_aeroelastic_flex_updates_cl_beta_and_hf_syncs_descriptor() -> None:
 
 def test_robustness_penalizes_statically_unstable_designs() -> None:
     """Statically unstable (cm_alpha > 0) pure-paper designs must not score high robustness."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
 
@@ -84,7 +84,7 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
 
 def test_analytical_trim_elevon_seed_uses_realistic_sensitivity() -> None:
     """Analytical elevon trim seed must produce a meaningful reflex shift for nose-heavy gliders."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     cand = adapter.compile_candidate(
         ParametricOrigamiConfig(
@@ -100,7 +100,7 @@ def test_analytical_trim_elevon_seed_uses_realistic_sensitivity() -> None:
 
 def test_stl_export_preserves_folded_cache_tuple_contract(tmp_path: Path) -> None:
     """STL export must keep (config, folded) tuple format in _folded_cache."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="stl-cache-01")
     if hasattr(cand, "_folded_cache"):
         delattr(cand, "_folded_cache")
@@ -112,7 +112,7 @@ def test_stl_export_preserves_folded_cache_tuple_contract(tmp_path: Path) -> Non
 
 def test_high_fidelity_trim_and_pipeline_stage_consistency(tmp_path: Path) -> None:
     """Stage 3 high-fidelity trim and Stage 4 robustness must share the 12x6 VLM lattice."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     trimmer = NelderMeadTrimOptimizer(
         adapter=adapter,
@@ -147,7 +147,7 @@ def test_high_fidelity_trim_and_pipeline_stage_consistency(tmp_path: Path) -> No
 
 def test_vlm_10x5_and_12x6_cm_alpha_agree() -> None:
     """Default 10x5 search lattice must agree with 12x6 high-fidelity cm_alpha without sign flip."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(nose_ballast_g=1.2),
@@ -173,10 +173,10 @@ def test_crossover_parametric_config_produces_valid_child() -> None:
         nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.30, nose_ballast_g=0.6),
         wing=ParametricWingSpec(wingspan_ratio=0.65, dihedral_deg=2.0, elevon_left_deg=4.0, elevon_right_deg=4.0),
     )
-    child = crossover_parametric_config(pa, pb, rng=random.Random(42))
+    child = crossover_parametric_config(pa, pb, rng=random.Random(42), strict_pure_a4=False)
     assert 0.6 <= child.nose.nose_ballast_g <= 1.4
     assert 0.65 <= child.wing.wingspan_ratio <= 0.80
-    cand = OrigamiAdapter().compile_candidate(child, candidate_id="xover-01")
+    cand = OrigamiAdapter(strict_pure_a4=False).compile_candidate(child, candidate_id="xover-01")
     assert cand.metadata["tier0_valid"] is True
 
 
@@ -209,7 +209,7 @@ def test_printable_a4_unwraps_summary_json_and_viewer_reads_vlm_polar(tmp_path: 
 
 def test_corner_and_collar_creases_reach_a4_top_edge_without_tear() -> None:
     """Corner and collar folds must always hit the A4 top edge (v=1.0) so real paper folds cleanly without tearing."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     for nose_len in (0.22, 0.28, 0.40, 0.55):
         cfg = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=nose_len))
         cand = adapter.compile_candidate(cfg, candidate_id=f"fold-top-{nose_len:.2f}")

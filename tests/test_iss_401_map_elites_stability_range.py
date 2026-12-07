@@ -39,7 +39,7 @@ def test_map_elites_stability_range_ssot_across_yaml_grid_and_cli() -> None:
 
 def test_map_elites_stability_axis_illuminates_multiple_bins_without_boundary_collapse() -> None:
     """Valid A4 origami sweep must illuminate >= 4 stability bins without single-bin or OOB collapse."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(device="cpu")
     arch = MAPElitesGridArchive()
     lo_st, hi_st = arch.ranges[1]

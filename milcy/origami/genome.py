@@ -907,6 +907,80 @@ def _group_order(genome: OrigamiGenome) -> Dict[str, int]:
     return order
 
 
+
+def _apply_slitless_elevon_curl(
+    faces: List[FoldedFace],
+    elevon_left_deg: float,
+    elevon_right_deg: float,
+) -> List[FoldedFace]:
+    """Subdivide flat elevon_l/r faces into continuous zero-gap 3D curled triangles (TO-01 Option A)."""
+    if abs(elevon_left_deg) < 1.0e-6 and abs(elevon_right_deg) < 1.0e-6:
+        return faces
+    from dataclasses import replace as _dc_replace
+
+    out: List[FoldedFace] = []
+    for f in faces:
+        if f.group not in ("elevon_l", "elevon_r"):
+            out.append(f)
+            continue
+        el_deg = elevon_left_deg if f.group == "elevon_l" else elevon_right_deg
+        if abs(el_deg) < 1.0e-6 or len(f.poly3d) < 3:
+            out.append(f)
+            continue
+        pts = list(f.poly3d)
+        xs = [p[0] for p in pts]
+        x_max, x_min = max(xs), min(xs)
+        chord_el = max(x_max - x_min, 1.0e-6)
+        nx, ny, nz = f.normal
+        if ny < 0.0:
+            nx, ny, nz = -nx, -ny, -nz
+        te_pts = [p for p in pts if abs(p[0] - x_min) < 1.0e-3]
+        if len(te_pts) < 2:
+            out.append(f)
+            continue
+        te_pts.sort(key=lambda p: p[2])
+        p_lo, p_hi = te_pts[0], te_pts[-1]
+        te_half = 0.5 * math.hypot(p_hi[2] - p_lo[2], p_hi[1] - p_lo[1])
+        raw_lift = chord_el * math.sin(math.radians(el_deg))
+        max_lift = max(0.15 * te_half, 1.0e-4)
+        lift = max(-max_lift, min(max_lift, raw_lift))
+        m_pt: Vec3 = (
+            0.5 * (p_lo[0] + p_hi[0]) + nx * lift,
+            0.5 * (p_lo[1] + p_hi[1]) + ny * lift,
+            0.5 * (p_lo[2] + p_hi[2]) + nz * lift,
+        )
+        added_any = False
+        for i in range(len(pts)):
+            pa = pts[i]
+            pb = pts[(i + 1) % len(pts)]
+            if abs(pa[0] - x_min) < 1.0e-3 and abs(pb[0] - x_min) < 1.0e-3:
+                continue
+            e1x, e1y, e1z = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
+            e2x, e2y, e2z = m_pt[0] - pa[0], m_pt[1] - pa[1], m_pt[2] - pa[2]
+            cx = e1y * e2z - e1z * e2y
+            cy = e1z * e2x - e1x * e2z
+            cz = e1x * e2y - e1y * e2x
+            mag = math.sqrt(cx * cx + cy * cy + cz * cz)
+            area = 0.5 * mag
+            if area < 1.0e-9 or mag < 1.0e-12:
+                continue
+            tnx, tny, tnz = cx / mag, cy / mag, cz / mag
+            tri: List[Vec3] = [pa, pb, m_pt]
+            if (tnx * f.normal[0] + tny * f.normal[1] + tnz * f.normal[2]) < 0.0:
+                tri = [pa, m_pt, pb]
+                tnx, tny, tnz = -tnx, -tny, -tnz
+            cen: Vec3 = (
+                (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0,
+                (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0,
+                (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0,
+            )
+            out.append(_dc_replace(f, poly3d=tri, normal=(tnx, tny, tnz), area_m2=area, centroid3d=cen))
+            added_any = True
+        if not added_any:
+            out.append(f)
+    return out
+
+
 def fold_genome(
     genome: OrigamiGenome,
     alpha: float = 1.0,
@@ -1030,6 +1104,16 @@ def fold_genome(
     length = max(hi[0] - lo[0], 1.0e-6)
     wing_area = _planform_area(faces)
     chord = max(length, 1.0e-6)
+
+    el_l_res = 0.0
+    el_r_res = 0.0
+    for _st in genome.steps:
+        if _st.label == "elevon_l" and abs(_st.fold_angle_deg) <= 1.0e-6:
+            el_l_res = float(_st.residual_deg)
+        elif _st.label == "elevon_r" and abs(_st.fold_angle_deg) <= 1.0e-6:
+            el_r_res = float(_st.residual_deg)
+    if abs(el_l_res) > 1.0e-6 or abs(el_r_res) > 1.0e-6:
+        faces = _apply_slitless_elevon_curl(faces, el_l_res, el_r_res)
 
     return GenomeGeometry(
         genome=genome,
@@ -1246,7 +1330,7 @@ def detect_penetrations(
         adjacent.add((min(int(pair[0]), int(pair[1])), max(int(pair[0]), int(pair[1]))))
 
     def outline(face: FoldedFace) -> List[Vec3]:
-        if polygons is not None:
+        if polygons is not None and face.group not in ("elevon_l", "elevon_r"):
             return polygons.get(face.fid, list(face.poly3d))
         return list(face.poly3d)
 
@@ -1295,6 +1379,8 @@ def detect_penetrations(
                 continue
             face_j = faces[j]
             fid_j = int(face_j.fid)
+            if fid_i == fid_j:
+                continue
             fid_pair = (fid_i, fid_j) if fid_i < fid_j else (fid_j, fid_i)
             if fid_pair in adjacent:
                 continue
