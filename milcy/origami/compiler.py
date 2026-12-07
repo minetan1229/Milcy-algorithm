@@ -184,7 +184,15 @@ def validate_crease_pattern_physics(
                 f"available nose length {available_len * 1000.0:.1f}mm"
             )
 
-    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 5.0]
+    nonfinite_angle_count = 0
+    flat_steps: List[FoldStep] = []
+    for s in steps:
+        ang_f = float(s.fold_angle_deg)
+        if not math.isfinite(ang_f):
+            nonfinite_angle_count += 1
+            reasons.append(f"Non-finite fold_angle_deg in step {s.label!r}: {s.fold_angle_deg!r}")
+        elif abs(abs(ang_f) - 180.0) <= 5.0:
+            flat_steps.append(s)
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
@@ -415,7 +423,7 @@ def validate_crease_pattern_physics(
                 vertex_clusters.append((ep, [(ang, sense_i)]))
 
     max_kawasaki_err = 0.0
-    maekawa_violations = 0
+    maekawa_violations = nonfinite_angle_count
     for anchor, rays in vertex_clusters:
         if not rays:
             continue

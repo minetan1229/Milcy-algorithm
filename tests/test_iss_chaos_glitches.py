@@ -155,3 +155,36 @@ def test_iss06_trim_syncs_or_clears_tier0_grip_cache() -> None:
     if gc is not None:
         assert gc[0] == cand.config
         assert gc[4] == int(cand.geometry.penetrations)  # type: ignore[union-attr]
+
+
+def test_iss09_nonfinite_fold_angle_rejected_and_diverse_sampling_survival() -> None:
+    """Non-finite fold_angle_deg must fail flat-foldability audit; sample_diverse_config fc=4,5 must survive."""
+    import random
+    from milcy.origami.compiler import validate_crease_pattern_physics
+    from milcy.origami.genome import FoldStep
+    from milcy.search.mutation import mutate_parametric_config, sample_diverse_config
+
+    bad_step = FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=float("nan"), mountain=True)
+    res_nan = validate_crease_pattern_physics([bad_step], nose_fold_count=3, nose_length_ratio=0.35)
+    assert res_nan.flat_foldable_ok is False
+    assert res_nan.maekawa_violations >= 1
+
+    rng = random.Random(42)
+    adapter = OrigamiAdapter()
+    ok_45 = 0
+    tot_45 = 0
+    for i in range(120):
+        cfg = sample_diverse_config(rng)
+        if cfg.nose.fold_count in (4, 5):
+            tot_45 += 1
+            cand = adapter.compile_candidate(cfg, candidate_id=f"iss09-s-{i}", include_macro=False)
+            if cand.metadata.get("tier0_valid"):
+                ok_45 += 1
+    assert tot_45 > 0 and (ok_45 / tot_45) >= 0.35
+
+    mut_cfg = mutate_parametric_config(
+        ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_depth_ratio=0.155)),
+        mutation_rate=1.0,
+        rng=rng,
+    )
+    assert 0.06 <= mut_cfg.keel.keel_depth_ratio <= 0.16
