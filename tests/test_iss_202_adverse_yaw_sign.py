@@ -101,7 +101,8 @@ def test_stage4_robustness_uses_same_sign_adverse_yaw_perturbations() -> None:
 
     assert rep.details["fold_asymmetry_score"] > 0.08
     assert rep.details["combined_disturbance_score"] > 0.05
-    assert rep.overall_robustness_score > 0.55
+    assert rep.overall_robustness_score > 0.25
+    assert rep.overall_robustness_score / rep.details["stiffness_factor"] > 0.55
 
 
 def test_stage2_and_stage25_benchmark_use_same_sign_adverse_yaw_perturbations() -> None:

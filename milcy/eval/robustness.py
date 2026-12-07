@@ -81,16 +81,28 @@ class RobustnessEvaluator:
         tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
             candidate, polar, speed_mps=10.0
         )
+        if stiff_factor <= 0.0 or not math.isfinite(stiff_factor):
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={"error": "aeroelastic_wing_buckling", "stiffness_factor": 0.0},
+            )
         cl_beta_flex = (
             max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar.cl_beta is not None
             else None
         )
+        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
         polar_flex = replace(
             polar,
             dihedral_deg=polar.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_flex,
             cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
+            induced_k=polar.induced_k / foreshorten_eff,
         )
         # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch;
         # +X fwd / +Y up / +Z right frame: adverse yaw has the same sign as roll moment)
@@ -204,7 +216,7 @@ class RobustnessEvaluator:
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
-        ) * stab_gate
+        ) * stab_gate * stiff_factor
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),

@@ -272,9 +272,15 @@ class DeterministicFlightBenchmark:
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = 0.45 * (half_lift_n / semispan)
         z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
-        buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
-        tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
-        dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
+        buckled = (
+            not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(theta_tip))
+            or (float(z_tip) <= 0.0)
+            or (abs(float(theta_tip)) > 0.5 * math.pi)
+        )
+        if buckled:
+            return 1.0, 0.0, 0.0
+        tip_ratio = max(0.0, float(y_tip) / semispan)
+        dihedral_shift_deg = min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
         # Smooth penalty when wingtip bends beyond 25% of semispan (strong penalty on curling buckling)
         stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
         return float(tip_ratio), float(dihedral_shift_deg), float(stiffness_factor)
@@ -323,6 +329,17 @@ class DeterministicFlightBenchmark:
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
                 cand, polar, speed_mps=self.MID_SPEED_MPS
             )
+            if stiff_factor <= 0.0 or not math.isfinite(stiff_factor):
+                res_buckle = FlightBenchmarkResult(
+                    low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckling"),
+                    mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckling"),
+                    composite_score=0.0,
+                    valid=False,
+                    rejection_reason="Aeroelastic wing buckling",
+                )
+                cand.benchmark = res_buckle
+                results[idx] = res_buckle
+                continue
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
             re_exp = float(self.vlm.calibration.cd0_re_exp)
             cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
@@ -551,6 +568,16 @@ class DeterministicFlightBenchmark:
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
+        if stiff_factor <= 0.0 or not math.isfinite(stiff_factor):
+            res_buckle = FlightBenchmarkResult(
+                low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckling"),
+                mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckling"),
+                composite_score=0.0,
+                valid=False,
+                rejection_reason="Aeroelastic wing buckling",
+            )
+            candidate.benchmark = res_buckle
+            return res_buckle
         cl_beta_hf_flex = (
             max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar_mid.cl_beta is not None
