@@ -35,7 +35,13 @@ class MAPElitesGridArchive:
         reject_out_of_bounds: bool = False,
         use_planform_bd: bool = True,
     ) -> None:
-        self.bins = bins
+        if (
+            not isinstance(bins, (list, tuple))
+            or len(bins) != 3
+            or any(isinstance(b, bool) or not isinstance(b, int) or b <= 0 for b in bins)
+        ):
+            raise ValueError(f"bins must be a 3-tuple of positive integers, got {bins!r}")
+        self.bins = (int(bins[0]), int(bins[1]), int(bins[2]))
         self.ranges = ranges
         self.min_improvement_eps = float(min_improvement_eps)
         self.reject_out_of_bounds = bool(reject_out_of_bounds)

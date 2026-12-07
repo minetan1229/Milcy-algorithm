@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Tuple
 
@@ -10,6 +11,8 @@ from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M, collar_crease, c
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
+    if not math.isfinite(val):
+        return 0.5 * (lo + hi)
     return max(lo, min(hi, val))
 
 

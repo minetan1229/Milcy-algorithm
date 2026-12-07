@@ -470,7 +470,7 @@ class NelderMeadTrimOptimizer:
             if getattr(sync_cand, "raw_genome", None) is not None:
                 candidate.raw_genome = sync_cand.raw_genome
             # Sync or clear cached 3D mesh and VLM polar so Stage 4 evaluates trimmed geometry
-            for cache_attr in ("_folded_cache", "_vlm_polar_cache"):
+            for cache_attr in ("_folded_cache", "_vlm_polar_cache", "_tier0_grip_cache"):
                 if hasattr(sync_cand, cache_attr):
                     setattr(candidate, cache_attr, getattr(sync_cand, cache_attr))
                 elif hasattr(candidate, cache_attr):
