@@ -87,8 +87,19 @@ def test_pattern_faces_poly3d_trans_and_links_synced_with_folded_faces(label: st
     cand = adapter.compile_candidate(cfg, candidate_id=f"iss105-sync-{label}")
     folded = cand._folded_cache[1]  # type: ignore[attr-defined]
 
-    rigid_folded = [f for f in folded.faces if f.group not in ("elevon_l", "elevon_r")]
-    rigid_pattern = [f for f in folded.pattern.faces if f.group not in ("elevon_l", "elevon_r")]
+    curl_map = getattr(folded.pattern, "_curl_fid_parent", {}) or {}
+    curl_children = set(curl_map.keys())
+    curl_parents = set(curl_map.values())
+    rigid_folded = [
+        f
+        for f in folded.faces
+        if f.group not in ("elevon_l", "elevon_r") and f.fid not in curl_children and f.fid not in curl_parents
+    ]
+    rigid_pattern = [
+        f
+        for f in folded.pattern.faces
+        if f.group not in ("elevon_l", "elevon_r") and f.fid not in curl_parents
+    ]
     assert len(rigid_folded) == len(rigid_pattern)
     for ff, pf in zip(rigid_folded, rigid_pattern):
         assert len(ff.poly3d) == len(pf.poly3d)

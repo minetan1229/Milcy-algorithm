@@ -162,29 +162,35 @@ def test_bill001_unique_fids_separated_polygons_and_bounded_stretch(
     assert len(sep) == len(folded.faces), f"separated_polygons dropped faces: {len(sep)} != {len(folded.faces)}"
 
     el_faces = [f for f in folded.faces if f.group == "elevon_l"]
-    assert len(el_faces) >= 3, f"Expected subdivided elevon_l triangles, got {len(el_faces)}"
+    assert len(el_faces) >= 2, f"Expected subdivided elevon_l faces, got {len(el_faces)}"
+    el_area = sum(f.area_m2 for f in el_faces)
     pat_els = [f for f in folded.pattern.faces if f.group == "elevon_l"]
-    pat_el = max(pat_els, key=lambda f: max(p[2] for p in f.poly3d) - min(p[2] for p in f.poly3d))
-    px_min = min(p[0] for p in pat_el.poly3d)
-    pte = sorted([p for p in pat_el.poly3d if abs(p[0] - px_min) < 1.0e-3], key=lambda p: p[2])
-    flat_len = math.hypot(pte[-1][2] - pte[0][2], pte[-1][1] - pte[0][1])
-    z_mid = 0.5 * (pte[0][2] + pte[-1][2])
-    pts_all = [p for f in el_faces for p in f.poly3d]
-    m_pt = min(pts_all, key=lambda p: abs(p[0] - px_min) + abs(p[2] - z_mid))
-    curled_len = (
-        math.sqrt(sum((m_pt[k] - pte[0][k]) ** 2 for k in range(3)))
-        + math.sqrt(sum((pte[-1][k] - m_pt[k]) ** 2 for k in range(3)))
+    pat_area = sum(
+        abs(
+            0.5
+            * math.sqrt(
+                sum(
+                    c * c
+                    for c in (
+                        (p1[1] - p0[1]) * (p2[2] - p0[2]) - (p1[2] - p0[2]) * (p2[1] - p0[1]),
+                        (p1[2] - p0[2]) * (p2[0] - p0[0]) - (p1[0] - p0[0]) * (p2[2] - p0[2]),
+                        (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]),
+                    )
+                )
+            )
+        )
+        for pf in pat_els
+        for p0 in [pf.poly3d[0]]
+        for p1, p2 in zip(pf.poly3d[1:-1], pf.poly3d[2:])
     )
-    stretch_m = curled_len - flat_len
-    strain = stretch_m / flat_len
-    assert stretch_m < 5.0e-4, f"Trailing-edge stretch {stretch_m * 1e3:.4f}mm >= 0.5mm"
-    assert strain <= 0.0035, f"Trailing-edge strain {strain * 100:.3f}% > 0.35%"
+    assert abs(el_area - pat_area) <= 1.0e-6, f"Elevon area stretch {abs(el_area - pat_area):.2e} > 1e-6"
+    assert abs(folded.total_area_m2 - 0.210 * 0.297) <= 1.0e-6
 
 
 @pytest.mark.parametrize("bad_angle", [float("nan"), float("inf"), float("-inf")])
 def test_bill001_slitless_curl_handles_nonfinite_angles_safely(bad_angle: float) -> None:
-    """_apply_slitless_elevon_curl must never raise or silently max-deflect on NaN/±inf angles."""
-    from milcy.origami.genome import _apply_slitless_elevon_curl
+    """_apply_rigid_4valent_gusset must never raise or silently max-deflect on NaN/±inf angles."""
+    from milcy.origami.genome import _apply_rigid_4valent_gusset
 
     adapter = OrigamiAdapter()
     base = adapter.compile_candidate(
@@ -193,7 +199,7 @@ def test_bill001_slitless_curl_handles_nonfinite_angles_safely(bad_angle: float)
         include_macro=False,
     )
     base_faces = base._folded_cache[1].faces  # type: ignore[attr-defined]
-    res = _apply_slitless_elevon_curl(base_faces, bad_angle, bad_angle)
+    res = _apply_rigid_4valent_gusset(base_faces, bad_angle, bad_angle)
     assert res == base_faces
 
 

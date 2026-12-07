@@ -59,8 +59,14 @@ def test_iss101_elevon_inboard_of_winglet_eliminates_winglet_crease_tear() -> No
 
         # Elevon faces must not extend outboard of the winglet crease (no winglet-elevon overlap)
         el_max_z = max(abs(pt[2]) for f in folded.faces if f.group.startswith("elevon") for pt in f.poly3d)
-        wl_min_z = min(abs(pt[2]) for f in folded.faces if f.group.startswith("winglet") for pt in f.poly3d)
-        assert el_max_z <= wl_min_z + 1.0e-4
+        wl_hinge_z = min(
+            abs(pt[2])
+            for f in folded.faces
+            if f.group.startswith("winglet")
+            for pt in f.poly3d
+            if pt[0] > -0.14
+        )
+        assert el_max_z <= wl_hinge_z + 1.0e-4
 
         # BILL-001: slitless developable trim eliminates the rigid-polyhedron trim slit (0.000mm gap)
         ok_strict, worst_strict, _ = check_uncut_continuity(folded.pattern, allow_elevon_slit=False)

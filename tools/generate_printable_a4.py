@@ -225,6 +225,62 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     return steps_out
 
 
+def _extract_gusset_draw_context(cand: Any, steps: Any) -> Tuple[float, float, Optional[float], Optional[float], Dict[str, Dict[str, Any]]]:
+    """Extract wing/winglet u-coordinates and 4-valent gusset records from compiled candidate."""
+    wing_l_u = next((st.crease_line[0][0] for st in steps if "wing_l" in str(st.label).lower()), 0.435)
+    wing_r_u = next((st.crease_line[0][0] for st in steps if "wing_r" in str(st.label).lower()), 0.565)
+    wl_l_u = next((st.crease_line[0][0] for st in steps if "winglet_l" in str(st.label).lower()), None)
+    wl_r_u = next((st.crease_line[0][0] for st in steps if "winglet_r" in str(st.label).lower()), None)
+    folded_cache = getattr(cand, "_folded_cache", None)
+    gusset_recs = (
+        getattr(folded_cache[1].pattern, "_gusset_records", [])
+        if (isinstance(folded_cache, tuple) and len(folded_cache) == 2)
+        else []
+    )
+    gusset_by_side = {str(r.get("side", "")): r for r in gusset_recs if isinstance(r, dict)}
+    return wing_l_u, wing_r_u, wl_l_u, wl_r_u, gusset_by_side
+
+
+def _draw_4valent_gusset_elevon_creases(
+    ax: Any,
+    step: Any,
+    v_e: float,
+    wing_l_u: float,
+    wing_r_u: float,
+    wl_l_u: Optional[float],
+    wl_r_u: Optional[float],
+    gusset_by_side: Dict[str, Dict[str, Any]],
+    color: str = "#059669",
+    ls: Any = (0, (2, 2)),
+    lw: float = 2.0,
+) -> Tuple[float, float, float, float]:
+    """Draw straight 4-valent vertex rigid gusset creases (diagonal hinge + t_frac gusset) and return hinge endpoints."""
+    slabel = str(step.label).lower()
+    el_res = float(getattr(step, "residual_deg", 0.0))
+    is_left = "elevon_l" in slabel
+    side_key = "l" if is_left else "r"
+    u_wing = wing_l_u if is_left else wing_r_u
+    u_wl = wl_l_u if is_left else wl_r_u
+    has_wl = u_wl is not None
+    u_out = u_wl if u_wl is not None else (0.0 if is_left else 1.0)
+    rec = gusset_by_side.get(side_key)
+    if not has_wl or el_res >= 0.0:
+        x0, y0, x1, y1 = u_out, v_e, u_wing, 0.0
+        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+        if has_wl and rec is not None and rec.get("mode") == "winglet_te":
+            t_frac = float(rec.get("t_frac", 0.0))
+            u_p4 = max(0.0, u_out * (1.0 - t_frac)) if is_left else min(1.0, u_out + t_frac * (1.0 - u_out))
+            ax.plot([u_out, u_p4], [v_e, 0.0], color=color, linestyle=ls, linewidth=lw, zorder=3)
+    else:
+        x0, y0, x1, y1 = u_wing, v_e, u_out, 0.0
+        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+        if rec is not None and rec.get("mode") == "body_te":
+            t_frac = float(rec.get("t_frac", 0.0))
+            u_p4 = min(0.5, u_wing + t_frac * (0.5 - u_wing)) if is_left else max(0.5, u_wing - t_frac * (u_wing - 0.5))
+            ax.plot([u_wing, u_p4], [v_e, 0.0], color=color, linestyle=ls, linewidth=lw, zorder=3)
+    return x0, y0, x1, y1
+
+
 def render_a4_printable_sheet(
     cand_data: Dict[str, Any],
     out_path: Path,
@@ -279,10 +335,11 @@ def render_a4_printable_sheet(
     ax.plot([0, 0], [0, 1], color="#94a3b8", linestyle=":", linewidth=1)
     ax.plot([1, 1], [0, 1], color="#94a3b8", linestyle=":", linewidth=1)
 
-    # Draw Creases with canonical mountain / valley styles, 1-to-1 Page 2 badges, and physical leading-edge clipping
+    # Draw Creases with canonical mountain / valley styles, 1-to-1 Page 2 badges, physical leading-edge clipping, and 4-valent gusset elevons
     badge_map = _build_dynamic_badge_map(genome.steps)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
+    wing_l_u, wing_r_u, wl_l_u, wl_r_u, gusset_by_side = _extract_gusset_draw_context(cand, genome.steps)
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
@@ -296,24 +353,18 @@ def render_a4_printable_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            # Keep elevon fingertip-curl guide strictly inboard of winglet to avoid non-developable 90-deg crease crossing
-            wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-            wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
-            color = "#059669"  # Green = gentle fingertip curl (no sharp crease)
+            color = "#059669"
             ls = (0, (2, 2))
             lw = 1.8
+            x0, y0, x1, y1 = _draw_4valent_gusset_elevon_creases(
+                ax, step, y0, wing_l_u, wing_r_u, wl_l_u, wl_r_u, gusset_by_side,
+                color=color, ls=ls, lw=lw,
+            )
         else:
             color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
             ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
             lw = 2.2 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.6
-
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+            ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
 
         # Label badge
         if badge_num:
@@ -454,12 +505,11 @@ def render_a4_max_fullsize_sheet(
     # Outer border (Exact A4 paper edges)
     ax.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], color="#94a3b8", linestyle="-", linewidth=1.5, zorder=2)
 
-    # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and green inboard elevons
+    # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and 4-valent gusset elevons
     badge_map = _build_dynamic_badge_map(genome.steps)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
-    wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-    wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
+    wing_l_u, wing_r_u, wl_l_u, wl_r_u, gusset_by_side = _extract_gusset_draw_context(cand, genome.steps)
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
@@ -472,21 +522,18 @@ def render_a4_max_fullsize_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
             color = "#059669"
             ls = (0, (2, 2))
             lw = 2.0
+            x0, y0, x1, y1 = _draw_4valent_gusset_elevon_creases(
+                ax, step, y0, wing_l_u, wing_r_u, wl_l_u, wl_r_u, gusset_by_side,
+                color=color, ls=ls, lw=lw,
+            )
         else:
             color = "#dc2626" if is_mtn else "#2563eb"
             ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
             lw = 2.4 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.8
-
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+            ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
 
         # Label badges on folds
         if badge_num:
