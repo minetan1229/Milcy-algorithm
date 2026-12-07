@@ -36,8 +36,10 @@ from milcy.origami.genome import (
 )
 from milcy.origami.compiler import (
     ParametricOrigamiCompiler,
+    paper_thickness_m,
     validate_crease_pattern_physics,
 )
+from milcy.origami.layout import compute_origami_layout_params
 
 
 def _segment_pierces_polygon_3d(
@@ -718,6 +720,26 @@ def extract_airframe_geometry(
     )
 
 
+
+def check_vkeel_paper_stack_crush(
+    config: ParametricOrigamiConfig,
+    keel_height_m: float,
+    faces: Sequence[FoldedFace],
+) -> Tuple[bool, float, float, int, float]:
+    """Check whether V-keel folded paper stack thickness exceeds wing-root opening width."""
+    layout = compute_origami_layout_params(config)
+    w_open_m = 2.0 * max(0.0, float(keel_height_m)) * math.sin(math.radians(layout.keel_beta * 0.5))
+    keel_groups = {
+        str(f.group)
+        for f in faces
+        if abs(f.normal[2]) > 0.5 and abs(f.centroid3d[2]) <= 0.015 and not str(f.group).startswith("body")
+    }
+    n_keel_layers = len(keel_groups)
+    stack_thickness_m = float(n_keel_layers) * paper_thickness_m(float(config.paper_gsm))
+    ok = (n_keel_layers == 0) or (stack_thickness_m <= w_open_m)
+    return ok, stack_thickness_m, w_open_m, n_keel_layers, float(layout.keel_beta)
+
+
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
@@ -1054,6 +1076,23 @@ def validate_tier0(
                     )
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
+
+    # 5. V-keel real paper-thickness stack crush check (n_keel_layers * t <= w_open)
+    if cfg is not None and not _invalid_nonneg(geom.keel_height_m) and candidate.raw_genome is not None:
+        keel_faces_seq = getattr(candidate.raw_genome, "faces", None)
+        if keel_faces_seq is None:
+            cached_vk = getattr(candidate, "_folded_cache", None)
+            if isinstance(cached_vk, tuple) and len(cached_vk) == 2 and cached_vk[0] == candidate.config:
+                keel_faces_seq = getattr(cached_vk[1], "faces", None)
+        if keel_faces_seq:
+            vk_ok, vk_stack_m, vk_open_m, vk_layers, vk_beta = check_vkeel_paper_stack_crush(
+                cfg, float(geom.keel_height_m), keel_faces_seq
+            )
+            if not vk_ok:
+                reasons.append(
+                    f"V-keel paper stack crush: {vk_layers} layers ({vk_stack_m * 1000.0:.2f}mm) > "
+                    f"V-keel opening {vk_open_m * 1000.0:.2f}mm (keel_beta={vk_beta:.2f} deg)"
+                )
 
     # Post-ballast CG must remain physically inside the A4 nose envelope
     if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:

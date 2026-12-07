@@ -115,7 +115,8 @@ def test_fold_count_5_and_6_shift_cg_forward_and_generate_real_faces() -> None:
     )
     assert c4.metadata["tier0_valid"] is True
     assert c5.metadata["tier0_valid"] is True
-    assert c6.metadata["tier0_valid"] is True
+    assert c6.metadata["tier0_valid"] is False
+    assert c6.geometry is not None and c6.geometry.thickness_limit_ok is False
     assert c4.geometry is not None and c5.geometry is not None and c6.geometry is not None
     assert c5.geometry.cg_m[0] > c4.geometry.cg_m[0] + 0.001
     assert c6.geometry.cg_m[0] > c5.geometry.cg_m[0]

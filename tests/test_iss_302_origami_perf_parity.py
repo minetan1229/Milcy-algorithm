@@ -180,7 +180,10 @@ def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs()
     t0 = time.perf_counter()
     for idx, cfg in enumerate(configs):
         cand = adapter.compile_candidate(cfg, candidate_id=f"iss302-cfg-{idx}")
-        assert cand.metadata["tier0_valid"] is True
+        if cfg.nose.fold_count <= 5:
+            assert cand.metadata["tier0_valid"] is True
+        else:
+            assert cand.metadata["tier0_valid"] is False
         assert cand.geometry is not None
         assert cand.geometry.penetrations == 0
         assert cand.geometry.inertia_kg_m2 is not None

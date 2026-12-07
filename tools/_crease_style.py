@@ -114,7 +114,7 @@ def resolve_step_crease_style(
         for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
-            if grp in key and grp in badge_map:
+            if (grp in key or (grp == "nose_reinforce" and "nose_rf" in key)) and grp in badge_map:
                 badge = badge_map[grp]
                 break
     return is_mtn, badge, name

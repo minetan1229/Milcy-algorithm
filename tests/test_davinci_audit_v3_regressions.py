@@ -146,7 +146,10 @@ def test_v3_04_nose_folds_5_and_6_are_geometrically_active_and_preserve_forward_
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"v3-fc-{fc}")
         ok, reasons = validate_tier0(cand)
-        assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        if fc <= 5:
+            assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
+        else:
+            assert not ok and cand.geometry is not None and cand.geometry.thickness_limit_ok is False
         assert cand.geometry is not None
         cgs[fc] = cand.geometry.cg_m[0]
         folded = getattr(cand, "_folded_cache")[1]

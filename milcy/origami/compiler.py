@@ -170,10 +170,7 @@ def validate_crease_pattern_physics(
     except (TypeError, ValueError):
         raw_gsm = float("nan")
     thickness = paper_thickness_m(raw_gsm)
-    # Multi-axis origami nose folds (fold_count=5/6) tuck separate inner collar/flap layers
-    # rather than halving the entire stack again; cap effective sequential halvings at 5 for fold_count<=6.
-    eff_seq_folds = min(int(nose_fold_count), 5) if int(nose_fold_count) <= 6 else int(nose_fold_count)
-    required_len = gallivan_min_fold_length_m(thickness, eff_seq_folds)
+    required_len = gallivan_min_fold_length_m(thickness, int(nose_fold_count))
     available_len = max(1.0e-4, float(nose_length_ratio) * SHEET_LENGTH_M)
     if not math.isfinite(raw_gsm) or raw_gsm <= 0.0:
         thickness_ok = False

@@ -258,7 +258,8 @@ def test_p1_fold_count_6_passes_tier0_and_symmetric_perturbation() -> None:
     cfg6 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35))
     cand6 = adapter.compile_candidate(cfg6, candidate_id="p1-fc6")
     ok6, reasons6 = validate_tier0(cand6)
-    assert ok6, f"fold_count=6 should pass Tier 0: {reasons6}"
+    assert not ok6, "fold_count=6 must fail Tier 0 at 80 gsm A4 (Gallivan limit)"
+    assert cand6.geometry is not None and cand6.geometry.thickness_limit_ok is False
 
     # Symmetric +/- elevon asymmetry must yield nearly identical perturbed composite scores
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu", perturbation_weight=0.25)

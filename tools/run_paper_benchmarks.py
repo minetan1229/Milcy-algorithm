@@ -80,7 +80,7 @@ def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
     el = rng.uniform(-1.5, 5.5)
     return ParametricOrigamiConfig(
         nose=ParametricNoseSpec(
-            fold_count=rng.choice((3, 4, 5, 6)),
+            fold_count=rng.choice((3, 4, 5)),
             taper_ratio=rng.uniform(0.45, 0.82),
             nose_length_ratio=rng.uniform(0.22, 0.36),
             nose_ballast_g=0.0,
