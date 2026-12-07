@@ -33,7 +33,7 @@ from milcy.origami.genome import (
 
 def genome_to_aircraft_config(
     geometry: GenomeGeometry,
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
     base: Optional[Any] = None,
     wingspan_m: Optional[float] = None,
 ) -> Any:
@@ -62,7 +62,13 @@ def genome_to_aircraft_config(
         config = dataclasses.replace(base)
     else:
         config = base
-    areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3
+    try:
+        gsm_val = float(paper_gsm)
+    except (TypeError, ValueError):
+        gsm_val = 80.0
+    if not math.isfinite(gsm_val) or gsm_val <= 0.0:
+        gsm_val = 80.0
+    areal_density = max(gsm_val, 20.0) * 1.0e-3
 
     span = max(float(geometry.span_m), 1.0e-6)
     area = max(float(geometry.wing_area_m2), 1.0e-9)

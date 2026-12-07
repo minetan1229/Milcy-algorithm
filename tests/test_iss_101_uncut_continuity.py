@@ -16,7 +16,7 @@ def test_iss101_fold5_and_fold6_zero_non_slit_tearing() -> None:
     cgs: dict[int, float] = {}
     for fc in (4, 5, 6):
         cfg_clean = ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35, nose_ballast_g=1.2),
+            nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35, nose_ballast_g=0.0),
             wing=ParametricWingSpec(has_winglet=False, elevon_left_deg=0.0, elevon_right_deg=0.0),
         )
         cand = adapter.compile_candidate(cfg_clean, candidate_id=f"iss101-fc{fc}-clean")

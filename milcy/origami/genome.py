@@ -648,7 +648,7 @@ def repair_by_mutation(
     genome: OrigamiGenome,
     rng: Optional[random.Random] = None,
     max_attempts: int = 8,
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
 ) -> OrigamiGenome:
     """Repair an individual by repeated mutation until it passes the grip filter.
 
@@ -910,7 +910,7 @@ def _group_order(genome: OrigamiGenome) -> Dict[str, int]:
 def fold_genome(
     genome: OrigamiGenome,
     alpha: float = 1.0,
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
 ) -> GenomeGeometry:
     """Execute a fold programme and return the resulting solid.
 
@@ -954,7 +954,13 @@ def fold_genome(
                 ]
     layers = assign_layers(faces, _group_order(genome))
 
-    areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
+    try:
+        gsm_val = float(paper_gsm)
+    except (TypeError, ValueError):
+        gsm_val = 80.0
+    if not math.isfinite(gsm_val) or gsm_val <= 0.0:
+        gsm_val = 80.0
+    areal_density = max(gsm_val, 20.0) * 1.0e-3  # g/m^2 -> kg/m^2 (aligned with paper_thickness_m)
     total_area = sum(face.area_m2 for face in faces)
     mass = max(areal_density * total_area, 1.0e-9)
 

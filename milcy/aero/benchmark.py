@@ -176,7 +176,7 @@ class DeterministicFlightBenchmark:
 
         geom_key = (
             compute_origami_layout_params(candidate.config),
-            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
         )
@@ -249,7 +249,7 @@ class DeterministicFlightBenchmark:
         semispan = max(0.5 * float(geom.wingspan_m), 1.0e-3)
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
-        t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
+        t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 80.0)))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
         # Winglet flange + multi-ply folded leading-edge root stiffening (continuous sin^2(angle) scaling)
@@ -511,7 +511,7 @@ class DeterministicFlightBenchmark:
             return res_fail
         geom_key = (
             compute_origami_layout_params(candidate.config),
-            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
         )

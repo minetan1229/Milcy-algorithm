@@ -738,6 +738,67 @@ def validate_tier0(
             f"Step count {candidate.step_count} exceeds maximum allowable {MAX_FOLD_STEPS}"
         )
 
+    cfg = getattr(candidate, "config", None)
+    if cfg is None:
+        reasons.append("Missing candidate.config")
+    else:
+        raw_gsm = getattr(cfg, "paper_gsm", None)
+        if raw_gsm is None or isinstance(raw_gsm, bool):
+            reasons.append(f"Invalid paper_gsm value: {raw_gsm!r}")
+        else:
+            try:
+                gsm_f = float(raw_gsm)
+            except (TypeError, ValueError):
+                reasons.append(f"Invalid paper_gsm value: {raw_gsm!r}")
+            else:
+                if not math.isfinite(gsm_f) or not (75.0 <= gsm_f <= 85.0):
+                    reasons.append(
+                        f"paper_gsm={raw_gsm!r} violates standard A4 pure-paper range [75.0, 85.0] gsm"
+                    )
+
+        nose_cfg = getattr(cfg, "nose", None)
+        raw_ballast = getattr(nose_cfg, "nose_ballast_g", 0.0) if nose_cfg is not None else 0.0
+        if raw_ballast is None or isinstance(raw_ballast, bool):
+            reasons.append(f"Invalid nose_ballast_g value: {raw_ballast!r}")
+        else:
+            try:
+                ballast_f = float(raw_ballast)
+            except (TypeError, ValueError):
+                reasons.append(f"Invalid nose_ballast_g value: {raw_ballast!r}")
+            else:
+                if not math.isfinite(ballast_f) or abs(ballast_f) > 1.0e-9:
+                    reasons.append(
+                        f"External nose ballast is forbidden for pure A4 paper (nose_ballast_g={raw_ballast!r})"
+                    )
+
+        keel_cfg = getattr(cfg, "keel", None)
+        wing_cfg = getattr(cfg, "wing", None)
+        config_numerics = [
+            ("grain_angle_deg", getattr(cfg, "grain_angle_deg", 0.0)),
+            ("nose.fold_count", getattr(nose_cfg, "fold_count", 4) if nose_cfg is not None else 4),
+            ("nose.taper_ratio", getattr(nose_cfg, "taper_ratio", 0.65) if nose_cfg is not None else 0.65),
+            ("nose.nose_length_ratio", getattr(nose_cfg, "nose_length_ratio", 0.28) if nose_cfg is not None else 0.28),
+            ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", 0.08) if keel_cfg is not None else 0.08),
+            ("keel.keel_layers", getattr(keel_cfg, "keel_layers", 4) if keel_cfg is not None else 4),
+            ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", 0.5) if keel_cfg is not None else 0.5),
+            ("wing.wingspan_ratio", getattr(wing_cfg, "wingspan_ratio", 0.75) if wing_cfg is not None else 0.75),
+            ("wing.dihedral_deg", getattr(wing_cfg, "dihedral_deg", 3.5) if wing_cfg is not None else 3.5),
+            ("wing.elevon_left_deg", getattr(wing_cfg, "elevon_left_deg", 2.0) if wing_cfg is not None else 2.0),
+            ("wing.elevon_right_deg", getattr(wing_cfg, "elevon_right_deg", 2.0) if wing_cfg is not None else 2.0),
+            ("wing.winglet_angle_deg", getattr(wing_cfg, "winglet_angle_deg", 45.0) if wing_cfg is not None else 45.0),
+        ]
+        for cname, cval in config_numerics:
+            if cval is None or isinstance(cval, bool):
+                reasons.append(f"Invalid config.{cname} value: {cval!r}")
+                continue
+            try:
+                cf = float(cval)
+            except (TypeError, ValueError):
+                reasons.append(f"Invalid config.{cname} value: {cval!r}")
+                continue
+            if not math.isfinite(cf):
+                reasons.append(f"Non-finite config.{cname} value: {cval!r}")
+
     geom = candidate.geometry
     if geom is None:
         reasons.append("Airframe geometry has not been generated")
@@ -842,8 +903,13 @@ def validate_tier0(
                 dims_ok = False
                 reasons.append(f"Non-finite {name} value: {val!r}")
         if dims_ok:
-            if not (float(dims["mass_kg"]) > 0.0):
+            mass_val = float(dims["mass_kg"])
+            if not (mass_val > 0.0):
                 reasons.append("Degenerate mass_kg (must be > 0)")
+            elif not (0.0046 <= mass_val <= 0.0054):
+                reasons.append(
+                    f"Pure A4 mass violation: mass {mass_val * 1000.0:.3f} g outside [4.6, 5.4] g (75-85 gsm A4)"
+                )
             if not (float(dims["wing_area_m2"]) > 0.0):
                 reasons.append("Degenerate wing_area_m2 (must be > 0)")
             if not (float(dims["wingspan_m"]) > 0.0):
@@ -852,18 +918,64 @@ def validate_tier0(
                 reasons.append(
                     f"Uncut A4 span violation: wingspan {float(dims['wingspan_m']) * 1000.0:.1f} mm exceeds 210 mm sheet width"
                 )
-            if not (float(dims["chord_m"]) > 0.0):
+            chord_val = float(dims["chord_m"])
+            if not (chord_val > 0.0):
                 reasons.append("Degenerate chord_m (must be > 0)")
-            if not (float(dims["planform_area_m2"]) > 1.0e-5):
+            elif chord_val > 0.298:
+                reasons.append(
+                    f"Uncut A4 chord violation: chord {chord_val * 1000.0:.1f} mm exceeds 297 mm sheet length"
+                )
+            planform_val = float(dims["planform_area_m2"])
+            if not (planform_val > 1.0e-5):
                 reasons.append("Degenerate planform_area_m2 (must be > 1.0e-5)")
+            elif planform_val > 0.06237 + 1.0e-4:
+                reasons.append(
+                    f"Uncut A4 planform area violation: {planform_val:.6f} m^2 exceeds A4 sheet area 0.06237 m^2"
+                )
     except (TypeError, ValueError, AttributeError):
         reasons.append("Non-finite or degenerate physical geometry dimensions")
 
     # 4. Mesh penetration check (self-intersection)
     # Use the penetration count from the grip report or detect_penetrations if available
-    if candidate.raw_genome is not None:
+    if candidate.raw_genome is None:
+        reasons.append("Missing raw_genome: ungrounded geometry cannot pass Tier 0")
+    else:
         try:
             genome = candidate.raw_genome
+            sheet_pts = getattr(genome, "sheet", None)
+            if sheet_pts is not None:
+                try:
+                    pts_list = list(sheet_pts)
+                except TypeError:
+                    pts_list = []
+                if len(pts_list) < 3:
+                    reasons.append("Invalid raw_genome.sheet: fewer than 3 outline vertices")
+                else:
+                    us: List[float] = []
+                    vs: List[float] = []
+                    sheet_finite = True
+                    for pt in pts_list:
+                        try:
+                            u_v, v_v = float(pt[0]), float(pt[1])
+                        except (TypeError, ValueError, IndexError):
+                            sheet_finite = False
+                            break
+                        if not (math.isfinite(u_v) and math.isfinite(v_v)):
+                            sheet_finite = False
+                            break
+                        us.append(u_v)
+                        vs.append(v_v)
+                    if not sheet_finite:
+                        reasons.append("Non-finite coordinates in raw_genome.sheet")
+                    else:
+                        u_min, u_max = min(us), max(us)
+                        v_min, v_max = min(vs), max(vs)
+                        tol = 1.0e-6
+                        if u_min < -tol or u_max > 1.0 + tol or v_min < -tol or v_max > 1.0 + tol:
+                            reasons.append(
+                                f"Sheet outline bounding box [{u_min:.4f}, {u_max:.4f}] x "
+                                f"[{v_min:.4f}, {v_max:.4f}] exceeds normalized A4 [0, 1] x [0, 1]"
+                            )
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
                     adj = adjacent_panel_pairs(genome.pattern)
@@ -884,7 +996,7 @@ def validate_tier0(
                 ):
                     geometry_obj = cached_fold[1]
                 else:
-                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
+                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
                 gc = getattr(candidate, "_tier0_grip_cache", None)
                 if (
@@ -1042,12 +1154,17 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
-            if ballast_g > 0.0 and geometry is not None:
+            raw_ballast = getattr(config.nose, "nose_ballast_g", 0.0)
+            try:
+                ballast_g = float(raw_ballast)
+            except (TypeError, ValueError):
+                ballast_g = float("nan")
+            # No silent clamping: preserve exact finite positive ballast for offline replay/sensitivity
+            # while validate_tier0 strictly rejects any non-zero or non-finite external ballast.
+            if math.isfinite(ballast_g) and ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
                 m_tot = m_paper + m_b
-                # Place ballast physically inside the folded A4 nose keel (25 mm aft of physical nose tip)
                 phys_nose_x = min(float(geometry.nose_tip_x_m), 0.5 * 0.297)
                 x_b = max(float(geometry.cg_m[0]), phys_nose_x - 0.025)
                 all_ys = [pt[1] for _f in geometry_obj.faces for pt in getattr(_f, "poly3d", ())]
@@ -1090,6 +1207,7 @@ class OrigamiAdapter:
                     inertia_kg_m2=new_inertia,
                     inertia_products_kg_m2=new_products,
                 )
+
         except Exception as e:
             if raise_on_failure:
                 raise RuntimeError(f"Fold evaluation failed for {cid}: {e}") from e

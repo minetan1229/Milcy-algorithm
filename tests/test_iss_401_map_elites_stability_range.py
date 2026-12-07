@@ -47,15 +47,15 @@ def test_map_elites_stability_axis_illuminates_multiple_bins_without_boundary_co
     st_vals: list[float] = []
     st_bins: dict[int, int] = {}
     bins_3d: set[tuple[int, int, int]] = set()
-    for ballast in (0.0, 0.7, 1.5):
-        for span in (0.58, 0.75, 0.88):
+    for tr in (0.40, 0.65, 0.85):
+        for span in (0.45, 0.62, 0.82):
             for fc in (3, 4, 5):
                 cand = adapter.compile_candidate(
                     ParametricOrigamiConfig(
-                        nose=ParametricNoseSpec(fold_count=fc, nose_ballast_g=ballast),
-                        wing=ParametricWingSpec(wingspan_ratio=span),
+                        nose=ParametricNoseSpec(fold_count=fc, taper_ratio=tr, nose_ballast_g=0.0),
+                        wing=ParametricWingSpec(wingspan_ratio=span, has_winglet=False),
                     ),
-                    candidate_id=f"iss401-{ballast}-{span}-{fc}",
+                    candidate_id=f"iss401-{tr}-{span}-{fc}",
                     include_macro=False,
                 )
                 if not cand.metadata.get("tier0_valid") or cand.geometry is None:
