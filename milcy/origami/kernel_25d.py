@@ -379,6 +379,34 @@ def compile_macro_origami(
             )
         )
 
+    if p.fold_count >= 5:
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_reinforce_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=p.nose_reinforce_l[0],
+                line_p1=p.nose_reinforce_l[1],
+                angle_deg=180.0,
+                mountain=True,
+                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
+            )
+        )
+
+    if p.fold_count >= 6:
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="nose_tuck_fold",
+                fold_type="bilateral_symmetric",
+                line_p0=p.nose_tuck_l[0],
+                line_p1=p.nose_tuck_l[1],
+                angle_deg=180.0,
+                mountain=True,
+                desc="機首内側タック折り（6段目・最大前方質量集中）",
+            )
+        )
+
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
@@ -437,34 +465,6 @@ def compile_macro_origami(
             desc=el_desc,
         )
     )
-
-    if p.fold_count >= 5:
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="nose_reinforce_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=p.nose_reinforce_l[0],
-                line_p1=p.nose_reinforce_l[1],
-                angle_deg=180.0,
-                mountain=True,
-                desc="機首内側襟補強折り（5段目・内側フラップの前方折り返し）",
-            )
-        )
-
-    if p.fold_count >= 6:
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="nose_tuck_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=p.nose_tuck_l[0],
-                line_p1=p.nose_tuck_l[1],
-                angle_deg=180.0,
-                mountain=True,
-                desc="機首内側タック折り（6段目・最大前方質量集中）",
-            )
-        )
 
     # 2. Exact Single Source of Truth: reuse ParametricOrigamiCompiler.compile_steps
     fold_steps = ParametricOrigamiCompiler().compile_steps(config)

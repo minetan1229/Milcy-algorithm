@@ -255,10 +255,15 @@ def test_p1_fold_count_6_passes_tier0_and_symmetric_perturbation() -> None:
     from milcy.origami.adapter import validate_tier0
 
     adapter = OrigamiAdapter()
+    cfg5 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.35))
+    cand5 = adapter.compile_candidate(cfg5, candidate_id="p1-fc5")
+    ok5, reasons5 = validate_tier0(cand5)
+    assert ok5, f"fold_count=5 should pass Tier 0: {reasons5}"
+
     cfg6 = ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.35))
     cand6 = adapter.compile_candidate(cfg6, candidate_id="p1-fc6")
     ok6, reasons6 = validate_tier0(cand6)
-    assert ok6, f"fold_count=6 should pass Tier 0: {reasons6}"
+    assert not ok6 and any("Gallivan" in r for r in reasons6), f"fold_count=6 should fail Gallivan: {reasons6}"
 
     # Symmetric +/- elevon asymmetry must yield nearly identical perturbed composite scores
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu", perturbation_weight=0.25)

@@ -155,10 +155,7 @@ def validate_crease_pattern_physics(
     """Audit a fold sequence for Gallivan thickness limits and flat-foldability."""
     reasons: List[str] = []
     thickness = paper_thickness_m(paper_gsm)
-    # Multi-axis origami nose folds (fold_count=5/6) tuck separate inner collar/flap layers
-    # rather than halving the entire stack again; cap effective sequential halvings at 5 for fold_count<=6.
-    eff_seq_folds = min(int(nose_fold_count), 5) if int(nose_fold_count) <= 6 else int(nose_fold_count)
-    required_len = gallivan_min_fold_length_m(thickness, eff_seq_folds)
+    required_len = gallivan_min_fold_length_m(thickness, int(nose_fold_count))
     available_len = max(1.0e-4, float(nose_length_ratio) * SHEET_LENGTH_M)
     thickness_ok = required_len <= available_len
     if not thickness_ok:
@@ -168,7 +165,7 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 0.5 and s.label != "body"]
+    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 5.0 and s.label != "body"]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
@@ -176,7 +173,7 @@ def validate_crease_pattern_physics(
         p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
         seg = (p0, p1, 1 if s.mountain else -1)
         raw_uv_segments.append(seg)
-        if not s.group and s.set_group_pair is None:
+        if s.set_group_pair is None:
             finite_uv_segments.append(seg)
     uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
 
@@ -311,8 +308,8 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+    except Exception as exc:
+        reasons.append(f"2.5D flat-foldability replay error: {exc}")
 
     vertex_merge_tol_m = 5.0e-4
 
@@ -378,11 +375,19 @@ def validate_crease_pattern_physics(
 
     has_boundary_crease = any((not _is_in(p0)) or (not _is_in(p1)) for p0, p1, _ in finite_uv_segments)
     base_anchors = [anc for anc, _ in vertex_clusters]
-    for p0, p1, sense_i in finite_uv_segments:
+    for idx_f, (p0, p1, sense_i) in enumerate(finite_uv_segments):
         p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
         p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
         for ep, other, hit in ((p0, p1, p0_hit), (p1, p0, p1_hit)):
-            if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
+            if not (_is_in(ep) and not hit):
+                continue
+            # Check if ep is joined by another segment in uv_segments (e.g. collinear L/R symmetry pair)
+            joined_other = any(
+                (math.hypot(ep[0] - q0[0], ep[1] - q0[1]) <= vertex_merge_tol_m or math.hypot(ep[0] - q1[0], ep[1] - q1[1]) <= vertex_merge_tol_m)
+                for j_idx, (q0, q1, _) in enumerate(finite_uv_segments)
+                if j_idx != idx_f
+            )
+            if not joined_other and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
 
@@ -423,7 +428,8 @@ def validate_crease_pattern_physics(
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
-    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
+    replay_failed = any(r.startswith('2.5D flat-foldability replay error:') for r in reasons)
+    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0) and (not replay_failed)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
         thickness_limit_ok=thickness_ok,

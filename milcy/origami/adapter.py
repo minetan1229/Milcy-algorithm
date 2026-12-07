@@ -64,8 +64,8 @@ def _segment_pierces_polygon_3d(
         + normal[1] * (p1[1] - origin[1])
         + normal[2] * (p1[2] - origin[2])
     )
-    # Require the segment to cross the plane cleanly on both sides beyond single-ply clearance (0.5 mm)
-    stack_clear = max(eps, 0.15e-3)
+    # Strict plane-crossing check (no 0.15mm deadband)
+    stack_clear = max(eps, 1.0e-6)
     if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
         return False
     denom = d0 - d1
@@ -95,23 +95,7 @@ def detect_strict_self_intersections(
         tolerance=tolerance,
         polygons=polygons,
     )
-    if hits and polygons is not None:
-        from milcy.origami.genome import _panels_intersect
 
-        fmap_hit = {int(f.fid): f for f in faces}
-        filtered_hits: List[Dict[str, Any]] = []
-        for h in hits:
-            fa_h = fmap_hit.get(int(h["face_a"]))
-            fb_h = fmap_hit.get(int(h["face_b"]))
-            if (
-                fa_h is not None
-                and fb_h is not None
-                and abs(_dot3(fa_h.normal, fb_h.normal)) < 0.995
-                and not _panels_intersect(fa_h, fb_h, fa_h.poly3d, fb_h.poly3d, tolerance)
-            ):
-                continue
-            filtered_hits.append(h)
-        hits = filtered_hits
     seen_pairs = {
         (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
         for h in hits
@@ -125,7 +109,7 @@ def detect_strict_self_intersections(
     polys: List[Sequence[Tuple[float, float, float]]] = [
         (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
     ]
-    eps_box = max(float(tolerance), 1.6e-3)
+    eps_box = max(float(tolerance), 1.0e-4)
     aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
     for idx, pts in enumerate(polys):
         if len(pts) < 3:
@@ -155,7 +139,6 @@ def detect_strict_self_intersections(
             continue
         fi = faces[i]
         pi = polys[i]
-        raw_pi = fi.poly3d
         ix0, ix1, iy0, iy1, iz0, iz1 = bi
         fid_i = fi.fid
         for j in range(i + 1, count):
@@ -171,27 +154,21 @@ def detect_strict_self_intersections(
                 continue
             pj = polys[j]
 
+            from milcy.origami.geometry_utils import panels_intersect_3d
+
             pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
+            if abs(_dot3(fi.normal, fj.normal)) < 0.995 and len(pi) >= 3 and len(pj) >= 3:
+                pierced = panels_intersect_3d(pi, fi.normal, pj, fj.normal, eps=max(tolerance, 1.0e-6))
+            if not pierced:
+                for k in range(len(pi)):
+                    if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
+                        pierced = True
+                        break
             if not pierced:
                 for k in range(len(pj)):
                     if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
                         pierced = True
                         break
-            # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
-            if pierced and polygons is not None:
-                raw_pj = list(fj.poly3d)
-                raw_pierced = any(
-                    _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
-                    for k in range(len(raw_pi))
-                ) or any(
-                    _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
-                    for k in range(len(raw_pj))
-                )
-                pierced = raw_pierced
             if not pierced:
                 n_dot = abs(
                     fi.normal[0] * fj.normal[0]
@@ -223,29 +200,7 @@ def detect_strict_self_intersections(
                                 break
                         if pierced:
                             break
-                    # Exclude artificial V-keel inward layer-separation collisions when unseparated poly3d do not cross
-                    if pierced and polygons is not None:
-                        raw_pj = fj.poly3d
-                        raw_cross = any(
-                            segments_cross(
-                                raw_pi[ki],
-                                raw_pi[(ki + 1) % len(raw_pi)],
-                                raw_pj[kj],
-                                raw_pj[(kj + 1) % len(raw_pj)],
-                                edge_eps,
-                            )
-                            for ki in range(len(raw_pi))
-                            for kj in range(len(raw_pj))
-                        )
-                        if not raw_cross:
-                            raw_cross = any(
-                                _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
-                                for k in range(len(raw_pi))
-                            ) or any(
-                                _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
-                                for k in range(len(raw_pj))
-                            )
-                        pierced = raw_cross
+
 
             if pierced:
                 seen_pairs.add(pair_key)
@@ -470,6 +425,7 @@ def detect_hinge_layer_penetrations(
 
     hits: List[Dict[str, Any]] = []
     seen_edges: set[Tuple[int, int, str]] = set()
+    coplanar_hinges: List[Tuple[int, int, int, int, Vec3, Vec3, Vec3, Vec3]] = []
     for pf in pfaces:
         fa = fmap.get(pf.fid)
         if fa is None or not fa.poly3d or not pf.poly3d:
@@ -494,6 +450,20 @@ def detect_hinge_layer_penetrations(
             if lb_idx is None:
                 continue
             lo_l, hi_l = (la_idx, lb_idx) if la_idx < lb_idx else (lb_idx, la_idx)
+            a_pt_chk, b_pt_chk = lk.a, lk.b
+            if hi_l > lo_l and math.sqrt((b_pt_chk[0] - a_pt_chk[0]) ** 2 + (b_pt_chk[1] - a_pt_chk[1]) ** 2 + (b_pt_chk[2] - a_pt_chk[2]) ** 2) > 5.0e-4:
+                coplanar_hinges.append(
+                    (
+                        int(fa.fid),
+                        int(fb.fid),
+                        int(lo_l),
+                        int(hi_l),
+                        fa.normal,
+                        fa.centroid3d,
+                        (a_pt_chk[0], a_pt_chk[1] + dy, a_pt_chk[2]),
+                        (b_pt_chk[0], b_pt_chk[1] + dy, b_pt_chk[2]),
+                    )
+                )
             if hi_l - lo_l <= 1:
                 continue
             a_pt, b_pt = lk.a, lk.b
@@ -555,6 +525,48 @@ def detect_hinge_layer_penetrations(
                             "type": "hinge_layer_penetration",
                         }
                     )
+
+    # Justin paired-hinge crossing condition: L(A) < L(C) < L(B) < L(D) on overlapping coplanar hinges
+    n_h = len(coplanar_hinges)
+    for i in range(n_h):
+        fa1, fb1, lo1, hi1, n1, c1, p1a, p1b = coplanar_hinges[i]
+        for j in range(i + 1, n_h):
+            fa2, fb2, lo2, hi2, n2, c2, p2a, p2b = coplanar_hinges[j]
+            if fa1 in (fa2, fb2) or fb1 in (fa2, fb2):
+                continue
+            if not ((lo1 < lo2 < hi1 < hi2) or (lo2 < lo1 < hi2 < hi1)):
+                continue
+            if abs(_dot3(n1, n2)) < 0.9999:
+                continue
+            if abs(_dot3(_sub3(c2, c1), n1)) > 1.0e-4:
+                continue
+            proj = _project_polygon([p1a, p1b, p2a, p2b], n1)
+            q1a, q1b, q2a, q2b = proj[0], proj[1], proj[2], proj[3]
+            crossed = segments_cross((q1a[0], q1a[1], 0.0), (q1b[0], q1b[1], 0.0), (q2a[0], q2a[1], 0.0), (q2b[0], q2b[1], 0.0), 1.0e-5)
+            if not crossed:
+                # Also detect overlapping collinear coplanar hinge segments
+                d1x, d1y = q1b[0] - q1a[0], q1b[1] - q1a[1]
+                l1 = math.hypot(d1x, d1y)
+                if l1 > 1.0e-6:
+                    ux, uy = d1x / l1, d1y / l1
+                    if (
+                        abs(ux * (q2a[1] - q1a[1]) - uy * (q2a[0] - q1a[0])) < 1.0e-4
+                        and abs(ux * (q2b[1] - q1a[1]) - uy * (q2b[0] - q1a[0])) < 1.0e-4
+                    ):
+                        t0 = ux * (q2a[0] - q1a[0]) + uy * (q2a[1] - q1a[1])
+                        t1 = ux * (q2b[0] - q1a[0]) + uy * (q2b[1] - q1a[1])
+                        if min(l1, max(t0, t1)) - max(0.0, min(t0, t1)) > 5.0e-4:
+                            crossed = True
+            if crossed:
+                hits.append(
+                    {
+                        "face_a": fa1,
+                        "face_b": fb1,
+                        "pierced_face": fa2,
+                        "pierced_face_b": fb2,
+                        "type": "justin_hinge_crossing",
+                    }
+                )
     return hits
 
 
@@ -849,10 +861,16 @@ def validate_tier0(
         reasons.append(
             f"Keel length {geom.keel_length_m * 1000.0:.1f}mm < required {active_thresh.min_grip_length_m * 1000.0:.1f}mm"
         )
-    if not _invalid_nonneg(geom.keel_layers) and geom.keel_layers < active_thresh.min_grip_layers:
-        reasons.append(
-            f"Keel layers {geom.keel_layers} < required {active_thresh.min_grip_layers}"
-        )
+    if not _invalid_nonneg(geom.keel_layers):
+        if geom.keel_layers < active_thresh.min_grip_layers:
+            reasons.append(
+                f"Keel layers {geom.keel_layers} < required {active_thresh.min_grip_layers}"
+            )
+        max_kl = int(getattr(active_thresh, "max_grip_layers", 24))
+        if geom.keel_layers > max_kl:
+            reasons.append(
+                f"Keel layers {geom.keel_layers} > max physical limit {max_kl}"
+            )
     pen_raw = getattr(geom, "penetrations", None)
     pen_count: Optional[int] = None
     pen_invalid = False
@@ -919,12 +937,16 @@ def validate_tier0(
                 reasons.append("Degenerate wing_area_m2 (must be > 0)")
             if not (float(dims["wingspan_m"]) > 0.0):
                 reasons.append("Degenerate wingspan_m (must be > 0)")
-            elif float(dims["wingspan_m"]) > 0.211:
+            elif float(dims["wingspan_m"]) > 0.210 + 1.0e-6:
                 reasons.append(
-                    f"Uncut A4 span violation: wingspan {float(dims['wingspan_m']) * 1000.0:.1f} mm exceeds 210 mm sheet width"
+                    f"Uncut A4 span violation: wingspan {float(dims['wingspan_m']) * 1000.0:.1f} mm exceeds 210.0 mm sheet width"
                 )
             if not (float(dims["chord_m"]) > 0.0):
                 reasons.append("Degenerate chord_m (must be > 0)")
+            elif float(dims["chord_m"]) > 0.297 + 1.0e-6:
+                reasons.append(
+                    f"Uncut A4 length violation: chord {float(dims['chord_m']) * 1000.0:.1f} mm exceeds 297.0 mm sheet length"
+                )
             if not (float(dims["planform_area_m2"]) > 1.0e-5):
                 reasons.append("Degenerate planform_area_m2 (must be > 1.0e-5)")
     except (TypeError, ValueError, AttributeError):
@@ -1019,6 +1041,20 @@ def validate_tier0(
                     )
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
+
+    # Unfolded A4 sheet area conservation check (0.210 * 0.297 = 0.06237 m^2)
+    cached_fold_a = getattr(candidate, "_folded_cache", None)
+    folded_for_area = (
+        cached_fold_a[1]
+        if (isinstance(cached_fold_a, tuple) and len(cached_fold_a) == 2)
+        else (candidate.raw_genome if hasattr(candidate.raw_genome, "total_area_m2") else None)
+    )
+    if folded_for_area is not None and hasattr(folded_for_area, "total_area_m2"):
+        tot_area = _parse_finite_float(getattr(folded_for_area, "total_area_m2", None))
+        if tot_area is None or abs(tot_area - PURE_A4_SHEET_AREA_M2) > 2.0e-4:
+            reasons.append(
+                f"Uncut A4 area conservation violation: total_area_m2={tot_area!r} != {PURE_A4_SHEET_AREA_M2:.5f}"
+            )
 
     # Post-ballast CG must remain physically inside the A4 nose envelope
     if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:

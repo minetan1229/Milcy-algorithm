@@ -93,11 +93,11 @@ def _segment_triangle_intersect(
     inv_det = 1.0 / det
     s = p0 - v0
     u = float(np.dot(s, h)) * inv_det
-    if u < -eps or u > 1.0 + eps:
+    if u <= eps or u >= 1.0 - eps:
         return False
     q = np.cross(s, e1)
     v = float(np.dot(d, q)) * inv_det
-    if v < -eps or u + v > 1.0 + eps:
+    if v <= eps or u + v >= 1.0 - eps:
         return False
     t = float(np.dot(e2, q)) * inv_det
     return eps < t < 1.0 - eps

@@ -1185,6 +1185,14 @@ def assign_layers(
             )
             if normal_dist > MAX_LAYER_STACK_GAP_M:
                 continue
+            # Never merge opposite sides of the keel centerline into one lateral keel stack
+            if abs(fi.normal[2]) > 0.5 and abs(fj.normal[2]) > 0.5:
+                li, ri = fi.group.endswith("_l"), fi.group.endswith("_r")
+                lj, rj = fj.group.endswith("_l"), fj.group.endswith("_r")
+                if (li and rj) or (ri and lj):
+                    continue
+                if not (li or ri or lj or rj) and fi.centroid3d[2] * fj.centroid3d[2] < -1.0e-8:
+                    continue
             union(i, j)
 
     clusters: Dict[int, List[int]] = {}
@@ -1199,6 +1207,26 @@ def assign_layers(
             continue
         lead = max(members, key=lambda i: faces[i].area_m2)
         ref = faces[lead].normal
+        # Orient predominantly lateral clusters outward away from centerline z=0 so
+        # right keel stacks along +z and left keel stacks along -z (zero centerline crossing).
+        if abs(ref[2]) > 0.5:
+            has_r = any(faces[i].group.endswith("_r") for i in members)
+            has_l = any(faces[i].group.endswith("_l") for i in members)
+            if has_r and not has_l:
+                if ref[2] < 0.0:
+                    ref = (-ref[0], -ref[1], -ref[2])
+            elif has_l and not has_r:
+                if ref[2] > 0.0:
+                    ref = (-ref[0], -ref[1], -ref[2])
+            else:
+                area_sum = sum(faces[i].area_m2 for i in members)
+                mean_z = (
+                    sum(faces[i].area_m2 * faces[i].centroid3d[2] for i in members) / area_sum
+                    if area_sum > 1.0e-12
+                    else faces[lead].centroid3d[2]
+                )
+                if (mean_z > 1.0e-6 and ref[2] < 0.0) or (mean_z < -1.0e-6 and ref[2] > 0.0):
+                    ref = (-ref[0], -ref[1], -ref[2])
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
