@@ -144,7 +144,7 @@ class MCTSOrigamiGenerator:
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
-            ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
+            ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.42, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
             ("elevon_up", replace(base, wing=replace(base.wing, elevon_left_deg=min(8.0, base.wing.elevon_left_deg + 1.5), elevon_right_deg=min(8.0, base.wing.elevon_right_deg + 1.5)))),
             ("elevon_down", replace(base, wing=replace(base.wing, elevon_left_deg=max(-2.0, base.wing.elevon_left_deg - 1.5), elevon_right_deg=max(-2.0, base.wing.elevon_right_deg - 1.5)))),

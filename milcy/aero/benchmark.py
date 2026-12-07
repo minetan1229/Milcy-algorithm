@@ -555,7 +555,7 @@ class DeterministicFlightBenchmark:
                     cd0_form_ref=(polar_low.cd0_form_ref * 1.20) if polar_low.cd0_form_ref is not None else None,
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
-                    cm0=polar_low.cm0 - 0.015,
+                    cm0=polar_low.cm0 + max(-0.012, min(-0.002, float(polar_low.cm_alpha) * math.radians(1.5))),
                     cm_alpha=cm_a_pert,
                     static_margin_norm=sm_norm_pert,
                 )
@@ -632,7 +632,8 @@ class DeterministicFlightBenchmark:
                             pert_b_neg.deterministic_score,
                         )
                         w = self.perturbation_weight
-                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2] * stab_factor
+                        pert_gate = 0.15 if worst_pert <= 0.0 else 1.0
+                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2] * stab_factor * pert_gate
                     else:
                         worst_pert = nominal_score
                         composite = nominal_score * batch_flex[k][2] * stab_factor
@@ -787,7 +788,7 @@ class DeterministicFlightBenchmark:
                     cd0_form_ref=(polar_low.cd0_form_ref * 1.20) if polar_low.cd0_form_ref is not None else None,
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
-                    cm0=polar_low.cm0 - 0.015,
+                    cm0=polar_low.cm0 + max(-0.012, min(-0.002, float(polar_low.cm_alpha) * math.radians(1.5))),
                     cm_alpha=cm_a_pert,
                     static_margin_norm=sm_norm_pert,
                 ),
@@ -854,7 +855,8 @@ class DeterministicFlightBenchmark:
                 pert_b_neg.deterministic_score,
             )
             w = self.perturbation_weight
-            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
+            pert_gate = 0.15 if worst_pert <= 0.0 else 1.0
+            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor * pert_gate
         else:
             worst_pert = nominal_score
             composite = nominal_score * stiff_factor * stab_factor

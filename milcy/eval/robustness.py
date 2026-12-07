@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import List, Optional
 
-from milcy.aero.benchmark import DeterministicFlightBenchmark, apply_aeroelastic_flex_to_polar, static_pitch_stability_factor
+from milcy.aero.benchmark import DeterministicFlightBenchmark, apply_aeroelastic_flex_to_polar, stall_and_zoom_factor, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
 
@@ -187,7 +187,7 @@ class RobustnessEvaluator:
         combined_score = sum(_flight_quality(r) for r in results[14:16]) / 2.0
         real_world_score = 0.35 * fold_asym_score + 0.35 * cg_shift_score + 0.30 * combined_score
 
-        stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
+        stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta) * stall_and_zoom_factor(polar, results[5].max_altitude_m, results[7].max_altitude_m, 1.5)
         overall = (
             0.30 * dryden_rate
             + 0.25 * jitter_score
