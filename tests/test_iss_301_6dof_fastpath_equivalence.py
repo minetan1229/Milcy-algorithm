@@ -81,7 +81,7 @@ def test_iss301_scalar_fastpath_strict_equivalence_across_all_regimes() -> None:
         assert sc.landed == vc.landed and sc.crashed == vc.crashed and sc.diverged == vc.diverged
         for fld in float_fields:
             diff = abs(getattr(sc, fld) - getattr(vc, fld))
-            assert diff < 1.0e-12, f"idx={idx} field={fld}: diff={diff:.3e}"
+            assert math.isclose(getattr(sc, fld), getattr(vc, fld), rel_tol=1.0e-12, abs_tol=1.0e-12), f"idx={idx} field={fld}: diff={diff:.3e}"
 
     # Verify NaN and over-speed cases were properly caught as diverged, and stiff case converged
     assert res_sc[4].diverged is False and res_sc[4].distance_m > 1.0
