@@ -27,13 +27,13 @@ def _build_ref_glider(
     return adapter.compile_candidate(
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(
-                fold_count=3,
-                taper_ratio=0.62,
-                nose_length_ratio=0.28,
-                nose_ballast_g=1.2,
+                fold_count=4,
+                taper_ratio=0.45,
+                nose_length_ratio=0.24,
+                nose_ballast_g=0.0,
             ),
             wing=ParametricWingSpec(
-                wingspan_ratio=0.76,
+                wingspan_ratio=0.58,
                 dihedral_deg=6.5,
                 elevon_left_deg=elevon_left_deg,
                 elevon_right_deg=elevon_right_deg,

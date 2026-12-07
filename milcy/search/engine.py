@@ -161,14 +161,14 @@ class MAPElitesEngine:
                 if candidate.descriptor is not None and candidate.benchmark is not None and candidate.benchmark.valid:
                     self._update_island(idx % self.num_islands, candidate)
 
-        # Ensure at least one statically stable nose-ballasted seed enters the initial archive
+        # Ensure at least one statically stable pure-paper seed enters the initial archive
         has_stable_seed = any(
             (c.descriptor is not None and c.descriptor.static_stability > 0.05)
             for _, c in self.archive.cells.values()
         )
         if not has_stable_seed:
             stable_cfg = ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=1.3),
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=0.0),
                 wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=3.0, elevon_right_deg=3.0),
             )
             stable_cand = self.adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed")

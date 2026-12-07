@@ -162,12 +162,12 @@ def test_iss302_compile_candidate_parity_and_scanline_exactness_across_configs()
         for fc in (3, 4, 5, 6)
     ] + [
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.62, nose_length_ratio=0.30, nose_ballast_g=1.0),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.62, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08, crease_offset_u=0.52),
             wing=ParametricWingSpec(wingspan_ratio=0.76, dihedral_deg=5.0, elevon_left_deg=4.0, elevon_right_deg=1.0),
         ),
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.50, nose_length_ratio=0.25, nose_ballast_g=0.8),
+            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.50, nose_length_ratio=0.25, nose_ballast_g=0.0),
             wing=ParametricWingSpec(wingspan_ratio=0.70, dihedral_deg=4.0, elevon_left_deg=0.0, elevon_right_deg=0.0, has_winglet=False),
         ),
         ParametricOrigamiConfig(

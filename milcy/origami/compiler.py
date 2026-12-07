@@ -61,9 +61,20 @@ def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
 
+def sanitize_paper_gsm(paper_gsm: float) -> float:
+    """Return a physically positive finite paper grammage [g/m^2] (>= 20.0, fallback 80.0)."""
+    try:
+        gsm = float(paper_gsm)
+    except (TypeError, ValueError):
+        return 80.0
+    if not math.isfinite(gsm) or gsm <= 0.0:
+        return 80.0
+    return max(gsm, 20.0)
+
+
 def paper_thickness_m(paper_gsm: float) -> float:
     """Compute physical sheet thickness t = (gsm * 1e-3) / rho in metres."""
-    safe_gsm = max(float(paper_gsm), 20.0)
+    safe_gsm = sanitize_paper_gsm(paper_gsm)
     return (safe_gsm * 1.0e-3) / PAPER_BULK_DENSITY_KGM3
 
 
@@ -148,25 +159,33 @@ def _segment_intersection_2d(
 
 def validate_crease_pattern_physics(
     steps: Sequence[FoldStep],
-    paper_gsm: float = 100.0,
+    paper_gsm: float = 80.0,
     nose_fold_count: int = 4,
     nose_length_ratio: float = 0.28,
 ) -> FoldabilityAuditResult:
     """Audit a fold sequence for Gallivan thickness limits and flat-foldability."""
     reasons: List[str] = []
-    thickness = paper_thickness_m(paper_gsm)
+    try:
+        raw_gsm = float(paper_gsm)
+    except (TypeError, ValueError):
+        raw_gsm = float("nan")
+    thickness = paper_thickness_m(raw_gsm)
     # Multi-axis origami nose folds (fold_count=5/6) tuck separate inner collar/flap layers
     # rather than halving the entire stack again; cap effective sequential halvings at 5 for fold_count<=6.
     eff_seq_folds = min(int(nose_fold_count), 5) if int(nose_fold_count) <= 6 else int(nose_fold_count)
     required_len = gallivan_min_fold_length_m(thickness, eff_seq_folds)
     available_len = max(1.0e-4, float(nose_length_ratio) * SHEET_LENGTH_M)
-    thickness_ok = required_len <= available_len
-    if not thickness_ok:
-        reasons.append(
-            f"Paper thickness bend limit exceeded: {nose_fold_count} folds at "
-            f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
-            f"available nose length {available_len * 1000.0:.1f}mm"
-        )
+    if not math.isfinite(raw_gsm) or raw_gsm <= 0.0:
+        thickness_ok = False
+        reasons.append(f"Non-finite or non-positive paper_gsm: {paper_gsm!r}")
+    else:
+        thickness_ok = required_len <= available_len
+        if not thickness_ok:
+            reasons.append(
+                f"Paper thickness bend limit exceeded: {nose_fold_count} folds at "
+                f"{raw_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
+                f"available nose length {available_len * 1000.0:.1f}mm"
+            )
 
     flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 0.5 and s.label != "body"]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []

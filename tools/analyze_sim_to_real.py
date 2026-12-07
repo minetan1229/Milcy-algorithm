@@ -86,7 +86,7 @@ def _config_from_dict(raw: Dict[str, Any]) -> ParametricOrigamiConfig:
         nose=ParametricNoseSpec(**nose) if isinstance(nose, dict) else ParametricNoseSpec(),
         keel=ParametricKeelSpec(**keel) if isinstance(keel, dict) else ParametricKeelSpec(),
         wing=ParametricWingSpec(**wing) if isinstance(wing, dict) else ParametricWingSpec(),
-        paper_gsm=float(raw.get("paper_gsm", 100.0)),
+        paper_gsm=float(raw.get("paper_gsm", 80.0)),
     )
 
 

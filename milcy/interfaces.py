@@ -262,7 +262,7 @@ class ParametricNoseSpec:
     fold_count: int = 4  # 3..6 folds
     taper_ratio: float = 0.65  # 0.4..0.85
     nose_length_ratio: float = 0.28  # fraction of sheet length
-    nose_ballast_g: float = 0.0  # Optional physical nose ballast [g] (0.0 = pure paper, up to 1.5g clip)
+    nose_ballast_g: float = 0.0  # Pure A4 paper spec: external nose ballast forbidden (must be 0.0)
     fold_angles_deg: Tuple[float, ...] = (180.0, -180.0, 180.0, -180.0)
 
 
@@ -299,7 +299,7 @@ class ParametricOrigamiConfig:
     nose: ParametricNoseSpec = field(default_factory=ParametricNoseSpec)
     keel: ParametricKeelSpec = field(default_factory=ParametricKeelSpec)
     wing: ParametricWingSpec = field(default_factory=ParametricWingSpec)
-    paper_gsm: float = 100.0
+    paper_gsm: float = 80.0
     grain_angle_deg: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
@@ -345,7 +345,7 @@ class ParametricOrigamiConfig:
             nose=ParametricNoseSpec(**nose_raw),
             keel=ParametricKeelSpec(**keel_raw),
             wing=ParametricWingSpec(**wing_raw),
-            paper_gsm=float(data.get("paper_gsm", 100.0)),
+            paper_gsm=float(data.get("paper_gsm", 80.0)),
             grain_angle_deg=float(data.get("grain_angle_deg", 0.0)),
         )
 

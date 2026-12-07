@@ -28,9 +28,12 @@ def test_low_ar_suite_tier0_valid_and_target_ar_bands() -> None:
 
     adapter = OrigamiAdapter()
     measured_ars = []
+    from dataclasses import replace as _dc_replace
+
     for cid, cfg, sweeps in suite:
         assert len(sweeps) == 3
-        cand = adapter.compile_candidate(cfg, candidate_id=cid)
+        pure_cfg = _dc_replace(cfg, nose=_dc_replace(cfg.nose, nose_ballast_g=0.0), paper_gsm=80.0)
+        cand = adapter.compile_candidate(pure_cfg, candidate_id=cid)
         assert cand.geometry is not None
         assert cand.metadata.get("tier0_valid") is True, f"{cid} failed Tier-0: {cand.metadata.get('tier0_reasons')}"
         s_ref = float(cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2)

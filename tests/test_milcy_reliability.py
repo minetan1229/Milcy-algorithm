@@ -38,7 +38,7 @@ def test_aeroelastic_flex_updates_cl_beta_and_hf_syncs_descriptor() -> None:
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(nose_ballast_g=1.4),
+        nose=ParametricNoseSpec(nose_ballast_g=0.0),
         wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=3.0),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="hf-sync-01")
@@ -69,8 +69,8 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
     )
     stable = adapter.compile_candidate(
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(nose_ballast_g=1.5),
-            wing=ParametricWingSpec(elevon_left_deg=4.0, elevon_right_deg=4.0),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.45, nose_length_ratio=0.24, nose_ballast_g=0.0),
+            wing=ParametricWingSpec(wingspan_ratio=0.58, dihedral_deg=5.0, elevon_left_deg=3.0, elevon_right_deg=3.0),
         ),
         candidate_id="stable-01",
     )
@@ -166,15 +166,15 @@ def test_crossover_parametric_config_produces_valid_child() -> None:
     from milcy.search.mutation import crossover_parametric_config
 
     pa = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(fold_count=3, nose_length_ratio=0.45, nose_ballast_g=1.4),
+        nose=ParametricNoseSpec(fold_count=3, nose_length_ratio=0.45, nose_ballast_g=0.0),
         wing=ParametricWingSpec(wingspan_ratio=0.80, dihedral_deg=4.0, elevon_left_deg=2.0, elevon_right_deg=2.0),
     )
     pb = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.30, nose_ballast_g=0.6),
+        nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.30, nose_ballast_g=0.0),
         wing=ParametricWingSpec(wingspan_ratio=0.65, dihedral_deg=2.0, elevon_left_deg=4.0, elevon_right_deg=4.0),
     )
     child = crossover_parametric_config(pa, pb, rng=random.Random(42))
-    assert 0.6 <= child.nose.nose_ballast_g <= 1.4
+    assert child.nose.nose_ballast_g == 0.0
     assert 0.65 <= child.wing.wingspan_ratio <= 0.80
     cand = OrigamiAdapter().compile_candidate(child, candidate_id="xover-01")
     assert cand.metadata["tier0_valid"] is True

@@ -63,7 +63,7 @@ def _write_synthetic_csv(path: Path, pairs: list[tuple[str, float, list[float]]]
                         "measured_distance_m": f"{m:.4f}",
                         "flight_time_s": "1.50",
                         "lateral_deviation_m": "0.20",
-                        "paper_gsm": "100.0",
+                        "paper_gsm": "80.0",
                         "notes": "",
                     }
                 )

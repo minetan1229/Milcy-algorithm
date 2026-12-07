@@ -53,17 +53,17 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
     """Return reproducible hand-designed reference paper-airplane baselines."""
     return {
         "ref_classic_dart": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=1.0),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.07),
             wing=ParametricWingSpec(wingspan_ratio=0.62, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=False),
         ),
         "ref_balanced_glider": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=1.2),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
             wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
         "ref_wide_glider": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=1.0),
+            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.75, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
             wing=ParametricWingSpec(wingspan_ratio=0.88, dihedral_deg=5.0, elevon_left_deg=3.0, elevon_right_deg=3.0, has_winglet=True),
         ),
@@ -83,7 +83,7 @@ def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
             fold_count=rng.choice((3, 4, 5, 6)),
             taper_ratio=rng.uniform(0.45, 0.82),
             nose_length_ratio=rng.uniform(0.22, 0.36),
-            nose_ballast_g=rng.uniform(0.0, 1.5),
+            nose_ballast_g=0.0,
         ),
         keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.05, 0.11)),
         wing=ParametricWingSpec(
@@ -94,7 +94,7 @@ def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
             has_winglet=has_wl,
             winglet_angle_deg=rng.uniform(25.0, 85.0) if has_wl else 0.0,
         ),
-        paper_gsm=rng.uniform(80.0, 120.0),
+        paper_gsm=rng.uniform(75.0, 85.0),
     )
 
 

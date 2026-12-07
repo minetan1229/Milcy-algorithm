@@ -151,7 +151,7 @@ def test_p1_trim_preserves_vlm_static_margin_descriptor() -> None:
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(device="cpu")
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(nose_length_ratio=0.35, nose_ballast_g=1.0),
+        nose=ParametricNoseSpec(nose_length_ratio=0.35, nose_ballast_g=0.0),
         wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="desc_check")
@@ -186,13 +186,13 @@ def test_p1_nose_ballast_and_length_ratio_consistency() -> None:
 
     cfg_h = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.50),
-        paper_gsm=160.0,
+        paper_gsm=80.0,
     )
     c_h = OrigamiAdapter().compile_candidate(cfg_h, candidate_id="heavy_5fold")
     assert c_h.metadata["tier0_valid"] is True
 
     mut = mutate_parametric_config(cfg_b, mutation_rate=0.0, rng=random.Random(1))
-    assert mut.nose.nose_ballast_g == cfg_b.nose.nose_ballast_g
+    assert mut.nose.nose_ballast_g == 0.0
 
 
 def test_p1_batch_iterations_respects_mutation_rate_and_updates_islands() -> None:
@@ -456,7 +456,7 @@ def test_phase1_mcts_and_mutation_cap_fold_count_and_explore_ballast() -> None:
     root = MCTSNode(config=base)
     mcts._expand_node(root, visited_keys=set())
     descs = {c.action_desc for c in root.children}
-    assert "nose_add_ballast" in descs
+    assert "nose_add_ballast" not in descs
     assert all(c.config.nose.fold_count <= 5 for c in root.children)
 
 
