@@ -244,7 +244,24 @@ def _run_variant(
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
+    if variant == "no_mcts":
+        rng_boot = random.Random(seed + 1000)
+        attempts = 0
+        seeded = 0
+        while seeded < max(1, bootstrap_count) and attempts < max(16, bootstrap_count * 12):
+            attempts += 1
+            cfg_r = _sample_uniform_config(rng_boot)
+            cand_r = engine.adapter.compile_candidate(cfg_r, candidate_id=f"rand-boot-{seed}-{attempts:03d}")
+            ok_r, _ = validate_tier0(cand_r)
+            if not ok_r:
+                continue
+            train_bench.evaluate_candidate(cand_r)
+            obs_r = cand_r.benchmark.composite_score if (cand_r.benchmark and cand_r.benchmark.valid) else 0.0
+            engine.surrogate.observe(cand_r.config, obs_r, feasible=bool(cand_r.benchmark and cand_r.benchmark.valid and obs_r > 0.0))
+            archive.add_candidate(cand_r)
+            seeded += 1
+    else:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
     if batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
@@ -255,6 +272,19 @@ def _run_variant(
     elites = archive.get_elites()
     if train_pert != eval_benchmark.perturbation_weight and elites:
         eval_benchmark.evaluate_batch(elites)
+    if variant != "no_trim" and elites:
+        from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+        best_e = max(elites, key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0)
+        trim_bench = eval_benchmark if train_pert != eval_benchmark.perturbation_weight else train_bench
+        NelderMeadTrimOptimizer(
+            adapter=engine.adapter,
+            benchmark=trim_bench,  # type: ignore[arg-type]
+            max_iter=5,
+            elevon_bounds=(-4.0, 8.0),
+            dihedral_bounds=(0.0, 8.0),
+            high_fidelity=False,
+        ).optimize_trim(best_e)
     scores = [float(e.benchmark.composite_score) for e in elites if e.benchmark and e.benchmark.valid]
     stage4 = _evaluate_stage4_best(archive, rob_eval, seed=seed)
     return {
@@ -306,7 +336,7 @@ def run_paper_benchmarks(
     mcts_iterations: int = 12,
     batch_size: int = 4,
     duration_s: float = 4.0,
-    variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "random_search"),
+    variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_mcts", "no_trim", "no_perturbation", "random_search"),
     output_dir: Path | None = None,
 ) -> Dict[str, Any]:
     """Execute multi-seed ablation & reference baseline benchmark suite."""
@@ -402,10 +432,16 @@ def run_paper_benchmarks(
         holm_best = holm_bonferroni_adjust(raw_p_best)
         holm_qd = holm_bonferroni_adjust(raw_p_qd)
         holm_s4 = holm_bonferroni_adjust(raw_p_s4)
-        for v_c, pb, pq, ps in zip(comp_variants, holm_best, holm_qd, holm_s4):
-            summary[v_c]["mannwhitney_p_holm_best"] = float(pb)
-            summary[v_c]["mannwhitney_p_holm_qd"] = float(pq)
-            summary[v_c]["mannwhitney_p_holm_stage4"] = float(ps)
+        # Global Holm-Bonferroni across all (variants x 3 metrics) simultaneous comparisons
+        m_c = len(comp_variants)
+        holm_global = holm_bonferroni_adjust(raw_p_best + raw_p_qd + raw_p_s4)
+        for idx_c, v_c in enumerate(comp_variants):
+            summary[v_c]["mannwhitney_p_holm_best"] = float(holm_best[idx_c])
+            summary[v_c]["mannwhitney_p_holm_qd"] = float(holm_qd[idx_c])
+            summary[v_c]["mannwhitney_p_holm_stage4"] = float(holm_s4[idx_c])
+            summary[v_c]["mannwhitney_p_holm_global_best"] = float(holm_global[idx_c])
+            summary[v_c]["mannwhitney_p_holm_global_qd"] = float(holm_global[m_c + idx_c])
+            summary[v_c]["mannwhitney_p_holm_global_stage4"] = float(holm_global[2 * m_c + idx_c])
 
     provenance = _build_provenance()
     report: Dict[str, Any] = {
@@ -447,13 +483,14 @@ def run_paper_benchmarks(
                 "",
                 "## Multi-Seed Ablation & Baseline Comparison",
                 "",
-                "| Variant | Best Score (mean +/- std) | QD Score (mean +/- std) | Stage-4 (mean) | Coverage | Phys Evals | Wall (s) | p_Holm (Best) | Cliff's d (Best) | A12 (Best) |",
-                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                "| Variant | Best Score (mean +/- std) | QD Score (mean +/- std) | Stage-4 (mean) | Coverage | Phys Evals | Wall (s) | p_Holm (Best) | p_Holm_global (Best) | Cliff's d (Best) | A12 (Best) |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
         for v in variants:
             sv = summary[v]
             p_str = f"{sv['mannwhitney_p_holm_best']:.4f}" if "mannwhitney_p_holm_best" in sv else "-"
+            pg_str = f"{sv['mannwhitney_p_holm_global_best']:.4f}" if "mannwhitney_p_holm_global_best" in sv else "-"
             d_str = f"{sv['cliffs_delta_vs_full_best']:+.3f}" if "cliffs_delta_vs_full_best" in sv else "-"
             a_str = f"{sv['vargha_delaney_a12_vs_full_best']:.3f}" if "vargha_delaney_a12_vs_full_best" in sv else "-"
             md_lines.append(
@@ -463,7 +500,7 @@ def run_paper_benchmarks(
                 f"| {sv['coverage']['mean']:.3f} "
                 f"| {sv['physical_evals']['mean']:.1f} "
                 f"| {sv['wall_time_s']['mean']:.2f} "
-                f"| {p_str} | {d_str} | {a_str} |"
+                f"| {p_str} | {pg_str} | {d_str} | {a_str} |"
             )
         (output_dir / "paper_benchmarks.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     return report

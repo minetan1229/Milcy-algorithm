@@ -55,6 +55,10 @@ CSV_FIELDNAMES = (
     "flight_time_s",
     "lateral_deviation_m",
     "paper_gsm",
+    "nose_ballast_g",
+    "grain_angle_deg",
+    "launch_height_m",
+    "crash_or_diverge",
     "notes",
 )
 
@@ -111,10 +115,10 @@ def _load_additional_elites(path: Path) -> Dict[str, ParametricOrigamiConfig]:
 def init_template(
     output_csv: Path,
     *,
-    trials_per_design: int = 5,
+    trials_per_design: int = 10,
     elites_json: Optional[Path] = None,
     speed_class: str = "low_6ms",
-    duration_s: float = 4.0,
+    duration_s: float = 6.0,
     include_stage4: bool = True,
 ) -> Dict[str, Any]:
     """Generate a CSV recording template pre-populated with HEAD simulation predictions."""
@@ -166,6 +170,10 @@ def init_template(
                         "flight_time_s": "",
                         "lateral_deviation_m": "",
                         "paper_gsm": f"{float(cfg.paper_gsm):.1f}",
+                        "nose_ballast_g": f"{float(cfg.nose.nose_ballast_g):.3f}",
+                        "grain_angle_deg": f"{float(cfg.grain_angle_deg):.1f}",
+                        "launch_height_m": "1.50",
+                        "crash_or_diverge": "",
                         "notes": "",
                     }
                 )
@@ -428,7 +436,7 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
 
     p_init = sub.add_parser("init-template", help="Generate CSV recording template with HEAD simulation predictions.")
     p_init.add_argument("--output", type=str, required=True, help="Output CSV path.")
-    p_init.add_argument("--trials-per-design", type=int, default=5, help="Blank trial rows per design (default: 5).")
+    p_init.add_argument("--trials-per-design", type=int, default=10, help="Blank trial rows per design (default: 10).")
     p_init.add_argument("--elites-json", type=str, default=None, help="Optional JSON of additional elite designs.")
     p_init.add_argument(
         "--speed-class",
@@ -437,7 +445,7 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         default="low_6ms",
         help="Launch speed class for sim_distance_m column (default: low_6ms).",
     )
-    p_init.add_argument("--duration", type=float, default=4.0, help="Simulation duration [s] (default: 4.0).")
+    p_init.add_argument("--duration", type=float, default=6.0, help="Simulation duration [s] (default: 6.0).")
     p_init.add_argument("--skip-stage4", action="store_true", help="Skip Stage-4 robustness evaluation for fast template generation.")
 
     p_ana = sub.add_parser("analyze", help="Analyze recorded CSV trials and output JSON + Markdown report.")

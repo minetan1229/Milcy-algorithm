@@ -107,18 +107,20 @@ python tools/run_paper_benchmarks.py \
   - $C_m$ 符号一致率: `66.7%` → **`66.7%`**（追加した低 AR 2 機体の $\alpha = 4^\circ$ トリム近傍 $|C_m| \approx 0.001$ における微小符号反転を含む正直開示）
   - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0239`**, $C_D$ RMSE **`0.0055`**, $C_m$ RMSE **`0.0028`**, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
 - 同定パラメータ: `polhamus_kv = 1.219`、`cd0_form_offset = 0.0121`、`oswald_efficiency_cap = 0.582`、`x_ac_shift_c = +0.0030`（`active_bound_count = 0`）。
-- **残存する CFD・実験上の Limitations**: OpenFOAM 数値検証 4 課題（`yplus` 112 万セル細分化、低 AR 21 ケース拡張、$\alpha = 12^\circ$ `pimpleFoam` 比較、153 万セル ASME V&V 20 3 格子 GCI）はすべて実計算完了済み。残存課題は (1) 単一水密 CSG STL 化による完全 $y^+ \le 1$ および漸近 GCI 収束達成（v2 課題）、および (2) A4 実機 Sim-to-Real 飛行検証の 2 点に限定される。
+- **残存する CFD・実験上の Limitations**: OpenFOAM 数値検証 4 課題（`yplus` 112 万セル細分化、低 AR 21 ケース拡張、$\alpha = 12^\circ$ `pimpleFoam` 比較、153 万セル ASME V&V 20 3 格子 GCI）はすべて実計算完了済み。ただし、(1) 21 ケース校正（`docs/data/openfoam_calibration_report.json`）は **OpenFOAM v1912** で実行された一方、3 格子 ASME GCI・Phase B・`pimpleFoam` V&V（`cfd_vv_report.json` / `cfd_vv_phase_b_report.json`）は **OpenFOAM-v2512** で実行されており、ソルバーバージョンの混在が存在する。(2) 全 GCI 格子および $\alpha = 12^\circ$ 格子で `checkMesh mesh_ok=false`・$y^+ \gg 1$（Fine でも $y^+_{\max} = 17.60..26.82$）であり、完全漸近収束および $y^+ \le 1$ 達成には単一水密 CSG STL 化（v2 課題）が必要である。(3) **物理屋内飛行 Sim-to-Real 実測データは未取得（Simulation-only）** であり、実機検証は今後の課題である。
 
 ### 5.5 多シード基準ベンチマーク（10シード × 60反復、6 s: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
 
-この固定済み出力はシード `42..51`、60反復、1ラン6秒の設定（実物理評価は平均約61回/シード）です。生成元コミットは `f14fe5c` で、今回取り込んだ最新リモートコード上での再実行ではありません。したがって、統合後HEADの性能測定とは区別してください。参照手設計3機体のComposite Scoreは `ref_classic_dart=0.4685`, `ref_balanced_glider=0.9481`, `ref_wide_glider=0.4368`（すべて `valid=1`）です。
+`BILL-001`〜`BILL-007`（純粋A4 80g/m²・0gバラスト・無切断可展トリム・厳密3D非貫通・有界空力弾性・適応RK4 C99カーネル）統合後の実在制約コード上で、シード `42..51`、60反復、1ラン `6.0s`、探索行動空間 AR `[0.62, 1.25]` の条件で再実行した（生成元コミット: `1f3e3f182a69`）。参照手設計 3 機体の Composite Score は `ref_classic_dart=0.0306`, `ref_balanced_glider=0.5189`, `ref_wide_glider=0.1881`（すべて `valid=1`）である。
 
-| Variant | Best Score | QD Score | Stage-4 robustness | Coverage | Phys. evals | Wall (s) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 1.226 ± 0.108 | 11.314 ± 1.966 | 0.760 ± 0.022 | 0.074 | 60.7 | 12.07 |
-| `no_surrogate` | 1.161 ± 0.075 | 10.677 ± 2.304 | 0.720 ± 0.139 | 0.071 | 60.9 | 12.30 |
-| `no_perturbation` | 1.237 ± 0.104 | 11.269 ± 1.744 | 0.757 ± 0.031 | 0.071 | 60.3 | 6.60 |
-| `random_search` | 1.259 ± 0.112 | 16.136 ± 1.329 | 0.664 ± 0.133 | 0.161 | 60.7 | 11.17 |
+| Variant | Best Score | QD Score | Stage-4 robustness | Coverage | Phys. evals | Wall (s) | p_Holm (Best) | p_Holm_global (Best) | Cliff's d | A12 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full_milcy` | 0.878 ± 0.115 | 5.949 ± 1.271 | 0.482 ± 0.107 | 0.046 | 74.1 | 1.64 | - | - | - | - |
+| `no_surrogate` | 0.777 ± 0.157 | 4.605 ± 1.770 | 0.420 ± 0.105 | 0.039 | 72.5 | 1.64 | 0.4849 | 1.0000 | +0.420 | 0.710 |
+| `no_mcts` | 0.838 ± 0.092 | 5.551 ± 1.367 | 0.391 ± 0.134 | 0.044 | 74.9 | 1.56 | 1.0000 | 1.0000 | +0.240 | 0.620 |
+| `no_trim` | 0.850 ± 0.118 | 5.921 ± 1.273 | 0.500 ± 0.104 | 0.046 | 61.1 | 1.63 | 1.0000 | 1.0000 | +0.210 | 0.605 |
+| `no_perturbation` | 0.873 ± 0.156 | 5.764 ± 1.522 | 0.449 ± 0.148 | 0.062 | 60.0 | 1.50 | 1.0000 | 1.0000 | +0.020 | 0.510 |
+| `random_search` | 0.765 ± 0.086 | 5.257 ± 1.051 | 0.490 ± 0.127 | 0.053 | 74.1 | 1.69 | 0.1560 | 0.4681 | +0.580 | 0.790 |
 
-- Holm補正後、`full_milcy` は `random_search` よりStage-4 robustnessが高い（平均0.760 vs 0.664、$p_{Holm}=0.002306$、Cliff's $\delta=+0.90$、$\hat{A}_{12}=0.95$）。一方でQD Scoreは `random_search` が高い（16.136 vs 11.314、$p_{Holm}=0.000738$）。Best Scoreの差は有意ではありません（$p_{Holm}=0.94535$）。
-- `no_surrogate` / `no_perturbation` と `full_milcy` のBest/QD/Stage-4差も有意ではありません（各variantのHolm補正 $p$ は `0.4859/1.0/1.0`、`0.9454/1.0/1.0`）。Coverageにはこの出力内の有意差検定がありません。10シード・約61評価/シードの小規模条件であり、統計的結果の一般化には追加シード・より大きな評価予算が必要です。
+- **誠実な統計解釈**: `full_milcy` は `Best Score`（`0.878` vs `random_search` `0.765`, 生 $p = 0.0312$, Cliff's $\delta = +0.580$, $\hat{A}_{12} = 0.790$）および `QD Score`（`5.949` vs `5.257`）で平均値・中央値ともに最高を示したが、5変種比較の Holm 補正（$p_{\text{Holm}} = 0.1560$）および全15比較横断のグローバル Holm 補正（$p_{\text{Holm,global}} = 0.4681$）では `p < 0.05` の統計的有意差には到達しなかった。
+- 同様に `no_surrogate`（`QD Score` 生 $p = 0.0376$, $p_{\text{Holm,qd}} = 0.1882$, $p_{\text{Holm,global}} = 0.5269$）、`no_mcts`、`no_trim`、`no_perturbation` との差も Holm 補正後は有意ではない（60反復・10シード・平均74.1物理評価の小規模予算条件における検出力制約を正直に開示する）。C99 カーネルにより 1 ランあたりの実行時間は約 `1.64 s` まで高速化されている。
