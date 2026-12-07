@@ -81,11 +81,13 @@ def run_pipeline(
     trim_cfg = cfg.get("trim", {})
     surr_cfg = cfg.get("surrogate", {})
 
-    if grid_bins is not None:
-        bins: Tuple[int, int, int] = grid_bins
-    else:
-        raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
-        bins = (raw_bins[0], raw_bins[1], raw_bins[2])
+    raw_bins_in = grid_bins if grid_bins is not None else me_cfg.get("bins", [6, 6, 6])
+    if not isinstance(raw_bins_in, (list, tuple)) or len(raw_bins_in) != 3:
+        raise ValueError(f"map_elites.bins must contain exactly 3 positive integers, got {raw_bins_in!r}")
+    raw_bins = [int(x) for x in raw_bins_in]
+    if any(b <= 0 for b in raw_bins):
+        raise ValueError(f"map_elites.bins entries must all be > 0, got {raw_bins!r}")
+    bins: Tuple[int, int, int] = (raw_bins[0], raw_bins[1], raw_bins[2])
     if grid_ranges is None:
         wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.18, 0.34])]
         st_raw = [float(x) for x in me_cfg.get("stability_range", [0.10, 0.65])]

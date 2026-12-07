@@ -120,6 +120,10 @@ def export_faces_to_stl(
     nose_thickness_m: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
+    if not math.isfinite(float(thickness_m)) or float(thickness_m) <= 0.0:
+        raise ValueError(f"thickness_m must be finite and > 0, got {thickness_m!r}")
+    if nose_thickness_m is not None and (not math.isfinite(float(nose_thickness_m)) or float(nose_thickness_m) <= 0.0):
+        raise ValueError(f"nose_thickness_m must be finite and > 0, got {nose_thickness_m!r}")
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
     # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,

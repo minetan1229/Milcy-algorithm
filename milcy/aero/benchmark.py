@@ -130,7 +130,7 @@ def _summary_to_metric(speed_mps: float, res: FlightSummary, launch_altitude_m: 
         crashed=res.crashed,
         diverged=res.diverged,
         status=res.status,
-        bounce_count=0,
+        bounce_count=int(getattr(res, "bounce_count", 0)),
         max_abs_roll_deg=res.max_abs_roll_deg,
         ground_skim_fraction=res.ground_skim_fraction,
         launch_altitude_m=launch_altitude_m,

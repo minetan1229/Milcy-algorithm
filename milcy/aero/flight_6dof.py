@@ -211,9 +211,15 @@ class LightweightFlight6DoF:
         if B == 0:
             return []
 
+        dt_f = float(dt)
+        dur_f = float(duration_s)
+        if not math.isfinite(dt_f) or dt_f <= 0.0:
+            raise ValueError(f"dt must be finite and > 0, got {dt!r}")
+        if not math.isfinite(dur_f) or dur_f <= 0.0:
+            raise ValueError(f"duration_s must be finite and > 0, got {duration_s!r}")
         xp = self.backend.xp
-        dt = min(float(dt), 0.002)
-        steps = int(math.ceil(duration_s / dt))
+        dt = min(dt_f, 0.002)
+        steps = int(math.ceil(dur_f / dt))
 
         m = xp.maximum(xp.asarray(masses_kg, dtype=xp.float64), 1.0e-4)
         s_ref = xp.asarray([p.ref_area_m2 for p in polars], dtype=xp.float64)
