@@ -691,8 +691,10 @@ class LightweightFlight6DoF:
             diverged = diverged | bad_now
             still_ok = active & (~bad_now)
 
+            px_prev = y[:, 0]
+            py_prev = y[:, 1]
+            pz_prev = y[:, 2]
             y = xp.where(still_ok[:, None], y_next, y)
-            flight_t = xp.where(still_ok, flight_t + dt, flight_t)
             total_steps = xp.where(still_ok, total_steps + 1, total_steps)
 
             alt = y[:, 1]
@@ -716,10 +718,16 @@ class LightweightFlight6DoF:
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
+            denom_y = py_prev - alt
+            frac_raw = xp.where((py_prev > 0.0) & (denom_y > 1.0e-12), py_prev / xp.maximum(denom_y, 1.0e-12), 0.0)
+            frac_land = xp.clip(frac_raw, 0.0, 1.0)
+            flight_t = xp.where(hit_ground, flight_t + frac_land * dt, xp.where(still_ok, flight_t + dt, flight_t))
             is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (roll_deg > 85.0) | (y[:, 4] < -4.0))
             is_land = hit_ground & (~is_crash)
             crashed = crashed | is_crash
             landed = landed | is_land
+            y[:, 0] = xp.where(hit_ground, px_prev + frac_land * (y[:, 0] - px_prev), y[:, 0])
+            y[:, 2] = xp.where(hit_ground, pz_prev + frac_land * (y[:, 2] - pz_prev), y[:, 2])
             y[:, 1] = xp.where(hit_ground, 0.0, y[:, 1])
 
             active = still_ok & (~hit_ground)
@@ -975,7 +983,7 @@ class LightweightFlight6DoF:
                     gs2_y, gs2_z, rg, gy, gz = dvw * gs2_y + (1.0 - dvw) * gs1_y, dvw * gs2_z + (1.0 - dvw) * gs1_z, 0.25 * rg_s / 1.5, d_c1 * gs1_y + d_c2 * (dvw * gs2_y + (1.0 - dvw) * gs1_y), d_c1 * gs1_z + d_c2 * (dvw * gs2_z + (1.0 - dvw) * gs1_z)
                 wx, wy, wz, va_n = bwx + gx, bwy + gy, bwz + gz, sqrt((vwx - (bwx + gx)) ** 2 + (vwy - (bwy + gy)) ** 2 + (vwz - (bwz + gz)) ** 2)
                 n_sub = 1 if (l_dt := lam_dt_coeff * va_n) <= 1.5 else (128 if l_dt >= 192.0 else (2 if isnan(l_dt) else max(2, min(128, ceil(l_dt / 1.5)))))
-                sdt, h, c6, ld1, alpha1, vx1, px0, pz0 = dt / float(n_sub), 0.5 * dt / float(n_sub), dt / (6.0 * float(n_sub)), 0.0, 0.0, 0.0, px, pz
+                sdt, h, c6, ld1, alpha1, vx1, px0, py0, pz0 = dt / float(n_sub), 0.5 * dt / float(n_sub), dt / (6.0 * float(n_sub)), 0.0, 0.0, 0.0, px, py, pz
                 for sub_idx in range(n_sub):
                     k1 = _d(vwx, vwy, vwz, qw, qx, qy, qz, p, q, r, wx, wy, wz, rg)
                     k2 = _d(vwx + h * k1[3], vwy + h * k1[4], vwz + h * k1[5], qw + h * k1[6], qx + h * k1[7], qy + h * k1[8], qz + h * k1[9], p + h * k1[10], q + h * k1[11], r + h * k1[12], wx, wy, wz, rg)
@@ -986,12 +994,19 @@ class LightweightFlight6DoF:
                 if not isfinite(px * 0.0 + py * 0.0 + pz * 0.0 + vwx * 0.0 + vwy * 0.0 + vwz * 0.0 + qw * 0.0 + qx * 0.0 + qy * 0.0 + qz * 0.0 + p * 0.0 + q * 0.0 + r * 0.0) or (vn2 := vwx * vwx + vwy * vwy + vwz * vwz) > 6400.0 or (p * p + q * q + r * r) > 8100.0:
                     diverged, px, pz = True, px0, pz0
                     break
-                flight_t, tot_s, max_alt, r10s, r11s, r12s = flight_t + dt, tot_s + 1, (py if py > max_alt else max_alt), 2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)
+                tot_s, max_alt, r10s, r11s, r12s = tot_s + 1, (py if py > max_alt else max_alt), 2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)
                 r_deg, p_deg = fabs(atan2(-r12s, r11s)) * deg_per_rad, fabs(asin(-1.0 if r10s < -1.0 else (1.0 if r10s > 1.0 else r10s))) * deg_per_rad
                 max_roll, skim_s, steady_s, steady_ld = (r_deg if r_deg > max_roll else max_roll), skim_s + (1 if py < 0.15 else 0), steady_s + (1 if (is_st := fabs(alpha1) * deg_per_rad < 15.0 and r_deg < 35.0 and p_deg < 35.0 and vx1 > 1.0) else 0), steady_ld + ((0.0 if ld1 < 0.0 else (25.0 if ld1 > 25.0 else ld1)) if is_st else 0.0)
                 if py <= 0.0:
+                    denom_y = py0 - py
+                    frac_raw = (py0 / denom_y) if (py0 > 0.0 and denom_y > 1.0e-12) else 0.0
+                    frac_l = 0.0 if frac_raw < 0.0 else (1.0 if frac_raw > 1.0 else frac_raw)
+                    flight_t += frac_l * dt
+                    px = px0 + frac_l * (px - px0)
+                    pz = pz0 + frac_l * (pz - pz0)
                     crashed, landed, py = (vn2 > 400.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), not (vn2 > 400.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), 0.0
                     break
+                flight_t += dt
             sm_i_sc = float(sm_norm[i])
             sm_safe_sc = 0.0 if (diverged or not isfinite(sm_i_sc)) else (0.0 if sm_i_sc < 0.0 else (1.0 if sm_i_sc > 1.0 else sm_i_sc))
             stab_sc = 0.0 if diverged else max(0.0, min(1.0, 0.5 * sm_safe_sc + 0.3 * (steady_s / float(tot_s or 1)) + 0.2 * max(0.0, 1.0 - max_roll / 90.0)))
