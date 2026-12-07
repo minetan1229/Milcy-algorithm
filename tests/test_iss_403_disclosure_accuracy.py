@@ -72,3 +72,14 @@ def test_iss_509_pimple_and_asme_gci_disclosed_without_raw_tabs() -> None:
     assert "mesh_ok=false" in doc
     assert "1,359" in doc or "1359" in doc
     assert "CSG" in doc
+
+
+def test_iss08_realizable_pure_a4_and_provenance_disclosed() -> None:
+    """PAPER_VERIFICATION_AND_LIMITATIONS.md must disclose uncut allow_elevon_slit=False, 80 gsm, 0.0 g ballast, and Pending Re-calibration (TO-03)."""
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    assert "allow_elevon_slit=False" in doc
+    assert "80 gsm" in doc
+    assert "0.0 g" in doc
+    assert "Pending Re-calibration" in doc
+    assert "TO-03" in doc
+    assert "TO-01" in doc
