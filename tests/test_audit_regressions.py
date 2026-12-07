@@ -393,7 +393,7 @@ def test_aeroelastic_flex_responds_to_paper_gsm_and_stiffness() -> None:
     # Thinner paper has lower EI -> strictly larger wingtip deflection and aeroelastic dihedral shift
     assert tip_thin > tip_thick > 0.0
     assert dih_thin > dih_thick >= 0.0
-    assert 0.0 < stiff_thin <= stiff_thick <= 1.0
+    assert 0.0 <= stiff_thin < stiff_thick <= 1.0
 
 
 def test_high_fidelity_vlm_uses_finer_lattice_and_speed_specific_re() -> None:

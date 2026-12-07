@@ -42,6 +42,20 @@ def orthotropic_spanwise_modulus(
           and the material MD direction. If grain_angle_deg=0 (MD along x),
           then φ = 90° for spanwise bending.
     """
+    if (
+        isinstance(e_md_pa, bool)
+        or isinstance(anisotropy_ratio, bool)
+        or isinstance(grain_angle_deg, bool)
+        or isinstance(nu_md_cd, bool)
+        or not (
+            math.isfinite(float(e_md_pa))
+            and math.isfinite(float(anisotropy_ratio))
+            and math.isfinite(float(grain_angle_deg))
+            and math.isfinite(float(nu_md_cd))
+        )
+        or float(e_md_pa) <= 0.0
+    ):
+        return 0.0
     e_cd = e_md_pa / max(anisotropy_ratio, 1.0)
     # Poisson's ratio in the transverse direction
     nu_cd_md = nu_md_cd * (e_cd / e_md_pa)
@@ -83,6 +97,14 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
+    if (
+        not math.isfinite(float(semispan_m))
+        or not math.isfinite(float(uniform_line_load_npm))
+        or not math.isfinite(float(ei_nm2))
+        or float(semispan_m) <= 0.0
+        or float(ei_nm2) <= 0.0
+    ):
+        return 0.0, 0.0, math.pi
     L = max(float(semispan_m), 1.0e-6)
     ei = max(float(ei_nm2), 1.0e-15)
     w = float(uniform_line_load_npm)

@@ -54,7 +54,9 @@ class CFDCalibrationProfile:
     def from_dict(cls, data: Dict[str, Any]) -> "CFDCalibrationProfile":
         valid_keys = set(cls.__dataclass_fields__.keys())
         filtered = {k: v for k, v in data.items() if k in valid_keys}
-        return cls(**filtered)
+        prof = cls(**filtered)
+        validate_calibration_profile(prof)
+        return prof
 
 
 @dataclass(frozen=True)
@@ -80,14 +82,48 @@ class CFDCalibrationPoint:
     vlm_x_ac_rel: Optional[float] = None
 
 
+def validate_calibration_profile(profile: CFDCalibrationProfile) -> None:
+    """Validate finite numeric values and physical bounds on a CFDCalibrationProfile."""
+    bounds: Dict[str, Tuple[float, float]] = {
+        "low_ar_cl_alpha_blend": (0.0, 1.0),
+        "polhamus_kv": (0.0, 3.0),
+        "cd0_form_offset": (0.0, 0.25),
+        "cd0_layer_drag": (0.0, 0.05),
+        "cd0_re_ref": (1.0e3, 1.0e7),
+        "cd0_re_exp": (0.0, 1.0),
+        "oswald_efficiency_cap": (0.1, 1.0),
+        "cl0_bias": (-0.5, 0.5),
+        "cm0_bias": (-0.5, 0.5),
+        "x_ac_shift_c": (-0.5, 0.5),
+        "stall_alpha_offset_deg": (-10.0, 10.0),
+        "cm_q_base": (-5.0, 0.0),
+        "cl_p_base": (-5.0, 0.0),
+        "cn_r_base": (-5.0, 0.0),
+    }
+    for field_name, (lo, hi) in bounds.items():
+        val = getattr(profile, field_name)
+        if val is None or isinstance(val, bool):
+            raise ValueError(f"Invalid calibration parameter {field_name}: {val!r}")
+        try:
+            fval = float(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Non-numeric calibration parameter {field_name}: {val!r}") from exc
+        if not math.isfinite(fval):
+            raise ValueError(f"Non-finite calibration parameter {field_name}: {val!r}")
+        if fval < lo or fval > hi:
+            raise ValueError(
+                f"Calibration parameter {field_name}={fval} out of physical bounds [{lo}, {hi}]"
+            )
+
+
 def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
-    """Load CFDCalibrationProfile from JSON, falling back to physics-grounded defaults."""
+    """Load and validate CFDCalibrationProfile from JSON, falling back to defaults if file is absent."""
     target = Path(path) if path is not None else DEFAULT_CALIBRATION_PATH
     if not target.exists():
         return CFDCalibrationProfile()
     raw = json.loads(target.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        return CFDCalibrationProfile()
+        raise ValueError(f"Calibration profile JSON must be an object, got {type(raw).__name__}")
     return CFDCalibrationProfile.from_dict(raw)
 
 
@@ -124,7 +160,9 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
         else:
             e_vlm = 0.85
     else:
-        cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * 0.78 * ar), 0.0)
+        cf_blasius = 1.328 / math.sqrt(max(float(pt.reynolds), 5.0e3))
+        cd0_blasius = 2.0 * cf_blasius
+        cd0_base = max(pt.vlm_cd - (pt.vlm_cl ** 2) / (math.pi * 0.85 * ar), cd0_blasius)
         e_vlm = 0.85
 
     k_eff = induced_k_effective(ar, prof.oswald_efficiency_cap, e_vlm)

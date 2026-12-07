@@ -239,6 +239,27 @@ class LightweightFlight6DoF:
         cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
         ref_speed_arr = xp.asarray([max(float(getattr(p, "ref_speed_mps", 8.0)), 1.5) for p in polars], dtype=xp.float64)
         cd0_re_exp_arr = xp.asarray([float(getattr(p, "cd0_re_exp", 0.35)) for p in polars], dtype=xp.float64)
+        has_split_cd0 = xp.asarray(
+            [
+                getattr(p, "cd0_friction_ref", None) is not None
+                and getattr(p, "cd0_form_ref", None) is not None
+                for p in polars
+            ],
+            dtype=bool,
+        )
+        cd0_fric_arr = xp.asarray(
+            [float(getattr(p, "cd0_friction_ref", 0.0) or 0.0) for p in polars], dtype=xp.float64
+        )
+        cd0_form_arr = xp.asarray(
+            [float(getattr(p, "cd0_form_ref", 0.0) or 0.0) for p in polars], dtype=xp.float64
+        )
+        split_sum_arr = cd0_fric_arr + cd0_form_arr
+        has_split_cd0 = has_split_cd0 & (split_sum_arr > 1.0e-9)
+        split_scale_arr = xp.where(has_split_cd0, cd0 / xp.maximum(split_sum_arr, 1.0e-9), 1.0)
+        cd0_fric_arr = cd0_fric_arr * split_scale_arr
+        cd0_form_arr = cd0_form_arr * split_scale_arr
+        ar_arr = xp.maximum((b_ref * b_ref) / xp.maximum(s_ref, 1.0e-6), 0.2)
+        cn90_arr = xp.minimum(1.98, 1.05 + 0.12 * ar_arr)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
@@ -385,8 +406,14 @@ class LightweightFlight6DoF:
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
-            # Dynamic low-Re cd0 scaling from each polar's reference speed
-            cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
+            # Dynamic low-Re cd0 scaling: split laminar friction (~V^-0.50) & form (~V^-cd0_re_exp) down to Re~1e4
+            v_ratio_re = xp.clip(ref_speed_arr / xp.maximum(safe_speed, 0.5), 0.40, 8.0)
+            cd0_split = xp.maximum(
+                cd0_fric_arr * xp.sqrt(v_ratio_re) + cd0_form_arr * (v_ratio_re ** cd0_re_exp_arr),
+                0.008,
+            )
+            cd0_legacy = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 0.5)) ** cd0_re_exp_arr, 0.70, 2.25)
+            cd0_dyn = xp.where(has_split_cd0, cd0_split, cd0_legacy)
             # SSOT calibrated attached-flow aerodynamics with CG-relative vortex lever arm
             with np.errstate(invalid="ignore", over="ignore"):
                 cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
@@ -395,10 +422,10 @@ class LightweightFlight6DoF:
                     x_ac_rel=x_ac_rel, polhamus_cm_coeff=polhamus_cm_arr, cl_max=cl_max,
                     xp=xp, sin_alpha=sa, cos_alpha=ca,
                 )
-            cl_plate = 2.0 * sa * ca * xp.abs(ca)
+            cl_plate = xp.clip(cn90_arr * sa * ca * xp.abs(ca), -cl_max, cl_max)
             cl = (1.0 - w_stall) * cl_att + w_stall * cl_plate
 
-            cd_plate = cd0_dyn + 2.0 * (sa * sa)
+            cd_plate = cd0_dyn + cn90_arr * (sa * sa)
             cd = xp.maximum(xp.maximum((1.0 - w_stall) * cd_att + w_stall * cd_plate, cd0_dyn), 0.01)
             # Scale post-stall restoring moment by static stability so aft-CG unstable planes do not self-stabilize
             cm_plate = -0.35 * sm_post * sa
@@ -656,6 +683,19 @@ class LightweightFlight6DoF:
             inv_m, s_ref, c_ref, b_ref, cl0, cl_a, cd0, ind_k, cm0, cm_a, cl_mx, a_st = 1.0 / max(float(masses_kg[i]), 1e-4), float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m), float(pol.cl0), float(pol.cl_alpha), float(pol.cd0), float(pol.induced_k), float(pol.cm0), float(pol.cm_alpha), float(pol.cl_max), math.radians(float(pol.stall_alpha_deg))
             inv_st, pkv, pcm, ref_v, cd0_e, cl_p, cm_q, cm_ad, cn_r, cl_b, cn_b, cy_b, cl_r0, cn_y0, x_ac, sm_raw, half_rho_s = 1.0 / max(math.radians(45.0) - a_st, 1e-6), float(getattr(pol, "polhamus_kv", 0.0)), float(getattr(pol, "polhamus_cm_coeff", 0.08)), max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5), float(getattr(pol, "cd0_re_exp", 0.35)), float(getattr(pol, "cl_p", -0.50)), float(getattr(pol, "cm_q", -0.95)), float(getattr(pol, "cm_alpha_dot", -0.20)), float(getattr(pol, "cn_r", -0.22)), float(cl_beta_list[i]), float(pol.cn_beta), float(pol.cy_beta), float(pol.cl_roll0), float(pol.cn_yaw0), cm_a / max(cl_a, 0.2), -cm_a / max(cl_a, 0.2) / 0.18, 0.5 * rho * s_ref
             cl_mx_nan, x_ac_pcm, half_b, half_c = isnan(cl_mx), x_ac + pcm, 0.5 * b_ref, 0.5 * c_ref
+            ar_i = max((b_ref * b_ref) / max(s_ref, 1.0e-6), 0.2)
+            cn90 = min(1.98, 1.05 + 0.12 * ar_i)
+            _cf_ref = getattr(pol, "cd0_friction_ref", None)
+            _cform_ref = getattr(pol, "cd0_form_ref", None)
+            has_split_i = (_cf_ref is not None) and (_cform_ref is not None)
+            cd0_fric_i, cd0_form_i = (float(_cf_ref), float(_cform_ref)) if (_cf_ref is not None and _cform_ref is not None) else (0.0, 0.0)
+            _split_sum_i = cd0_fric_i + cd0_form_i
+            if has_split_i and _split_sum_i > 1.0e-9:
+                _split_sc_i = cd0 / _split_sum_i
+                cd0_fric_i *= _split_sc_i
+                cd0_form_i *= _split_sc_i
+            else:
+                has_split_i = False
             sm_p, im00, im01, im02, im10, im11, im12, im20, im21, im22, ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22 = (0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))), float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2]), float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2]), float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2]), float(Ii[0, 0]), float(Ii[0, 1]), float(Ii[0, 2]), float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2]), float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
             lp_c, lq_c, lr_c, wp_c, wy_c, (px, py, pz, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r) = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00), 0.25 * rho * s_ref * c_ref * c_ref * (fabs(cm_q) + fabs(cm_ad)) * fabs(ii22), 0.25 * rho * s_ref * b_ref * b_ref * fabs(cn_r) * fabs(ii11), half_rho_s * c_ref * fabs(cm_a) * fabs(ii22), half_rho_s * b_ref * fabs(cn_b) * fabs(ii11), (float(v) for v in y0_np[i])
             lam_dt_coeff = (float("nan") if (isnan(lp_c) or isnan(lq_c) or isnan(lr_c) or isnan(wp_c) or isnan(wy_c)) else float("inf")) if not isfinite(lp_c * 0.0 + lq_c * 0.0 + lr_c * 0.0 + wp_c * 0.0 + wy_c * 0.0) else max(lp_c, lq_c, lr_c, sqrt(wp_c), sqrt(wy_c)) * dt
@@ -669,15 +709,29 @@ class LightweightFlight6DoF:
                 spd, vx_s = sqrt(vxy2 + vz * vz), (vx if (fabs(vx) > 1e-6 or fabs(vy) > 1e-6) else 1e-6)
                 mov, s_spd, alpha = spd >= 0.15, (spd if spd >= 0.15 else 1.0), atan2(-vy, vx_s)
                 inv_s = 1.0 / s_spd
-                b_arg, ts, sa, ca, re_r = vz * inv_s, (fabs(alpha) - a_st) * inv_st, sin(alpha), cos(alpha), (ref_v / (1.5 if s_spd < 1.5 else s_spd)) ** cd0_e
-                beta, ts, cd0_d = asin(-0.999 if b_arg < -0.999 else (0.999 if b_arg > 0.999 else b_arg)), (0.0 if ts < 0.0 else (1.0 if ts > 1.0 else ts)), cd0 * (0.70 if re_r < 0.70 else (1.85 if re_r > 1.85 else re_r))
+                s_re = 0.5 if s_spd < 0.5 else s_spd
+                vr_raw = ref_v / s_re
+                if has_split_i:
+                    vr_c = 0.40 if vr_raw < 0.40 else (8.0 if vr_raw > 8.0 else vr_raw)
+                    cd0_d_r = cd0_fric_i * sqrt(vr_c) + cd0_form_i * (vr_c ** cd0_e)
+                    cd0_d = 0.008 if cd0_d_r < 0.008 else cd0_d_r
+                else:
+                    re_r = vr_raw ** cd0_e
+                    cd0_d = cd0 * (0.70 if re_r < 0.70 else (2.25 if re_r > 2.25 else re_r))
+                b_arg, ts, sa, ca = vz * inv_s, (fabs(alpha) - a_st) * inv_st, sin(alpha), cos(alpha)
+                beta, ts = asin(-0.999 if b_arg < -0.999 else (0.999 if b_arg > 0.999 else b_arg)), (0.0 if ts < 0.0 else (1.0 if ts > 1.0 else ts))
                 cl_lin = cl0 + cl_a * alpha
                 cl_lin_eff = float("nan") if cl_mx_nan else (-cl_mx if cl_lin < -cl_mx else (cl_mx if cl_lin > cl_mx else cl_lin))
                 cl_sum = cl_lin_eff + pkv * (sa * sa) * fabs(ca) * (1.0 if alpha >= 0.0 else -1.0)
                 cl_a_ = -cl_mx if cl_sum < -cl_mx else (cl_mx if cl_sum > cl_mx else cl_sum)
                 cl_v = cl_a_ - cl_lin_eff
-                ws, cd_a_, cm_a_ = ts * ts * (3.0 - 2.0 * ts), cd0_d + ind_k * (cl_lin_eff * cl_lin_eff) + fabs(cl_v * tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))), cm0 + cm_a * alpha + x_ac_pcm * cl_v
-                cl, cd_t, cm_st, q_s, vhx, vhy, vhz = (1.0 - ws) * cl_a_ + ws * (2.0 * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx * inv_s, vy * inv_s, vz * inv_s
+                cd_i_tot = ind_k * (cl_a_ * cl_a_)
+                cd_i_spl = ind_k * (cl_lin_eff * cl_lin_eff) + fabs(cl_v * tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha)))
+                cd_i_val = float("nan") if (isnan(cd_i_tot) or isnan(cd_i_spl)) else (cd_i_tot if cd_i_tot >= cd_i_spl else cd_i_spl)
+                ws, cd_a_, cm_a_ = ts * ts * (3.0 - 2.0 * ts), cd0_d + cd_i_val, cm0 + cm_a * alpha + x_ac_pcm * cl_v
+                cl_pl_r = cn90 * sa * ca * fabs(ca)
+                cl_pl = float("nan") if cl_mx_nan else (-cl_mx if cl_pl_r < -cl_mx else (cl_mx if cl_pl_r > cl_mx else cl_pl_r))
+                cl, cd_t, cm_st, q_s, vhx, vhy, vhz = (1.0 - ws) * cl_a_ + ws * cl_pl, (1.0 - ws) * cd_a_ + ws * (cd0_d + cn90 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx * inv_s, vy * inv_s, vz * inv_s
                 # ||v_hat x e_L|| == 1 identically when mov is True; when mov is False, q_s == 0.0 zeroes aero forces
                 if vxy2 > 1.0e-12:
                     vxy = sqrt(vxy2)
