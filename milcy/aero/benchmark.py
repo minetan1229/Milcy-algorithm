@@ -233,6 +233,82 @@ class DeterministicFlightBenchmark:
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
         return polar
 
+    def build_polars_multi_speed(
+        self,
+        candidate: AircraftCandidate,
+        speeds: Tuple[float, ...] = (LOW_SPEED_MPS, MID_SPEED_MPS),
+        n_span: int = 10,
+        n_chord: int = 5,
+    ) -> List[VLMPolar]:
+        """Build speed-specific VLM polars in one batched LU solve (SSOT across evaluate/evaluate_batch/high-fidelity)."""
+        geom = candidate.geometry
+        if geom is None:
+            raise ValueError("Candidate has no compiled AirframeGeometry")
+
+        geom_key = (
+            compute_origami_layout_params(candidate.config),
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
+            float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
+            float(getattr(candidate.config, "grain_angle_deg", 0.0)),
+            float(getattr(candidate.config.wing, "elevon_left_deg", 0.0)),
+            float(getattr(candidate.config.wing, "elevon_right_deg", 0.0)),
+        )
+        speeds_key = tuple(float(s) for s in speeds)
+        cache_key = (
+            geom_key,
+            speeds_key,
+            int(n_span),
+            int(n_chord),
+            self.vlm.calibration,
+            float(self.vlm.rho),
+            float(self.vlm.nu),
+            float(self.vlm.core_eps),
+            float(self.vlm.tikhonov_reg),
+            tuple(float(v) for v in geom.cg_m),
+            float(geom.planform_area_m2 or geom.wing_area_m2),
+            float(geom.chord_m),
+            float(geom.wingspan_m),
+            int(getattr(geom, "keel_layers", 4) or 4),
+        )
+        cached = getattr(candidate, "_vlm_polar_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+        cached_fold = getattr(candidate, "_folded_cache", None)
+        if (
+            isinstance(cached_fold, tuple)
+            and len(cached_fold) == 2
+            and (cached_fold[0] == candidate.config or cached_fold[0] == geom_key)
+        ):
+            folded = cached_fold[1]
+        else:
+            if candidate.raw_genome is None:
+                raise ValueError("Candidate has no compiled raw_genome")
+            folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
+            setattr(candidate, "_folded_cache", (geom_key, folded))
+
+        raw_fc = getattr(candidate.config.nose, "fold_count", 4)
+        safe_fc = max(3, min(5, int(raw_fc))) if (not isinstance(raw_fc, bool) and isinstance(raw_fc, (int, float)) and math.isfinite(float(raw_fc))) else 4
+        polars = self.vlm.evaluate_mesh_multi_speed(
+            faces=folded.faces,
+            cg_m=geom.cg_m,
+            ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
+            ref_chord_m=geom.chord_m,
+            ref_span_m=geom.wingspan_m,
+            speeds=speeds_key,
+            elevon_deg=0.0,
+            dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            n_span=n_span,
+            n_chord=n_chord,
+            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            nose_thickness_m=folded_nose_thickness_m(
+                paper_gsm=float(candidate.config.paper_gsm),
+                fold_count=safe_fc,
+            ),
+        )
+        setattr(candidate, "_vlm_polar_cache", (cache_key, polars))
+        return polars
+
     @staticmethod
     def compute_aeroelastic_flex(
         candidate: AircraftCandidate,
@@ -249,34 +325,75 @@ class DeterministicFlightBenchmark:
         semispan = max(0.5 * float(geom.wingspan_m), 1.0e-3)
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
-        t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
-        grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
+        raw_gsm = getattr(candidate.config, "paper_gsm", 80.0)
+        raw_grain = getattr(candidate.config, "grain_angle_deg", 0.0)
+        raw_fc = getattr(getattr(candidate.config, "nose", None), "fold_count", 4)
+        if (
+            raw_gsm is None
+            or isinstance(raw_gsm, bool)
+            or raw_grain is None
+            or isinstance(raw_grain, bool)
+            or raw_fc is None
+            or isinstance(raw_fc, bool)
+            or isinstance(speed_mps, bool)
+        ):
+            return 1.0, 30.0, 0.0
+        try:
+            gsm_val = float(raw_gsm)
+            grain_deg = float(raw_grain)
+            fc_f = float(raw_fc)
+            spd_val = float(speed_mps)
+        except (TypeError, ValueError):
+            return 1.0, 30.0, 0.0
+        if (
+            not (math.isfinite(gsm_val) and math.isfinite(grain_deg) and math.isfinite(fc_f) and math.isfinite(spd_val))
+            or gsm_val <= 0.0
+            or spd_val < 0.0
+        ):
+            return 1.0, 30.0, 0.0
+
+        t_m = paper_thickness_m(gsm_val)
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
-        # Winglet flange + multi-ply folded leading-edge root stiffening (continuous sin^2(angle) scaling)
+        if not math.isfinite(e_span) or e_span <= 0.0:
+            return 1.0, 30.0, 0.0
+
+        # Bounded two-section beam equivalent stiffness (inboard multi-ply nose pocket + single-ply outboard wing)
         layout = compute_origami_layout_params(candidate.config)
         has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
-        fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
-        # Multi-ply folded leading-edge root stiffening + continuous winglet-angle stiffening
-        # Uses layout.winglet_angle (SSOT with 3D folded mesh) weighted by sin^2(theta)
+        fold_count = max(3, min(5, int(round(fc_f))))
+        raw_nose_len = getattr(getattr(candidate.config, "nose", None), "nose_length_ratio", 0.28)
+        nose_len = max(0.15, min(0.55, float(raw_nose_len) if (raw_nose_len is not None and math.isfinite(float(raw_nose_len))) else 0.28))
+        eta_le = min(0.22, 0.06 + 0.03 * (fold_count - 3) + 0.20 * nose_len)
+        r_ply = float(fold_count - 1)  # Unbonded stacked plies scale linearly (2x..4x)
+        one_minus_eta_c = (1.0 - eta_le) ** 3
+        k_le = 1.0 / (one_minus_eta_c + (1.0 - one_minus_eta_c) / r_ply)
+        # Modest bounded winglet flange stiffening scaled by spanwise flange height & sin^2(theta)
+        wl_frac = max(0.0, min(0.25, float(layout.winglet_v_top - layout.elevon_v))) if has_winglet else 0.0
         winglet_stiff = (
-            1.0 + 0.35 * (math.sin(math.radians(abs(float(layout.winglet_angle)))) ** 2)
+            1.0 + 0.40 * wl_frac * (math.sin(math.radians(abs(float(layout.winglet_angle)))) ** 2)
             if has_winglet
             else 1.0
         )
-        k_struct = winglet_stiff * (1.0 + 0.35 * max(0, fold_count - 2))
+        k_struct = max(1.0, min(1.85, k_le * winglet_stiff))
         ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Realistic launch-transient aerodynamic load (capped at 3.5g); elliptic/triangular
         # spanwise lift distribution produces ~0.45x the tip deflection of a uniform load.
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
-        q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
+        q_lift = 0.5 * 1.225 * (spd_val ** 2) * s_ref * cl_load
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = 0.45 * (half_lift_n / semispan)
         z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
-        buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
+        buckled = (
+            (not math.isfinite(float(z_tip)))
+            or (not math.isfinite(float(y_tip)))
+            or (not math.isfinite(float(theta_tip)))
+            or (float(z_tip) <= 0.0)
+            or (abs(float(theta_tip)) > 0.5 * math.pi)
+        )
         tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
         dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
-        # Smooth penalty when wingtip bends beyond 25% of semispan (strong penalty on curling buckling)
-        stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
+        # Hard-reject buckled wings (stiffness_factor=0.0); smooth penalty beyond 25% semispan deflection
+        stiffness_factor = 0.0 if buckled else math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
         return float(tip_ratio), float(dihedral_shift_deg), float(stiffness_factor)
 
     def evaluate_batch(self, candidates: Sequence[AircraftCandidate]) -> List[FlightBenchmarkResult]:
@@ -308,8 +425,10 @@ class DeterministicFlightBenchmark:
                 cand.benchmark = res_fail
                 results[idx] = res_fail
                 continue
-            polar = self.build_polar(cand, speed_mps=8.0)
-            if not polar.valid:
+            polar_low, polar_mid = self.build_polars_multi_speed(
+                cand, speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS)
+            )
+            if not polar_low.valid or not polar_mid.valid:
                 res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
                     mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="degenerate_mesh"),
@@ -321,30 +440,38 @@ class DeterministicFlightBenchmark:
                 results[idx] = res_fail
                 continue
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
-                cand, polar, speed_mps=self.MID_SPEED_MPS
+                cand, polar_mid, speed_mps=self.MID_SPEED_MPS
             )
-            # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
-            re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
+            if stiff_factor <= 0.0:
+                res_buckle = FlightBenchmarkResult(
+                    low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="buckled"),
+                    mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="buckled"),
+                    composite_score=0.0,
+                    valid=False,
+                    rejection_reason="Aeroelastic wing buckling or invalid stiffness parameters",
+                )
+                cand.benchmark = res_buckle
+                results[idx] = res_buckle
+                continue
+            flex_cd0_add = 0.004 * min(tip_ratio, 0.5)
             cl_beta_flex = (
-                max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-                if polar.cl_beta is not None
+                max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+                if polar_mid.cl_beta is not None
                 else None
             )
             foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
             polar_mid_flex = replace(
-                polar,
-                dihedral_deg=polar.dihedral_deg + flex_dih_deg,
+                polar_mid,
+                dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
                 cl_beta=cl_beta_flex,
-                cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
-                induced_k=polar.induced_k / foreshorten_eff,
+                cd0=polar_mid.cd0 + flex_cd0_add,
+                cd0_form_ref=(polar_mid.cd0_form_ref + flex_cd0_add) if polar_mid.cd0_form_ref is not None else None,
+                induced_k=polar_mid.induced_k / foreshorten_eff,
                 ref_speed_mps=self.MID_SPEED_MPS,
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
-            batch_base_polars.append((polar, cd0_low_re, cd0_mid_re))
+            batch_base_polars.append((polar_mid, polar_low.cd0, polar_mid.cd0))
             # Nominal low-speed & mid-speed (with aeroelastic wing flex) flights
             batch_polars.extend([polar_low, polar_mid_flex])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
@@ -551,6 +678,19 @@ class DeterministicFlightBenchmark:
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
+        if stiff_factor <= 0.0:
+            res_buckle = FlightBenchmarkResult(
+                low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="buckled"),
+                mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="buckled"),
+                composite_score=0.0,
+                valid=False,
+                rejection_reason="Aeroelastic wing buckling or invalid stiffness parameters",
+            )
+            candidate.benchmark = res_buckle
+            if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
+            return res_buckle
+        flex_cd0_add = 0.004 * min(tip_ratio, 0.5)
         cl_beta_hf_flex = (
             max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar_mid.cl_beta is not None
@@ -561,7 +701,8 @@ class DeterministicFlightBenchmark:
             polar_mid,
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_hf_flex,
-            cd0=polar_mid.cd0 + 0.004 * min(tip_ratio, 0.5),
+            cd0=polar_mid.cd0 + flex_cd0_add,
+            cd0_form_ref=(polar_mid.cd0_form_ref + flex_cd0_add) if polar_mid.cd0_form_ref is not None else None,
             induced_k=polar_mid.induced_k / foreshorten_eff,
         )
         polars = [polar_low, polar_mid_flex]

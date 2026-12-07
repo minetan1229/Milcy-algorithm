@@ -74,6 +74,8 @@ class VLMPolar:
     polhamus_cm_coeff: float = 0.08  # Leading-edge vortex pitch-moment coupling dCm/dCL_vortex
     cm_alpha_dot: float = -0.20      # Unsteady downwash-lag pitch damping derivative
     valid: bool = True         # False for degenerate non-lifting meshes
+    cd0_friction_ref: Optional[float] = None  # Laminar skin-friction drag at ref_speed_mps (~V^-0.50)
+    cd0_form_ref: Optional[float] = None      # Form + layer + thickness drag at ref_speed_mps (~V^-cd0_re_exp)
 
 
 def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[float, float, float]]:
@@ -1141,12 +1143,16 @@ class VLMSolver:
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         cd0_thick = 0.20 * max(0.0, (float(nose_thickness_m) - 0.0020) / c_ref)
 
-        def _cd0_for_speed(spd: float) -> float:
+        def _cd0_parts_for_speed(spd: float) -> Tuple[float, float, float]:
             re = max(float(spd) * c_ref / self.nu, 1.0e3)
             cf_lam = 1.328 / math.sqrt(re)
+            cd0_fric = 2.0 * cf_lam * wet_ratio
             re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
             cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2) + cd0_thick
-            return max(2.0 * cf_lam * wet_ratio + cd0_form, 0.008)
+            return max(cd0_fric + cd0_form, 0.008), cd0_fric, cd0_form
+
+        def _cd0_for_speed(spd: float) -> float:
+            return _cd0_parts_for_speed(spd)[0]
 
         if len(panels) < 2:
             return [
@@ -1199,7 +1205,7 @@ class VLMSolver:
         polhamus_kv = polhamus_kv_effective(ar_safe, cal.polhamus_kv)
         a_stall_rad = math.radians(stall_alpha_deg)
         cl_vortex_stall = polhamus_kv * (math.sin(a_stall_rad) ** 2) * abs(math.cos(a_stall_rad))
-        cl_max = float(np.clip(cl0_cal + cl_alpha * a_stall_rad + cl_vortex_stall, 0.55, 1.65))
+        cl_max = float(np.clip(cl0_cal + cl_alpha * a_stall_rad + cl_vortex_stall, 0.25, 1.65))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
             faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg, _tri_cache=tri_cache
         )
@@ -1214,7 +1220,7 @@ class VLMSolver:
         cn_r_base_scale = abs(cal.cn_r_base) / 0.22
         out_polars: List[VLMPolar] = []
         for spd in speeds:
-            cd0_s = _cd0_for_speed(spd)
+            cd0_s, cd0_fric_s, cd0_form_s = _cd0_parts_for_speed(spd)
             cn_r_geom = float(np.clip(cn_r_phys * cn_r_base_scale - 0.02 * (cd0_s / 0.025), -0.50, -0.015))
             out_polars.append(
                 VLMPolar(
@@ -1229,6 +1235,7 @@ class VLMSolver:
                     ref_speed_mps=float(spd), cd0_re_exp=float(cal.cd0_re_exp),
                     x_ac_shift_c=float(cal.x_ac_shift_c), polhamus_cm_coeff=0.08,
                     cm_alpha_dot=float(cm_alpha_dot_geom), valid=True,
+                    cd0_friction_ref=float(cd0_fric_s), cd0_form_ref=float(cd0_form_s),
                 )
             )
         return out_polars

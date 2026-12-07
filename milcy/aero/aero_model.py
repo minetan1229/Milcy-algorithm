@@ -80,7 +80,11 @@ def evaluate_attached_aero(
         cl_vortex = cl_vortex_raw
 
     cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
-    cd_att = cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + cd_vortex
+    cd_ind = xp.maximum(
+        induced_k * (cl_att * cl_att),
+        induced_k * (cl_lin_eff * cl_lin_eff) + cd_vortex,
+    )
+    cd_att = cd0 + cd_ind
     cm_vortex = (x_ac_rel + polhamus_cm_coeff) * cl_vortex
     cm_att = cm_lin + cm_vortex
     return cl_att, cl_vortex, cd_att, cm_att
@@ -91,4 +95,7 @@ def evaluate_attached_aero_scalar(alpha: float, cl_lin: float, cm_lin: float, cd
     cl_sum = cl_lin_eff + cl_v_raw
     cl_att = (-cl_max if cl_sum < -cl_max else (cl_max if cl_sum > cl_max else cl_sum)) if cl_max is not None else cl_sum
     cl_v = cl_att - cl_lin_eff
-    return cl_att, cl_v, cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + abs(cl_v * math.tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))), cm_lin + (x_ac_rel + polhamus_cm_coeff) * cl_v
+    cd_ind_tot = induced_k * (cl_att * cl_att)
+    cd_ind_split = induced_k * (cl_lin_eff * cl_lin_eff) + abs(cl_v * math.tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha)))
+    cd_ind = float("nan") if (math.isnan(cd_ind_tot) or math.isnan(cd_ind_split)) else (cd_ind_tot if cd_ind_tot >= cd_ind_split else cd_ind_split)
+    return cl_att, cl_v, cd0 + cd_ind, cm_lin + (x_ac_rel + polhamus_cm_coeff) * cl_v
