@@ -76,7 +76,7 @@ def test_finding01_nose_reinforce_stays_within_a4_width() -> None:
     for fc in (4, 5, 6):
         cfg = ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"fc-{fc}")

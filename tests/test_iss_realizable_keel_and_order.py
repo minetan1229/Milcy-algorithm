@@ -12,6 +12,7 @@ from milcy.interfaces import (
 )
 from milcy.origami.adapter import OrigamiAdapter, check_vkeel_paper_stack_crush, validate_tier0
 from milcy.origami.compiler import gallivan_min_fold_length_m, paper_thickness_m, validate_crease_pattern_physics
+from milcy.origami.domain import FoldedFace
 from milcy.origami.kernel_25d import compile_macro_origami
 from tools._crease_style import build_dynamic_badge_map
 from tools.generate_printable_a4 import build_folding_instructions
@@ -27,7 +28,7 @@ def test_iss03_fold_count_6_rejected_by_gallivan_at_80gsm_a4() -> None:
     adapter = OrigamiAdapter()
     cfg6 = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=6, nose_length_ratio=0.55),
-        keel=ParametricKeelSpec(keel_depth_ratio=0.12),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.14),
         paper_gsm=80.0,
     )
     cand6 = adapter.compile_candidate(cfg6, candidate_id="iss03-fc6")
@@ -50,29 +51,66 @@ def test_iss03_fold_count_6_rejected_by_gallivan_at_80gsm_a4() -> None:
 
 
 def test_iss03_vkeel_paper_stack_crush_rejected_in_tier0() -> None:
-    """Narrow V-keel (keel_depth_ratio=0.05) with multi-layer nose stack must fail Tier 0."""
+    """Narrow V-keel (kdr=0.05 or kdr=0.08) with 14-layer nose stack (1.40 mm) must fail Tier 0."""
     adapter = OrigamiAdapter()
-    for fc, wsr in ((4, 0.75), (5, 0.75), (5, 0.85)):
+    # Includes GEO's exact counterexample: fc=5, kdr=0.08, wsr=0.75 (14 layers = 1.40mm > w_open = 0.86mm)
+    crush_cases = [
+        (4, 0.05, 0.75, 14),
+        (4, 0.08, 0.75, 14),
+        (5, 0.05, 0.75, 14),
+        (5, 0.05, 0.85, 14),
+        (5, 0.08, 0.75, 14),
+        (3, 0.05, 0.75, 6),
+    ]
+    for fc, kdr, wsr, expected_layers in crush_cases:
         cfg = ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.35),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.05),
+            keel=ParametricKeelSpec(keel_depth_ratio=kdr),
             wing=ParametricWingSpec(wingspan_ratio=wsr),
             paper_gsm=80.0,
         )
-        cand = adapter.compile_candidate(cfg, candidate_id=f"iss03-crush-fc{fc}-wsr{wsr}")
+        cand = adapter.compile_candidate(cfg, candidate_id=f"iss03-crush-fc{fc}-kdr{kdr}-wsr{wsr}")
         assert cand.geometry is not None
         assert cand.metadata["tier0_valid"] is False
         reasons = cand.metadata["tier0_reasons"]
         assert any("V-keel paper stack crush" in r for r in reasons), (
-            f"Expected V-keel crush reason for fc={fc}, wsr={wsr}; got {reasons}"
+            f"Expected V-keel crush reason for fc={fc}, kdr={kdr}, wsr={wsr}; got {reasons}"
         )
         folded = getattr(cand, "_folded_cache")[1]
         vk_ok, stack_m, open_m, n_layers, _beta = check_vkeel_paper_stack_crush(
             cfg, cand.geometry.keel_height_m, folded.faces
         )
         assert vk_ok is False
+        assert n_layers == expected_layers
         assert stack_m > open_m
-        assert n_layers >= 6
+
+
+def test_iss03_vkeel_crush_immune_to_duplicate_group_name_spoofing() -> None:
+    """16 stacked faces sharing identical group='flap' must count as 16 layers (1.60mm) and fail crush check."""
+    poly = [(0.02, -0.012, 0.0), (0.08, -0.012, 0.0), (0.08, -0.002, 0.0), (0.02, -0.002, 0.0)]
+    spoofed_faces = [
+        FoldedFace(
+            fid=i,
+            poly3d=poly,
+            normal=(0.0, 0.0, 1.0),
+            front=(0.0, 0.0, 1.0),
+            level=i,
+            group="flap",
+            role="flap",
+            parent=None,
+            centroid3d=(0.05, -0.007, 0.0),
+            area_m2=6.0e-4,
+        )
+        for i in range(16)
+    ]
+    cfg = ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_depth_ratio=0.14), paper_gsm=80.0)
+    vk_ok, stack_m, open_m, n_layers, _beta = check_vkeel_paper_stack_crush(
+        cfg, keel_height_m=0.01538, faces=spoofed_faces
+    )
+    assert n_layers == 16
+    assert math.isclose(stack_m, 0.0016, rel_tol=1.0e-9)
+    assert stack_m > open_m
+    assert vk_ok is False
 
 
 def test_iss03_standard_fc3_fc4_fc5_pass_tier0() -> None:
@@ -81,10 +119,10 @@ def test_iss03_standard_fc3_fc4_fc5_pass_tier0() -> None:
     healthy_configs = [
         ("default_fc4", ParametricOrigamiConfig()),
         (
-            "fc4_kdr012",
+            "fc4_kdr014",
             ParametricOrigamiConfig(
                 nose=ParametricNoseSpec(fold_count=4, nose_length_ratio=0.28),
-                keel=ParametricKeelSpec(keel_depth_ratio=0.12),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             ),
         ),
         (
@@ -98,7 +136,7 @@ def test_iss03_standard_fc3_fc4_fc5_pass_tier0() -> None:
             "fc5_healthy",
             ParametricOrigamiConfig(
                 nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.35),
-                keel=ParametricKeelSpec(keel_depth_ratio=0.12),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             ),
         ),
     ]
@@ -115,7 +153,7 @@ def test_iss03_fc5_page1_badges_and_page2_macro_steps_exact_1to1_sync() -> None:
     """For fold_count=5, Page 1 badge map and Page 2 macro_steps must match 1-to-1 from ① to ⑨."""
     cfg5 = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=5, nose_length_ratio=0.35),
-        keel=ParametricKeelSpec(keel_depth_ratio=0.12),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.14),
         wing=ParametricWingSpec(has_winglet=True, elevon_left_deg=2.0, elevon_right_deg=2.0),
     )
     macros, fold_steps = compile_macro_origami(cfg5)

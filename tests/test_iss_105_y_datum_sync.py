@@ -27,7 +27,8 @@ def _body_wing_bounds(folded) -> tuple[float, float, float, float]:
 def test_wing_root_y_datum_invariant_across_winglet_and_dihedral(label: str, wing_kwargs: dict) -> None:
     """Wing root (top hinge of body_l/r) must remain at y = 0 regardless of winglet/dihedral."""
     adapter = OrigamiAdapter()
-    cfg = ParametricOrigamiConfig(wing=ParametricWingSpec(**wing_kwargs))
+    from milcy.interfaces import ParametricKeelSpec
+    cfg = ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_depth_ratio=0.15), wing=ParametricWingSpec(**wing_kwargs))
     cand = adapter.compile_candidate(cfg, candidate_id=f"iss105-{label}")
     assert cand.metadata["tier0_valid"] is True
     folded = cand._folded_cache[1]  # type: ignore[attr-defined]

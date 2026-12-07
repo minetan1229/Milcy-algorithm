@@ -54,12 +54,12 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
     return {
         "ref_classic_dart": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.07),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.14),
             wing=ParametricWingSpec(wingspan_ratio=0.62, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=False),
         ),
         "ref_balanced_glider": ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.15),
             wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
         "ref_wide_glider": ParametricOrigamiConfig(

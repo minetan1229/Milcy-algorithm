@@ -721,6 +721,40 @@ def extract_airframe_geometry(
 
 
 
+def _point_in_poly_2d(px: float, py: float, poly: Sequence[Tuple[float, float]]) -> bool:
+    """Ray-casting 2D point-in-polygon test in the keel (x, y) longitudinal plane."""
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if ((y1 > py) != (y2 > py)) and (px < (x2 - x1) * (py - y1) / (y2 - y1 + 1.0e-30) + x1):
+            inside = not inside
+    return inside
+
+
+def _count_vkeel_inner_overlap(faces: Sequence[FoldedFace]) -> int:
+    """Count maximum simultaneously overlapping non-body keel faces at any (x, y) point."""
+    polys: List[Tuple[float, float, float, float, float, float, List[Tuple[float, float]]]] = []
+    for f in faces:
+        if abs(f.normal[2]) <= 0.5 or abs(f.centroid3d[2]) > 0.015 or str(f.group).startswith("body"):
+            continue
+        pts = [(float(pt[0]), float(pt[1])) for pt in f.poly3d]
+        if len(pts) < 3:
+            continue
+        xs = [pt[0] for pt in pts]
+        ys = [pt[1] for pt in pts]
+        polys.append((min(xs), max(xs), min(ys), max(ys), sum(xs) / len(xs), sum(ys) / len(ys), pts))
+    max_layers = 0
+    for _x0, _x1, _y0, _y1, cx, cy, pts in polys:
+        samples = [(cx, cy)] + [(vx + 0.05 * (cx - vx), vy + 0.05 * (cy - vy)) for vx, vy in pts]
+        for px, py in samples:
+            cnt = sum(1 for ax0, ax1, ay0, ay1, _, _, apts in polys if ax0 <= px <= ax1 and ay0 <= py <= ay1 and _point_in_poly_2d(px, py, apts))
+            if cnt > max_layers:
+                max_layers = cnt
+    return max_layers
+
+
 def check_vkeel_paper_stack_crush(
     config: ParametricOrigamiConfig,
     keel_height_m: float,
@@ -729,12 +763,7 @@ def check_vkeel_paper_stack_crush(
     """Check whether V-keel folded paper stack thickness exceeds wing-root opening width."""
     layout = compute_origami_layout_params(config)
     w_open_m = 2.0 * max(0.0, float(keel_height_m)) * math.sin(math.radians(layout.keel_beta * 0.5))
-    keel_groups = {
-        str(f.group)
-        for f in faces
-        if abs(f.normal[2]) > 0.5 and abs(f.centroid3d[2]) <= 0.015 and not str(f.group).startswith("body")
-    }
-    n_keel_layers = len(keel_groups)
+    n_keel_layers = _count_vkeel_inner_overlap(faces)
     stack_thickness_m = float(n_keel_layers) * paper_thickness_m(float(config.paper_gsm))
     ok = (n_keel_layers == 0) or (stack_thickness_m <= w_open_m)
     return ok, stack_thickness_m, w_open_m, n_keel_layers, float(layout.keel_beta)

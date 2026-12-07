@@ -141,7 +141,7 @@ def test_iss101_ref_balanced_glider_passes_tier0_with_unified_alpha() -> None:
             nose_length_ratio=0.30,
             nose_ballast_g=0.0,
         ),
-        keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.15),
         wing=ParametricWingSpec(
             wingspan_ratio=0.78,
             dihedral_deg=3.5,
