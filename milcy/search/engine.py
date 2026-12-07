@@ -146,12 +146,31 @@ class MAPElitesEngine:
         mcts = MCTSOrigamiGenerator(adapter=self.adapter, seed=self.rng.randint(1, 100000))
         seeds = mcts.search_valid_candidates(iterations=mcts_iterations, top_k=count)
         for idx, raw_seed in enumerate(seeds):
-            # Recompile with deterministic ID and full macro_steps for reproducibility & A4 export
-            candidate = self.adapter.compile_candidate(
-                raw_seed.config,
-                candidate_id=f"mcts-seed-{idx:03d}",
-                include_macro=True,
-            )
+            # Reuse MCTS-compiled seed geometry & _folded_cache; only compile macro_steps if absent
+            if raw_seed.geometry is not None and getattr(raw_seed, "raw_genome", None) is not None:
+                candidate = raw_seed
+                candidate.candidate_id = f"mcts-seed-{idx:03d}"
+                if not candidate.metadata.get("macro_steps"):
+                    from milcy.origami.kernel_25d import compile_macro_origami
+
+                    macros, _ = compile_macro_origami(candidate.config)
+                    candidate.metadata["macro_steps"] = [
+                        {
+                            "step_index": m.step_index,
+                            "name": m.name,
+                            "fold_type": m.fold_type,
+                            "angle_deg": float(m.angle_deg),
+                            "mountain": bool(m.mountain),
+                            "desc": m.desc,
+                        }
+                        for m in macros
+                    ]
+            else:
+                candidate = self.adapter.compile_candidate(
+                    raw_seed.config,
+                    candidate_id=f"mcts-seed-{idx:03d}",
+                    include_macro=True,
+                )
             valid, _ = self.adapter.validate_tier0(candidate)
             if valid:
                 self.benchmark.evaluate_candidate(candidate)

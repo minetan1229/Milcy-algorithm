@@ -184,6 +184,19 @@ def _summary_to_metric(speed_mps: float, res: FlightSummary, launch_altitude_m: 
     )
 
 
+def _is_symmetric_for_mirror(
+    polar: VLMPolar,
+    inertia_products: Optional[Tuple[float, float, float]],
+) -> bool:
+    """Return True when aircraft is strictly laterally symmetric so +/- mirror roll pert is redundant."""
+    if abs(float(polar.cl_roll0)) > 1.0e-12 or abs(float(polar.cn_yaw0)) > 1.0e-12:
+        return False
+    if inertia_products is not None:
+        if abs(float(inertia_products[1])) > 1.0e-15 or abs(float(inertia_products[2])) > 1.0e-15:
+            return False
+    return True
+
+
 class DeterministicFlightBenchmark:
     """Zero-wind, fixed-launch horizontal benchmark using 3D Mesh VLM + Batch 6DoF (CPU/GPU)."""
 
@@ -474,8 +487,9 @@ class DeterministicFlightBenchmark:
         """Evaluate multiple candidates simultaneously in one vectorized/GPU 6-DoF batch."""
         results: List[Optional[FlightBenchmarkResult]] = [None] * len(candidates)
         use_pert = self.perturbation_weight > 0.0
-        stride = 5 if use_pert else 2
         batch_indices: List[int] = []
+        batch_offsets: List[int] = []
+        batch_mirrors: List[bool] = []
         batch_flex: List[Tuple[float, float, float]] = []
         batch_base_polars: List[Tuple[VLMPolar, float, float]] = []
         batch_polars: List[VLMPolar] = []
@@ -531,6 +545,7 @@ class DeterministicFlightBenchmark:
                 polar_mid, tip_ratio, flex_dih_deg, ref_speed_mps=self.MID_SPEED_MPS
             )
             batch_indices.append(idx)
+            batch_offsets.append(len(batch_polars))
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
             batch_base_polars.append((polar_mid, polar_low.cd0, polar_mid.cd0))
             # Nominal low-speed & mid-speed (with aeroelastic wing flex) flights
@@ -570,23 +585,34 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
                 )
-                polar_trim_neg = replace(
-                    polar_mid_flex,
-                    cd0=polar_mid_flex.cd0 * 1.15,
-                    cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
-                    cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
-                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.015,
-                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
-                )
-                batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
-                batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
-                batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2, geom.inertia_kg_m2])
-                batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
-                batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
-                batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
-                batch_rolls.extend([0.0, 4.0, -4.0])
+                is_sym = _is_symmetric_for_mirror(polar_mid_flex, geom.inertia_products_kg_m2)
+                batch_mirrors.append(is_sym)
+                if is_sym:
+                    batch_polars.extend([polar_drag_stall, polar_trim_pos])
+                    batch_masses.extend([geom.mass_kg, geom.mass_kg])
+                    batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
+                    batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
+                    batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
+                    batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
+                    batch_rolls.extend([0.0, 4.0])
+                else:
+                    polar_trim_neg = replace(
+                        polar_mid_flex,
+                        cd0=polar_mid_flex.cd0 * 1.15,
+                        cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
+                        cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
+                        cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                        cm0=polar_mid_flex.cm0 + 0.015,
+                        cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                        cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    )
+                    batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
+                    batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
+                    batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2, geom.inertia_kg_m2])
+                    batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
+                    batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
+                    batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
+                    batch_rolls.extend([0.0, 4.0, -4.0])
 
         if batch_polars:
             summaries = self.sim.simulate_batch(
@@ -605,7 +631,7 @@ class DeterministicFlightBenchmark:
                 cand = candidates[idx]
                 geom = cand.geometry
                 assert geom is not None
-                base = stride * k
+                base = batch_offsets[k]
                 polar, cd0_low_val, cd0_mid_val = batch_base_polars[k]
                 low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
                 mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
@@ -625,7 +651,7 @@ class DeterministicFlightBenchmark:
                     if use_pert:
                         pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
                         pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
-                        pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 4])
+                        pert_b_neg = pert_b_pos if batch_mirrors[k] else _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 4])
                         worst_pert = min(
                             pert_a.deterministic_score,
                             pert_b_pos.deterministic_score,
@@ -729,11 +755,11 @@ class DeterministicFlightBenchmark:
             )
             candidate.benchmark = res_dih
             return res_dih
-        polar_low, polar_mid = self.vlm.evaluate_mesh_multi_speed(
+        polar_low, polar_mid, polar_8 = self.vlm.evaluate_mesh_multi_speed(
             faces=folded.faces, cg_m=geom.cg_m,
             ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
             ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
-            speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
+            speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS, 8.0),
             elevon_deg=0.0, dihedral_deg=dih_deg_hf,
             n_span=n_span, n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -742,6 +768,23 @@ class DeterministicFlightBenchmark:
                 fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
             ),
         )
+        cache_key_8 = (
+            geom_key,
+            8.0,
+            int(n_span),
+            int(n_chord),
+            self.vlm.calibration,
+            float(self.vlm.rho),
+            float(self.vlm.nu),
+            float(self.vlm.core_eps),
+            float(self.vlm.tikhonov_reg),
+            tuple(float(v) for v in geom.cg_m),
+            float(geom.planform_area_m2 or geom.wing_area_m2),
+            float(geom.chord_m),
+            float(geom.wingspan_m),
+            int(getattr(geom, "keel_layers", 4) or 4),
+        )
+        setattr(candidate, "_vlm_polar_cache", (cache_key_8, polar_8))
         if not polar_low.valid or not polar_mid.valid:
             res_degen = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
@@ -802,20 +845,27 @@ class DeterministicFlightBenchmark:
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
                 ),
-                replace(
-                    polar_mid_flex,
-                    cd0=polar_mid_flex.cd0 * 1.15,
-                    cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
-                    cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
-                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.015,
-                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
-                ),
             ])
-            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
-            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
-            rolls.extend([0.0, 4.0, -4.0])
+            speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS])
+            pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0])
+            rolls.extend([0.0, 4.0])
+            is_sym_hf = _is_symmetric_for_mirror(polar_mid_flex, geom.inertia_products_kg_m2)
+            if not is_sym_hf:
+                polars.append(
+                    replace(
+                        polar_mid_flex,
+                        cd0=polar_mid_flex.cd0 * 1.15,
+                        cd0_friction_ref=(polar_mid_flex.cd0_friction_ref * 1.15) if polar_mid_flex.cd0_friction_ref is not None else None,
+                        cd0_form_ref=(polar_mid_flex.cd0_form_ref * 1.15) if polar_mid_flex.cd0_form_ref is not None else None,
+                        cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+                        cm0=polar_mid_flex.cm0 + 0.015,
+                        cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+                        cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    )
+                )
+                speeds.append(self.MID_SPEED_MPS)
+                pitches.append(self.LAUNCH_PITCH_DEG + 2.0)
+                rolls.append(-4.0)
 
         summaries = self.sim.simulate_batch(
             polars=polars,
@@ -848,7 +898,7 @@ class DeterministicFlightBenchmark:
         if use_pert:
             pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
             pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
-            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
+            pert_b_neg = pert_b_pos if is_sym_hf else _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
             worst_pert = min(
                 pert_a.deterministic_score,
                 pert_b_pos.deterministic_score,
