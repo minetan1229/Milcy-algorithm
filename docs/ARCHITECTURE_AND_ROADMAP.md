@@ -126,3 +126,14 @@ Phase 1 の物理接続（実メッシュ慣性・横方向安定・摂動ワー
 
 - **事前スクリーニング**: `ParametricOrigamiConfig` の 10 次元正規化特徴量に対し、候補を `oversample` 倍（既定 3 倍）生成して UCB（$\mu + \kappa \sigma$）で上位 `batch_size - 1` 件＋純探索枠 1 件を選抜してから折り紙展開・VLM・6DoF へ送ります。
 - **物理厳守ガードレール**: サロゲート予測値はアーカイブへ一切登録せず、すべてのエリート登録は実物理パイプライン（Tier 0 → 3D VLM → Batch 6DoF → 摂動ワーストケース）の実測値のみで行います。
+
+---
+
+## 7. 次期ロードマップ・トレードオフ裁定記録（TO-01〜TO-04）
+
+実現可能性・物理厳密化・Pure Python 厳密最適化ループ（`ISS-01`〜`ISS-10`）の完了に伴い、以下のトレードオフ裁定および将来課題を正式記録します。
+
+- **TO-01（Future Work / 次期ロードマップ項目）**: 準静的空力弾性 `compute_aeroelastic_flex`（`milcy/aero/benchmark.py`）のノーズ折り一様剛性係数 `1 + 0.35 * (fc - 2)` および 3.5G 荷重キャップについて、**翼幅方向可変剛性 $EI(z)$ 積分＋非キャップ実荷重への改修**は、実機静荷重たわみ試験または連成 FSI データ取得後に着手する次期ロードマップ項目（Future Work）として位置づけます。
+- **TO-02（案A確定 / Pure Python 単一実装維持）**: 6DoF RK4 積分器（`milcy/aero/flight_6dof.py`）は Pure Python 単一実装（`ISS-07` 厳密最適化: 早期ディスパッチ・CSE・`asin` 削減）を維持し、C99 `ctypes` 二重保守は導入しません。
+- **TO-03（案A保留 / Pending Re-calibration）**: 新幾何（厳密無切断の対角エレボン・`80 gsm` 純 A4 紙・外部バラスト `0.0 g`）での OpenFOAM 21 ケース再校正および多シード再ベンチマークは未着手（Pending）です。
+- **TO-04（案B採用・実装済み / `ISS-10`）**: VLM `extract_vlm_panels_from_faces` 内 `_probe_chord_at_z`（`milcy/aero/vlm.py`）の 81 点離散プローブを、三角形 3 辺と $z$ 断面の**解析的 1D 辺交差区間算出**へ置換完了しました（離散量子化誤差ゼロ）。

@@ -6,16 +6,16 @@
 
 論文本文の Methodology / Limitations 節では、以下の多忠実度設計および既知の幾何・CFD 制約を明示的に記述してください。
 
-1. **多忠実度空力分離（3D VLM + OpenFOAM 4パラメータ校正）**
-   - Stage 2 の 3D VLM（`milcy/aero/vlm.py`）は機体軸 `-X` 固定の後流（body-axis trailing wake）と Trefftz 面誘導抗力を用いて高速評価し、低アスペクト比・低レイノルズ数（$Re \approx 10^4\text{--}10^5$）の粘性・前縁剥離渦効果は `milcy/aero/aero_model.py`（SSOT）と `config/cfd_calibration.json` により補正します。
+1. **多忠実度空力分離（3D VLM + OpenFOAM 4パラメータ校正 / `TO-04` 解消済）**
+   - Stage 2 の 3D VLM（`milcy/aero/vlm.py`）は機体軸 `-X` 固定の後流（body-axis trailing wake）と Trefftz 面誘導抗力を用いて高速評価し（`TO-04`: `_probe_chord_at_z` の 81 点離散プローブは `ISS-10` により解析的 1D 辺交差区間へ置換完了、離散量子化誤差ゼロ）、低アスペクト比・低レイノルズ数（$Re \approx 10^4\text{--}10^5$）の粘性・前縁剥離渦効果は `milcy/aero/aero_model.py`（SSOT）と `config/cfd_calibration.json` により補正します。
    - 動安定微係数（$C_{m_q}, C_{l_p}, C_{n_r}, C_{m_{\dot{\alpha}}}$）はストリップ理論と経験ベースライン（`milcy/aero/vlm.py`, `milcy/cfd/calibration.py`）に基づく近似であり、強制振動 CFD による直接同定ではないことを明記してください。
 2. **準静的空力弾性（Representatively Loaded Elastica）と座屈棄却（`ISS-05` / `TO-01`）**
    - `milcy/aero/benchmark.py` の `compute_aeroelastic_flex` は $10\text{ m/s}$ 射出時の代表荷重に対する非伸縮エラスティカ（Cosserat 追従荷重モデル、`milcy/aero/aeroelastic.py`）を用いて翼端たわみ比・実効上反角増加・投影翼幅短縮（foreshortening）による誘導抗力増加・剛性ペナルティを評価します（Stage 4 `milcy/eval/robustness.py` でも同一の `induced_k` 補正および `stiff_factor` 乗算を同期適用）。
    - RK4 逆積分の数値発散（非有限値）および座屈条件（$z_{\text{tip}} \le 0$ または $|\theta_{\text{tip}}| > \pi/2$）を検知した機体は上反角ボーナスを一切与えず（`flex_dihedral_deg=0.0, stiffness_factor=0.0`）、Stage 2（`valid=False, composite_score=0.0, rejection_reason="Aeroelastic wing buckling"`）および Stage 4（`overall_robustness_score=0.0`）で確実に棄却します。
-   - 一方、準静的空力弾性モデル内の代表荷重係数（`0.45`）や剛性ペナルティ指数・翼端剛性寄与は未校正の経験則（`TO-01`）であり、連成流体構造相互作用（FSI）・翼ねじり（空力弾性ウォッシュアウト）・テーパー翼断面剛性分布と併せて Limitations として明示してください。
+   - 一方、準静的空力弾性モデル内のノーズ折り一様剛性係数 `1 + 0.35*(fc-2)`・3.5G 荷重キャップ・代表荷重係数（`0.45`）は未校正の経験則（`TO-01`: 実機静荷重たわみ試験または連成 FSI データ取得後に着手する次期ロードマップ `docs/ARCHITECTURE_AND_ROADMAP.md` §7 へ登録済み）であり、連成 FSI・翼ねじり・可変剛性 $EI(z)$ 積分と併せて Limitations として明示してください。
 3. **評価ステージ分離とサロゲート利用**
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（CVaR/Minimax 的ゲート）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
-   - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
+   - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います（なお 6DoF RK4 積分器は `TO-02` により Pure Python 単一実装を維持確定）。
 4. **厳密無切断・純 A4 紙（80 gsm）・ゼロバラスト・実紙厚折り紙物理制約（`ISS-01`〜`ISS-04` 解消済）**
    - 旧仕様で隔離していた `ISS-102` エレボンスリット近似（`allow_elevon_slit=True`）は**完全解消済み**です。現行実装（`milcy/origami/layout.py`, `compiler.py`, `adapter.py`）は厳密無切断の対角後縁エレボン＋分離スウェプトウィングレットを採用し、`allow_elevon_slit=False` を必須化することで全 3D エッジギャップ `0.000 mm`・次数 3 T 字頂点ゼロ・展開図平坦折り監査（`>= 175°` 閾値、グループ付き孤立スリット検出）および連続 2D クリッピングによる Justin / Bern-Hayes 位相ヒンジ貫通検査（条件 1・条件 2）を強制します。
    - **純 A4 コピー用紙（80 gsm）・外部バラスト禁止**: 紙種仕様は標準 A4 普通紙 **`80 gsm`**（Tier 0 許容範囲 `[75.0, 85.0]` gsm、全紙質量 `[4.6, 5.4] g`）とし、外部ノーズバラストは **`0.0 g`**（クリップ・重り等の外付け質量を Tier 0 で厳格禁止）に統一済みです。
