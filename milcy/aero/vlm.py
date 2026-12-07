@@ -733,23 +733,33 @@ class VLMSolver:
         P = xp.asarray(pts, dtype=xp.float64)[:, None, :]  # (M, 1, 3)
         A = xp.asarray(a, dtype=xp.float64)[None, :, :]    # (1, N, 3)
         B = xp.asarray(b, dtype=xp.float64)[None, :, :]    # (1, N, 3)
-        w_arr = np.asarray(wake_dir, dtype=float)
-        w_norm = max(float(np.linalg.norm(w_arr)), 1.0e-12)
-        wake = xp.asarray(w_arr / w_norm, dtype=xp.float64)[None, None, :]
         eps = self._effective_core_eps(a, b)
         eps2 = eps * eps
+        if wake_dir == (-1.0, 0.0, 0.0):
+            inv_4pi = 1.0 / (4.0 * math.pi)
 
-        def _semi_inf(origin):
-            r = P - origin
-            r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
-            cross = xp.stack((
-                wake[..., 1] * r[..., 2] - wake[..., 2] * r[..., 1],
-                wake[..., 2] * r[..., 0] - wake[..., 0] * r[..., 2],
-                wake[..., 0] * r[..., 1] - wake[..., 1] * r[..., 0],
-            ), axis=-1)
-            dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
-            denom = r_norm * (r_norm - dot_wr) + eps2
-            return cross / (4.0 * math.pi * denom)
+            def _semi_inf(origin):
+                r = P - origin
+                r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
+                cross = xp.stack((xp.zeros_like(r[..., 0]), r[..., 2], -r[..., 1]), axis=-1)
+                denom = r_norm * (r_norm + r[..., 0:1]) + eps2
+                return cross * (inv_4pi / denom)
+        else:
+            w_arr = np.asarray(wake_dir, dtype=float)
+            w_norm = max(float(np.linalg.norm(w_arr)), 1.0e-12)
+            wake = xp.asarray(w_arr / w_norm, dtype=xp.float64)[None, None, :]
+
+            def _semi_inf(origin):
+                r = P - origin
+                r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
+                cross = xp.stack((
+                    wake[..., 1] * r[..., 2] - wake[..., 2] * r[..., 1],
+                    wake[..., 2] * r[..., 0] - wake[..., 0] * r[..., 2],
+                    wake[..., 0] * r[..., 1] - wake[..., 1] * r[..., 0],
+                ), axis=-1)
+                dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
+                denom = r_norm * (r_norm - dot_wr) + eps2
+                return cross / (4.0 * math.pi * denom)
 
         return _semi_inf(B) - _semi_inf(A)
 

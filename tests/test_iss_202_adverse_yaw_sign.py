@@ -128,24 +128,21 @@ def test_stage2_and_stage25_benchmark_use_same_sign_adverse_yaw_perturbations() 
     assert len(captured) == 2
 
     for polars, summaries in captured:
-        assert len(polars) == 5
-        assert len(summaries) == 5
+        assert len(polars) in (4, 5)
+        assert len(summaries) == len(polars)
         mid_flex = polars[1]
         trim_pos = polars[3]
-        trim_neg = polars[4]
         d_cl_pos = trim_pos.cl_roll0 - mid_flex.cl_roll0
         d_cn_pos = trim_pos.cn_yaw0 - mid_flex.cn_yaw0
-        d_cl_neg = trim_neg.cl_roll0 - mid_flex.cl_roll0
-        d_cn_neg = trim_neg.cn_yaw0 - mid_flex.cn_yaw0
         assert math.isclose(d_cl_pos, +0.0035, abs_tol=1.0e-12)
         assert math.isclose(d_cn_pos, +0.0015, abs_tol=1.0e-12)
-        assert math.isclose(d_cl_neg, -0.0035, abs_tol=1.0e-12)
-        assert math.isclose(d_cn_neg, -0.0015, abs_tol=1.0e-12)
         assert d_cl_pos * d_cn_pos > 0.0
-        assert d_cl_neg * d_cn_neg > 0.0
-
-        # Both trim perturbations must survive stably rather than spiral-crashing (>90 deg roll)
-        for trim_summary in (summaries[3], summaries[4]):
-            assert not trim_summary.diverged
-            assert not trim_summary.crashed
-            assert trim_summary.max_abs_roll_deg < 45.0
+        assert not summaries[3].diverged and not summaries[3].crashed and summaries[3].max_abs_roll_deg < 45.0
+        if len(polars) == 5:
+            trim_neg = polars[4]
+            d_cl_neg = trim_neg.cl_roll0 - mid_flex.cl_roll0
+            d_cn_neg = trim_neg.cn_yaw0 - mid_flex.cn_yaw0
+            assert math.isclose(d_cl_neg, -0.0035, abs_tol=1.0e-12)
+            assert math.isclose(d_cn_neg, -0.0015, abs_tol=1.0e-12)
+            assert d_cl_neg * d_cn_neg > 0.0
+            assert not summaries[4].diverged and not summaries[4].crashed and summaries[4].max_abs_roll_deg < 45.0

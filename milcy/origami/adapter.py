@@ -154,6 +154,34 @@ def detect_strict_self_intersections(
                 continue
             pj = polys[j]
 
+            # O(1) signed-plane-distance culling: skip if all vertices of one polygon lie strictly on one side of the other's plane
+            plane_tol = max(float(tolerance), 1.0e-6)
+            if len(pi) >= 3 and len(pj) >= 3:
+                nx_i, ny_i, nz_i = fi.normal
+                ax0, ay0, az0 = pi[0]
+                d_min_j = math.inf
+                d_max_j = -math.inf
+                for qx, qy, qz in pj:
+                    dk = (qx - ax0) * nx_i + (qy - ay0) * ny_i + (qz - az0) * nz_i
+                    if dk < d_min_j:
+                        d_min_j = dk
+                    if dk > d_max_j:
+                        d_max_j = dk
+                if d_min_j > plane_tol or d_max_j < -plane_tol:
+                    continue
+                nx_j, ny_j, nz_j = fj.normal
+                bx0, by0, bz0 = pj[0]
+                d_min_i = math.inf
+                d_max_i = -math.inf
+                for qx, qy, qz in pi:
+                    dk = (qx - bx0) * nx_j + (qy - by0) * ny_j + (qz - bz0) * nz_j
+                    if dk < d_min_i:
+                        d_min_i = dk
+                    if dk > d_max_i:
+                        d_max_i = dk
+                if d_min_i > plane_tol or d_max_i < -plane_tol:
+                    continue
+
             from milcy.origami.geometry_utils import panels_intersect_3d
 
             pierced = False

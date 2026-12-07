@@ -157,6 +157,7 @@ class NelderMeadTrimOptimizer:
         d_center: float,
         scale: float,
         base_candidate: AircraftCandidate,
+        precomputed_p0: Optional[AircraftCandidate] = None,
     ) -> List[Tuple[float, Tuple[float, float], AircraftCandidate]]:
         """Build a well-conditioned, strictly feasible 2D simplex inside the box."""
         e_lo, e_hi = self.elevon_bounds
@@ -179,8 +180,11 @@ class NelderMeadTrimOptimizer:
         if hasattr(self.benchmark, "evaluate_batch"):
             compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
             valid_cands: List[AircraftCandidate] = []
-            for e_val, d_val in pts:
+            for idx_pt, (e_val, d_val) in enumerate(pts):
                 ce, cd_val, bpen = self._project(e_val, d_val)
+                if idx_pt == 0 and precomputed_p0 is not None and bpen == 0.0:
+                    compiled.append((0.0, (ce, cd_val), precomputed_p0, True))
+                    continue
                 new_wing = ParametricWingSpec(
                     wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
                     dihedral_deg=cd_val,
@@ -248,19 +252,30 @@ class NelderMeadTrimOptimizer:
             )
             else 0.0
         )
-        simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
-        p0_cand = simplex[0][2]
         orig_matches_p0 = (
             abs(candidate.config.wing.elevon_left_deg - e0) <= 1.0e-9
             and abs(candidate.config.wing.elevon_right_deg - e0) <= 1.0e-9
             and abs(candidate.config.wing.dihedral_deg - d0) <= 1.0e-9
         )
-        # Only compare against orig_score when incoming benchmark matches current lattice fidelity
-        # so Stage 2 (10x5) -> Stage 2.5 (12x6) improvements are never silently discarded.
         same_fidelity = True
         if self.high_fidelity:
             prev_lat = str(candidate.metadata.get("vlm_polar", {}).get("high_fidelity_lattice", ""))
             same_fidelity = prev_lat == f"{self.n_span}x{self.n_chord}"
+        can_reuse_p0 = (
+            orig_matches_p0
+            and same_fidelity
+            and candidate.geometry is not None
+            and candidate.benchmark is not None
+            and candidate.benchmark.valid
+            and math.isfinite(candidate.benchmark.composite_score)
+            and candidate.metadata.get("tier0_valid") is True
+        )
+        simplex = self._build_simplex(
+            e0, d0, scale=0.12, base_candidate=candidate,
+            precomputed_p0=candidate if can_reuse_p0 else None,
+        )
+        p0_cand = simplex[0][2]
+
         p0_ok, p0_reasons = validate_tier0(p0_cand)
         p0_valid = (
             p0_ok and p0_cand.geometry is not None and p0_cand.metadata.get("tier0_valid") is not False
