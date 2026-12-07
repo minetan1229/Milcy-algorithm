@@ -358,7 +358,7 @@ void simulate_batch_c99(
             double h = 0.5 * dt / (double)n_sub;
             double c6 = dt / (6.0 * (double)n_sub);
             double ld1 = 0.0, alpha1 = 0.0, vx1 = 0.0;
-            double px0 = px, pz0 = pz;
+            double px0 = px, py0 = py, pz0 = pz;
 
             for (int sub_idx = 0; sub_idx < n_sub; ++sub_idx) {
                 double k1[16], k2[16], k3[16], k4[16];
@@ -415,7 +415,6 @@ void simulate_batch_c99(
                 break;
             }
 
-            flight_t += dt;
             tot_s += 1;
             if (py > max_alt) max_alt = py;
             double r10s = 2.0 * (qx * qy + qw * qz);
@@ -433,12 +432,19 @@ void simulate_batch_c99(
                 steady_ld += ld_c;
             }
             if (py <= 0.0) {
+                double denom_y = py0 - py;
+                double frac_raw = (py0 > 0.0 && denom_y > 1.0e-12) ? (py0 / denom_y) : 0.0;
+                double frac_l = (frac_raw < 0.0) ? 0.0 : ((frac_raw > 1.0) ? 1.0 : frac_raw);
+                flight_t += frac_l * dt;
+                px = px0 + frac_l * (px - px0);
+                pz = pz0 + frac_l * (pz - pz0);
                 int is_cr = (vn2 > 400.0 || p_deg > 45.0 || r_deg > 85.0 || vwy < -4.0);
                 crashed = is_cr ? 1 : 0;
                 landed = is_cr ? 0 : 1;
                 py = 0.0;
                 break;
             }
+            flight_t += dt;
         }
 
         double denom_tot = (double)(tot_s ? tot_s : 1);
