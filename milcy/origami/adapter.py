@@ -469,6 +469,7 @@ def detect_hinge_layer_penetrations(
 
     hits: List[Dict[str, Any]] = []
     seen_edges: set[Tuple[int, int, str]] = set()
+    hinge_records: List[Tuple[FoldedFace, FoldedFace, Tuple[float, float, float], int, int, Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float], Tuple[float, float], float, Tuple[float, float]]] = []
     for pf in pfaces:
         fa = fmap.get(pf.fid)
         if fa is None or not fa.poly3d or not pf.poly3d:
@@ -498,17 +499,24 @@ def detect_hinge_layer_penetrations(
             a_pt, b_pt = lk.a, lk.b
             if math.sqrt((b_pt[0] - a_pt[0]) ** 2 + (b_pt[1] - a_pt[1]) ** 2 + (b_pt[2] - a_pt[2]) ** 2) <= 5.0e-4:
                 continue
-            # Sample 3 interior points t in {0.2, 0.5, 0.8} along the hinge segment so
-            # asymmetric near-endpoint piercings missed by midpoint-only checks are caught.
-            s_pts = [
-                (
-                    a_pt[0] + frac * (b_pt[0] - a_pt[0]),
-                    a_pt[1] + frac * (b_pt[1] - a_pt[1]) + dy,
-                    a_pt[2] + frac * (b_pt[2] - a_pt[2]),
-                )
-                for frac in (0.2, 0.5, 0.8)
-            ]
-            p_samples = _project_polygon(s_pts, ref_a)
+            # Exact 2D hinge-segment clipping against coplanar intermediate faces (Justin / Bern-Hayes Cond. 1)
+            ha_3d = (a_pt[0], a_pt[1] + dy, a_pt[2])
+            hb_3d = (b_pt[0], b_pt[1] + dy, b_pt[2])
+            h2_a, h2_b = _project_polygon([ha_3d, hb_3d], ref_a)
+            hx, hy = h2_b[0] - h2_a[0], h2_b[1] - h2_a[1]
+            h_len = math.hypot(hx, hy)
+            if h_len <= 1.0e-5:
+                continue
+            # Record flat-fold hinge for Condition 2 (interleaved/crossed hinges on same side)
+            ca_2d, cb_2d = _project_polygon([fa.centroid3d, fb.centroid3d], ref_a)
+            sa_cross = hx * (ca_2d[1] - h2_a[1]) - hy * (ca_2d[0] - h2_a[0])
+            sb_cross = hx * (cb_2d[1] - h2_a[1]) - hy * (cb_2d[0] - h2_a[0])
+            if sa_cross * sb_cross > 1.0e-14:
+                side_sgn = 1.0 if sa_cross > 0.0 else -1.0
+                nx_s, ny_s = (-hy / h_len) * side_sgn, (hx / h_len) * side_sgn
+                hinge_records.append((fa, fb, ref_a, lo_l, hi_l, ha_3d, hb_3d, h2_a, h2_b, h_len, (nx_s, ny_s)))
+            hx0, hx1 = min(h2_a[0], h2_b[0]), max(h2_a[0], h2_b[0])
+            hy0, hy1 = min(h2_a[1], h2_b[1]), max(h2_a[1], h2_b[1])
             for fc in faces:
                 if fc.fid == fa.fid or fc.fid == fb.fid:
                     continue
@@ -520,11 +528,29 @@ def detect_hinge_layer_penetrations(
                 if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
                     continue
                 poly_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
+                if hx1 < x0 - 1.0e-4 or hx0 > x1 + 1.0e-4 or hy1 < y0 - 1.0e-4 or hy0 > y1 + 1.0e-4:
+                    continue
                 m_c = len(poly_c)
-                pierced_c = False
-                for mx, my in p_samples:
-                    if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
+                ts = [0.0, 1.0]
+                for k in range(m_c):
+                    ax, ay = poly_c[k]
+                    bx, by = poly_c[(k + 1) % m_c]
+                    ex, ey = bx - ax, by - ay
+                    denom = hx * ey - hy * ex
+                    if abs(denom) > 1.0e-12:
+                        dx_e, dy_e = ax - h2_a[0], ay - h2_a[1]
+                        t_h = (dx_e * ey - dy_e * ex) / denom
+                        u_e = (dx_e * hy - dy_e * hx) / denom
+                        if 0.0 < t_h < 1.0 and -1.0e-6 <= u_e <= 1.0 + 1.0e-6:
+                            ts.append(t_h)
+                ts.sort()
+                inside_len = 0.0
+                for ti in range(len(ts) - 1):
+                    dt = ts[ti + 1] - ts[ti]
+                    if dt * h_len <= 1.0e-5:
                         continue
+                    tm = 0.5 * (ts[ti] + ts[ti + 1])
+                    mx, my = h2_a[0] + tm * hx, h2_a[1] + tm * hy
                     inside = False
                     on_edge = False
                     for k in range(m_c):
@@ -533,16 +559,15 @@ def detect_hinge_layer_penetrations(
                         ex, ey = bx - ax, by - ay
                         l2 = ex * ex + ey * ey
                         if l2 > 1.0e-18:
-                            t = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
-                            if math.hypot(mx - (ax + t * ex), my - (ay + t * ey)) < 1.0e-4:
+                            t_p = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
+                            if math.hypot(mx - (ax + t_p * ex), my - (ay + t_p * ey)) < 1.0e-4:
                                 on_edge = True
                                 break
                         if (ay > my) != (by > my) and mx < ax + (my - ay) * (bx - ax) / (by - ay):
                             inside = not inside
                     if inside and not on_edge:
-                        pierced_c = True
-                        break
-                if pierced_c:
+                        inside_len += dt * h_len
+                if inside_len > 1.0e-5:
                     hits.append(
                         {
                             "face_a": int(fa.fid),
@@ -554,6 +579,53 @@ def detect_hinge_layer_penetrations(
                             "type": "hinge_layer_penetration",
                         }
                     )
+
+    # Justin / Bern-Hayes Condition 2: collinear same-side interleaved hinges
+    for i in range(len(hinge_records)):
+        fa1, fb1, ref1, lo1, hi1, _a1_3, _b1_3, p0, p1, len1, nside1 = hinge_records[i]
+        dx1, dy1 = (p1[0] - p0[0]) / len1, (p1[1] - p0[1]) / len1
+        for j in range(i + 1, len(hinge_records)):
+            fa2, fb2, ref2, lo2, hi2, a2_3, b2_3, q0, q1, len2, nside2 = hinge_records[j]
+            if not ((lo1 < lo2 < hi1 < hi2) or (lo2 < lo1 < hi2 < hi1)):
+                continue
+            if {fa1.fid, fb1.fid} & {fa2.fid, fb2.fid}:
+                continue
+            if abs(_dot3(fa1.normal, fa2.normal)) < 0.9999:
+                continue
+            if abs(_dot3(_sub3(fa2.centroid3d, fa1.centroid3d), fa1.normal)) > 1.0e-4:
+                continue
+            if ref2 != ref1:
+                q0, q1, c2_1 = _project_polygon([a2_3, b2_3, fa2.centroid3d], ref1)
+                len2 = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
+                if len2 <= 1.0e-5:
+                    continue
+                s2c = (q1[0] - q0[0]) * (c2_1[1] - q0[1]) - (q1[1] - q0[1]) * (c2_1[0] - q0[0])
+                sgn2 = 1.0 if s2c > 0.0 else -1.0
+                nside2 = (-(q1[1] - q0[1]) / len2 * sgn2, (q1[0] - q0[0]) / len2 * sgn2)
+            dx2, dy2 = (q1[0] - q0[0]) / len2, (q1[1] - q0[1]) / len2
+            if abs(dx1 * dy2 - dy1 * dx2) > 1.0e-3:
+                continue
+            if abs((q0[0] - p0[0]) * (-dy1) + (q0[1] - p0[1]) * dx1) > 1.0e-4:
+                continue
+            if nside1[0] * nside2[0] + nside1[1] * nside2[1] <= 0.5:
+                continue
+            s0 = (q0[0] - p0[0]) * dx1 + (q0[1] - p0[1]) * dy1
+            s1 = (q1[0] - p0[0]) * dx1 + (q1[1] - p0[1]) * dy1
+            ov = min(len1, max(s0, s1)) - max(0.0, min(s0, s1))
+            if ov > 1.0e-5:
+                hits.append(
+                    {
+                        "face_a": int(fa1.fid),
+                        "face_b": int(fb1.fid),
+                        "face_c": int(fa2.fid),
+                        "face_d": int(fb2.fid),
+                        "group_a": fa1.group,
+                        "group_b": fb1.group,
+                        "group_c": fa2.group,
+                        "group_d": fb2.group,
+                        "type": "hinge_crossing_penetration",
+                    }
+                )
     return hits
 
 

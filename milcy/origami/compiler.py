@@ -184,7 +184,7 @@ def validate_crease_pattern_physics(
                 f"available nose length {available_len * 1000.0:.1f}mm"
             )
 
-    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 0.5 and s.label != "body"]
+    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 5.0]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
@@ -192,8 +192,7 @@ def validate_crease_pattern_physics(
         p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
         seg = (p0, p1, 1 if s.mountain else -1)
         raw_uv_segments.append(seg)
-        if not s.group and s.set_group_pair is None:
-            finite_uv_segments.append(seg)
+        finite_uv_segments.append(seg)
     uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
@@ -392,11 +391,24 @@ def validate_crease_pattern_physics(
     def _is_in(pt: Tuple[float, float]) -> bool:
         return bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin
 
+    def _pt_on_other_seg(ep: Tuple[float, float], skip_idx: int) -> bool:
+        for j, (q0, q1, _) in enumerate(uv_segments):
+            if j == skip_idx:
+                continue
+            dx, dy = q1[0] - q0[0], q1[1] - q0[1]
+            l2 = dx * dx + dy * dy
+            if l2 <= 1.0e-18:
+                continue
+            t = max(0.0, min(1.0, ((ep[0] - q0[0]) * dx + (ep[1] - q0[1]) * dy) / l2))
+            if math.hypot(ep[0] - (q0[0] + t * dx), ep[1] - (q0[1] + t * dy)) <= vertex_merge_tol_m:
+                return True
+        return False
+
     has_boundary_crease = any((not _is_in(p0)) or (not _is_in(p1)) for p0, p1, _ in finite_uv_segments)
     base_anchors = [anc for anc, _ in vertex_clusters]
-    for p0, p1, sense_i in finite_uv_segments:
-        p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
-        p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors)
+    for seg_i, (p0, p1, sense_i) in enumerate(finite_uv_segments):
+        p0_hit = any(math.hypot(p0[0] - anc[0], p0[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors) or _pt_on_other_seg(p0, seg_i)
+        p1_hit = any(math.hypot(p1[0] - anc[0], p1[1] - anc[1]) <= vertex_merge_tol_m for anc in base_anchors) or _pt_on_other_seg(p1, seg_i)
         for ep, other, hit in ((p0, p1, p0_hit), (p1, p0, p1_hit)):
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
