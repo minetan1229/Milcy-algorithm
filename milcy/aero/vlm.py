@@ -1129,6 +1129,18 @@ class VLMSolver:
         nose_thickness_m: float = 0.0,
     ) -> List[VLMPolar]:
         """Solve inviscid VLM once (batched 4-alpha LU + Trefftz matrix) and derive exact speed-specific polars."""
+        if isinstance(n_span, bool) or int(n_span) <= 0:
+            raise ValueError(f"n_span must be a positive integer, got {n_span!r}")
+        if isinstance(n_chord, bool) or int(n_chord) <= 0:
+            raise ValueError(f"n_chord must be a positive integer, got {n_chord!r}")
+        for name, val in (("ref_area_m2", ref_area_m2), ("ref_chord_m", ref_chord_m), ("ref_span_m", ref_span_m)):
+            if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"{name} must be finite and > 0, got {val!r}")
+        if not speeds:
+            raise ValueError("speeds must be non-empty")
+        for spd in speeds:
+            if isinstance(spd, bool) or not math.isfinite(float(spd)) or float(spd) <= 0.0:
+                raise ValueError(f"speed_mps must be finite and > 0, got {spd!r}")
         tri_cache = _triangulate_faces_with_groups(faces)
         panels = extract_vlm_panels_from_faces(
             faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord, _tri_cache=tri_cache
