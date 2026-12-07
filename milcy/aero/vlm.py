@@ -375,7 +375,14 @@ def extract_vlm_panels_from_faces(
 
     elevon_rad = math.radians(float(elevon_deg))
     z_edges = np.linspace(z_min, z_max, n_span + 1)
-    probe_xs = np.linspace(x_min, x_max, 81)
+
+    # Pre-stack triangle edges (M, 3) for exact analytic 1D z-plane intersection (zero quantization error)
+    edge_xa = np.stack((tx0, tx1, tx2), axis=1)
+    edge_xb = np.stack((tx1, tx2, tx0), axis=1)
+    edge_za = np.stack((tz0, tz1, tz2), axis=1)
+    edge_zb = np.stack((tz1, tz2, tz0), axis=1)
+    edge_dz = edge_zb - edge_za
+    edge_dx = edge_xb - edge_xa
 
     # Pre-probe chord extents along shared spanwise stations z_edges so adjacent panels share
     # identical bound-vortex endpoints (preserving Helmholtz vortex-filament continuity).
@@ -383,16 +390,38 @@ def extract_vlm_panels_from_faces(
         z_cand = valid_det & (t_zlo <= z_val) & (z_val <= t_zhi)
         if not np.any(z_cand):
             return None
-        px = probe_xs[:, None] - tx2[z_cand][None, :]
-        dz_v = z_val - tz2[z_cand][None, :]
-        u = dz12_s[z_cand][None, :] * px + dx21_s[z_cand][None, :] * dz_v
-        v = dz20_s[z_cand][None, :] * px + dx02_s[z_cand][None, :] * dz_v
-        w = 1.0 - u - v
-        hit_any = np.any((u >= -1e-6) & (v >= -1e-6) & (w >= -1e-6), axis=1)
-        hit_xs = probe_xs[hit_any]
-        if hit_xs.size < 2:
+        za = edge_za[z_cand]
+        zb = edge_zb[z_cand]
+        dz = edge_dz[z_cand]
+        xa = edge_xa[z_cand]
+        xb = edge_xb[z_cand]
+        dx = edge_dx[z_cand]
+        z_tol = 1.0e-9
+        # Non-horizontal edges crossing or touching z_val
+        non_horiz = np.abs(dz) > 1.0e-12
+        cross_mask = non_horiz & (np.minimum(za, zb) - z_tol <= z_val) & (z_val <= np.maximum(za, zb) + z_tol)
+        safe_dz = np.where(non_horiz, dz, 1.0)
+        t_hit = np.clip((z_val - za) / safe_dz, 0.0, 1.0)
+        x_cross = xa + t_hit * dx
+        # Horizontal edges lying on z_val contribute both endpoints
+        horiz_hit = (~non_horiz) & (np.abs(za - z_val) <= z_tol)
+        x_hits_list: List[np.ndarray] = []
+        if np.any(cross_mask):
+            x_hits_list.append(x_cross[cross_mask])
+        if np.any(horiz_hit):
+            x_hits_list.append(xa[horiz_hit])
+            x_hits_list.append(xb[horiz_hit])
+        if not x_hits_list:
             return None
-        return float(hit_xs[-1]), float(hit_xs[0])  # (x_le, x_te)
+        x_all = np.concatenate(x_hits_list) if len(x_hits_list) > 1 else x_hits_list[0]
+        x_all = x_all[np.isfinite(x_all)]
+        if x_all.size < 2:
+            return None
+        x_le = float(np.max(x_all))
+        x_te = float(np.min(x_all))
+        if (x_le - x_te) <= 1.0e-6:
+            return None
+        return x_le, x_te  # (x_le, x_te)
 
     z_span = z_max - z_min
     dz_nom = z_span / float(n_span)
