@@ -47,6 +47,44 @@ def _rejected_metric(speed_mps: float, status: str = "rejected") -> EvaluationMe
     )
 
 
+def _sanitize_dihedral_deg(raw_dihedral: object) -> Tuple[float, bool]:
+    """Validate finiteness and clamp dihedral angle to physical [-5.0, 15.0] deg."""
+    if raw_dihedral is None or isinstance(raw_dihedral, bool):
+        return 0.0, False
+    try:
+        val = float(raw_dihedral)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0, False
+    if not math.isfinite(val):
+        return 0.0, False
+    return max(-5.0, min(15.0, val)), True
+
+
+def apply_aeroelastic_flex_to_polar(
+    polar: VLMPolar,
+    tip_ratio: float,
+    flex_dih_deg: float,
+    ref_speed_mps: Optional[float] = None,
+) -> VLMPolar:
+    """Apply aeroelastic wing flex (dihedral, cl_beta, flex drag, foreshortened induced_k) consistently."""
+    cl_beta_flex = (
+        max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+        if polar.cl_beta is not None
+        else None
+    )
+    foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
+    flex_cd0_add = 0.004 * min(tip_ratio, 0.5)
+    return replace(
+        polar,
+        dihedral_deg=polar.dihedral_deg + flex_dih_deg,
+        cl_beta=cl_beta_flex,
+        cd0=polar.cd0 + flex_cd0_add,
+        cd0_form_ref=(polar.cd0_form_ref + flex_cd0_add) if polar.cd0_form_ref is not None else None,
+        induced_k=polar.induced_k / foreshorten_eff,
+        ref_speed_mps=float(ref_speed_mps) if ref_speed_mps is not None else polar.ref_speed_mps,
+    )
+
+
 def stall_and_zoom_factor(
     polar: VLMPolar,
     low_max_alt_m: float,
@@ -54,6 +92,15 @@ def stall_and_zoom_factor(
     launch_alt_m: float = 1.5,
 ) -> float:
     """Penalize pitch-up zoom-climb stall on level throws and narrow trim-to-stall margins."""
+    if not (
+        math.isfinite(float(low_max_alt_m))
+        and math.isfinite(float(mid_max_alt_m))
+        and math.isfinite(float(launch_alt_m))
+        and math.isfinite(float(polar.cm0))
+        and math.isfinite(float(polar.cm_alpha))
+        and math.isfinite(float(polar.stall_alpha_deg))
+    ):
+        return 0.05
     # Level-throw zoom-climb penalty (climbing >0.35m at 6 m/s or >0.55m at 10 m/s induces phugoid stall)
     zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
     zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
@@ -213,6 +260,18 @@ class DeterministicFlightBenchmark:
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
             setattr(candidate, "_folded_cache", (geom_key, folded))
 
+        dih_deg, dih_ok = _sanitize_dihedral_deg(getattr(candidate.config.wing, "dihedral_deg", 0.0))
+        if not dih_ok:
+            return VLMPolar(
+                cl0=0.0, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0,
+                cd0=0.4, induced_k=1.0, cl_max=0.0, stall_alpha_deg=10.0,
+                panel_count=0,
+                ref_area_m2=float(geom.planform_area_m2 or geom.wing_area_m2),
+                ref_chord_m=float(geom.chord_m),
+                ref_span_m=float(geom.wingspan_m),
+                static_margin_norm=0.0, dihedral_deg=0.0,
+                elevon_deg=0.0, ref_speed_mps=float(speed_mps), valid=False,
+            )
         polar = self.vlm.evaluate_mesh(
             faces=folded.faces,
             cg_m=geom.cg_m,
@@ -221,7 +280,7 @@ class DeterministicFlightBenchmark:
             ref_span_m=geom.wingspan_m,
             speed_mps=speed_mps,
             elevon_deg=0.0,
-            dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            dihedral_deg=dih_deg,
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -287,6 +346,21 @@ class DeterministicFlightBenchmark:
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
             setattr(candidate, "_folded_cache", (geom_key, folded))
 
+        dih_deg, dih_ok = _sanitize_dihedral_deg(getattr(candidate.config.wing, "dihedral_deg", 0.0))
+        if not dih_ok:
+            return [
+                VLMPolar(
+                    cl0=0.0, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0,
+                    cd0=0.4, induced_k=1.0, cl_max=0.0, stall_alpha_deg=10.0,
+                    panel_count=0,
+                    ref_area_m2=float(geom.planform_area_m2 or geom.wing_area_m2),
+                    ref_chord_m=float(geom.chord_m),
+                    ref_span_m=float(geom.wingspan_m),
+                    static_margin_norm=0.0, dihedral_deg=0.0,
+                    elevon_deg=0.0, ref_speed_mps=float(spd), valid=False,
+                )
+                for spd in speeds_key
+            ]
         raw_fc = getattr(candidate.config.nose, "fold_count", 4)
         safe_fc = max(3, min(5, int(raw_fc))) if (not isinstance(raw_fc, bool) and isinstance(raw_fc, (int, float)) and math.isfinite(float(raw_fc))) else 4
         polars = self.vlm.evaluate_mesh_multi_speed(
@@ -297,7 +371,7 @@ class DeterministicFlightBenchmark:
             ref_span_m=geom.wingspan_m,
             speeds=speeds_key,
             elevon_deg=0.0,
-            dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            dihedral_deg=dih_deg,
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -453,21 +527,8 @@ class DeterministicFlightBenchmark:
                 cand.benchmark = res_buckle
                 results[idx] = res_buckle
                 continue
-            flex_cd0_add = 0.004 * min(tip_ratio, 0.5)
-            cl_beta_flex = (
-                max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-                if polar_mid.cl_beta is not None
-                else None
-            )
-            foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
-            polar_mid_flex = replace(
-                polar_mid,
-                dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
-                cl_beta=cl_beta_flex,
-                cd0=polar_mid.cd0 + flex_cd0_add,
-                cd0_form_ref=(polar_mid.cd0_form_ref + flex_cd0_add) if polar_mid.cd0_form_ref is not None else None,
-                induced_k=polar_mid.induced_k / foreshorten_eff,
-                ref_speed_mps=self.MID_SPEED_MPS,
+            polar_mid_flex = apply_aeroelastic_flex_to_polar(
+                polar_mid, tip_ratio, flex_dih_deg, ref_speed_mps=self.MID_SPEED_MPS
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
@@ -656,12 +717,23 @@ class DeterministicFlightBenchmark:
                 raise ValueError("Candidate has no compiled raw_genome")
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
             setattr(candidate, "_folded_cache", (geom_key, folded))
+        dih_deg_hf, dih_ok_hf = _sanitize_dihedral_deg(getattr(candidate.config.wing, "dihedral_deg", 0.0))
+        if not dih_ok_hf:
+            res_dih = FlightBenchmarkResult(
+                low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="invalid_dihedral"),
+                mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="invalid_dihedral"),
+                composite_score=0.0,
+                valid=False,
+                rejection_reason="Non-finite dihedral_deg",
+            )
+            candidate.benchmark = res_dih
+            return res_dih
         polar_low, polar_mid = self.vlm.evaluate_mesh_multi_speed(
             faces=folded.faces, cg_m=geom.cg_m,
             ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
             ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
             speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
-            elevon_deg=0.0, dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            elevon_deg=0.0, dihedral_deg=dih_deg_hf,
             n_span=n_span, n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
             nose_thickness_m=folded_nose_thickness_m(
@@ -696,21 +768,7 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_buckle
-        flex_cd0_add = 0.004 * min(tip_ratio, 0.5)
-        cl_beta_hf_flex = (
-            max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-            if polar_mid.cl_beta is not None
-            else None
-        )
-        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
-        polar_mid_flex = replace(
-            polar_mid,
-            dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
-            cl_beta=cl_beta_hf_flex,
-            cd0=polar_mid.cd0 + flex_cd0_add,
-            cd0_form_ref=(polar_mid.cd0_form_ref + flex_cd0_add) if polar_mid.cd0_form_ref is not None else None,
-            induced_k=polar_mid.induced_k / foreshorten_eff,
-        )
+        polar_mid_flex = apply_aeroelastic_flex_to_polar(polar_mid, tip_ratio, flex_dih_deg)
         polars = [polar_low, polar_mid_flex]
         speeds = [self.LOW_SPEED_MPS, self.MID_SPEED_MPS]
         pitches = [self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG]

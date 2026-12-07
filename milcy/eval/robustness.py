@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import List, Optional
 
-from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
+from milcy.aero.benchmark import DeterministicFlightBenchmark, apply_aeroelastic_flex_to_polar, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
 
@@ -81,17 +80,7 @@ class RobustnessEvaluator:
         tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
             candidate, polar, speed_mps=10.0
         )
-        cl_beta_flex = (
-            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-            if polar.cl_beta is not None
-            else None
-        )
-        polar_flex = replace(
-            polar,
-            dihedral_deg=polar.dihedral_deg + flex_dih_deg,
-            cl_beta=cl_beta_flex,
-            cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
-        )
+        polar_flex = apply_aeroelastic_flex_to_polar(polar, tip_ratio, flex_dih_deg)
         # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch;
         # +X fwd / +Y up / +Z right frame: adverse yaw has the same sign as roll moment)
         polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)

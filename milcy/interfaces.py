@@ -73,6 +73,7 @@ class EvaluationMetric:
             and math.isfinite(self.steady_glide_fraction)
             and math.isfinite(self.stability)
             and math.isfinite(self.distance_m)
+            and math.isfinite(self.max_altitude_m)
             and math.isfinite(self.max_abs_roll_deg)
             and math.isfinite(self.ground_skim_fraction)
             and math.isfinite(self.speed_mps)
