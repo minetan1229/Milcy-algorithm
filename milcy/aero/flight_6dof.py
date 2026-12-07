@@ -19,6 +19,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from milcy.aero._rk4_native import get_c99_rk4_kernel
 from milcy.aero.aero_model import evaluate_attached_aero
 from milcy.aero.backend import ComputeBackend, resolve_backend
 from milcy.aero.vlm import VLMPolar
@@ -411,7 +412,25 @@ class LightweightFlight6DoF:
             noise_all = None
 
         if not self.backend.is_gpu and B <= self._SCALAR_FASTPATH_MAX_BATCH:
-            return self._simulate_batch_cpu_scalar(B, steps, dt, polars, safe_masses_np, cl_beta_list, I_mat_np, I_inv_np, inv_i_norm_np, init_invalid_np, y0_np, winds, safe_gusts_np, alts, rolls, sm_norm, self.backend.to_numpy(gust_s1), self.backend.to_numpy(gust_s2), self.backend.to_numpy(gust_state), self.backend.to_numpy(roll_gust_state), self.backend.to_numpy(noise_all) if noise_all is not None else None)
+            gs1_h = self.backend.to_numpy(gust_s1)
+            gs2_h = self.backend.to_numpy(gust_s2)
+            gst_h = self.backend.to_numpy(gust_state)
+            rg_h = self.backend.to_numpy(roll_gust_state)
+            noise_h = self.backend.to_numpy(noise_all) if noise_all is not None else None
+            c99_lib = get_c99_rk4_kernel()
+            if c99_lib is not None:
+                return self._simulate_batch_c99(
+                    c99_lib, B, steps, dt, polars, safe_masses_np, cl_beta_list,
+                    I_mat_np, I_inv_np, inv_i_norm_np, init_invalid_np, y0_np,
+                    winds, safe_gusts_np, alts, rolls, sm_norm,
+                    gs1_h, gs2_h, gst_h, rg_h, noise_h,
+                )
+            return self._simulate_batch_cpu_scalar(
+                B, steps, dt, polars, safe_masses_np, cl_beta_list,
+                I_mat_np, I_inv_np, inv_i_norm_np, init_invalid_np, y0_np,
+                winds, safe_gusts_np, alts, rolls, sm_norm,
+                gs1_h, gs2_h, gst_h, rg_h, noise_h,
+            )
         inv_stall_span, x_ac_rel, sm_post = 1.0 / xp.maximum(a_blend - a_stall, 1e-6), cm_alpha / xp.maximum(cl_alpha, 0.2), xp.where(cm_alpha < 0.0, xp.clip(-cm_alpha / xp.maximum(cl_alpha, 0.2) / 0.18, 0.0, 1.0), 0.0)
         def deriv_batch(state, wind_vec, roll_gust_rad_s):
             with np.errstate(invalid="ignore", over="ignore", divide="ignore"):
@@ -742,6 +761,134 @@ class LightweightFlight6DoF:
                     landed=bool(land_h[i]),
                     crashed=bool(crash_h[i]),
                     diverged=bool(div_h[i]),
+                    status=st,
+                )
+            )
+        return summaries
+
+    def _simulate_batch_c99(
+        self,
+        c99_lib: Any,
+        B: int,
+        steps: int,
+        dt: float,
+        polars: Sequence[VLMPolar],
+        masses_kg: np.ndarray,
+        cl_beta_list: Sequence[float],
+        I_mat_np: np.ndarray,
+        I_inv_np: np.ndarray,
+        inv_i_norm_np: np.ndarray,
+        init_invalid_np: np.ndarray,
+        y0_np: np.ndarray,
+        winds: Sequence[Tuple[float, float, float]],
+        gusts: np.ndarray,
+        alts: Sequence[float],
+        rolls: Sequence[float],
+        sm_norm: np.ndarray,
+        gs1_np: np.ndarray,
+        gs2_np: np.ndarray,
+        gst_np: np.ndarray,
+        rg_np: np.ndarray,
+        noise_np: Optional[np.ndarray],
+    ) -> List[FlightSummary]:
+        params = np.empty((B, 48), dtype=np.float64)
+        rho = self.rho
+        rad45 = math.radians(45.0)
+        for i in range(B):
+            pol = polars[i]
+            cl_mx_raw = float(pol.cl_max)
+            cl_mx_eff = cl_mx_raw if math.isnan(cl_mx_raw) else (0.0 if cl_mx_raw < 0.0 else cl_mx_raw)
+            inv_m = 1.0 / max(float(masses_kg[i]), 1.0e-4)
+            s_ref = float(pol.ref_area_m2)
+            c_ref = float(pol.ref_chord_m)
+            b_ref = float(pol.ref_span_m)
+            cl0 = float(pol.cl0)
+            cl_a = float(pol.cl_alpha)
+            cd0 = float(pol.cd0)
+            ind_k = float(pol.induced_k)
+            cm0 = float(pol.cm0)
+            cm_a = float(pol.cm_alpha)
+            a_st = math.radians(float(pol.stall_alpha_deg))
+            inv_st = 1.0 / max(rad45 - a_st, 1.0e-6)
+            pkv = float(getattr(pol, "polhamus_kv", 0.0))
+            pcm = float(getattr(pol, "polhamus_cm_coeff", 0.08))
+            ref_v = max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5)
+            cd0_e = float(getattr(pol, "cd0_re_exp", 0.35))
+            cl_p = float(getattr(pol, "cl_p", -0.50))
+            cm_q = float(getattr(pol, "cm_q", -0.95))
+            cm_ad = float(getattr(pol, "cm_alpha_dot", -0.20))
+            cn_r = float(getattr(pol, "cn_r", -0.22))
+            cl_b = float(cl_beta_list[i])
+            cn_b = float(pol.cn_beta)
+            cy_b = float(pol.cy_beta)
+            cl_r0 = float(pol.cl_roll0)
+            cn_y0 = float(pol.cn_yaw0)
+            x_ac = cm_a / max(cl_a, 0.2)
+            sm_raw = -x_ac / 0.18
+            sm_p = 0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))
+            half_rho_s = 0.5 * rho * s_ref
+            ar_i = max((b_ref * b_ref) / max(s_ref, 1.0e-6), 0.2)
+            cn90 = min(1.98, 1.05 + 0.12 * ar_i)
+            cf_ref = getattr(pol, "cd0_friction_ref", None)
+            cform_ref = getattr(pol, "cd0_form_ref", None)
+            has_split_i = (cf_ref is not None) and (cform_ref is not None)
+            cd0_fric_i, cd0_form_i = (float(cf_ref), float(cform_ref)) if (cf_ref is not None and cform_ref is not None) else (0.0, 0.0)
+            split_sum_i = cd0_fric_i + cd0_form_i
+            if has_split_i and split_sum_i > 1.0e-9:
+                split_sc_i = cd0 / split_sum_i
+                cd0_fric_i *= split_sc_i
+                cd0_form_i *= split_sc_i
+            else:
+                has_split_i = False
+            g_amp = float(gusts[i])
+            has_noise_i = 1.0 if (noise_np is not None and g_amp > 0.0) else 0.0
+            params[i, :] = (
+                inv_m, s_ref, c_ref, b_ref,
+                cl0, cl_a, cd0, ind_k, cm0, cm_a, cl_mx_eff, a_st, inv_st,
+                pkv, pcm, ref_v, cd0_e,
+                cl_p, cm_q, cm_ad, cn_r, cl_b, cn_b, cy_b, cl_r0, cn_y0,
+                x_ac + pcm, sm_p, half_rho_s, cn90,
+                1.0 if has_split_i else 0.0, cd0_fric_i, cd0_form_i,
+                float(inv_i_norm_np[i]), g_amp, float(alts[i]), abs(float(rolls[i])),
+                float(sm_norm[i]), 1.0 if init_invalid_np[i] else 0.0,
+                float(gs1_np[i, 1]), float(gs1_np[i, 2]),
+                float(gs2_np[i, 1]), float(gs2_np[i, 2]),
+                float(gst_np[i, 0]), float(gst_np[i, 1]), float(gst_np[i, 2]),
+                float(rg_np[i]), has_noise_i,
+            )
+
+        y0_c = np.ascontiguousarray(y0_np, dtype=np.float64)
+        im_c = np.ascontiguousarray(I_mat_np.reshape(B, 9), dtype=np.float64)
+        ii_c = np.ascontiguousarray(I_inv_np.reshape(B, 9), dtype=np.float64)
+        winds_c = np.ascontiguousarray(winds, dtype=np.float64)
+        noise_c = np.ascontiguousarray(noise_np, dtype=np.float64) if noise_np is not None else np.zeros(1, dtype=np.float64)
+        out = np.empty((B, 11), dtype=np.float64)
+
+        c99_lib.simulate_batch_c99(
+            int(B), int(steps), float(dt), float(self.rho), float(self.g),
+            params, y0_c, im_c, ii_c, winds_c, noise_c, out,
+        )
+
+        summaries: List[FlightSummary] = []
+        for i in range(B):
+            oo = out[i]
+            landed = bool(oo[8] != 0.0)
+            crashed = bool(oo[9] != 0.0)
+            diverged = bool(oo[10] != 0.0)
+            st = "diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout"))
+            summaries.append(
+                FlightSummary(
+                    flight_time_s=float(oo[0]),
+                    distance_m=float(oo[1]),
+                    max_altitude_m=float(oo[2]),
+                    max_ld_ratio=float(oo[3]),
+                    steady_glide_fraction=float(oo[4]),
+                    stability=float(oo[5]),
+                    max_abs_roll_deg=float(oo[6]),
+                    ground_skim_fraction=float(oo[7]),
+                    landed=landed,
+                    crashed=crashed,
+                    diverged=diverged,
                     status=st,
                 )
             )
