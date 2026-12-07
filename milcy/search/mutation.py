@@ -54,7 +54,7 @@ def mutate_parametric_config(
     keel = parent.keel
     new_keel_depth = keel.keel_depth_ratio
     if r.random() < mutation_rate:
-        new_keel_depth = _clamp(keel.keel_depth_ratio + r.gauss(0.0, 0.005), 0.06, 0.14)
+        new_keel_depth = _clamp(keel.keel_depth_ratio + r.gauss(0.0, 0.005), 0.06, 0.16)
 
     mutated_keel = ParametricKeelSpec(
         keel_depth_ratio=new_keel_depth,
@@ -154,7 +154,7 @@ def crossover_parametric_config(
 
     ka, kb = parent_a.keel, parent_b.keel
     keel = ParametricKeelSpec(
-        keel_depth_ratio=_clamp(w * ka.keel_depth_ratio + (1.0 - w) * kb.keel_depth_ratio, 0.06, 0.14),
+        keel_depth_ratio=_clamp(w * ka.keel_depth_ratio + (1.0 - w) * kb.keel_depth_ratio, 0.06, 0.16),
         has_lock_fold=ka.has_lock_fold if r.random() < 0.5 else kb.has_lock_fold,
         lock_fold_angle_deg=ka.lock_fold_angle_deg if r.random() < 0.5 else kb.lock_fold_angle_deg,
         keel_layers=ka.keel_layers if r.random() < 0.5 else kb.keel_layers,
@@ -189,7 +189,7 @@ def sample_diverse_config(rng: Optional[random.Random] = None) -> ParametricOrig
     return ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=r.choice((3, 4, 5)), taper_ratio=r.uniform(0.45, 0.85),
                                 nose_length_ratio=r.uniform(0.22, 0.40), nose_ballast_g=0.0),
-        keel=ParametricKeelSpec(keel_depth_ratio=r.uniform(0.06, 0.13)),
+        keel=ParametricKeelSpec(keel_depth_ratio=r.uniform(0.08, 0.16)),
         wing=ParametricWingSpec(wingspan_ratio=r.uniform(0.55, 0.88), dihedral_deg=r.uniform(0.0, 8.0),
                                 elevon_left_deg=el, elevon_right_deg=el, has_winglet=has_wl,
                                 winglet_angle_deg=r.uniform(20.0, 80.0) if has_wl else 0.0),
