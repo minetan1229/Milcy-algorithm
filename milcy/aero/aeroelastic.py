@@ -48,6 +48,8 @@ def orthotropic_spanwise_modulus(
     # In-plane shear modulus approximation (Campbell)
     g_12 = math.sqrt(e_md_pa * e_cd) / (2.0 * (1.0 + math.sqrt(max(nu_md_cd * nu_cd_md, 0.0))))
 
+    if not math.isfinite(float(grain_angle_deg)):
+        raise ValueError(f"Non-finite grain_angle_deg: {grain_angle_deg!r}")
     # Spanwise direction is +90° from fuselage forward (x-axis)
     phi = math.radians(grain_angle_deg + 90.0)
     c, s = math.cos(phi), math.sin(phi)
@@ -108,6 +110,7 @@ def elastica_cantilever_tip(
         def _rhs_f(nv: float, qv: float, kv: float) -> Tuple[float, float, float]:
             return (kv * qv, -kv * nv - w_abs, -qv / ei)
 
+        diverge_lim = 1.0e12
         for i in range(n - 1, -1, -1):
             k1 = _rhs_f(N_val, Q_val, kap_val)
             k2 = _rhs_f(N_val + 0.5 * h * k1[0], Q_val + 0.5 * h * k1[1], kap_val + 0.5 * h * k1[2])
@@ -116,6 +119,11 @@ def elastica_cantilever_tip(
             N_val += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
             Q_val += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
             kap_val += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+            if (
+                not (math.isfinite(N_val) and math.isfinite(Q_val) and math.isfinite(kap_val))
+                or max(abs(N_val), abs(Q_val), abs(kap_val)) > diverge_lim
+            ):
+                return float("nan"), float("nan"), float("nan")
             kappas[i] = kap_val
 
         theta = np.zeros(n + 1, dtype=np.float64)
@@ -123,7 +131,10 @@ def elastica_cantilever_tip(
         th_mid = 0.5 * (theta[:-1] + theta[1:])
         z_tip = float(np.sum(np.cos(th_mid) * ds))
         y_tip = float(np.sum(np.sin(th_mid) * ds))
-        return z_tip, y_tip, float(theta[-1])
+        th_end = float(theta[-1])
+        if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end)):
+            return float("nan"), float("nan"), float("nan")
+        return z_tip, y_tip, th_end
 
     # Dead vertical load: exact 1D shooting from free tip s=L (kappa=0, theta=theta_tip) to s=0 (theta(0)=0)
     def _shoot_dead(th_tip: float) -> Tuple[float, np.ndarray]:

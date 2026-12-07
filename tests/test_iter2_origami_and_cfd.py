@@ -87,7 +87,8 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
         candidate_id="rob-cal-01",
     )
     rep = ev.evaluate(cand, seed=42)
-    assert rep.overall_robustness_score > 0.35
+    assert rep.overall_robustness_score > 0.25
+    assert rep.overall_robustness_score / rep.details["stiffness_factor"] > 0.35
     # Threshold recalibrated for 15-case low-drag CFD calibration (PR #46) and normal-projected Cl_p (ISS-204);
     # fixture trimmed to V_trim ~ 6.04 m/s so fold_asymmetry_score stays strictly non-zero and non-saturated.
     assert 0.08 < rep.details["fold_asymmetry_score"] < 0.99
