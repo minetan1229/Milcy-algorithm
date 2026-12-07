@@ -348,8 +348,8 @@ def extract_vlm_panels_from_faces(
             return None
         idxs = np.nonzero(mask)[0]
         ys = u[idxs] * ty0[idxs] + v[idxs] * ty1[idxs] + w[idxs] * ty2[idxs]
-        best = idxs[int(np.argmax(ys))]
-        return float(ys[int(np.argmax(ys))]), norm_arr[best]
+        best_i = int(np.argmax(ys))
+        return float(ys[best_i]), norm_arr[idxs[best_i]]
 
     def sample_surface_batch(
         pxs: np.ndarray, pzs: np.ndarray
@@ -805,6 +805,41 @@ class VLMSolver:
         norms = np.stack([p.normal for p in panels], axis=0)
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
+
+        if (
+            not self.backend.is_gpu
+            and abs(float(wake_dir[0]) + 1.0) < 1.0e-12
+            and abs(float(wake_dir[1])) < 1.0e-12
+            and abs(float(wake_dir[2])) < 1.0e-12
+        ):
+            # [PERF-08] 2D component-wise specialized wake=(-1,0,0) path (zero (N,N,3) temps)
+            eps = self._effective_core_eps(a, b)
+            eps2 = eps * eps
+            inv4pi = 1.0 / (4.0 * math.pi)
+            px, py, pz = pts[:, 0:1], pts[:, 1:2], pts[:, 2:3]
+            ax, ay, az = a[None, :, 0], a[None, :, 1], a[None, :, 2]
+            bx, by, bz = b[None, :, 0], b[None, :, 1], b[None, :, 2]
+            r1x, r1y, r1z = px - ax, py - ay, pz - az
+            r2x, r2y, r2z = px - bx, py - by, pz - bz
+            r0x, r0y, r0z = bx - ax, by - ay, bz - az
+            cx = r1y * r2z - r1z * r2y
+            cy = r1z * r2x - r1x * r2z
+            cz = r1x * r2y - r1y * r2x
+            r0_sq = r0x * r0x + r0y * r0y + r0z * r0z
+            c_sq = cx * cx + cy * cy + cz * cz + eps2 * r0_sq
+            n1 = np.sqrt(r1x * r1x + r1y * r1y + r1z * r1z + eps2)
+            n2 = np.sqrt(r2x * r2x + r2y * r2y + r2z * r2z + eps2)
+            fac = ((r0x * r1x + r0y * r1y + r0z * r1z) / n1 - (r0x * r2x + r0y * r2y + r0z * r2z) / n2) * (inv4pi / c_sq)
+            # wake=(-1,0,0): wake x r = (0, rz, -ry), dot(wake, r) = -rx -> denom = n*(n + rx) + eps2
+            wb = inv4pi / (n2 * (n2 + r2x) + eps2)
+            wa = inv4pi / (n1 * (n1 + r1x) + eps2)
+            vx = fac * cx
+            vy = fac * cy + wb * r2z - wa * r1z
+            vz = fac * cz - wb * r2y + wa * r1y
+            aic_np = vx * norms[:, 0:1] + vy * norms[:, 1:2] + vz * norms[:, 2:3]
+            diag_scale_f = max(float(np.mean(np.abs(np.diag(aic_np)))), 1.0e-12)
+            aic_np[np.arange(n), np.arange(n)] -= self.tikhonov_reg * diag_scale_f
+            return aic_np
 
         v_bound = self._bound_vortex_tensor_xp(pts, a, b, zero_diag=False)
         v_wake = self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir)

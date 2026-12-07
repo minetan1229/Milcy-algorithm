@@ -18,6 +18,30 @@ from milcy.search.surrogate import RBFSurrogateModel
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 
 
+def _ensure_macro_steps(candidate: AircraftCandidate) -> None:
+    """Attach macro_steps metadata lazily when a candidate is accepted into the archive."""
+    if "macro_steps" in candidate.metadata:
+        return
+    try:
+        from milcy.origami.kernel_25d import compile_macro_origami
+
+        macro_steps, _ = compile_macro_origami(candidate.config)
+        candidate.metadata["macro_step_count"] = len(macro_steps)
+        candidate.metadata["macro_steps"] = [
+            {
+                "step_index": s.step_index,
+                "name": s.name,
+                "fold_type": s.fold_type,
+                "angle_deg": s.angle_deg,
+                "mountain": s.mountain,
+                "desc": s.desc,
+            }
+            for s in macro_steps
+        ]
+    except Exception:
+        pass
+
+
 class MAPElitesEngine:
     """Orchestrates the 3D MAP-Elites illumination search with island diversity."""
 
@@ -245,6 +269,7 @@ class MAPElitesEngine:
             candidate = self.adapter.compile_candidate(
                 mutated_cfg,
                 candidate_id=self._next_candidate_id(),
+                include_macro=False,
             )
             valid, _ = validate_tier0(candidate)
             if not valid:
@@ -257,6 +282,8 @@ class MAPElitesEngine:
             obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
             self.surrogate.observe(candidate.config, obs_score)
             improved = self.archive.add_candidate(candidate)
+            if improved:
+                _ensure_macro_steps(candidate)
             self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
 
             # Update local island independently of global archive dominance to preserve island diversity
@@ -367,7 +394,7 @@ class MAPElitesEngine:
             batch_items: List[Tuple[int, Optional[Tuple[int, int, int]], AircraftCandidate]] = []
             for child_cfg, island_idx, parent_bin in selected_proposals:
                 cid = self._next_candidate_id()
-                cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
+                cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid, include_macro=False)
                 valid, _ = validate_tier0(cand)
                 if not valid:
                     self.surrogate.observe(child_cfg, 0.0, feasible=False)
@@ -387,6 +414,8 @@ class MAPElitesEngine:
                     obs_score = c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0
                     self.surrogate.observe(c.config, obs_score)
                     improved = self.archive.add_candidate(c)
+                    if improved:
+                        _ensure_macro_steps(c)
                     self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
                     self._update_island(island_idx, c)
                     if improved:
