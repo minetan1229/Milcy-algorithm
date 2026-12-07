@@ -119,11 +119,19 @@ def test_bill009_shallow_winglet_out_of_bounds_rejected_by_tier0() -> None:
 
 
 def test_bill009_printable_a4_renders_4valent_gusset(tmp_path: Path) -> None:
-    """generate_printable_a4 renders 4-valent gusset creases cleanly for both TE-up and TE-down."""
-    from tools.generate_printable_a4 import HAS_MATPLOTLIB, render_a4_max_fullsize_sheet
+    """generate_printable_a4 renders diagonal 4-valent gusset creases on both Page 1 and Page 1-B."""
+    import re
+    from tools.generate_printable_a4 import (
+        HAS_MATPLOTLIB,
+        render_a4_max_fullsize_sheet,
+        render_a4_printable_sheet,
+    )
 
     if not HAS_MATPLOTLIB:
         pytest.skip("matplotlib not available")
+    path_re = re.compile(
+        r'<path d="M ([-0-9.eE]+) ([-0-9.eE]+)\s+L ([-0-9.eE]+) ([-0-9.eE]+)\s*"[^>]*stroke: #059669'
+    )
     for el in (5.0, -5.0):
         base = ParametricOrigamiConfig()
         cfg = replace(
@@ -131,13 +139,25 @@ def test_bill009_printable_a4_renders_4valent_gusset(tmp_path: Path) -> None:
             paper_gsm=80.0,
             wing=replace(base.wing, has_winglet=True, elevon_left_deg=el, elevon_right_deg=el),
         )
+        cand_dict = {"candidate_id": f"bill009-print-{el}", "config": cfg.to_dict()}
+
         out_png = tmp_path / f"a4_gusset_{el:+.0f}.png"
-        render_a4_max_fullsize_sheet(
-            {"candidate_id": f"bill009-print-{el}", "config": cfg.to_dict()},
-            out_png,
-            dpi=72,
-        )
+        render_a4_max_fullsize_sheet(cand_dict, out_png, dpi=72)
         assert out_png.exists() and out_png.stat().st_size > 1000
+
+        out_svg = tmp_path / f"a4_page1_{el:+.0f}.svg"
+        render_a4_printable_sheet(cand_dict, out_svg, include_manual_page=False, dpi=72)
+        assert out_svg.exists()
+        svg_text = out_svg.read_text(encoding="utf-8")
+        green_segs = [
+            (float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)))
+            for m in path_re.finditer(svg_text)
+        ]
+        # Left + right each emit 2 diagonal creases (hinge + t_frac gusset) -> 4 diagonal lines, 0 horizontal lines
+        assert len(green_segs) >= 4, f"Expected >= 4 green 4-valent gusset lines in Page 1 SVG, got {green_segs}"
+        assert all(abs(y1 - y0) > 10.0 and abs(x1 - x0) > 1.0 for x0, y0, x1, y1 in green_segs), (
+            f"Found horizontal/degenerate elevon line in Page 1 SVG: {green_segs}"
+        )
 
 
 def test_bill009_cli_12_iter_search_produces_valid_pure_a4_elites(tmp_path: Path) -> None:
