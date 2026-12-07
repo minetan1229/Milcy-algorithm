@@ -130,6 +130,7 @@ class NelderMeadTrimOptimizer:
         cand = self.adapter.compile_candidate(
             new_cfg,
             candidate_id=f"{base_candidate.candidate_id}-trim",
+            include_macro=False,
         )
         tier0_ok, tier0_reasons = validate_tier0(cand)
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
@@ -196,7 +197,7 @@ class NelderMeadTrimOptimizer:
                     paper_gsm=base_candidate.config.paper_gsm,
                     grain_angle_deg=base_candidate.config.grain_angle_deg,
                 )
-                cand = self.adapter.compile_candidate(new_cfg, candidate_id=f"{base_candidate.candidate_id}-trim")
+                cand = self.adapter.compile_candidate(new_cfg, candidate_id=f"{base_candidate.candidate_id}-trim", include_macro=False)
                 ok, reasons = validate_tier0(cand)
                 is_ok = ok and cand.geometry is not None and cand.metadata.get("tier0_valid") is not False
                 if not is_ok:
@@ -462,6 +463,25 @@ class NelderMeadTrimOptimizer:
                 candidate.metadata["vlm_polar"] = dict(sync_cand.metadata["vlm_polar"])
             if "macro_steps" in sync_cand.metadata:
                 candidate.metadata["macro_steps"] = list(sync_cand.metadata["macro_steps"])
+            else:
+                try:
+                    from milcy.origami.kernel_25d import compile_macro_origami
+
+                    m_steps, _ = compile_macro_origami(sync_cand.config)
+                    candidate.metadata["macro_step_count"] = len(m_steps)
+                    candidate.metadata["macro_steps"] = [
+                        {
+                            "step_index": s.step_index,
+                            "name": s.name,
+                            "fold_type": s.fold_type,
+                            "angle_deg": s.angle_deg,
+                            "mountain": s.mountain,
+                            "desc": s.desc,
+                        }
+                        for s in m_steps
+                    ]
+                except Exception:
+                    pass
             if sync_cand.descriptor is not None:
                 candidate.descriptor = sync_cand.descriptor
             candidate.step_count = sync_cand.step_count

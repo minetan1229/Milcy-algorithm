@@ -217,10 +217,71 @@ class LightweightFlight6DoF:
             raise ValueError(f"dt must be finite and > 0, got {dt!r}")
         if not math.isfinite(dur_f) or dur_f <= 0.0:
             raise ValueError(f"duration_s must be finite and > 0, got {duration_s!r}")
-        xp = self.backend.xp
         dt = min(dt_f, 0.002)
         steps = int(math.ceil(dur_f / dt))
 
+        # [PERF-03] Early CPU scalar dispatch before allocating unused NumPy/xp arrays
+        if not self.backend.is_gpu and B <= self._SCALAR_FASTPATH_MAX_BATCH:
+            pitches_s = launch_pitches_deg if launch_pitches_deg is not None else [0.0] * B
+            rolls_s = launch_rolls_deg if launch_rolls_deg is not None else [0.0] * B
+            yaws_s = launch_yaws_deg if launch_yaws_deg is not None else [0.0] * B
+            alts_s = launch_altitudes_m if launch_altitudes_m is not None else [1.5] * B
+            winds_s = winds_mps if winds_mps is not None else [(0.0, 0.0, 0.0)] * B
+            gusts_s = gust_intensities if gust_intensities is not None else [0.0] * B
+            cl_beta_s = [
+                float(pol.cl_beta) if pol.cl_beta is not None else float(-0.8 * max(math.radians(float(pol.dihedral_deg)), -0.25))
+                for pol in polars
+            ]
+            sm_norm_s = [float(pol.static_margin_norm) for pol in polars]
+            I_mat_s = np.zeros((B, 3, 3), dtype=np.float64)
+            I_inv_s = np.zeros((B, 3, 3), dtype=np.float64)
+            y0_s = np.zeros((B, 13), dtype=np.float64)
+            for i in range(B):
+                pol_i = polars[i]
+                mi = float(masses_kg[i])
+                inert_i = inertias_kg_m2[i] if inertias_kg_m2 is not None else None
+                if inert_i is not None:
+                    ixx_i, iyy_i, izz_i = max(float(inert_i[0]), 1.0e-7), max(float(inert_i[1]), 1.0e-7), max(float(inert_i[2]), 1.0e-7)
+                else:
+                    b2, c2 = float(pol_i.ref_span_m) ** 2, float(pol_i.ref_chord_m) ** 2
+                    ixx_i, iyy_i, izz_i = max(mi * b2 / 12.0, 1.0e-7), max(mi * (b2 + c2) / 12.0, 1.0e-7), max(mi * c2 / 12.0, 1.0e-7)
+                prod_i = inertia_products_kg_m2[i] if inertia_products_kg_m2 is not None else None
+                ixy_i, ixz_i, iyz_i = (float(prod_i[0]), float(prod_i[1]), float(prod_i[2])) if prod_i is not None else (0.0, 0.0, 0.0)
+                I_mat_s[i], I_inv_s[i] = _safe_symmetric_inertia_inv(ixx_i, iyy_i, izz_i, ixy_i, ixz_i, iyz_i)
+                phi0, th0, psi0 = math.radians(float(rolls_s[i])), math.radians(float(pitches_s[i])), math.radians(float(yaws_s[i]))
+                r0 = _rotation_body_to_world(phi0, th0, psi0)
+                q0 = _quat_from_euler(phi0, th0, psi0)
+                v0 = float(launch_speeds_mps[i])
+                y0_s[i, 0], y0_s[i, 1], y0_s[i, 2] = 0.0, float(alts_s[i]), 0.0
+                y0_s[i, 3], y0_s[i, 4], y0_s[i, 5] = float(r0[0, 0]) * v0, float(r0[1, 0]) * v0, float(r0[2, 0]) * v0
+                y0_s[i, 6:10] = q0
+            has_gust_s = any(float(gv) > 0.0 for gv in gusts_s)
+            if has_gust_s:
+                seed_s = seeds if seeds is not None else [42 + i for i in range(B)]
+                dryden_c1_s = math.sqrt(1.5)
+                dryden_c2_s = (1.0 - math.sqrt(3.0)) / math.sqrt(2.0)
+                g_amp_np = np.asarray(gusts_s, dtype=np.float64)
+                gs1_s = np.zeros((B, 3), dtype=np.float64)
+                gs2_s = np.zeros((B, 3), dtype=np.float64)
+                gst_s = np.zeros((B, 3), dtype=np.float64)
+                rngs_s = [np.random.default_rng(int(s)) for s in seed_s]
+                iz_s = np.stack([rng.standard_normal(6) for rng in rngs_s], axis=0)
+                gst_s[:, 0] = g_amp_np * iz_s[:, 0]
+                gs1_s[:, 1] = g_amp_np * iz_s[:, 1]
+                gs2_s[:, 1] = 0.5 * g_amp_np * (iz_s[:, 1] + iz_s[:, 2])
+                gst_s[:, 1] = dryden_c1_s * gs1_s[:, 1] + dryden_c2_s * gs2_s[:, 1]
+                gs1_s[:, 2] = g_amp_np * iz_s[:, 3]
+                gs2_s[:, 2] = 0.5 * g_amp_np * (iz_s[:, 3] + iz_s[:, 4])
+                gst_s[:, 2] = dryden_c1_s * gs1_s[:, 2] + dryden_c2_s * gs2_s[:, 2]
+                rg_s_np = g_amp_np * iz_s[:, 5]
+                noise_s: Optional[np.ndarray] = np.stack([rng.standard_normal((steps, 4)) for rng in rngs_s], axis=1)
+            else:
+                gs1_s = gs2_s = gst_s = np.zeros((B, 3), dtype=np.float64)
+                rg_s_np = np.zeros(B, dtype=np.float64)
+                noise_s = None
+            return self._simulate_batch_cpu_scalar(B, steps, dt, polars, masses_kg, cl_beta_s, I_mat_s, I_inv_s, y0_s, winds_s, gusts_s, alts_s, rolls_s, np.asarray(sm_norm_s, dtype=np.float64), gs1_s, gs2_s, gst_s, rg_s_np, noise_s)
+
+        xp = self.backend.xp
         m = xp.maximum(xp.asarray(masses_kg, dtype=xp.float64), 1.0e-4)
         s_ref = xp.asarray([p.ref_area_m2 for p in polars], dtype=xp.float64)
         c_ref = xp.asarray([p.ref_chord_m for p in polars], dtype=xp.float64)
@@ -656,7 +717,7 @@ class LightweightFlight6DoF:
         return summaries
 
     def _simulate_batch_cpu_scalar(self, B: int, steps: int, dt: float, polars: Sequence[VLMPolar], masses_kg: Sequence[float], cl_beta_list: Sequence[float], I_mat_np: np.ndarray, I_inv_np: np.ndarray, y0_np: np.ndarray, winds: Sequence[Tuple[float, float, float]], gusts: Sequence[float], alts: Sequence[float], rolls: Sequence[float], sm_norm: np.ndarray, gs1_np: np.ndarray, gs2_np: np.ndarray, gst_np: np.ndarray, rg_np: np.ndarray, noise_np: Optional[np.ndarray]) -> List[FlightSummary]:
-        sqrt, sin, cos, tan, atan2, asin, exp, ceil, isfinite, isnan, fabs, rho, g, deg_per_rad, d_c1, d_c2, summaries = math.sqrt, math.sin, math.cos, math.tan, math.atan2, math.asin, math.exp, math.ceil, math.isfinite, math.isnan, math.fabs, self.rho, self.g, 180.0 / math.pi, math.sqrt(1.5), (1.0 - math.sqrt(3.0)) / math.sqrt(2.0), []
+        sqrt, sin, cos, tan, atan2, asin, exp, ceil, isfinite, isnan, fabs, rho, g, deg_per_rad, d_c1, d_c2, sin_35, summaries = math.sqrt, math.sin, math.cos, math.tan, math.atan2, math.asin, math.exp, math.ceil, math.isfinite, math.isnan, math.fabs, self.rho, self.g, 180.0 / math.pi, math.sqrt(1.5), (1.0 - math.sqrt(3.0)) / math.sqrt(2.0), math.sin(math.radians(35.0)), []
         for i in range(B):
             pol, Im, Ii = polars[i], I_mat_np[i], I_inv_np[i]
             inv_m, s_ref, c_ref, b_ref, cl0, cl_a, cd0, ind_k, cm0, cm_a, cl_mx, a_st = 1.0 / max(float(masses_kg[i]), 1e-4), float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m), float(pol.cl0), float(pol.cl_alpha), float(pol.cd0), float(pol.induced_k), float(pol.cm0), float(pol.cm_alpha), float(pol.cl_max), math.radians(float(pol.stall_alpha_deg))
@@ -675,27 +736,31 @@ class LightweightFlight6DoF:
                 spd, vx_s = sqrt(vxy2 + vz * vz), (vx if (fabs(vx) > 1e-6 or fabs(vy) > 1e-6) else 1e-6)
                 mov, s_spd, alpha = spd >= 0.15, (spd if spd >= 0.15 else 1.0), atan2(-vy, vx_s)
                 inv_s = 1.0 / s_spd
-                b_arg, ts, sa, ca, re_r = vz * inv_s, (fabs(alpha) - a_st) * inv_st, sin(alpha), cos(alpha), (ref_v / (1.5 if s_spd < 1.5 else s_spd)) ** cd0_e
+                vhx, vhy, vhz = vx * inv_s, vy * inv_s, vz * inv_s
+                if vxy2 > 1.0e-12:
+                    vxy = sqrt(vxy2)
+                    inv_vxy = 1.0 / vxy
+                    lx, ly = -vy * inv_vxy, vx * inv_vxy
+                    sx, sy, sz = -vhz * ly, vhz * lx, vxy * inv_s
+                    sa, ca = (lx, ly) if (fabs(vx) > 1e-6 or fabs(vy) > 1e-6) else (sin(alpha), cos(alpha))
+                else:
+                    lx, ly, sx, sy, sz = 0.0, 1.0, 0.0, 0.0, 1.0
+                    sa, ca = sin(alpha), cos(alpha)
+                b_arg, ts, re_r = vhz, (fabs(alpha) - a_st) * inv_st, (ref_v / (1.5 if s_spd < 1.5 else s_spd)) ** cd0_e
                 beta, ts, cd0_d = asin(-0.999 if b_arg < -0.999 else (0.999 if b_arg > 0.999 else b_arg)), (0.0 if ts < 0.0 else (1.0 if ts > 1.0 else ts)), cd0 * (0.70 if re_r < 0.70 else (1.85 if re_r > 1.85 else re_r))
                 cl_lin = cl0 + cl_a * alpha
                 cl_lin_eff = float("nan") if cl_mx_nan else (-cl_mx if cl_lin < -cl_mx else (cl_mx if cl_lin > cl_mx else cl_lin))
                 cl_sum = cl_lin_eff + pkv * (sa * sa) * fabs(ca) * (1.0 if alpha >= 0.0 else -1.0)
                 cl_a_ = -cl_mx if cl_sum < -cl_mx else (cl_mx if cl_sum > cl_mx else cl_sum)
                 cl_v = cl_a_ - cl_lin_eff
-                ws, cd_a_, cm_a_ = ts * ts * (3.0 - 2.0 * ts), cd0_d + ind_k * (cl_lin_eff * cl_lin_eff) + fabs(cl_v * tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))), cm0 + cm_a * alpha + x_ac_pcm * cl_v
-                cl, cd_t, cm_st, q_s, vhx, vhy, vhz = (1.0 - ws) * cl_a_ + ws * (2.0 * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0), vx * inv_s, vy * inv_s, vz * inv_s
-                # ||v_hat x e_L|| == 1 identically when mov is True; when mov is False, q_s == 0.0 zeroes aero forces
-                if vxy2 > 1.0e-12:
-                    vxy = sqrt(vxy2)
-                    inv_vxy = 1.0 / vxy
-                    lx, ly = -vy * inv_vxy, vx * inv_vxy
-                    sx, sy, sz = -vhz * ly, vhz * lx, vxy * inv_s
-                else:
-                    lx, ly, sx, sy, sz = 0.0, 1.0, 0.0, 0.0, 1.0
+                cd_v = fabs(cl_v * tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))) if cl_v != 0.0 else 0.0
+                ws, cd_a_, cm_a_ = ts * ts * (3.0 - 2.0 * ts), cd0_d + ind_k * (cl_lin_eff * cl_lin_eff) + cd_v, cm0 + cm_a * alpha + x_ac_pcm * cl_v
+                cl, cd_t, cm_st, q_s = (1.0 - ws) * cl_a_ + ws * (2.0 * sa * ca * fabs(ca)), (1.0 - ws) * cd_a_ + ws * (cd0_d + 2.0 * sa * sa), (1.0 - ws) * cm_a_ + ws * (-0.35 * sm_p * sa), (half_rho_s * spd * spd if mov else 0.0)
                 cd, p_hat, y_hat, pt_hat, cy_b_beta = (0.01 if (cd0_d if cd_t < cd0_d else cd_t) < 0.01 else (cd0_d if cd_t < cd0_d else cd_t)), (sp + rg) * half_b * inv_s, sq * half_b * inv_s, sr * half_c * inv_s, cy_b * beta
                 fbx, fby, fbz = q_s * (-cd * vhx + cl * lx + cy_b_beta * sx), q_s * (-cd * vhy + cl * ly + cy_b_beta * sy), q_s * (-cd * vhz + cy_b_beta * sz)
                 ad_r = (-vx * (fby * inv_m - r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2) if mov else 0.0
-                rx, ry, rz = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * y_hat) - (sq * (im20 * sp + im21 * sq + im22 * sr) - sr * (im10 * sp + im11 * sq + im12 * sr)), q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_hat) - (sr * (im00 * sp + im01 * sq + im02 * sr) - sp * (im20 * sp + im21 * sq + im22 * sr)), q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ((-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * half_c * inv_s if mov else 0.0)) - (sp * (im10 * sp + im11 * sq + im12 * sr) - sq * (im00 * sp + im01 * sq + im02 * sr))
+                hx, hy, hz = im00 * sp + im01 * sq + im02 * sr, im10 * sp + im11 * sq + im12 * sr, im20 * sp + im21 * sq + im22 * sr
+                rx, ry, rz = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy), q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz), q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ((-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * half_c * inv_s if mov else 0.0)) - (sp * hy - sq * hx)
                 return svx, svy, svz, (r00 * fbx + r01 * fby + r02 * fbz) * inv_m, (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g, (r20 * fbx + r21 * fby + r22 * fbz) * inv_m, 0.5 * (-nx * sp - ny * sq - nz * sr), 0.5 * (nw * sp + ny * sr - nz * sq), 0.5 * (nw * sq - nx * sr + nz * sp), 0.5 * (nw * sr + nx * sq - ny * sp), ii00 * rx + ii01 * ry + ii02 * rz, ii10 * rx + ii11 * ry + ii12 * rz, ii20 * rx + ii21 * ry + ii22 * rz, cl / (1e-6 if cd < 1e-6 else cd), alpha, vx
             for step_idx in range(steps):
                 rg = 0.0
@@ -718,9 +783,10 @@ class LightweightFlight6DoF:
                     diverged, px, pz = True, px0, pz0
                     break
                 flight_t, tot_s, max_alt, r10s, r11s, r12s = flight_t + dt, tot_s + 1, (py if py > max_alt else max_alt), 2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)
-                r_deg, p_deg = fabs(atan2(-r12s, r11s)) * deg_per_rad, fabs(asin(-1.0 if r10s < -1.0 else (1.0 if r10s > 1.0 else r10s))) * deg_per_rad
-                max_roll, skim_s, steady_s, steady_ld = (r_deg if r_deg > max_roll else max_roll), skim_s + (1 if py < 0.15 else 0), steady_s + (1 if (is_st := fabs(alpha1) * deg_per_rad < 15.0 and r_deg < 35.0 and p_deg < 35.0 and vx1 > 1.0) else 0), steady_ld + ((0.0 if ld1 < 0.0 else (25.0 if ld1 > 25.0 else ld1)) if is_st else 0.0)
+                r_deg = fabs(atan2(-r12s, r11s)) * deg_per_rad
+                max_roll, skim_s, steady_s, steady_ld = (r_deg if r_deg > max_roll else max_roll), skim_s + (1 if py < 0.15 else 0), steady_s + (1 if (is_st := fabs(alpha1) * deg_per_rad < 15.0 and r_deg < 35.0 and fabs(r10s) < sin_35 and vx1 > 1.0) else 0), steady_ld + ((0.0 if ld1 < 0.0 else (25.0 if ld1 > 25.0 else ld1)) if is_st else 0.0)
                 if py <= 0.0:
+                    p_deg = fabs(asin(-1.0 if r10s < -1.0 else (1.0 if r10s > 1.0 else r10s))) * deg_per_rad
                     crashed, landed, py = (vn2 > 400.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), not (vn2 > 400.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), 0.0
                     break
             summaries.append(FlightSummary(flight_time_s=flight_t, distance_m=math.hypot(px, pz), max_altitude_m=max_alt, max_ld_ratio=(steady_ld / steady_s if steady_s > 0 else 0.0), steady_glide_fraction=steady_s / float(tot_s or 1), stability=max(0.0, min(1.0, 0.5 * float(sm_norm[i]) + 0.3 * (steady_s / float(tot_s or 1)) + 0.2 * max(0.0, 1.0 - max_roll / 90.0))), max_abs_roll_deg=max_roll, ground_skim_fraction=skim_s / float(tot_s or 1), landed=landed, crashed=crashed, diverged=diverged, status=("diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout")))))

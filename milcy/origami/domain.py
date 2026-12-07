@@ -1211,15 +1211,92 @@ def assign_layers(
             # This fixes the 180-degree fold layer ordering bug
             depths[i] = cluster_signed_depth(face.centroid3d, faces[lead].centroid3d, ref)
 
-        # 3. build the "A is below B" DAG.
+        # 3. build the "A is below B" DAG (with precomputed 2D AABB and normalized SAT axes).
         overlaps: Dict[Tuple[int, int], bool] = {}
         n_mem = len(members)
+        proj_aabbs: Dict[int, Tuple[float, float, float, float]] = {}
+        proj_axes: Dict[int, List[Tuple[float, float, float, float]]] = {}
+        for m_i in members:
+            pm = projections[m_i]
+            nm = len(pm)
+            if nm < 3:
+                proj_aabbs[m_i] = (0.0, -1.0, 0.0, -1.0)
+                proj_axes[m_i] = []
+                continue
+            x0 = x1 = pm[0][0]
+            y0 = y1 = pm[0][1]
+            for k in range(1, nm):
+                px_k, py_k = pm[k]
+                if px_k < x0:
+                    x0 = px_k
+                elif px_k > x1:
+                    x1 = px_k
+                if py_k < y0:
+                    y0 = py_k
+                elif py_k > y1:
+                    y1 = py_k
+            proj_aabbs[m_i] = (x0, x1, y0, y1)
+            axes_m: List[Tuple[float, float, float, float]] = []
+            p_prev = pm[-1]
+            for k in range(nm):
+                p_cur = pm[k]
+                dx_a = -(p_cur[1] - p_prev[1])
+                dy_a = p_cur[0] - p_prev[0]
+                p_prev = p_cur
+                nrm = math.hypot(dx_a, dy_a)
+                if nrm <= 1e-12:
+                    continue
+                ax0, ax1 = dx_a / nrm, dy_a / nrm
+                alo = ahi = pm[0][0] * ax0 + pm[0][1] * ax1
+                for j_k in range(1, nm):
+                    pr = pm[j_k][0] * ax0 + pm[j_k][1] * ax1
+                    if pr < alo:
+                        alo = pr
+                    elif pr > ahi:
+                        ahi = pr
+                axes_m.append((ax0, ax1, alo, ahi))
+            proj_axes[m_i] = axes_m
         for ia in range(n_mem):
             a = members[ia]
             pa = projections[a]
+            na = len(pa)
+            ax_lo, ax_hi, ay_lo, ay_hi = proj_aabbs[a]
+            axes_a = proj_axes[a]
             for ib in range(ia + 1, n_mem):
                 b = members[ib]
-                ov = _convex_overlap(pa, projections[b])
+                pb = projections[b]
+                nb = len(pb)
+                if na < 3 or nb < 3:
+                    ov = False
+                else:
+                    bx_lo, bx_hi, by_lo, by_hi = proj_aabbs[b]
+                    if ax_hi < bx_lo - 1e-9 or bx_hi < ax_lo - 1e-9 or ay_hi < by_lo - 1e-9 or by_hi < ay_lo - 1e-9:
+                        ov = False
+                    else:
+                        ov = True
+                        for ax0, ax1, alo, ahi in axes_a:
+                            blo = bhi = pb[0][0] * ax0 + pb[0][1] * ax1
+                            for k in range(1, nb):
+                                pr = pb[k][0] * ax0 + pb[k][1] * ax1
+                                if pr < blo:
+                                    blo = pr
+                                elif pr > bhi:
+                                    bhi = pr
+                            if ahi < blo - 1e-9 or bhi < alo - 1e-9:
+                                ov = False
+                                break
+                        if ov:
+                            for ax0, ax1, blo, bhi in proj_axes[b]:
+                                alo = ahi = pa[0][0] * ax0 + pa[0][1] * ax1
+                                for k in range(1, na):
+                                    pr = pa[k][0] * ax0 + pa[k][1] * ax1
+                                    if pr < alo:
+                                        alo = pr
+                                    elif pr > ahi:
+                                        ahi = pr
+                                if ahi < blo - 1e-9 or bhi < alo - 1e-9:
+                                    ov = False
+                                    break
                 overlaps[(a, b)] = ov
                 overlaps[(b, a)] = ov
         edges: Dict[int, List[int]] = {i: [] for i in members}

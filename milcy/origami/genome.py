@@ -911,6 +911,8 @@ def fold_genome(
     genome: OrigamiGenome,
     alpha: float = 1.0,
     paper_gsm: float = 80.0,
+    compute_planform_area: bool = True,
+    compute_inertia: bool = True,
 ) -> GenomeGeometry:
     """Execute a fold programme and return the resulting solid.
 
@@ -973,7 +975,7 @@ def fold_genome(
     cg: Vec3 = (cx, cy, cz)
 
     tensor = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
-    for face in faces:
+    for face in (faces if compute_inertia else ()):
         poly = face.poly3d
         n_pts = len(poly)
         if n_pts < 3:
@@ -1034,7 +1036,7 @@ def fold_genome(
     lo, hi = _solid_bounds(faces)
     span = max(hi[2] - lo[2], 1.0e-6)
     length = max(hi[0] - lo[0], 1.0e-6)
-    wing_area = _planform_area(faces)
+    wing_area = _planform_area(faces) if compute_planform_area else total_area
     chord = max(length, 1.0e-6)
 
     return GenomeGeometry(

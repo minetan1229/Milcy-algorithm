@@ -170,14 +170,31 @@ def detect_strict_self_intersections(
                 continue
             pj = polys[j]
 
+            # [PERF-06] Cache signed vertex-to-plane distances per pair to skip non-crossing pairs in O(V)
+            stack_clear = max(float(tolerance), 0.15e-3)
+            nx_j, ny_j, nz_j = fj.normal
+            q0x, q0y, q0z = pj[0]
+            di_list = [(pt[0] - q0x) * nx_j + (pt[1] - q0y) * ny_j + (pt[2] - q0z) * nz_j for pt in pi]
+            nx_i, ny_i, nz_i = fi.normal
+            p0x, p0y, p0z = pi[0]
+            dj_list = [(pt[0] - p0x) * nx_i + (pt[1] - p0y) * ny_i + (pt[2] - p0z) * nz_i for pt in pj]
             pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
+            if min(di_list) < -stack_clear and max(di_list) > stack_clear:
+                ni = len(pi)
+                for k in range(ni):
+                    d0, d1 = di_list[k], di_list[(k + 1) % ni]
+                    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
+                        continue
+                    if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % ni], pj, fj.normal, tolerance):
+                        pierced = True
+                        break
+            if not pierced and min(dj_list) < -stack_clear and max(dj_list) > stack_clear:
+                nj = len(pj)
+                for k in range(nj):
+                    d0, d1 = dj_list[k], dj_list[(k + 1) % nj]
+                    if (d0 >= -stack_clear and d1 >= -stack_clear) or (d0 <= stack_clear and d1 <= stack_clear):
+                        continue
+                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % nj], pi, fi.normal, tolerance):
                         pierced = True
                         break
             # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
@@ -199,19 +216,9 @@ def detect_strict_self_intersections(
                 )
                 if n_dot > 0.99:
                     edge_eps = max(float(tolerance), 1.0e-5)
-                    # Reject only when all vertices of pj lie strictly on one side of pi's plane
-                    nx_i, ny_i, nz_i = fi.normal
-                    p0x, p0y, p0z = pi[0]
+                    # Reject only when all vertices of pj lie strictly on one side of pi's plane (reuse dj_list)
                     sep_thresh = edge_eps + 1.0e-5
-                    d_min = math.inf
-                    d_max = -math.inf
-                    for qx, qy, qz in pj:
-                        dk = (qx - p0x) * nx_i + (qy - p0y) * ny_i + (qz - p0z) * nz_i
-                        if dk < d_min:
-                            d_min = dk
-                        if dk > d_max:
-                            d_max = dk
-                    if d_min > sep_thresh or d_max < -sep_thresh:
+                    if min(dj_list) > sep_thresh or max(dj_list) < -sep_thresh:
                         continue
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
                     for ki in range(len(pi)):
@@ -730,6 +737,7 @@ def extract_airframe_geometry(
         if faces:
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
             planform_area = _compute_true_silhouette_area_m2(faces)
+            wing_area = planform_area
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
             sep_polys = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
@@ -1282,7 +1290,7 @@ class OrigamiAdapter:
         fold_error = None
 
         try:
-            geometry_obj = fold_genome(genome, paper_gsm=config.paper_gsm)
+            geometry_obj = fold_genome(genome, paper_gsm=config.paper_gsm, compute_planform_area=False, compute_inertia=False)
             geometry = extract_airframe_geometry(
                 geometry_obj,
                 step_count=step_count,
