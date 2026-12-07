@@ -231,3 +231,66 @@ def test_bill002_tier0_enforces_a4_span_chord_and_area_conservation() -> None:
     cand_chord = replace(cand, geometry=replace(cand.geometry, chord_m=0.2975))
     ok_c, reasons_c = validate_tier0(cand_chord)
     assert not ok_c and any("297.0 mm" in r for r in reasons_c), reasons_c
+
+
+def test_bill002_chaos04_catches_174_9_deg_and_spoofed_body_label() -> None:
+    """174.9 deg near-flat creases and spoofed label='body' creases must not bypass Kawasaki/Maekawa."""
+    # 1. Non-flat-foldable degree-3 T-junction at 174.9 deg (previously missed by <= 5.0 deg window)
+    steps_174_9 = [
+        FoldStep(step_index=1, crease_line=((0.0, 0.5), (1.0, 0.5)), fold_angle_deg=174.9, mountain=True, label="c1"),
+        FoldStep(step_index=2, crease_line=((0.5, 0.5), (0.5, 1.0)), fold_angle_deg=-174.9, mountain=False, label="c2"),
+    ]
+    res_174_9 = validate_crease_pattern_physics(steps_174_9, paper_gsm=80.0, nose_fold_count=3, nose_length_ratio=0.35)
+    assert res_174_9.flat_foldable_ok is False, "174.9 deg T-junction bypassed Kawasaki/Maekawa audit"
+
+    # 2. Spoofed label='body' 180-deg 3-crease intersection (multiple body labels + 180 deg)
+    steps_spoof_body = [
+        FoldStep(step_index=1, crease_line=((0.0, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=True, label="body"),
+        FoldStep(step_index=2, crease_line=((0.5, 0.5), (0.5, 1.0)), fold_angle_deg=-180.0, mountain=False, label="body"),
+    ]
+    res_spoof = validate_crease_pattern_physics(steps_spoof_body, paper_gsm=80.0, nose_fold_count=3, nose_length_ratio=0.35)
+    assert res_spoof.flat_foldable_ok is False, "Spoofed label='body' 3-crease intersection bypassed audit"
+
+    # 3. Single label='body' ending inside sheet (not full (u,0)-(u,1) edge-to-edge)
+    steps_interior_body = [
+        FoldStep(step_index=1, crease_line=((0.5, 0.2), (0.5, 0.8)), fold_angle_deg=170.0, mountain=True, label="body"),
+    ]
+    res_int = validate_crease_pattern_physics(steps_interior_body, paper_gsm=80.0, nose_fold_count=3, nose_length_ratio=0.35)
+    assert res_int.flat_foldable_ok is False, "Interior dead-end label='body' crease bypassed audit"
+
+
+def test_bill002_chaos10_rejects_raw_invalid_fold_count_in_tier0_and_printable_a4(tmp_path: Path) -> None:
+    """Raw tampered fold_count (-999999, 0, 2, 1000000, True) must fail Tier-0 and generate_printable_a4.py."""
+    adapter = OrigamiAdapter()
+    for bad_fc in (-999999, 0, 2, 1000000, True):
+        cfg = ParametricOrigamiConfig(paper_gsm=80.0, nose=ParametricNoseSpec(fold_count=bad_fc))  # type: ignore[arg-type]
+        cand = adapter.compile_candidate(cfg, candidate_id=f"bad-fc-{bad_fc}", include_macro=False)
+        ok, reasons = validate_tier0(cand)
+        assert not ok, f"Expected Tier-0 rejection for fold_count={bad_fc!r}, got ok=True"
+        assert any("fold_count" in r for r in reasons), f"Missing fold_count reason for {bad_fc!r}: {reasons}"
+
+    # Verify CLI rejection for fold_count=-999999 with otherwise valid 80gsm pure-A4 fields
+    bad_json = tmp_path / "tampered_neg_fc.json"
+    bad_json.write_text(
+        json.dumps(
+            {
+                "candidate_id": "tampered-neg-fc",
+                "config": {
+                    "paper_gsm": 80.0,
+                    "nose": {"fold_count": -999999, "nose_ballast_g": 0.0},
+                    "keel": {"keel_depth_ratio": 0.08},
+                    "wing": {"wingspan_ratio": 0.75, "dihedral_deg": 3.5, "elevon_left_deg": 2.0, "elevon_right_deg": 2.0},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_png = tmp_path / "out_neg_fc.png"
+    proc = subprocess.run(
+        [sys.executable, "tools/generate_printable_a4.py", "--json", str(bad_json), "--out", str(out_png), "--dpi", "72"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0, f"Expected non-zero exit for fold_count=-999999, got 0. stdout={proc.stdout}"
+    assert not out_png.exists(), "Printable A4 output must not be generated for fold_count=-999999"

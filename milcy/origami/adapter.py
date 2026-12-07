@@ -772,7 +772,26 @@ def validate_tier0(
                 f"Pure A4 paper_gsm violation: {parsed_gsm:.2f} g/m^2 outside [{PURE_A4_GSM_MIN:.1f}, {PURE_A4_GSM_MAX:.1f}]"
             )
 
-        raw_ballast = getattr(getattr(cfg, "nose", None), "nose_ballast_g", 0.0)
+        nose_cfg = getattr(cfg, "nose", None)
+        if nose_cfg is not None:
+            raw_fc = getattr(nose_cfg, "fold_count", None)
+            fc_int: Optional[int] = None
+            if not isinstance(raw_fc, bool):
+                if isinstance(raw_fc, int):
+                    fc_int = raw_fc
+                elif isinstance(raw_fc, float) and math.isfinite(raw_fc) and raw_fc.is_integer():
+                    fc_int = int(raw_fc)
+                else:
+                    import numbers
+
+                    if isinstance(raw_fc, numbers.Integral):
+                        fc_int = int(raw_fc)
+            if fc_int is None:
+                reasons.append(f"Invalid fold_count: {raw_fc!r} (must be integer in [3, 6])")
+            elif fc_int < 3 or fc_int > 6:
+                reasons.append(f"Out-of-range fold_count: {fc_int} (must be in [3, 6])")
+
+        raw_ballast = getattr(nose_cfg, "nose_ballast_g", 0.0)
         parsed_ballast = _parse_finite_float(raw_ballast)
         if parsed_ballast is None:
             reasons.append(f"Non-finite or invalid nose_ballast_g: {raw_ballast!r}")

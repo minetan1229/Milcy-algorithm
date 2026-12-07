@@ -165,7 +165,29 @@ def validate_crease_pattern_physics(
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
 
-    flat_steps = [s for s in steps if abs(abs(s.fold_angle_deg) - 180.0) <= 5.0 and s.label != "body"]
+    body_step_count = sum(1 for s in steps if s.label == "body")
+
+    def _is_genuine_single_body_vfold(s: FoldStep) -> bool:
+        if s.label != "body" or body_step_count != 1:
+            return False
+        if not math.isfinite(s.fold_angle_deg) or abs(s.fold_angle_deg) >= 179.9:
+            return False
+        (u0, v0), (u1, v1) = s.crease_line
+        if not (math.isfinite(u0) and math.isfinite(v0) and math.isfinite(u1) and math.isfinite(v1)):
+            return False
+        if not (0.0 <= u0 <= 1.0 and 0.0 <= u1 <= 1.0):
+            return False
+        if abs(u0 - u1) > 1.0e-6:
+            return False
+        return min(v0, v1) <= 1.0e-6 and max(v0, v1) >= 1.0 - 1.0e-6
+
+    flat_steps = [
+        s
+        for s in steps
+        if math.isfinite(s.fold_angle_deg)
+        and abs(s.fold_angle_deg) >= 150.0
+        and not _is_genuine_single_body_vfold(s)
+    ]
     raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
     for s in flat_steps:
