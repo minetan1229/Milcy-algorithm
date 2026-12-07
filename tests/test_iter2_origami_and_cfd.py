@@ -14,7 +14,7 @@ from milcy.origami.compiler import ParametricOrigamiCompiler
 
 def test_compiler_keeps_wingspan_within_a4_width_at_large_nose_length_ratio() -> None:
     """High nose_length_ratio must not blow up folded wingspan beyond A4 short edge (210mm)."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.42, nose_ballast_g=1.0),
         wing=ParametricWingSpec(wingspan_ratio=0.80, dihedral_deg=4.0, elevon_left_deg=3.0, elevon_right_deg=3.0),
@@ -70,7 +70,7 @@ def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
 
 def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry() -> None:
     """Well-trimmed stable glider must achieve meaningful Stage 4 robustness without double stiffness penalty."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
     cand = adapter.compile_candidate(

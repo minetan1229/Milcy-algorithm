@@ -31,6 +31,12 @@ BENCHMARK_SPEEDS: Tuple[float, float] = (SPEED_LOW_MPS, SPEED_MID_MPS)
 # Minimum & Maximum step requirements for parametric origami (physical fold steps)
 MIN_FOLD_STEPS: int = 6
 MAX_FOLD_STEPS: int = 24
+PURE_A4_GSM_DEFAULT: float = 80.0
+PURE_A4_GSM_MIN: float = 79.0
+PURE_A4_GSM_MAX: float = 81.0
+PURE_A4_SHEET_AREA_M2: float = 0.210 * 0.297
+PURE_A4_MASS_KG: float = PURE_A4_SHEET_AREA_M2 * PURE_A4_GSM_DEFAULT * 1.0e-3
+
 
 
 # ============================================================================
@@ -299,7 +305,7 @@ class ParametricOrigamiConfig:
     nose: ParametricNoseSpec = field(default_factory=ParametricNoseSpec)
     keel: ParametricKeelSpec = field(default_factory=ParametricKeelSpec)
     wing: ParametricWingSpec = field(default_factory=ParametricWingSpec)
-    paper_gsm: float = 100.0
+    paper_gsm: float = 80.0
     grain_angle_deg: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
@@ -345,7 +351,7 @@ class ParametricOrigamiConfig:
             nose=ParametricNoseSpec(**nose_raw),
             keel=ParametricKeelSpec(**keel_raw),
             wing=ParametricWingSpec(**wing_raw),
-            paper_gsm=float(data.get("paper_gsm", 100.0)),
+            paper_gsm=float(data.get("paper_gsm", 80.0)),
             grain_angle_deg=float(data.get("grain_angle_deg", 0.0)),
         )
 

@@ -131,7 +131,7 @@ class NelderMeadTrimOptimizer:
             new_cfg,
             candidate_id=f"{base_candidate.candidate_id}-trim",
         )
-        tier0_ok, tier0_reasons = validate_tier0(cand)
+        tier0_ok, tier0_reasons = self.adapter.validate_tier0(cand)
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
@@ -148,7 +148,7 @@ class NelderMeadTrimOptimizer:
         )
         # Returned coordinates are already projected onto the feasible box, so store pure
         # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
-        cost = -score
+        cost = -score + barrier_penalty
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(

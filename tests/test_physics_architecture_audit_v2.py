@@ -85,8 +85,8 @@ def test_grain_angle_preserved_in_mutation_crossover_and_trim() -> None:
 
     cfg_a = ParametricOrigamiConfig(grain_angle_deg=90.0)
     cfg_b = ParametricOrigamiConfig(grain_angle_deg=90.0)
-    mut = mutate_parametric_config(cfg_a, rng=random.Random(7), mutation_rate=0.5)
-    cross = crossover_parametric_config(cfg_a, cfg_b, rng=random.Random(7))
+    mut = mutate_parametric_config(cfg_a, rng=random.Random(7), mutation_rate=0.5, strict_pure_a4=False)
+    cross = crossover_parametric_config(cfg_a, cfg_b, rng=random.Random(7), strict_pure_a4=False)
     assert mut.grain_angle_deg == 90.0
     assert cross.grain_angle_deg == 90.0
 
@@ -95,7 +95,7 @@ def test_grain_angle_preserved_in_mutation_crossover_and_trim() -> None:
         wing=ParametricWingSpec(elevon_left_deg=8.0, elevon_right_deg=8.0),
         grain_angle_deg=45.0,
     )
-    mut_edge = mutate_parametric_config(cfg_edge, rng=random.Random(0), mutation_rate=0.0)
+    mut_edge = mutate_parametric_config(cfg_edge, rng=random.Random(0), mutation_rate=0.0, strict_pure_a4=False)
     assert mut_edge != cfg_edge
     assert mut_edge.grain_angle_deg == 45.0
 
@@ -180,7 +180,7 @@ def test_calibration_skin_friction_preserved_and_spearman_ties() -> None:
 def test_grid_default_bounds_match_yaml_and_robustness_applies_stiffness() -> None:
     """MAPElitesGridArchive default ranges must match config/milcy_map_elites.yaml."""
     grid = MAPElitesGridArchive()
-    assert grid.ranges == ((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
+    assert grid.ranges == ((0.14, 0.28), (0.10, 0.65), (0.75, 1.85))
     ev = RobustnessEvaluator(benchmark=DeterministicFlightBenchmark(device="cpu"))
     cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="rob-check")
     rep = ev.evaluate(cand, seed=42)

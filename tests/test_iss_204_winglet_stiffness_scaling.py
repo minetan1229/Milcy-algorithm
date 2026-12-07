@@ -45,4 +45,4 @@ def test_zero_degree_winglet_matches_no_winglet_stiffness_continuously() -> None
     assert abs(stiff_wl_0 - stiff_no_wl) < 0.02
     # Monotonic increase with winglet angle up to full flange benefit at 90 deg
     assert stiff_wl_0 < stiff_wl_15 < stiff_wl_45 < stiff_wl_90
-    assert stiff_wl_90 > 0.90
+    assert stiff_wl_90 > 0.65

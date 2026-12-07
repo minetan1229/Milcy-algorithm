@@ -21,6 +21,7 @@ def mutate_parametric_config(
     parent: ParametricOrigamiConfig,
     mutation_rate: float = 0.35,
     rng: Optional[random.Random] = None,
+    strict_pure_a4: bool = True,
 ) -> ParametricOrigamiConfig:
     """Apply stochastic mutation to high-level origami parameters."""
     r = rng or random.Random()
@@ -45,7 +46,7 @@ def mutate_parametric_config(
         fold_count=new_fold_count,
         taper_ratio=new_taper,
         nose_length_ratio=new_nose_len,
-        nose_ballast_g=_clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < mutation_rate else 0.0), 0.0, 1.5),
+        nose_ballast_g=0.0 if strict_pure_a4 else _clamp(float(getattr(nose, 'nose_ballast_g', 0.0)) + (r.gauss(0.0, 0.35) if r.random() < mutation_rate else 0.0), 0.0, 1.5),
         fold_angles_deg=nose.fold_angles_deg,
     )
 
@@ -97,16 +98,19 @@ def mutate_parametric_config(
         has_winglet=new_has_winglet,
     )
 
-    new_paper_gsm = parent.paper_gsm
-    if r.random() < mutation_rate:
-        new_paper_gsm = _clamp(parent.paper_gsm + r.gauss(0.0, 8.0), 75.0, 125.0)
+    new_paper_gsm = 80.0 if strict_pure_a4 else (
+        _clamp(parent.paper_gsm + r.gauss(0.0, 8.0), 75.0, 125.0)
+        if r.random() < mutation_rate
+        else parent.paper_gsm
+    )
+    new_grain = 0.0 if strict_pure_a4 else parent.grain_angle_deg
 
     child = ParametricOrigamiConfig(
         nose=mutated_nose,
         keel=mutated_keel,
         wing=mutated_wing,
         paper_gsm=new_paper_gsm,
-        grain_angle_deg=parent.grain_angle_deg,
+        grain_angle_deg=new_grain,
     )
     if child == parent:
         delta_e = r.choice([-0.8, 0.8])
@@ -124,8 +128,8 @@ def mutate_parametric_config(
                 winglet_angle_deg=new_winglet,
                 has_winglet=new_has_winglet,
             ),
-            paper_gsm=parent.paper_gsm,
-            grain_angle_deg=parent.grain_angle_deg,
+            paper_gsm=80.0 if strict_pure_a4 else parent.paper_gsm,
+            grain_angle_deg=0.0 if strict_pure_a4 else parent.grain_angle_deg,
         )
     return child
 
@@ -134,6 +138,7 @@ def crossover_parametric_config(
     parent_a: ParametricOrigamiConfig,
     parent_b: ParametricOrigamiConfig,
     rng: Optional[random.Random] = None,
+    strict_pure_a4: bool = True,
 ) -> ParametricOrigamiConfig:
     """Blend/uniform crossover combining nose, keel, and wing traits from two elites."""
     r = rng or random.Random()
@@ -144,11 +149,7 @@ def crossover_parametric_config(
         fold_count=na.fold_count if r.random() < 0.5 else nb.fold_count,
         taper_ratio=_clamp(w * na.taper_ratio + (1.0 - w) * nb.taper_ratio, 0.45, 0.85),
         nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.42),
-        nose_ballast_g=_clamp(
-            w * float(getattr(na, "nose_ballast_g", 0.0)) + (1.0 - w) * float(getattr(nb, "nose_ballast_g", 0.0)),
-            0.0,
-            1.5,
-        ),
+        nose_ballast_g=0.0 if strict_pure_a4 else _clamp(w * float(getattr(na, 'nose_ballast_g', 0.0)) + (1.0 - w) * float(getattr(nb, 'nose_ballast_g', 0.0)), 0.0, 1.5),
         fold_angles_deg=na.fold_angles_deg if r.random() < 0.5 else nb.fold_angles_deg,
     )
 
@@ -177,22 +178,23 @@ def crossover_parametric_config(
         nose=nose,
         keel=keel,
         wing=wing,
-        paper_gsm=parent_a.paper_gsm,
-        grain_angle_deg=parent_a.grain_angle_deg if r.random() < 0.5 else parent_b.grain_angle_deg,
+        paper_gsm=80.0 if strict_pure_a4 else parent_a.paper_gsm,
+        grain_angle_deg=0.0 if strict_pure_a4 else (parent_a.grain_angle_deg if r.random() < 0.5 else parent_b.grain_angle_deg),
     )
 
 
 def sample_diverse_config(rng: Optional[random.Random] = None) -> ParametricOrigamiConfig:
-    """Sample a diverse valid-domain configuration for global QD archive coverage."""
+    """Sample a diverse pure-A4 (80gsm, 0g ballast, long-grain) configuration for global QD archive coverage."""
     r = rng or random.Random()
-    has_wl, el = bool(r.choice((False, True))), r.uniform(-2.0, 6.0)
+    has_wl, el = bool(r.choice((False, True))), r.uniform(0.5, 6.0)
     return ParametricOrigamiConfig(
         nose=ParametricNoseSpec(fold_count=r.choice((3, 4, 5)), taper_ratio=r.uniform(0.45, 0.85),
-                                nose_length_ratio=r.uniform(0.22, 0.40), nose_ballast_g=r.uniform(0.0, 1.5)),
+                                nose_length_ratio=r.uniform(0.22, 0.40), nose_ballast_g=0.0),
         keel=ParametricKeelSpec(keel_depth_ratio=r.uniform(0.06, 0.13)),
         wing=ParametricWingSpec(wingspan_ratio=r.uniform(0.55, 0.88), dihedral_deg=r.uniform(0.0, 8.0),
                                 elevon_left_deg=el, elevon_right_deg=el, has_winglet=has_wl,
                                 winglet_angle_deg=r.uniform(20.0, 80.0) if has_wl else 0.0),
-        paper_gsm=r.uniform(75.0, 125.0),
+        paper_gsm=80.0,
+        grain_angle_deg=0.0,
     )
 

@@ -22,7 +22,7 @@ from milcy.interfaces import (
     ParametricOrigamiConfig,
     ParametricWingSpec,
 )
-from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import (
     ParametricOrigamiCompiler,
     validate_crease_pattern_physics,
@@ -136,7 +136,7 @@ def test_v3_03_vertical_wetted_area_ssot_exists_on_vlm_solver() -> None:
 
 def test_v3_04_nose_folds_5_and_6_are_geometrically_active_and_preserve_forward_cg() -> None:
     """fold_count=5 must not shift CG rearward by ~20mm, and fold_count=6 must emit active nose_tuck faces."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     cgs: dict[int, float] = {}
     for fc in (4, 5, 6):
         cfg = ParametricOrigamiConfig(
@@ -145,7 +145,7 @@ def test_v3_04_nose_folds_5_and_6_are_geometrically_active_and_preserve_forward_
             wing=ParametricWingSpec(wingspan_ratio=0.75, dihedral_deg=5.0),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"v3-fc-{fc}")
-        ok, reasons = validate_tier0(cand)
+        ok, reasons = adapter.validate_tier0(cand)
         assert ok, f"fold_count={fc} failed Tier 0: {reasons}"
         assert cand.geometry is not None
         cgs[fc] = cand.geometry.cg_m[0]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, List
 
@@ -16,6 +17,7 @@ from milcy.cfd.calibration import (
     load_calibration_profile,
 )
 from milcy.origami.adapter import OrigamiAdapter
+from milcy.origami.compiler import ParametricOrigamiCompiler
 from milcy.origami.compiler import folded_nose_thickness_m
 from tools.calibrate_from_openfoam import _default_calibration_suite, compute_raw_vlm_x_ac_rel
 from tools.run_openfoam_vv_suite import low_ar_suite
@@ -48,7 +50,7 @@ def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> Non
         x_ac_shift_c=0.0,
     )
     raw_vlm = VLMSolver(device="cpu", calibration=raw_cal)
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(compiler=ParametricOrigamiCompiler(allow_elevon_slit=True), strict_pure_a4=False)
     case_lookup = {
         (str(c["candidate_id"]), float(c["speed_mps"]), float(c["alpha_deg"])): c
         for c in report["cases"]
@@ -60,6 +62,7 @@ def test_head_vlm_matches_openfoam_calibration_report_and_config_parity() -> Non
     pts: List[CFDCalibrationPoint] = []
     max_dcl = max_dcd = max_dcm = max_dxac = 0.0
     for cid, cfg, sweeps in full_suite:
+        cfg = replace(cfg, paper_gsm=100.0)
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
         geom = cand.geometry
         assert geom is not None

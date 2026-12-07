@@ -118,12 +118,12 @@ class MCTSOrigamiGenerator:
         cg_sym = max(0.0, 1.0 - lateral_cg_err * 5.0)
         symmetry_score = 0.5 * elevon_sym + 0.5 * cg_sym
 
-        # 3. Wing loading score: calibrated to folded 100gsm A4 ([0.14, 0.25] kg/m^2)
+        # 3. Wing loading score: calibrated to folded 80gsm pure A4 ([0.10, 0.22] kg/m^2)
         loading = geom.mass_kg / max(1.0e-5, geom.planform_area_m2 or geom.wing_area_m2)
-        if 0.12 <= loading <= 0.24:
-            loading_score = max(0.2, 1.0 - abs(loading - 0.18) / 0.10)
+        if 0.10 <= loading <= 0.22:
+            loading_score = max(0.2, 1.0 - abs(loading - 0.15) / 0.09)
         else:
-            dist_out = (0.12 - loading) if loading < 0.12 else (loading - 0.24)
+            dist_out = (0.10 - loading) if loading < 0.10 else (loading - 0.22)
             loading_score = max(0.0, 0.40 - dist_out / 0.08)
 
         return GeometricStaticScore(
@@ -146,10 +146,10 @@ class MCTSOrigamiGenerator:
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
             ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
-            ("nose_add_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=min(1.5, float(getattr(base.nose, "nose_ballast_g", 0.0)) + 0.5)))),
-            ("nose_ballast_12g", replace(base, nose=replace(base.nose, nose_ballast_g=1.2))),
-            ("nose_ballast_15g", replace(base, nose=replace(base.nose, nose_ballast_g=1.5))),
-            ("nose_less_ballast", replace(base, nose=replace(base.nose, nose_ballast_g=max(0.0, float(getattr(base.nose, "nose_ballast_g", 0.0)) - 0.5)))),
+            ("elevon_up", replace(base, wing=replace(base.wing, elevon_left_deg=min(8.0, base.wing.elevon_left_deg + 1.5), elevon_right_deg=min(8.0, base.wing.elevon_right_deg + 1.5)))),
+            ("elevon_down", replace(base, wing=replace(base.wing, elevon_left_deg=max(-2.0, base.wing.elevon_left_deg - 1.5), elevon_right_deg=max(-2.0, base.wing.elevon_right_deg - 1.5)))),
+            ("winglet_toggle", replace(base, wing=replace(base.wing, has_winglet=not base.wing.has_winglet))),
+            ("winglet_steeper", replace(base, wing=replace(base.wing, winglet_angle_deg=min(80.0, base.wing.winglet_angle_deg + 15.0)))),
             # Phase 2 Keel variations
             ("keel_deeper_locked", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02), has_lock_fold=True))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),

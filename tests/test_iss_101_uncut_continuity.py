@@ -12,7 +12,7 @@ from milcy.origami.genome import adjacent_panel_pairs
 
 def test_iss101_fold5_and_fold6_zero_non_slit_tearing() -> None:
     """5th/6th nose folds must preserve uncut 3D continuity (0.0mm non-slit gap) and shift CG forward."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_pure_a4=False)
     cgs: dict[int, float] = {}
     for fc in (4, 5, 6):
         cfg_clean = ParametricOrigamiConfig(
@@ -59,10 +59,10 @@ def test_iss101_elevon_inboard_of_winglet_eliminates_winglet_crease_tear() -> No
         wl_min_z = min(abs(pt[2]) for f in folded.faces if f.group.startswith("winglet") for pt in f.poly3d)
         assert el_max_z <= wl_min_z + 1.0e-4
 
-        # Strict mode (allow_elevon_slit=False) still detects the documented rigid-polyhedron trim slit
+        # BILL-001: slitless developable trim eliminates the rigid-polyhedron trim slit (0.000mm gap)
         ok_strict, worst_strict, _ = check_uncut_continuity(folded.pattern, allow_elevon_slit=False)
-        assert not ok_strict
-        assert worst_strict > 1.0e-3
+        assert ok_strict
+        assert worst_strict <= 1.0e-6
 
 
 def test_iss101_check_uncut_continuity_detects_tear_and_runs_fast() -> None:

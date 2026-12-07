@@ -6,7 +6,7 @@ import random
 from typing import Callable, Dict, List, Optional, Tuple
 
 from milcy.interfaces import AircraftCandidate, ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
-from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
 from milcy.search.mutation import (
@@ -152,7 +152,7 @@ class MAPElitesEngine:
                 candidate_id=f"mcts-seed-{idx:03d}",
                 include_macro=True,
             )
-            valid, _ = validate_tier0(candidate)
+            valid, _ = self.adapter.validate_tier0(candidate)
             if valid:
                 self.benchmark.evaluate_candidate(candidate)
                 obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
@@ -161,18 +161,20 @@ class MAPElitesEngine:
                 if candidate.descriptor is not None and candidate.benchmark is not None and candidate.benchmark.valid:
                     self._update_island(idx % self.num_islands, candidate)
 
-        # Ensure at least one statically stable nose-ballasted seed enters the initial archive
+        # Ensure at least one statically stable pure-A4 80gsm seed enters the initial archive
         has_stable_seed = any(
             (c.descriptor is not None and c.descriptor.static_stability > 0.05)
             for _, c in self.archive.cells.values()
         )
         if not has_stable_seed:
             stable_cfg = ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=1.3),
-                wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=3.0, elevon_right_deg=3.0),
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=0.0),
+                wing=ParametricWingSpec(wingspan_ratio=0.72, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5),
+                paper_gsm=80.0,
+                grain_angle_deg=0.0,
             )
             stable_cand = self.adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed")
-            valid_s, _ = validate_tier0(stable_cand)
+            valid_s, _ = self.adapter.validate_tier0(stable_cand)
             if valid_s and stable_cand.geometry is not None and (stable_cand.metadata.get("tier0_valid") is not False):
                 self.benchmark.evaluate_candidate(stable_cand)
                 obs_s = stable_cand.benchmark.composite_score if (stable_cand.benchmark and stable_cand.benchmark.valid) else 0.0
@@ -185,7 +187,7 @@ class MAPElitesEngine:
             default_cand = self.adapter.compile_candidate(
                 ParametricOrigamiConfig(), candidate_id="init-seed-001"
             )
-            valid, _ = validate_tier0(default_cand)
+            valid, _ = self.adapter.validate_tier0(default_cand)
             if valid and default_cand.geometry is not None and (default_cand.metadata.get("tier0_valid") is not False):
                 self.benchmark.evaluate_candidate(default_cand)
                 obs_d = default_cand.benchmark.composite_score if (default_cand.benchmark and default_cand.benchmark.valid) else 0.0
@@ -246,7 +248,7 @@ class MAPElitesEngine:
                 mutated_cfg,
                 candidate_id=self._next_candidate_id(),
             )
-            valid, _ = validate_tier0(candidate)
+            valid, _ = self.adapter.validate_tier0(candidate)
             if not valid:
                 self.surrogate.observe(mutated_cfg, 0.0, feasible=False)
                 self._record_island_outcome(island_idx, parent_bin, succeeded=False)
@@ -280,7 +282,7 @@ class MAPElitesEngine:
                 ParametricOrigamiConfig(),
                 candidate_id="fallback-elite-001",
             )
-            valid, _ = validate_tier0(fallback)
+            valid, _ = self.adapter.validate_tier0(fallback)
             if not valid or fallback.geometry is None or (fallback.metadata.get("tier0_valid") is False):
                 return None
             self.benchmark.evaluate_candidate(fallback)
@@ -368,7 +370,7 @@ class MAPElitesEngine:
             for child_cfg, island_idx, parent_bin in selected_proposals:
                 cid = self._next_candidate_id()
                 cand = self.adapter.compile_candidate(child_cfg, candidate_id=cid)
-                valid, _ = validate_tier0(cand)
+                valid, _ = self.adapter.validate_tier0(cand)
                 if not valid:
                     self.surrogate.observe(child_cfg, 0.0, feasible=False)
                     self._record_island_outcome(island_idx, parent_bin, succeeded=False)
