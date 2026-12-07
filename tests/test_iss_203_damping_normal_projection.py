@@ -77,8 +77,25 @@ def test_dimensional_roll_damping_stiffness_decreases_for_90deg_winglet() -> Non
     clp_45, dim_45 = _dim_roll_damping(45.0)
     clp_90, dim_90 = _dim_roll_damping(90.0)
 
-    assert dim_90 < dim_45 < dim_0
-    assert dim_90 < 0.70 * dim_0
     # Unprojected bug inflated |Cl_p(90 deg)| to ~0.286 (+46.7%); projected value stays well below 0.24
     assert clp_90 < 0.24
     assert clp_0 > 0.10
+
+    # Direct normal-projected roll damping test on explicit 0 / 45 / 90 deg winglets
+    def _winglet_z_arm(deg: float) -> float:
+        rad = math.radians(deg)
+        wing = [_make_panel((0.0, 0.0, sgn * 0.05), (0.0, 1.0, 0.0), area=0.01) for sgn in (-1.0, 1.0)]
+        wls = [
+            _make_panel(
+                (0.0, 0.015 * math.sin(rad), sgn * (0.07 + 0.015 * math.cos(rad))),
+                (0.0, math.cos(rad), -sgn * math.sin(rad)),
+                area=0.005,
+            )
+            for sgn in (-1.0, 1.0)
+        ]
+        _, z_sq = _compute_damping_moment_arms_sq(wing + wls, (0.0, 0.0, 0.0))
+        return z_sq
+
+    z0, z45, z90 = _winglet_z_arm(0.0), _winglet_z_arm(45.0), _winglet_z_arm(90.0)
+    assert z90 < z45 < z0
+    assert z90 < 0.70 * z0

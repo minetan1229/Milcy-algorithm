@@ -572,13 +572,12 @@ class ParametricOrigamiCompiler:
                 set_group="wing_r",
             ),
         ]
-        has_winglet_eff = p.has_winglet and p.winglet_v_top >= (p.elevon_v + 0.06)
-        if has_winglet_eff:
+        if p.has_winglet_eff:
             wing_creases.extend([
                 Crease(
                     key="winglet_l",
-                    p0=(p.winglet_u, 0.0),
-                    p1=(p.winglet_u, p.winglet_v_top),
+                    p0=p.winglet_l[0],
+                    p1=p.winglet_l[1],
                     angle_deg=p.winglet_angle,
                     side=1,
                     up=True,
@@ -588,8 +587,8 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="winglet_r",
-                    p0=(1.0 - p.winglet_u, 0.0),
-                    p1=(1.0 - p.winglet_u, p.winglet_v_top),
+                    p0=p.winglet_r[0],
+                    p1=p.winglet_r[1],
                     angle_deg=p.winglet_angle,
                     side=-1,
                     up=True,
@@ -598,31 +597,34 @@ class ParametricOrigamiCompiler:
                     set_group="winglet_r",
                 ),
             ])
-        el_u_out = min(p.wing_u - 0.03, max(p.elevon_u_outer, p.winglet_u + 0.025)) if has_winglet_eff else p.elevon_u_outer
-        wing_creases.extend([
-            Crease(
-                key="elevon_l",
-                p0=(el_u_out, p.elevon_v),
-                p1=(p.wing_u - 0.005, p.elevon_v),
-                angle_deg=abs(p.elevon_left),
-                side=-1,
-                up=p.elevon_left >= 0,
-                level=0,
-                groups=("wing_l",),
-                set_group="elevon_l",
-            ),
-            Crease(
-                key="elevon_r",
-                p0=(p.wing_r_nose + 0.005, p.elevon_v),
-                p1=(1.0 - el_u_out, p.elevon_v),
-                angle_deg=abs(p.elevon_right),
-                side=-1,
-                up=p.elevon_right >= 0,
-                level=0,
-                groups=("wing_r",),
-                set_group="elevon_r",
-            ),
-        ])
+        if abs(p.elevon_left) >= 1.0e-6:
+            wing_creases.append(
+                Crease(
+                    key="elevon_l",
+                    p0=p.elevon_l[0],
+                    p1=p.elevon_l[1],
+                    angle_deg=abs(p.elevon_left),
+                    side=-1,
+                    up=p.elevon_left >= 0.0,
+                    level=0,
+                    groups=("wing_l",),
+                    set_group="elevon_l",
+                )
+            )
+        if abs(p.elevon_right) >= 1.0e-6:
+            wing_creases.append(
+                Crease(
+                    key="elevon_r",
+                    p0=p.elevon_r[0],
+                    p1=p.elevon_r[1],
+                    angle_deg=abs(p.elevon_right),
+                    side=-1,
+                    up=p.elevon_right >= 0.0,
+                    level=0,
+                    groups=("wing_r",),
+                    set_group="elevon_r",
+                )
+            )
 
         if p.fold_count >= 5:
             creases.extend([

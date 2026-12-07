@@ -57,9 +57,15 @@ def test_iss201_centerline_pinch_eliminated_and_mesh_convergent_for_elevons() ->
             assert max_root_dx < 0.06, f"el={el} {ns}x{nc}: root bound vortex pinched (max_dx={max_root_dx:.4f}m)"
 
             # Adjacent main-wing strips must share identical bound-vortex endpoints (Helmholtz continuity)
+            strips_by_z: dict[float, list] = {}
+            for pn in panels:
+                zm_key = round(float(pn.collocation[2]), 5)
+                strips_by_z.setdefault(zm_key, []).append(pn)
+            ordered_strips = [strips_by_z[k] for k in sorted(strips_by_z)]
             max_gap = max(
-                float(np.linalg.norm(panels[j * nc + ic].bound_b - panels[(j + 1) * nc + ic].bound_a))
-                for j in range(ns - 1)
+                float(np.linalg.norm(ordered_strips[j][ic].bound_b - ordered_strips[j + 1][ic].bound_a))
+                for j in range(len(ordered_strips) - 1)
+                if len(ordered_strips[j]) == nc and len(ordered_strips[j + 1]) == nc
                 for ic in range(nc)
             )
             assert max_gap < 1.0e-6, f"el={el} {ns}x{nc}: shared vertex discontinuity ({max_gap:.6f}m)"

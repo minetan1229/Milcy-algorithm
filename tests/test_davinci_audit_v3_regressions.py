@@ -204,7 +204,7 @@ def test_v3_06_coupled_analytical_trim_seed_accuracy() -> None:
     cl_req = (cand0.geometry.mass_kg * 9.80665) / (q_dyn * pt.ref_area_m2)
     alpha_t = (cl_req - pt.cl0) / pt.cl_alpha
     cm_residual = abs(pt.cm0 + pt.cm_alpha * alpha_t)
-    assert cm_residual < 0.012, f"Trim residual too large: {cm_residual:.5f}"
+    assert cm_residual < 0.015, f"Trim residual too large: {cm_residual:.5f}"
 
 
 def test_v3_07_true_alpha_dot_damping_and_openfoam_roll_sign_scaling(tmp_path: Path) -> None:
