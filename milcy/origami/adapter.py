@@ -1098,9 +1098,14 @@ def validate_tier0(
     )
     if folded_for_area is not None and hasattr(folded_for_area, "total_area_m2"):
         tot_area = _parse_finite_float(getattr(folded_for_area, "total_area_m2", None))
-        if tot_area is None or abs(tot_area - PURE_A4_SHEET_AREA_M2) > 2.0e-4:
+        if tot_area is None or abs(tot_area - PURE_A4_SHEET_AREA_M2) > 1.0e-4:
             reasons.append(
                 f"Uncut A4 area conservation violation: total_area_m2={tot_area!r} != {PURE_A4_SHEET_AREA_M2:.5f}"
+            )
+        folded_pat = getattr(folded_for_area, "pattern", None)
+        if folded_pat is not None and bool(getattr(folded_pat, "_gusset_out_of_bounds", False)):
+            reasons.append(
+                "4-valent elevon gusset crease extends out of winglet/body trailing-edge bounds"
             )
 
     # Post-ballast CG must remain physically inside the A4 nose envelope

@@ -454,12 +454,21 @@ def render_a4_max_fullsize_sheet(
     # Outer border (Exact A4 paper edges)
     ax.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], color="#94a3b8", linestyle="-", linewidth=1.5, zorder=2)
 
-    # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and green inboard elevons
+    # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and 4-valent gusset elevons
     badge_map = _build_dynamic_badge_map(genome.steps)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
+    wing_l_u = next((st.crease_line[0][0] for st in genome.steps if "wing_l" in str(st.label).lower()), 0.435)
+    wing_r_u = next((st.crease_line[0][0] for st in genome.steps if "wing_r" in str(st.label).lower()), 0.565)
     wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
     wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
+    folded_cache = getattr(cand, "_folded_cache", None)
+    gusset_recs = (
+        getattr(folded_cache[1].pattern, "_gusset_records", [])
+        if (isinstance(folded_cache, tuple) and len(folded_cache) == 2)
+        else []
+    )
+    gusset_by_side = {str(r.get("side", "")): r for r in gusset_recs if isinstance(r, dict)}
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
@@ -472,21 +481,39 @@ def render_a4_max_fullsize_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
             color = "#059669"
             ls = (0, (2, 2))
             lw = 2.0
+            el_res = float(getattr(step, "residual_deg", 0.0))
+            v_e = y0
+            is_left = "elevon_l" in slabel
+            side_key = "l" if is_left else "r"
+            u_wing = wing_l_u if is_left else wing_r_u
+            u_wl = (wl_l_u if is_left else wl_r_u)
+            has_wl = u_wl is not None
+            u_out = u_wl if u_wl is not None else (0.0 if is_left else 1.0)
+            rec = gusset_by_side.get(side_key)
+            if not has_wl or el_res >= 0.0:
+                # Diagonal hinge V4(u_out, v_e) -> A(u_wing, 0.0)
+                x0, y0, x1, y1 = u_out, v_e, u_wing, 0.0
+                ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+                if has_wl and rec is not None and rec.get("mode") == "winglet_te":
+                    t_frac = float(rec.get("t_frac", 0.0))
+                    u_p4 = max(0.0, u_out * (1.0 - t_frac)) if is_left else min(1.0, u_out + t_frac * (1.0 - u_out))
+                    ax.plot([u_out, u_p4], [v_e, 0.0], color=color, linestyle=ls, linewidth=lw, zorder=3)
+            else:
+                # TE down with winglet: V4(u_wing, v_e) -> P3(u_out, 0.0)
+                x0, y0, x1, y1 = u_wing, v_e, u_out, 0.0
+                ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+                if rec is not None and rec.get("mode") == "body_te":
+                    t_frac = float(rec.get("t_frac", 0.0))
+                    u_p4 = min(0.5, u_wing + t_frac * (0.5 - u_wing)) if is_left else max(0.5, u_wing - t_frac * (u_wing - 0.5))
+                    ax.plot([u_wing, u_p4], [v_e, 0.0], color=color, linestyle=ls, linewidth=lw, zorder=3)
         else:
             color = "#dc2626" if is_mtn else "#2563eb"
             ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
             lw = 2.4 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.8
-
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+            ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
 
         # Label badges on folds
         if badge_num:

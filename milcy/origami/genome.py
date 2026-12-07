@@ -916,18 +916,161 @@ def _sanitize_finite_deg(val: Any) -> float:
     return f if math.isfinite(f) else 0.0
 
 
-def _apply_slitless_elevon_curl(
+def _rodrigues_rotate(pt: Vec3, origin: Vec3, axis: Vec3, angle_rad: float) -> Vec3:
+    """Rotate 3D point ``pt`` around unit ``axis`` passing through ``origin`` by ``angle_rad``."""
+    vx = pt[0] - origin[0]
+    vy = pt[1] - origin[1]
+    vz = pt[2] - origin[2]
+    c = math.cos(angle_rad)
+    sn = math.sin(angle_rad)
+    ux, uy, uz = axis
+    dot_uv = ux * vx + uy * vy + uz * vz
+    cx = uy * vz - uz * vy
+    cy = uz * vx - ux * vz
+    cz = ux * vy - uy * vx
+    one_m_c = 1.0 - c
+    return (
+        origin[0] + vx * c + cx * sn + ux * dot_uv * one_m_c,
+        origin[1] + vy * c + cy * sn + uy * dot_uv * one_m_c,
+        origin[2] + vz * c + cz * sn + uz * dot_uv * one_m_c,
+    )
+
+
+def _split_poly3d_by_plane(
+    poly: Sequence[Vec3],
+    origin: Vec3,
+    normal: Vec3,
+    eps: float = 1.0e-9,
+) -> Tuple[List[Vec3], List[Vec3]]:
+    """Split convex 3D polygon into (pos_half, neg_half) by plane (origin, normal)."""
+    n = len(poly)
+    if n < 3:
+        return [], []
+    dists = [
+        (pt[0] - origin[0]) * normal[0]
+        + (pt[1] - origin[1]) * normal[1]
+        + (pt[2] - origin[2]) * normal[2]
+        for pt in poly
+    ]
+    pos: List[Vec3] = []
+    neg: List[Vec3] = []
+    for i in range(n):
+        j = (i + 1) % n
+        pi, pj = poly[i], poly[j]
+        di, dj = dists[i], dists[j]
+        if di >= -eps:
+            pos.append(pi)
+        if di <= eps:
+            neg.append(pi)
+        if (di > eps and dj < -eps) or (di < -eps and dj > eps):
+            t = di / (di - dj)
+            inter: Vec3 = (
+                pi[0] + t * (pj[0] - pi[0]),
+                pi[1] + t * (pj[1] - pi[1]),
+                pi[2] + t * (pj[2] - pi[2]),
+            )
+            pos.append(inter)
+            neg.append(inter)
+
+    def _dedup(pts: List[Vec3]) -> List[Vec3]:
+        out: List[Vec3] = []
+        for pt in pts:
+            if not out or (
+                abs(pt[0] - out[-1][0]) > 1.0e-8
+                or abs(pt[1] - out[-1][1]) > 1.0e-8
+                or abs(pt[2] - out[-1][2]) > 1.0e-8
+            ):
+                out.append(pt)
+        if len(out) >= 2 and (
+            abs(out[0][0] - out[-1][0]) <= 1.0e-8
+            and abs(out[0][1] - out[-1][1]) <= 1.0e-8
+            and abs(out[0][2] - out[-1][2]) <= 1.0e-8
+        ):
+            out.pop()
+        return out
+
+    pos_clean = _dedup(pos)
+    neg_clean = _dedup(neg)
+    return (pos_clean if len(pos_clean) >= 3 else []), (neg_clean if len(neg_clean) >= 3 else [])
+
+
+def _poly3d_area_normal_centroid(poly: Sequence[Vec3]) -> Tuple[float, Vec3, Vec3]:
+    """Compute exact area, unit normal, and area-weighted centroid of a planar 3D polygon."""
+    if len(poly) < 3:
+        return 0.0, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)
+    p0 = poly[0]
+    sx = sy = sz = 0.0
+    cx_acc = cy_acc = cz_acc = 0.0
+    area_acc = 0.0
+    for k in range(1, len(poly) - 1):
+        p1, p2 = poly[k], poly[k + 1]
+        v1x, v1y, v1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        v2x, v2y, v2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        nx = v1y * v2z - v1z * v2y
+        ny = v1z * v2x - v1x * v2z
+        nz = v1x * v2y - v1y * v2x
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+        tri_a = 0.5 * mag
+        if tri_a > 1.0e-12:
+            sx += nx
+            sy += ny
+            sz += nz
+            area_acc += tri_a
+            cx_acc += tri_a * (p0[0] + p1[0] + p2[0]) / 3.0
+            cy_acc += tri_a * (p0[1] + p1[1] + p2[1]) / 3.0
+            cz_acc += tri_a * (p0[2] + p1[2] + p2[2]) / 3.0
+    n_mag = math.sqrt(sx * sx + sy * sy + sz * sz)
+    normal: Vec3 = (sx / n_mag, sy / n_mag, sz / n_mag) if n_mag > 1.0e-12 else (0.0, 1.0, 0.0)
+    cen: Vec3 = (
+        (cx_acc / area_acc, cy_acc / area_acc, cz_acc / area_acc)
+        if area_acc > 1.0e-12
+        else p0
+    )
+    return area_acc, normal, cen
+
+
+def _norm3(v: Vec3) -> Vec3:
+    m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if m <= 1.0e-15:
+        return (0.0, 0.0, 0.0)
+    return (v[0] / m, v[1] / m, v[2] / m)
+
+
+def _cross3(a: Vec3, b: Vec3) -> Vec3:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _dot3_local(a: Vec3, b: Vec3) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _dist3(a: Vec3, b: Vec3) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _apply_rigid_4valent_gusset(
     faces: List[FoldedFace],
     elevon_left_deg: float,
     elevon_right_deg: float,
     layers: Optional[LayerAssignment] = None,
     fid_parent_map: Optional[Dict[int, int]] = None,
+    gusset_info_out: Optional[Dict[str, Any]] = None,
 ) -> List[FoldedFace]:
-    """Subdivide flat elevon_l/r faces into continuous zero-gap 3D curled triangles (TO-01 Option A).
+    """Apply TO-01 Option B: 4-valent vertex rigid gusset folding (straight creases only).
 
-    Assigns globally unique ``fid`` values to subdivided triangles and propagates
-    ``layers.index`` / ``layers.reference`` entries so downstream consumers
-    (``separated_polygons``, ``stl_export``, ``adjacent_panel_pairs``) retain every triangle.
+    Zero stretch (0.000 mm), zero area error (0.000 mm^2), zero boundary gap (0.000 mm):
+      - ``has_winglet=False``: Single straight diagonal hinge from trailing-edge root A to
+        outer hinge tip B; outboard/TE half rotates rigidly by R(u_e, delta).
+      - ``has_winglet=True`` & ``delta > 0``: 4-valent vertex V4 at outer elevon hinge tip,
+        diagonal hinge V4 -> A, and isometric gusset triangle (V4, P3', P4) on winglet TE
+        with w = ||dp||^2 / (2 * (dp . e_wl)).
+      - ``has_winglet=True`` & ``delta < 0``: 4-valent vertex V4 at inner elevon hinge root,
+        diagonal hinge V4 -> P3, and isometric gusset triangle (V4, A', P4) on body TE
+        with w_b = ||dp||^2 / (2 * (dp . e_bd)).
     Non-finite angles (NaN / ±inf) safely degrade to 0.0 (undeformed).
     """
     el_l = _sanitize_finite_deg(elevon_left_deg)
@@ -936,90 +1079,333 @@ def _apply_slitless_elevon_curl(
         return faces
     from dataclasses import replace as _dc_replace
 
-    next_fid = (max((int(f.fid) for f in faces), default=-1) + 1)
-    out: List[FoldedFace] = []
-    for f in faces:
-        if f.group not in ("elevon_l", "elevon_r"):
-            out.append(f)
-            continue
-        el_deg = el_l if f.group == "elevon_l" else el_r
-        if abs(el_deg) < 1.0e-6 or len(f.poly3d) < 3:
-            out.append(f)
-            continue
-        pts = list(f.poly3d)
-        xs = [p[0] for p in pts]
-        x_max, x_min = max(xs), min(xs)
-        chord_el = max(x_max - x_min, 1.0e-6)
-        nx, ny, nz = f.normal
-        if ny < 0.0:
-            nx, ny, nz = -nx, -ny, -nz
-        te_pts = [p for p in pts if abs(p[0] - x_min) < 1.0e-3]
-        if len(te_pts) < 2:
-            out.append(f)
-            continue
-        te_pts.sort(key=lambda p: p[2])
-        p_lo, p_hi = te_pts[0], te_pts[-1]
-        te_half = 0.5 * math.hypot(p_hi[2] - p_lo[2], p_hi[1] - p_lo[1])
-        raw_lift = chord_el * math.sin(math.radians(el_deg))
-        # Cap lift <= 0.08 * te_half -> strain <= 0.32% and total TE stretch < 0.5 mm even at ±15 deg
-        max_lift = max(0.08 * te_half, 1.0e-5)
-        lift = max(-max_lift, min(max_lift, raw_lift))
-        m_pt: Vec3 = (
-            0.5 * (p_lo[0] + p_hi[0]) + nx * lift,
-            0.5 * (p_lo[1] + p_hi[1]) + ny * lift,
-            0.5 * (p_lo[2] + p_hi[2]) + nz * lift,
+    next_fid = max((int(f.fid) for f in faces), default=-1) + 1
+    out_of_bounds = False
+    gusset_records: List[Dict[str, Any]] = []
+
+    def _alloc_fid(parent_fid: int) -> int:
+        nonlocal next_fid
+        assigned = next_fid
+        next_fid += 1
+        if layers is not None:
+            layers.index[assigned] = layers.index.get(parent_fid, 0)
+            if parent_fid in layers.reference:
+                layers.reference[assigned] = layers.reference[parent_fid]
+        if fid_parent_map is not None:
+            fid_parent_map[assigned] = parent_fid
+        return assigned
+
+    def _make_face(template: FoldedFace, fid: int, poly: List[Vec3]) -> FoldedFace:
+        area, normal, cen = _poly3d_area_normal_centroid(poly)
+        if _dot3_local(normal, template.normal) < 0.0:
+            poly = list(reversed(poly))
+            normal = (-normal[0], -normal[1], -normal[2])
+        return _dc_replace(
+            template,
+            fid=fid,
+            poly3d=poly,
+            normal=normal,
+            area_m2=area,
+            centroid3d=cen,
         )
-        sub_tris: List[FoldedFace] = []
-        for i in range(len(pts)):
-            pa = pts[i]
-            pb = pts[(i + 1) % len(pts)]
-            if abs(pa[0] - x_min) < 1.0e-3 and abs(pb[0] - x_min) < 1.0e-3:
-                continue
-            e1x, e1y, e1z = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
-            e2x, e2y, e2z = m_pt[0] - pa[0], m_pt[1] - pa[1], m_pt[2] - pa[2]
-            cx = e1y * e2z - e1z * e2y
-            cy = e1z * e2x - e1x * e2z
-            cz = e1x * e2y - e1y * e2x
-            mag = math.sqrt(cx * cx + cy * cy + cz * cz)
-            area = 0.5 * mag
-            if area < 1.0e-9 or mag < 1.0e-12:
-                continue
-            tnx, tny, tnz = cx / mag, cy / mag, cz / mag
-            tri: List[Vec3] = [pa, pb, m_pt]
-            if (tnx * f.normal[0] + tny * f.normal[1] + tnz * f.normal[2]) < 0.0:
-                tri = [pa, m_pt, pb]
-                tnx, tny, tnz = -tnx, -tny, -tnz
-            cen: Vec3 = (
-                (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0,
-                (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0,
-                (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0,
-            )
-            if not sub_tris:
-                assigned_fid = int(f.fid)
-            else:
-                assigned_fid = next_fid
-                next_fid += 1
-                if layers is not None:
-                    layers.index[assigned_fid] = layers.index.get(int(f.fid), 0)
-                    if int(f.fid) in layers.reference:
-                        layers.reference[assigned_fid] = layers.reference[int(f.fid)]
-                if fid_parent_map is not None:
-                    fid_parent_map[assigned_fid] = int(f.fid)
-            sub_tris.append(
-                _dc_replace(
-                    f,
-                    fid=assigned_fid,
-                    poly3d=tri,
-                    normal=(tnx, tny, tnz),
-                    area_m2=area,
-                    centroid3d=cen,
+
+    work_faces = list(faces)
+
+    for side, el_deg in (("l", el_l), ("r", el_r)):
+        if abs(el_deg) < 1.0e-6:
+            continue
+        el_group = f"elevon_{side}"
+        wl_group = f"winglet_{side}"
+        bd_group = f"body_{side}"
+
+        el_indices = [idx for idx, f in enumerate(work_faces) if f.group == el_group and len(f.poly3d) >= 3]
+        if not el_indices:
+            continue
+        wl_indices = [idx for idx, f in enumerate(work_faces) if f.group == wl_group and len(f.poly3d) >= 3]
+        bd_indices = [idx for idx, f in enumerate(work_faces) if f.group == bd_group and len(f.poly3d) >= 3]
+
+        # Identify main elevon face (largest area) to locate A, Q_root, Q_out, P3
+        main_el_idx = max(el_indices, key=lambda idx: work_faces[idx].area_m2)
+        main_el = work_faces[main_el_idx]
+        el_pts = list(main_el.poly3d)
+        xs = [p[0] for p in el_pts]
+        x_te = min(xs)
+        x_hinge = max(xs)
+        te_pts = [p for p in el_pts if abs(p[0] - x_te) < 1.0e-3]
+        hinge_pts = [p for p in el_pts if abs(p[0] - x_hinge) < 1.0e-3]
+        if len(te_pts) < 2 or len(hinge_pts) < 2:
+            continue
+        pt_a = min(te_pts, key=lambda p: abs(p[2]))
+        pt_p3 = max(te_pts, key=lambda p: abs(p[2]))
+        pt_q_root = min(hinge_pts, key=lambda p: abs(p[2]))
+        pt_q_out = max(hinge_pts, key=lambda p: abs(p[2]))
+
+        n_up = main_el.normal
+        if n_up[1] < 0.0:
+            n_up = (-n_up[0], -n_up[1], -n_up[2])
+        theta = math.radians(el_deg)
+        has_wl = len(wl_indices) > 0
+
+        if not has_wl or el_deg > 0.0:
+            # Hinge line: V4 (= pt_q_out) -> A (= pt_a)
+            v4 = pt_q_out
+            p_pivot = pt_a
+            u_axis = _norm3((v4[0] - p_pivot[0], v4[1] - p_pivot[1], v4[2] - p_pivot[2]))
+            # Orient u_axis so that positive theta rotates pt_p3 toward +n_up
+            v_test = (pt_p3[0] - v4[0], pt_p3[1] - v4[1], pt_p3[2] - v4[2])
+            if _dot3_local(_cross3(u_axis, v_test), n_up) < 0.0:
+                u_axis = (-u_axis[0], -u_axis[1], -u_axis[2])
+
+            # Split plane normal pointing toward the moving (trailing/outboard) side (pt_p3)
+            n_split = _norm3(_cross3(n_up, (v4[0] - p_pivot[0], v4[1] - p_pivot[1], v4[2] - p_pivot[2])))
+            if _dot3_local(n_split, v_test) < 0.0:
+                n_split = (-n_split[0], -n_split[1], -n_split[2])
+
+            pt_p3_rot = _rodrigues_rotate(pt_p3, v4, u_axis, theta)
+            dp = (pt_p3_rot[0] - pt_p3[0], pt_p3_rot[1] - pt_p3[1], pt_p3_rot[2] - pt_p3[2])
+
+            # If winglet exists, compute gusset point P4 on winglet trailing edge
+            wl_target_idx: Optional[int] = None
+            pt_p4: Optional[Vec3] = None
+            w_len = 0.0
+            l_wl_te = 0.0
+            if has_wl:
+                for widx in wl_indices:
+                    wf = work_faces[widx]
+                    if any(_dist3(pt, pt_p3) < 1.0e-4 for pt in wf.poly3d):
+                        wl_target_idx = widx
+                        break
+                if wl_target_idx is not None:
+                    wf = work_faces[wl_target_idx]
+                    wl_te_pts = [p for p in wf.poly3d if abs(p[0] - x_te) < 1.0e-3]
+                    if len(wl_te_pts) >= 2:
+                        p_wl_bot = min(wl_te_pts, key=lambda p: _dist3(p, pt_p3))
+                        p_wl_top = max(wl_te_pts, key=lambda p: _dist3(p, pt_p3))
+                        e_wl_vec = (
+                            p_wl_top[0] - p_wl_bot[0],
+                            p_wl_top[1] - p_wl_bot[1],
+                            p_wl_top[2] - p_wl_bot[2],
+                        )
+                        l_wl_te = math.sqrt(_dot3_local(e_wl_vec, e_wl_vec))
+                        e_wl = _norm3(e_wl_vec)
+                        denom = 2.0 * _dot3_local(dp, e_wl)
+                        dp2 = _dot3_local(dp, dp)
+                        if denom <= 1.0e-9 or l_wl_te <= 1.0e-6:
+                            out_of_bounds = True
+                        else:
+                            w_len = dp2 / denom
+                            if w_len <= 0.0 or w_len > l_wl_te - 1.0e-6:
+                                out_of_bounds = True
+                            else:
+                                pt_p4 = (
+                                    pt_p3[0] + w_len * e_wl[0],
+                                    pt_p3[1] + w_len * e_wl[1],
+                                    pt_p3[2] + w_len * e_wl[2],
+                                )
+
+            # Update elevon faces: split by plane (v4, n_split); pos side rotates rigidly
+            new_replacements: Dict[int, List[FoldedFace]] = {}
+            for eidx in el_indices:
+                ef = work_faces[eidx]
+                pos_poly, neg_poly = _split_poly3d_by_plane(ef.poly3d, v4, n_split)
+                pieces: List[FoldedFace] = []
+                if neg_poly:
+                    pieces.append(_make_face(ef, int(ef.fid), neg_poly))
+                if pos_poly:
+                    rot_poly = [_rodrigues_rotate(pt, v4, u_axis, theta) for pt in pos_poly]
+                    fid_pos = int(ef.fid) if not pieces else _alloc_fid(int(ef.fid))
+                    pieces.append(_make_face(ef, fid_pos, rot_poly))
+                if pieces:
+                    new_replacements[eidx] = pieces
+
+            # Update winglet face with isometric gusset triangle (V4, P3', P4)
+            if wl_target_idx is not None and pt_p4 is not None and not out_of_bounds:
+                wf = work_faces[wl_target_idx]
+                wf_normal = wf.normal
+                # Plane through (v4, pt_p4) perpendicular to wf_normal, pointing toward pt_p3
+                n_wl_split = _norm3(
+                    _cross3(wf_normal, (pt_p4[0] - v4[0], pt_p4[1] - v4[1], pt_p4[2] - v4[2]))
                 )
-            )
-        if sub_tris:
-            out.extend(sub_tris)
+                if _dot3_local(
+                    n_wl_split, (pt_p3[0] - v4[0], pt_p3[1] - v4[1], pt_p3[2] - v4[2])
+                ) < 0.0:
+                    n_wl_split = (-n_wl_split[0], -n_wl_split[1], -n_wl_split[2])
+                _, rem_poly = _split_poly3d_by_plane(wf.poly3d, v4, n_wl_split)
+                gusset_poly: List[Vec3] = [v4, pt_p3_rot, pt_p4]
+                wl_pieces: List[FoldedFace] = []
+                if rem_poly:
+                    wl_pieces.append(_make_face(wf, int(wf.fid), rem_poly))
+                fid_g = _alloc_fid(int(wf.fid)) if wl_pieces else int(wf.fid)
+                g_area, g_norm, g_cen = _poly3d_area_normal_centroid(gusset_poly)
+                if _dot3_local(g_norm, wf.normal) < 0.0:
+                    gusset_poly = [v4, pt_p4, pt_p3_rot]
+                    g_norm = (-g_norm[0], -g_norm[1], -g_norm[2])
+                wl_pieces.append(
+                    _dc_replace(
+                        wf,
+                        fid=fid_g,
+                        poly3d=gusset_poly,
+                        normal=g_norm,
+                        area_m2=g_area,
+                        centroid3d=g_cen,
+                    )
+                )
+                new_replacements[wl_target_idx] = wl_pieces
+                gusset_records.append(
+                    {
+                        "side": side,
+                        "el_deg": el_deg,
+                        "mode": "winglet_te",
+                        "t_frac": w_len / max(l_wl_te, 1.0e-9),
+                        "w_m": w_len,
+                        "te_len_m": l_wl_te,
+                    }
+                )
+            elif not has_wl:
+                gusset_records.append(
+                    {
+                        "side": side,
+                        "el_deg": el_deg,
+                        "mode": "no_winglet",
+                        "t_frac": 0.0,
+                        "w_m": 0.0,
+                        "te_len_m": 0.0,
+                    }
+                )
+
+            if new_replacements:
+                rebuilt: List[FoldedFace] = []
+                for idx, f in enumerate(work_faces):
+                    if idx in new_replacements:
+                        rebuilt.extend(new_replacements[idx])
+                    else:
+                        rebuilt.append(f)
+                work_faces = rebuilt
+
         else:
-            out.append(f)
-    return out
+            # has_winglet=True and el_deg < 0 (TE down):
+            # 4-valent vertex V4 = pt_q_root; diagonal hinge V4 -> pt_p3; gusset on body TE
+            v4 = pt_q_root
+            p_pivot = pt_p3
+            u_axis = _norm3((p_pivot[0] - v4[0], p_pivot[1] - v4[1], p_pivot[2] - v4[2]))
+            v_test = (pt_a[0] - v4[0], pt_a[1] - v4[1], pt_a[2] - v4[2])
+            # Orient u_axis so positive theta moves pt_a toward +n_up (negative theta moves pt_a toward -n_up)
+            if _dot3_local(_cross3(u_axis, v_test), n_up) < 0.0:
+                u_axis = (-u_axis[0], -u_axis[1], -u_axis[2])
+
+            n_split = _norm3(_cross3(n_up, (p_pivot[0] - v4[0], p_pivot[1] - v4[1], p_pivot[2] - v4[2])))
+            if _dot3_local(n_split, v_test) < 0.0:
+                n_split = (-n_split[0], -n_split[1], -n_split[2])
+
+            pt_a_rot = _rodrigues_rotate(pt_a, v4, u_axis, theta)
+            dp = (pt_a_rot[0] - pt_a[0], pt_a_rot[1] - pt_a[1], pt_a_rot[2] - pt_a[2])
+
+            bd_target_idx: Optional[int] = None
+            pt_p4_bd: Optional[Vec3] = None
+            wb_len = 0.0
+            l_bd_te = 0.0
+            for bidx in bd_indices:
+                bf = work_faces[bidx]
+                if any(_dist3(pt, pt_a) < 1.0e-4 for pt in bf.poly3d):
+                    bd_target_idx = bidx
+                    break
+            if bd_target_idx is not None:
+                bf = work_faces[bd_target_idx]
+                bd_te_pts = [p for p in bf.poly3d if abs(p[0] - x_te) < 1.0e-3]
+                if len(bd_te_pts) >= 2:
+                    p_bd_top = min(bd_te_pts, key=lambda p: _dist3(p, pt_a))
+                    p_bd_bot = max(bd_te_pts, key=lambda p: _dist3(p, pt_a))
+                    e_bd_vec = (
+                        p_bd_bot[0] - p_bd_top[0],
+                        p_bd_bot[1] - p_bd_top[1],
+                        p_bd_bot[2] - p_bd_top[2],
+                    )
+                    l_bd_te = math.sqrt(_dot3_local(e_bd_vec, e_bd_vec))
+                    e_bd = _norm3(e_bd_vec)
+                    denom = 2.0 * _dot3_local(dp, e_bd)
+                    dp2 = _dot3_local(dp, dp)
+                    if denom <= 1.0e-9 or l_bd_te <= 1.0e-6:
+                        out_of_bounds = True
+                    else:
+                        wb_len = dp2 / denom
+                        if wb_len <= 0.0 or wb_len > l_bd_te - 1.0e-6:
+                            out_of_bounds = True
+                        else:
+                            pt_p4_bd = (
+                                pt_a[0] + wb_len * e_bd[0],
+                                pt_a[1] + wb_len * e_bd[1],
+                                pt_a[2] + wb_len * e_bd[2],
+                            )
+
+            new_replacements = {}
+            for eidx in el_indices:
+                ef = work_faces[eidx]
+                pos_poly, neg_poly = _split_poly3d_by_plane(ef.poly3d, v4, n_split)
+                pieces = []
+                if neg_poly:
+                    pieces.append(_make_face(ef, int(ef.fid), neg_poly))
+                if pos_poly:
+                    rot_poly = [_rodrigues_rotate(pt, v4, u_axis, theta) for pt in pos_poly]
+                    fid_pos = int(ef.fid) if not pieces else _alloc_fid(int(ef.fid))
+                    pieces.append(_make_face(ef, fid_pos, rot_poly))
+                if pieces:
+                    new_replacements[eidx] = pieces
+
+            if bd_target_idx is not None and pt_p4_bd is not None and not out_of_bounds:
+                bf = work_faces[bd_target_idx]
+                bf_normal = bf.normal
+                n_bd_split = _norm3(
+                    _cross3(bf_normal, (pt_p4_bd[0] - v4[0], pt_p4_bd[1] - v4[1], pt_p4_bd[2] - v4[2]))
+                )
+                if _dot3_local(
+                    n_bd_split, (pt_a[0] - v4[0], pt_a[1] - v4[1], pt_a[2] - v4[2])
+                ) < 0.0:
+                    n_bd_split = (-n_bd_split[0], -n_bd_split[1], -n_bd_split[2])
+                _, rem_poly = _split_poly3d_by_plane(bf.poly3d, v4, n_bd_split)
+                gusset_poly_bd: List[Vec3] = [v4, pt_a_rot, pt_p4_bd]
+                bd_pieces: List[FoldedFace] = []
+                if rem_poly:
+                    bd_pieces.append(_make_face(bf, int(bf.fid), rem_poly))
+                fid_g = _alloc_fid(int(bf.fid)) if bd_pieces else int(bf.fid)
+                g_area, g_norm, g_cen = _poly3d_area_normal_centroid(gusset_poly_bd)
+                if _dot3_local(g_norm, bf.normal) < 0.0:
+                    gusset_poly_bd = [v4, pt_p4_bd, pt_a_rot]
+                    g_norm = (-g_norm[0], -g_norm[1], -g_norm[2])
+                bd_pieces.append(
+                    _dc_replace(
+                        bf,
+                        fid=fid_g,
+                        poly3d=gusset_poly_bd,
+                        normal=g_norm,
+                        area_m2=g_area,
+                        centroid3d=g_cen,
+                    )
+                )
+                new_replacements[bd_target_idx] = bd_pieces
+                gusset_records.append(
+                    {
+                        "side": side,
+                        "el_deg": el_deg,
+                        "mode": "body_te",
+                        "t_frac": wb_len / max(l_bd_te, 1.0e-9),
+                        "w_m": wb_len,
+                        "te_len_m": l_bd_te,
+                    }
+                )
+
+            if new_replacements:
+                rebuilt = []
+                for idx, f in enumerate(work_faces):
+                    if idx in new_replacements:
+                        rebuilt.extend(new_replacements[idx])
+                    else:
+                        rebuilt.append(f)
+                work_faces = rebuilt
+
+    if gusset_info_out is not None:
+        gusset_info_out["out_of_bounds"] = out_of_bounds
+        gusset_info_out["records"] = gusset_records
+    return work_faces
 
 
 def fold_genome(
@@ -1068,6 +1454,31 @@ def fold_genome(
                     for lk in pf.links
                 ]
     layers = assign_layers(faces, _group_order(genome))
+
+    el_l_res = 0.0
+    el_r_res = 0.0
+    for _st in genome.steps:
+        if _st.label == "elevon_l" and abs(_st.fold_angle_deg) <= 1.0e-6:
+            el_l_res = _sanitize_finite_deg(_st.residual_deg)
+        elif _st.label == "elevon_r" and abs(_st.fold_angle_deg) <= 1.0e-6:
+            el_r_res = _sanitize_finite_deg(_st.residual_deg)
+    if abs(el_l_res) > 1.0e-6 or abs(el_r_res) > 1.0e-6:
+        curl_parent_map: Dict[int, int] = {}
+        gusset_info: Dict[str, Any] = {}
+        faces = _apply_rigid_4valent_gusset(
+            faces,
+            el_l_res,
+            el_r_res,
+            layers=layers,
+            fid_parent_map=curl_parent_map,
+            gusset_info_out=gusset_info,
+        )
+        if curl_parent_map:
+            setattr(pattern, "_curl_fid_parent", curl_parent_map)
+        if gusset_info.get("out_of_bounds", False):
+            setattr(pattern, "_gusset_out_of_bounds", True)
+        if gusset_info.get("records"):
+            setattr(pattern, "_gusset_records", gusset_info["records"])
 
     areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
     total_area = sum(face.area_m2 for face in faces)
@@ -1146,20 +1557,7 @@ def fold_genome(
     wing_area = _planform_area(faces)
     chord = max(length, 1.0e-6)
 
-    el_l_res = 0.0
-    el_r_res = 0.0
-    for _st in genome.steps:
-        if _st.label == "elevon_l" and abs(_st.fold_angle_deg) <= 1.0e-6:
-            el_l_res = _sanitize_finite_deg(_st.residual_deg)
-        elif _st.label == "elevon_r" and abs(_st.fold_angle_deg) <= 1.0e-6:
-            el_r_res = _sanitize_finite_deg(_st.residual_deg)
-    if abs(el_l_res) > 1.0e-6 or abs(el_r_res) > 1.0e-6:
-        curl_parent_map: Dict[int, int] = {}
-        faces = _apply_slitless_elevon_curl(
-            faces, el_l_res, el_r_res, layers=layers, fid_parent_map=curl_parent_map
-        )
-        if curl_parent_map:
-            setattr(pattern, "_curl_fid_parent", curl_parent_map)
+
 
     return GenomeGeometry(
         genome=genome,
@@ -1633,16 +2031,15 @@ def adjacent_panel_pairs(pattern: CreasePattern | Sequence[FoldedFace]) -> List[
                 for b_i in range(a_i + 1, len(group_fids)):
                     fa_k, fb_k = group_fids[a_i], group_fids[b_i]
                     extra.add((fa_k, fb_k) if fa_k < fb_k else (fb_k, fa_k))
-            for pa, pb in pairs:
-                if pa == parent_fid:
-                    nb = pb
-                elif pb == parent_fid:
-                    nb = pa
-                else:
-                    continue
-                for cf in group_fids:
-                    if cf != parent_fid and cf != nb:
-                        extra.add((cf, nb) if cf < nb else (nb, cf))
+        for pa, pb in pairs:
+            ga = by_parent.get(pa, [pa])
+            gb = by_parent.get(pb, [pb])
+            if len(ga) == 1 and len(gb) == 1:
+                continue
+            for ca in ga:
+                for cb in gb:
+                    if ca != cb:
+                        extra.add((ca, cb) if ca < cb else (cb, ca))
         pairs.update(extra)
     return sorted(pairs)
 
