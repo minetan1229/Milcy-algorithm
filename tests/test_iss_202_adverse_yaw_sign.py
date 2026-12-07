@@ -31,7 +31,7 @@ def _build_ref_glider(
                 fold_count=3,
                 taper_ratio=0.62,
                 nose_length_ratio=0.28,
-                nose_ballast_g=1.2,
+                nose_ballast_g=0.5,
             ),
             wing=ParametricWingSpec(
                 wingspan_ratio=0.76,

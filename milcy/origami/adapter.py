@@ -123,7 +123,7 @@ def detect_strict_self_intersections(
 
     count = len(faces)
     polys: List[Sequence[Tuple[float, float, float]]] = [
-        (polygons.get(f.fid, f.poly3d) if (polygons is not None and f.group not in ("elevon_l", "elevon_r")) else f.poly3d) for f in faces
+        (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
     ]
     eps_box = max(float(tolerance), 1.6e-3)
     aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
@@ -781,6 +781,18 @@ def validate_tier0(
             reasons.append(
                 f"Pure A4 long-grain violation: grain_angle_deg={parsed_grain:.2f} deg != 0.0"
             )
+
+        wing_cfg = getattr(cfg, "wing", None)
+        if wing_cfg is not None:
+            for el_name in ("elevon_left_deg", "elevon_right_deg"):
+                raw_el = getattr(wing_cfg, el_name, 0.0)
+                parsed_el = _parse_finite_float(raw_el)
+                if parsed_el is None:
+                    reasons.append(f"Non-finite or invalid {el_name}: {raw_el!r}")
+                elif parsed_el < -15.0 or parsed_el > 15.0:
+                    reasons.append(
+                        f"Out-of-range {el_name}: {parsed_el:.3f} deg (must be in [-15.0, 15.0])"
+                    )
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"

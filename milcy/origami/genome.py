@@ -908,22 +908,40 @@ def _group_order(genome: OrigamiGenome) -> Dict[str, int]:
 
 
 
+def _sanitize_finite_deg(val: Any) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return 0.0
+    f = float(val)
+    return f if math.isfinite(f) else 0.0
+
+
 def _apply_slitless_elevon_curl(
     faces: List[FoldedFace],
     elevon_left_deg: float,
     elevon_right_deg: float,
+    layers: Optional[LayerAssignment] = None,
+    fid_parent_map: Optional[Dict[int, int]] = None,
 ) -> List[FoldedFace]:
-    """Subdivide flat elevon_l/r faces into continuous zero-gap 3D curled triangles (TO-01 Option A)."""
-    if abs(elevon_left_deg) < 1.0e-6 and abs(elevon_right_deg) < 1.0e-6:
+    """Subdivide flat elevon_l/r faces into continuous zero-gap 3D curled triangles (TO-01 Option A).
+
+    Assigns globally unique ``fid`` values to subdivided triangles and propagates
+    ``layers.index`` / ``layers.reference`` entries so downstream consumers
+    (``separated_polygons``, ``stl_export``, ``adjacent_panel_pairs``) retain every triangle.
+    Non-finite angles (NaN / ±inf) safely degrade to 0.0 (undeformed).
+    """
+    el_l = _sanitize_finite_deg(elevon_left_deg)
+    el_r = _sanitize_finite_deg(elevon_right_deg)
+    if abs(el_l) < 1.0e-6 and abs(el_r) < 1.0e-6:
         return faces
     from dataclasses import replace as _dc_replace
 
+    next_fid = (max((int(f.fid) for f in faces), default=-1) + 1)
     out: List[FoldedFace] = []
     for f in faces:
         if f.group not in ("elevon_l", "elevon_r"):
             out.append(f)
             continue
-        el_deg = elevon_left_deg if f.group == "elevon_l" else elevon_right_deg
+        el_deg = el_l if f.group == "elevon_l" else el_r
         if abs(el_deg) < 1.0e-6 or len(f.poly3d) < 3:
             out.append(f)
             continue
@@ -942,14 +960,15 @@ def _apply_slitless_elevon_curl(
         p_lo, p_hi = te_pts[0], te_pts[-1]
         te_half = 0.5 * math.hypot(p_hi[2] - p_lo[2], p_hi[1] - p_lo[1])
         raw_lift = chord_el * math.sin(math.radians(el_deg))
-        max_lift = max(0.15 * te_half, 1.0e-4)
+        # Cap lift <= 0.08 * te_half -> strain <= 0.32% and total TE stretch < 0.5 mm even at ±15 deg
+        max_lift = max(0.08 * te_half, 1.0e-5)
         lift = max(-max_lift, min(max_lift, raw_lift))
         m_pt: Vec3 = (
             0.5 * (p_lo[0] + p_hi[0]) + nx * lift,
             0.5 * (p_lo[1] + p_hi[1]) + ny * lift,
             0.5 * (p_lo[2] + p_hi[2]) + nz * lift,
         )
-        added_any = False
+        sub_tris: List[FoldedFace] = []
         for i in range(len(pts)):
             pa = pts[i]
             pb = pts[(i + 1) % len(pts)]
@@ -974,9 +993,30 @@ def _apply_slitless_elevon_curl(
                 (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0,
                 (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0,
             )
-            out.append(_dc_replace(f, poly3d=tri, normal=(tnx, tny, tnz), area_m2=area, centroid3d=cen))
-            added_any = True
-        if not added_any:
+            if not sub_tris:
+                assigned_fid = int(f.fid)
+            else:
+                assigned_fid = next_fid
+                next_fid += 1
+                if layers is not None:
+                    layers.index[assigned_fid] = layers.index.get(int(f.fid), 0)
+                    if int(f.fid) in layers.reference:
+                        layers.reference[assigned_fid] = layers.reference[int(f.fid)]
+                if fid_parent_map is not None:
+                    fid_parent_map[assigned_fid] = int(f.fid)
+            sub_tris.append(
+                _dc_replace(
+                    f,
+                    fid=assigned_fid,
+                    poly3d=tri,
+                    normal=(tnx, tny, tnz),
+                    area_m2=area,
+                    centroid3d=cen,
+                )
+            )
+        if sub_tris:
+            out.extend(sub_tris)
+        else:
             out.append(f)
     return out
 
@@ -1109,11 +1149,16 @@ def fold_genome(
     el_r_res = 0.0
     for _st in genome.steps:
         if _st.label == "elevon_l" and abs(_st.fold_angle_deg) <= 1.0e-6:
-            el_l_res = float(_st.residual_deg)
+            el_l_res = _sanitize_finite_deg(_st.residual_deg)
         elif _st.label == "elevon_r" and abs(_st.fold_angle_deg) <= 1.0e-6:
-            el_r_res = float(_st.residual_deg)
+            el_r_res = _sanitize_finite_deg(_st.residual_deg)
     if abs(el_l_res) > 1.0e-6 or abs(el_r_res) > 1.0e-6:
-        faces = _apply_slitless_elevon_curl(faces, el_l_res, el_r_res)
+        curl_parent_map: Dict[int, int] = {}
+        faces = _apply_slitless_elevon_curl(
+            faces, el_l_res, el_r_res, layers=layers, fid_parent_map=curl_parent_map
+        )
+        if curl_parent_map:
+            setattr(pattern, "_curl_fid_parent", curl_parent_map)
 
     return GenomeGeometry(
         genome=genome,
@@ -1330,7 +1375,7 @@ def detect_penetrations(
         adjacent.add((min(int(pair[0]), int(pair[1])), max(int(pair[0]), int(pair[1]))))
 
     def outline(face: FoldedFace) -> List[Vec3]:
-        if polygons is not None and face.group not in ("elevon_l", "elevon_r"):
+        if polygons is not None:
             return polygons.get(face.fid, list(face.poly3d))
         return list(face.poly3d)
 
@@ -1379,8 +1424,6 @@ def detect_penetrations(
                 continue
             face_j = faces[j]
             fid_j = int(face_j.fid)
-            if fid_i == fid_j:
-                continue
             fid_pair = (fid_i, fid_j) if fid_i < fid_j else (fid_j, fid_i)
             if fid_pair in adjacent:
                 continue
@@ -1581,6 +1624,28 @@ def adjacent_panel_pairs(pattern: CreasePattern | Sequence[FoldedFace]) -> List[
                         break
                 if found:
                     break
+    curl_parent = getattr(pattern, "_curl_fid_parent", None)
+    if isinstance(curl_parent, dict) and curl_parent:
+        by_parent: Dict[int, List[int]] = {}
+        for child_fid, parent_fid in curl_parent.items():
+            by_parent.setdefault(int(parent_fid), [int(parent_fid)]).append(int(child_fid))
+        extra: set = set()
+        for parent_fid, group_fids in by_parent.items():
+            for a_i in range(len(group_fids)):
+                for b_i in range(a_i + 1, len(group_fids)):
+                    fa_k, fb_k = group_fids[a_i], group_fids[b_i]
+                    extra.add((fa_k, fb_k) if fa_k < fb_k else (fb_k, fa_k))
+            for pa, pb in pairs:
+                if pa == parent_fid:
+                    nb = pb
+                elif pb == parent_fid:
+                    nb = pa
+                else:
+                    continue
+                for cf in group_fids:
+                    if cf != parent_fid and cf != nb:
+                        extra.add((cf, nb) if cf < nb else (nb, cf))
+        pairs.update(extra)
     return sorted(pairs)
 
 
