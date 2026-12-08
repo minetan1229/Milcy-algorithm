@@ -979,13 +979,25 @@ def run_task_low_ar(
         vert_wetted = raw_vlm._vertical_wetted_area(folded.faces) if hasattr(raw_vlm, "_vertical_wetted_area") else 0.0
         wet_ratio = min(max((sum(pn.area for pn in panels) + vert_wetted) / s_ref, 1.0), 4.5)
 
+        new_cids = {c_id for c_id, _, _ in low_suite}
         for spd, alp in sweeps:
             rec = case_lookup[(cid, float(spd), float(alp))]
-            v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
-                panels, aic, alp, spd, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
-            )
             re_val = spd * c_ref / raw_vlm.nu
-            v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            if cid not in new_cids and all(k in rec for k in ("vlm_cl", "vlm_cd", "vlm_cm", "vlm_x_ac_rel")):
+                # Preserve matched-geometry VLM values recorded alongside historical CFD runs
+                v_cl = float(rec["vlm_cl"])
+                v_cm = float(rec["vlm_cm"])
+                vlm_x_ac_case = float(rec["vlm_x_ac_rel"])
+                ar_case = float(rec.get("ar", ar))
+                v_cdi = (v_cl * v_cl) / (math.pi * max(ar_case, 0.2) * 0.95)
+                v_cd0_raw = max(float(rec["vlm_cd"]) - v_cdi, 0.004)
+            else:
+                v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
+                    panels, aic, alp, spd, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+                )
+                vlm_x_ac_case = vlm_x_ac_rel
+                ar_case = ar
+                v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
             cfd = {
                 "cl": float(rec["cfd_cl"]),
                 "cd": float(rec["cfd_cd"]),
@@ -994,14 +1006,14 @@ def run_task_low_ar(
             }
             pt = build_calibration_point_from_vlm_cfd(
                 candidate_id=cid,
-                ar=ar,
+                ar=ar_case,
                 speed_mps=spd,
                 alpha_deg=alp,
                 v_cl=v_cl,
                 v_cd0_raw=v_cd0_raw,
                 v_cdi=v_cdi,
                 v_cm=v_cm,
-                vlm_x_ac_rel=vlm_x_ac_rel,
+                vlm_x_ac_rel=vlm_x_ac_case,
                 cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -1019,10 +1031,10 @@ def run_task_low_ar(
             case_logs.append(
                 {
                     "candidate_id": cid,
-                    "ar": round(ar, 3),
+                    "ar": round(ar_case, 3),
                     "speed_mps": float(spd),
                     "alpha_deg": float(alp),
-                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 6),
+                    "vlm_x_ac_rel": round(vlm_x_ac_case, 6),
                     "vlm_cl": round(v_cl, 6),
                     "cfd_cl": float(rec["cfd_cl"]),
                     "vlm_cd": round(v_cd0_raw + v_cdi, 6),

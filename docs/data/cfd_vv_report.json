@@ -181,6 +181,257 @@
       "cd_tail_std": 1.2359719566972747e-05,
       "cl_tail_std": 5.4684901217263685e-05,
       "converged": 1.0
+    },
+    "grid_yplus_refined": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "surf_levels": [
+        6,
+        7
+      ],
+      "n_layers": 14,
+      "feature_angle": 120.0,
+      "min_thickness": 5e-06,
+      "max_thickness_to_medial_ratio": 0.5,
+      "cells": 1155538,
+      "checkMesh": {
+        "cells": 1155538,
+        "non_orthogonality": {
+          "max": 64.99847,
+          "avg": 12.97066
+        },
+        "max_skewness": 19.0739,
+        "mesh_ok": false
+      },
+      "wall_s": 1227.67,
+      "yplus_min": 0.02709571,
+      "yplus_max": 39.12718,
+      "yplus_avg": 4.274079,
+      "cd": 0.03212805566666666,
+      "cl": 0.16233635380952385,
+      "cm_pitch": -0.004187859465079365,
+      "cm_roll": 2.2745559164126973e-06,
+      "cm_yaw": -8.863779432095236e-06,
+      "samples": 63.0,
+      "cd_tail_std": 5.016961644610436e-05,
+      "cl_tail_std": 0.00022117934167166774,
+      "converged": 1.0
+    },
+    "grid_coarse_asme": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        36,
+        24,
+        24
+      ],
+      "surf_levels": [
+        4,
+        5
+      ],
+      "n_layers": 8,
+      "cells": 63450,
+      "checkMesh": {
+        "cells": 63450,
+        "non_orthogonality": {
+          "max": 55.83456,
+          "avg": 8.215315
+        },
+        "max_skewness": 3.464898,
+        "mesh_ok": false
+      },
+      "yplus_min": 0.6722486,
+      "yplus_max": 47.59666,
+      "yplus_avg": 21.00111,
+      "cd": 0.03334429893650794,
+      "cl": 0.19779362968253966,
+      "cm_pitch": -0.01746454463492063,
+      "cm_roll": -1.8005845698412698e-05,
+      "cm_yaw": 0.00017679230047619048,
+      "samples": 63.0,
+      "cd_tail_std": 7.452620142513549e-08,
+      "cl_tail_std": 2.6275686301259846e-07,
+      "converged": 1.0
+    },
+    "grid_medium_asme": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        50,
+        34,
+        34
+      ],
+      "surf_levels": [
+        5,
+        6
+      ],
+      "n_layers": 12,
+      "cells": 377878,
+      "checkMesh": {
+        "cells": 377878,
+        "non_orthogonality": {
+          "max": 64.42708,
+          "avg": 8.043842
+        },
+        "max_skewness": 11.07087,
+        "mesh_ok": false
+      },
+      "yplus_min": 0.01575163,
+      "yplus_max": 28.6912,
+      "yplus_avg": 4.487043,
+      "cd": 0.03327763798000001,
+      "cl": 0.16179670240000005,
+      "cm_pitch": -0.0026327610040000004,
+      "cm_roll": -2.99582846e-06,
+      "cm_yaw": 3.642567864e-05,
+      "samples": 50.0,
+      "cd_tail_std": 3.611257982975122e-06,
+      "cl_tail_std": 3.605717119020893e-05,
+      "converged": 1.0
+    },
+    "grid_fine_asme": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 6.0,
+      "speed_mps": 8.0,
+      "block_res": [
+        68,
+        46,
+        46
+      ],
+      "surf_levels": [
+        6,
+        7
+      ],
+      "n_layers": 14,
+      "cells": 1515216,
+      "checkMesh": {
+        "cells": 1515216,
+        "non_orthogonality": {
+          "max": 132.8557,
+          "avg": 15.87236
+        },
+        "max_skewness": 7.180825,
+        "mesh_ok": false
+      },
+      "status": "failed_sigfpe_negative_volume_cells",
+      "failure_reason": "snappyHexMesh produced 2 negative-volume cells (min=-2.028734e-11, Failed 9 mesh checks) at 1,515,216 cells; simpleFoam rank 1 aborted with SIGFPE (exit 136) at iteration 10.",
+      "max_executable_fine_grid": "grid_yplus_refined (1,155,538 cells)"
+    },
+    "a12_steady_vv": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "cells": 334063,
+      "wall_s": 165.82,
+      "yplus_min": 0.02315185,
+      "yplus_max": 29.36291,
+      "yplus_avg": 4.813216,
+      "cd": 0.08993177452830188,
+      "cl": 0.3668847316981132,
+      "cm_pitch": -0.01171554633962264,
+      "cm_roll": 1.3607101283018868e-05,
+      "cm_yaw": -5.0296205773584906e-05,
+      "samples": 53.0,
+      "cd_tail_std": 6.493166418319963e-06,
+      "cl_tail_std": 1.8836657730999362e-05,
+      "converged": 1.0
+    },
+    "a12_pimple_unsteady": {
+      "thickness_m": 0.0008,
+      "alpha_deg": 12.0,
+      "speed_mps": 8.0,
+      "pimple_end_time": 0.2,
+      "pimple_max_co": 5.0,
+      "cells": 334063,
+      "wall_s": 3336.53,
+      "yplus_min": 0.01513875,
+      "yplus_max": 29.35746,
+      "yplus_avg": 4.81133,
+      "cd": 0.08998371687068972,
+      "cl": 0.3671163662068967,
+      "cm_pitch": -0.01163047951939656,
+      "cm_roll": 1.680539587499999e-05,
+      "cm_yaw": -6.195458649137933e-05,
+      "samples": 464.0,
+      "cd_tail_std": 7.847104482476795e-07,
+      "cl_tail_std": 4.219554980452876e-06,
+      "converged": 1.0
     }
+  },
+  "yplus_sensitivity_vs_grid_fine": {
+    "d_cl": 0.027832,
+    "d_cd": 0.001106,
+    "d_cm_pitch": -0.000462,
+    "yplus_avg_before": 3.841,
+    "yplus_avg_after": 4.274079,
+    "yplus_max_before": 26.816,
+    "yplus_max_after": 39.12718
+  },
+  "gci_asme_summary": {
+    "fine_grid_used": "grid_yplus_refined",
+    "note": "grid_fine_asme (1,515,216 cells) aborted with SIGFPE due to 2 negative-volume cells; GCI evaluated using max executable >1M-cell grid grid_yplus_refined (1,155,538 cells) as Grid 1.",
+    "r32": 1.8126,
+    "r21": 1.4515,
+    "cl": {
+      "coarse": 0.19779362968253966,
+      "medium": 0.16179670240000005,
+      "fine": 0.16233635380952385,
+      "r32": 1.8126195533016243,
+      "r21": 1.4514793935496586,
+      "e32": 0.035996927282539615,
+      "e21": -0.0005396514095238059,
+      "R": -0.014991596512893614,
+      "convergence_type": "oscillatory",
+      "p_obs": null,
+      "p_used": 2.0,
+      "Fs": 3.0,
+      "rel_diff_med_fine_pct": 0.3324,
+      "extrapolated_fine": 0.162824,
+      "gci_fine_pct": 0.9011
+    },
+    "cd": {
+      "coarse": 0.03334429893650794,
+      "medium": 0.03327763798000001,
+      "fine": 0.03212805566666666,
+      "r32": 1.8126195533016243,
+      "r21": 1.4514793935496586,
+      "e32": 6.666095650793152e-05,
+      "e21": 0.0011495823133333485,
+      "R": 17.245211793451656,
+      "convergence_type": "divergent",
+      "p_obs": null,
+      "p_used": 2.0,
+      "Fs": 3.0,
+      "rel_diff_med_fine_pct": 3.5781,
+      "extrapolated_fine": 0.031089,
+      "gci_fine_pct": 9.6986
+    },
+    "cm_pitch": {
+      "coarse": -0.01746454463492063,
+      "medium": -0.0026327610040000004,
+      "fine": -0.004187859465079365,
+      "r32": 1.8126195533016243,
+      "r21": 1.4514793935496586,
+      "e32": -0.014831783630920628,
+      "e21": 0.0015550984610793648,
+      "R": -0.10484905253319407,
+      "convergence_type": "oscillatory",
+      "p_obs": null,
+      "p_used": 2.0,
+      "Fs": 3.0,
+      "rel_diff_med_fine_pct": 37.1335,
+      "extrapolated_fine": -0.005593,
+      "gci_fine_pct": 100.6516
+    }
+  },
+  "a12_steady_vs_pimple": {
+    "d_cl": 0.000232,
+    "d_cd": 5.2e-05,
+    "d_cm_pitch": 8.5e-05,
+    "pimple_cl_std": 4e-06,
+    "pimple_cd_std": 1e-06
   }
 }

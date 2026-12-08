@@ -31,8 +31,8 @@ OpenFOAM 校正（`tools/calibrate_from_openfoam.py`）およびエリート機�
 ```bash
 python tools/run_paper_benchmarks.py \
   --seeds 42,43,44,45,46,47,48,49,50,51 \
-  --iterations 60 \
-  --output-dir output/paper_benchmarks
+  --iterations 150 \
+  --output-dir docs/data
 ```
 
 `full_milcy` / `no_surrogate` / `no_perturbation` / `no_mcts` / `random_search` および定番手設計ベースライン 3 機体の平均・標準偏差・中央値・IQR・Mann-Whitney U 検定結果が `paper_benchmarks.json` および `paper_benchmarks.md` へ出力されます。
@@ -50,44 +50,68 @@ python tools/run_paper_benchmarks.py \
 
 以下の実測データをリポジトリに固定済みです。
 
-### 5.1 格子収束性（GCI）・壁面 $y^+$ (`docs/data/cfd_vv_report.json`)
-代表機体 `cal_balanced_ballast12`（$U = 8.0\text{ m/s}, \alpha = 6^\circ, t = 0.8\text{ mm}$, `kOmegaSSTLM`）:
+### 5.1 格子収束性（ASME GCI）・壁面 $y^+$・非定常 `pimpleFoam` 比較 (`docs/data/cfd_vv_report.json`)
+代表機体 `cal_balanced_ballast12`（純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 仕様、$U = 8.0\text{ m/s}, \alpha = 6^\circ, t = 0.8\text{ mm}$, `kOmegaSSTLM`, OpenFOAM v1912, `--np 2 --decomp-method hierarchical`）における 3 格子 GCI・$y^+$ 精細化検証結果:
 
-| 格子 | セル数 | 壁面平均 $y^+$ | 壁面最大 $y^+$ | $C_L$ | $C_D$ | $C_m$ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Coarse `(32×22×22, L4-5, 8層)` | 91,934 | 13.18 | 36.49 | 0.14292 | 0.02828 | -0.00735 |
-| Medium `(48×32×32, L5-6, 12層)` | 321,619 | 4.84 | 28.78 | 0.13685 | 0.03123 | -0.00476 |
-| Fine `(56×38×38, L5-6, 14層)` | 490,209 | 3.84 | 26.82 | 0.13450 | 0.03102 | -0.00373 |
+| 格子 | セル数 | 壁面平均 $y^+$ | 壁面最大 $y^+$ | $C_L$ | $C_D$ | $C_m$ | 状態 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `grid_coarse_asme` `(36×24×24, L4-5, 8層)` | 63,450 | 21.00 | 47.60 | 0.19779 | 0.03334 | -0.01746 | 収束 (`converged=1.0`) |
+| `grid_medium_asme` `(50×34×34, L5-6, 12層)` | 377,878 | 4.49 | 28.69 | 0.16180 | 0.03328 | -0.00263 | 収束 (`converged=1.0`) |
+| `grid_yplus_refined` `(48×32×32, L6-7, 14層)` | 1,155,538 | 4.27 | 39.13 | 0.16234 | 0.03213 | -0.00419 | 収束（実行可能な最大解像度, 1227.7 s） |
+| `grid_fine_asme` `(68×46×46, L6-7, 14層)` | 1,515,216 | - | - | - | - | - | 失敗（負体積セル 2 個により `SIGFPE`） |
 
-- Medium vs Fine の相対差および GCI:
-  - $C_D$: 相対差 **0.65%**（$\text{GCI}_{\text{fine}} = 2.52\%$）
-  - $C_L$: 相対差 **1.74%**（$\text{GCI}_{\text{fine}} = 6.72\%$）
-  - $C_m$: 相対差 **27.81%**（$\text{GCI}_{\text{fine}} = 107.15\%$）。絶対差としては $|\Delta C_m| = 0.00103$（等価空力中心ズレ $|\Delta x_{\text{ac}}/c| \approx |\Delta C_m / C_L| \approx 0.77\%$）でありゼロ近傍分母により相対 GCI が増幅しているが、ピッチングモーメントの格子収束は未達である。
-- **検証上の制約・未達事項（§2 チェックリストとの照合）**:
-  - 格子細分化比は $r_{21} = 1.1508$ であり ASME V&V 20 推奨下限（$r \ge 1.3$）未満、かつ `surf_levels`（`L4-5` → `L5-6`）・境界層数（`8 → 12 → 14` 層）の変化が非相似であるため、GCI 推定には保守的制約がある。
-  - Fine 格子でも壁面平均 $y^+ = 3.84$・壁面最大 $y^+ = 26.82$ であり、`kOmegaSSTLM` 遷移モデルの厳密要件（壁面 $y^+ \lesssim 1$）を満たしていない。
-  - `checkMesh` の詳細品質指標ログ、および高迎え角（$\alpha \ge 12^\circ$）における非定常 `pimpleFoam` と定常 `simpleFoam`（$\alpha = 12^\circ$: $C_L = 0.3454, C_D = 0.0857, C_m = -0.0292$）の比較は未取得（残存 V&V 課題）。
+- **ASME V&V 20-2009 GCI 評価（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）**:
+  - 格子細分化比は $r_{32} = 1.8126 \ge 1.3$、$r_{21} = 1.4515 \ge 1.3$ と ASME 推奨下限を満たす。
+  - $C_L$: Medium vs Fine 相対差 **0.3324%**（振動収束 $R = -0.0150$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{0.9011\%}$）
+  - $C_D$: Medium vs Fine 相対差 **3.5781%**（非単調 $R = 17.245$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{9.6986\%}$）
+  - $C_m$: Medium vs Fine 相対差 **37.1335%**（振動収束 $R = -0.1048$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{100.6516\%}$）。絶対差としては $|\Delta C_m| = 0.00156$（等価空力中心ズレ $|\Delta x_{\text{ac}}/c| \approx 0.96\%$）でありゼロ近傍分母により相対 GCI が増幅しているが、ピッチングモーメントの単調格子収束は未達である。
+- **150 万セル超での失敗原因と実行可能最大解像度**:
+  - `grid_fine_asme`（1,515,216 セル）は OOM ではなく、`snappyHexMesh` による薄肉 0.8 mm エッジ近傍への 14 層付加時に負体積セル 2 個（`min = -2.028734e-11`, `max non-orthogonality = 132.86°`, `Failed 9 mesh checks`）が発生し、`simpleFoam` rank 1 が iteration 10 で `SIGFPE`（exit 136）終了した（150 万セル級での単調収束解および厳密な全面 $y^+ \lesssim 1$ 解は未取得）。
+  - 本 VM 環境（2 コア / 7.8 GiB RAM / 3.9 GiB `/tmp`）で収束完走した最大解像度は `grid_yplus_refined`（**1,155,538 セル**、`checkMesh`: `max non-orthogonality = 65.00°`、`max skewness = 19.07`、`yplus_min = 0.027`、`yplus_avg = 4.274`、`yplus_max = 39.127`）である。115 万セル超でも薄肉折り目・前縁エッジ近傍の層崩壊により平均 $y^+ = 4.27$・最大 $y^+ = 39.13$ が残存し、`kOmegaSSTLM` の厳密要件（$y^+ \lesssim 1$）は完全には満たされない。
+- **高迎え角 $\alpha = 12^\circ$ 定常 `simpleFoam` vs 非定常 `pimpleFoam` 比較（`a12_steady_vv` / `a12_pimple_unsteady`）**:
+  - 同一 334,063 セルメッシュ（$U = 8.0\text{ m/s}, \alpha = 12^\circ$）において、`simpleFoam` 収束場からウォームスタートした `pimpleFoam`（`endTime = 0.20 s`, `maxCo = 5.0`, `wall_s = 3336.53 s`, 末尾 50% の 464 ステップ平均）との差分は以下の通り極めて小さく、$\alpha = 12^\circ$ までの定常 RANS 近似の妥当性が確認された:
+    - 定常 `simpleFoam`: $C_L = 0.36688$, $C_D = 0.08993$, $C_m = -0.01172$（平均 $y^+ = 4.81$）
+    - 非定常 `pimpleFoam`: $C_L = 0.36712$, $C_D = 0.08998$, $C_m = -0.01163$（平均 $y^+ = 4.81$, $\sigma_{C_L} = 4.2\times 10^{-6}, \sigma_{C_D} = 7.8\times 10^{-7}$）
+    - 差分（`pimple - steady`）: $\Delta C_L = \mathbf{+0.000232}$、$\Delta C_D = \mathbf{+0.000052}$、$\Delta C_m = \mathbf{+0.000085}$。
+- **参考（旧 3 格子ベースライン, 後方互換記録）**:
+  - `grid_coarse`（91,934 セル, 壁面最大 $y^+ = 36.49$）、`grid_medium`（321,619 セル, 壁面最大 $y^+ = 28.78$）、`grid_fine`（490,209 セル, 壁面最大 $y^+ = 26.82$, $r_{21} = 1.1508$）における $C_m$ 相対差は **27.81%**（$\text{GCI}_{\text{fine}} = 107.15\%$）であり、`cfd_vv_report.json` に併記している。
 
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
 - `0.4 mm`: $C_D = 0.02952, C_L = 0.13953, C_m = -0.00401$
 - `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.00171$）
 - `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +36.9% 過大評価）
 
-### 5.3 5 機体 15 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
-- 全 15 ケース完全収束（`skipped_unconverged_count = 0`、ソルバー実行反復 `end_time = 250` ※スクリプト既定 `400` ではない）。3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（15 ケース学習・5-fold 機体グループ CV）:
-  - $C_L$ RMSE: `0.0109` → **`0.0069`**（5-fold CV: `0.0069`）
-  - $C_D$ RMSE: `0.0170` → **`0.0048`**（5-fold CV: `0.0052`）
-  - $C_m$ RMSE: `0.0035` → **`0.0025`**（5-fold CV: `0.0028`）
-  - $L/D$ Spearman $\rho$: `0.879` → **`0.932`**（5-fold CV: `0.932`）
-  - $C_m$ 符号一致率: `86.7%` → **`100.0%`**
-- **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, $N=3$）の全 5 指標**:
-  - `cl_rmse = 0.0118`（Raw VLM `0.0109` より悪化）、`cd_rmse = 0.0045`、`cm_rmse = 0.0032`、`ld_spearman_rho = 0.500`（3 点中順位入れ替わりあり）、`cm_sign_agreement = 100.0%`。
-- **アスペクト比外挿ギャップ（Limitations）**: 校正に用いた 5 機体のアスペクト比は `[0.995, 1.181]` に集中しており、MAP-Elites 探索範囲 `[0.75, 1.85]` に対して狭い（校正範囲外の低/高 AR 領域では外挿リスクが存在する）。
-- 同定パラメータ: `polhamus_kv = 1.135`、`cd0_form_offset = 0.0111`、`oswald_efficiency_cap = 0.597`、`x_ac_shift_c = +0.0140`。
+### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
+- 既存 5 機体 15 ケース（各ケースの同一ジオメトリ VLM 値を保持）に低アスペクト比 Tier-0 適合 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施（`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
+- 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
+- 校正前（Raw VLM）→ 校正後（21 ケース学習・7-fold 機体グループ CV）:
+  - $C_L$ RMSE: `0.0185` → **`0.0125`**（7-fold CV: `0.0126`）
+  - $C_D$ RMSE: `0.0174` → **`0.0039`**（7-fold CV: `0.0044`）
+  - $C_m$ RMSE: `0.0040` → **`0.0042`**（7-fold CV: `0.0044`）
+  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（7-fold CV: `0.871`）
+  - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
+- **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
+  - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
+- **アスペクト比カバレッジと外挿範囲**: 低 AR 2 機体の追加により校正データの実測 AR 範囲は `[0.995, 1.181]` から **`[0.703, 1.181]`** へと拡張され、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーした（ただし MAP-Elites 探索範囲 `[0.75, 1.85]` の高 AR 側 `[1.21, 1.85]` では外挿リスクが残る）。
+- 同定パラメータ: `polhamus_kv = 1.1696`、`cd0_form_offset = 0.0113`、`oswald_efficiency_cap = 0.5861`、`x_ac_shift_c = +0.0061`。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-- 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した 5 シード（42–46）・24 反復・`duration_s = 6.0` の基準比較結果を `docs/data/paper_benchmarks.md` に保存済み（論文掲載用の大規模統計比較は 10 シード・60 反復以上で再実行可能）。
+21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）および純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
+
+| Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Mann-Whitney $p$ vs `full_milcy` (Best / QD / Rob) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full_milcy` | 149.0 | **0.817 ± 0.039** (0.801 / 0.061) | 4.590 ± 0.674 (4.769 / 0.898) | 0.031 | 0.596 ± 0.123 (0.544 / 0.229) | - |
+| `no_surrogate` | 149.1 | 0.782 ± 0.032 (0.791 / 0.045) | 4.645 ± 0.897 (4.768 / 0.855) | 0.034 | 0.592 ± 0.128 (0.594 / 0.200) | 0.1041 / 0.9097 / 1.0000 |
+| `no_perturbation` | 146.7 | 0.825 ± 0.081 (0.795 / 0.028) | 4.905 ± 1.574 (4.565 / 1.700) | 0.033 | 0.576 ± 0.108 (0.577 / 0.202) | 0.6776 / 1.0000 / 0.4727 |
+| `no_mcts` | 148.4 | 0.831 ± 0.051 (0.808 / 0.089) | 4.945 ± 0.950 (5.050 / 1.200) | 0.034 | 0.658 ± 0.089 (0.676 / 0.087) | 0.5708 / 0.4727 / 0.5205 |
+| `random_search` | 147.5 | 0.738 ± 0.034 (0.732 / 0.052) | 3.727 ± 0.304 (3.717 / 0.267) | 0.028 | 0.513 ± 0.125 (0.481 / 0.084) | **0.0010** / **0.0036** / 0.1620 |
+
+- **手設計参照ベースライン（Tier-0 適合, 80g/m²・無バラスト・無切断）**:
+  - `ref_classic_dart`: Composite `0.2507`（Low `5.08 m` / Mid `8.73 m`, Stage 4 Robustness `0.2288`）
+  - `ref_balanced_glider`: Composite `0.6174`（Low `8.80 m` / Mid `14.73 m`, Stage 4 Robustness `0.3654`）
+  - `ref_wide_glider`: Composite `0.5993`（Low `8.73 m` / Mid `14.83 m`, Stage 4 Robustness `0.3014`）
+- `full_milcy` は `random_search` に対して Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
+
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
 

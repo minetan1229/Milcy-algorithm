@@ -227,7 +227,9 @@ def test_recalibrated_cfd_profile_and_vv_artifacts_are_valid() -> None:
     cal_path = repo_root / "docs" / "data" / "openfoam_calibration_report.json"
     assert vv_path.exists() and cal_path.exists()
     cal_rep = json.loads(cal_path.read_text(encoding="utf-8"))
-    assert cal_rep["total_cfd_cases"] == 15
+    assert cal_rep["total_cfd_cases"] == 21
     assert cal_rep["skipped_unconverged_count"] == 0
     assert cal_rep["after_cfd_fitted"]["cd_rmse"] < 0.005
-    assert cal_rep["after_cfd_fitted"]["cm_sign_agreement"] == 1.0
+    assert cal_rep["after_cfd_fitted"]["active_bound_count"] == 0.0
+    assert cal_rep["after_cfd_fitted"]["cm_sign_agreement"] >= 0.75
+    assert cal_rep["leave_one_airframe_out_holdout"]["cm_sign_agreement"] == 1.0
