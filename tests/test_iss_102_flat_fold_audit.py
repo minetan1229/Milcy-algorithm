@@ -87,3 +87,41 @@ def test_iss102_rejects_vertex_connected_internal_deadend_creases() -> None:
     res = validate_crease_pattern_physics(valid_4 + [diag_tr, diag_bl], paper_gsm=100.0, nose_fold_count=3, nose_length_ratio=0.4)
     assert res.flat_foldable_ok is False
     assert res.maekawa_violations >= 2
+
+
+def test_iss101_quarter_fold_passes_maekawa_and_kawasaki() -> None:
+    """Sequential orthogonal quarter-fold (2x 180 deg folds) must satisfy Kawasaki/Maekawa without false positives."""
+    for m1 in (True, False):
+        for m2 in (True, False):
+            s1 = FoldStep(step_index=1, crease_line=((0.0, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=m1, label="c1")
+            s2 = FoldStep(step_index=2, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0, mountain=m2, label="c2")
+            res = validate_crease_pattern_physics([s1, s2], paper_gsm=80.0, nose_fold_count=2, nose_length_ratio=0.5)
+            assert res.flat_foldable_ok is True, f"m1={m1}, m2={m2} failed: {res.reasons}"
+            assert res.kawasaki_max_error_deg == 0.0
+            assert res.maekawa_violations == 0
+            assert res.reasons == ()
+
+
+def test_iss101_true_maekawa_violations_rejected_without_double_count() -> None:
+    """True Maekawa violations (4M/0V and 2M/2V at an interior 4-ray vertex) must be rejected with mv == 1."""
+    rays_4m = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=True, label="r0"),
+        FoldStep(step_index=1, crease_line=((0.5, 0.5), (0.5, 1.0)), fold_angle_deg=180.0, mountain=True, label="r90"),
+        FoldStep(step_index=2, crease_line=((0.5, 0.5), (0.0, 0.5)), fold_angle_deg=180.0, mountain=True, label="r180"),
+        FoldStep(step_index=3, crease_line=((0.5, 0.5), (0.5, 0.0)), fold_angle_deg=180.0, mountain=True, label="r270"),
+    ]
+    res_4m = validate_crease_pattern_physics(rays_4m, paper_gsm=80.0, nose_fold_count=2, nose_length_ratio=0.5)
+    assert res_4m.flat_foldable_ok is False
+    assert res_4m.maekawa_violations == 1
+    assert any("Maekawa theorem violation" in r for r in res_4m.reasons)
+
+    rays_2m2v = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=True, label="r0"),
+        FoldStep(step_index=1, crease_line=((0.5, 0.5), (0.5, 1.0)), fold_angle_deg=180.0, mountain=False, label="r90"),
+        FoldStep(step_index=2, crease_line=((0.5, 0.5), (0.0, 0.5)), fold_angle_deg=180.0, mountain=True, label="r180"),
+        FoldStep(step_index=3, crease_line=((0.5, 0.5), (0.5, 0.0)), fold_angle_deg=180.0, mountain=False, label="r270"),
+    ]
+    res_2m2v = validate_crease_pattern_physics(rays_2m2v, paper_gsm=80.0, nose_fold_count=2, nose_length_ratio=0.5)
+    assert res_2m2v.flat_foldable_ok is False
+    assert res_2m2v.maekawa_violations == 1
+    assert any("Maekawa theorem violation" in r for r in res_2m2v.reasons)
