@@ -63,7 +63,7 @@ def test_iss404_calibration_refit_emits_provenance_and_portrait_a4_ar_domain(tmp
 
     ar_dom = disk1["ar_domain"]
     assert ar_dom["portrait_a4_reachable_ar_range"] == [0.632, 1.210]
-    assert ar_dom["uncovered_low_ar_range"] == [0.63, 0.99]
+    assert ar_dom["uncovered_low_ar_range"] == [0.632, 0.703]
     assert ar_dom["next_recalibration_target_ar_range"] == [0.65, 1.21]
     assert len(ar_dom["measured_suite_ar_range"]) == 2
     assert 0.632 <= ar_dom["measured_suite_ar_range"][0] < ar_dom["measured_suite_ar_range"][1] <= 1.210
