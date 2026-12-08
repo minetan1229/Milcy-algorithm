@@ -126,3 +126,66 @@ def test_stall_and_zoom_gate_penalizes_zoom_climb() -> None:
     f_zoom = stall_and_zoom_factor(polar_ok, low_max_alt_m=1.85, mid_max_alt_m=3.83, launch_alt_m=1.5)
     assert f_clean > 0.95
     assert f_zoom < 0.25
+
+
+def test_iss302_area_weighted_centroid_3d_scalar_matches_reference_all_cases() -> None:
+    """ISS-302: scalar area_weighted_centroid_3d must match NumPy reference (<=1e-15) across normal, degenerate, high-AR, and ndarray inputs."""
+    import numpy as np
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.origami.geometry_utils import area_weighted_centroid_3d
+
+    def _ref(poly):
+        if len(poly) < 3:
+            return (0.0, 0.0, 0.0), 0.0
+        p0 = np.asarray(poly[0], dtype=np.float64)
+        total_a = 0.0
+        moment = np.zeros(3, dtype=np.float64)
+        for k in range(1, len(poly) - 1):
+            p1 = np.asarray(poly[k], dtype=np.float64)
+            p2 = np.asarray(poly[k + 1], dtype=np.float64)
+            area = 0.5 * float(np.linalg.norm(np.cross(p1 - p0, p2 - p0)))
+            if area > 1.0e-15:
+                total_a += area
+                moment += area * ((p0 + p1 + p2) / 3.0)
+        if total_a <= 1.0e-15:
+            return (0.0, 0.0, 0.0), 0.0
+        c = moment / total_a
+        return (float(c[0]), float(c[1]), float(c[2])), total_a
+
+    # 1. Real compiled origami faces
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="iss302-ref")
+    polys = [f.poly3d for f in getattr(cand, "_folded_cache")[1].faces]
+    assert len(polys) >= 4
+    for poly in polys:
+        c_got, a_got = area_weighted_centroid_3d(poly)
+        c_exp, a_exp = _ref(poly)
+        assert abs(a_got - a_exp) <= 1.0e-15
+        assert max(abs(c_got[d] - c_exp[d]) for d in range(3)) <= 1.0e-15
+
+    # 2. Degenerate polygons (<3 vertices, collinear, zero-area, sub-threshold sliver)
+    degen_cases = [
+        [],
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
+        [(0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (1.0, 1.0, 1.0)],
+        [(0.1, 0.2, 0.3), (0.1, 0.2, 0.3), (0.1, 0.2, 0.3)],
+        [(0.0, 0.0, 0.0), (1.0e-8, 0.0, 0.0), (0.0, 1.0e-8, 0.0)],
+    ]
+    for poly in degen_cases:
+        assert area_weighted_centroid_3d(poly) == ((0.0, 0.0, 0.0), 0.0)
+
+    # 3. High-aspect-ratio strip & numpy ndarray (np.float64) input
+    high_ar = np.array(
+        [
+            [0.0, 0.01, 0.0],
+            [0.297, 0.01, 0.0],
+            [0.297, 0.01, 1.0e-4],
+            [0.0, 0.01, 1.0e-4],
+        ],
+        dtype=np.float64,
+    )
+    c_got, a_got = area_weighted_centroid_3d(high_ar)  # type: ignore[arg-type]
+    c_exp, a_exp = _ref(high_ar)
+    assert isinstance(a_got, float) and all(isinstance(v, float) for v in c_got)
+    assert abs(a_got - a_exp) <= 1.0e-15
+    assert max(abs(c_got[d] - c_exp[d]) for d in range(3)) <= 1.0e-15
