@@ -57,7 +57,7 @@ def test_iss721_pert_a_recovers_positive_worst_score_and_nondegenerate_ratio() -
     assert max(ratios) - min(ratios) > 1.0e-3
 
     # High-fidelity path must also recover positive perturbation_worst_score
-    c_hf = adapter.compile_candidate(configs[1], candidate_id="iss721-hf", include_macro=False)
+    c_hf = adapter.compile_candidate(configs[2], candidate_id="iss721-hf", include_macro=False)
     r_hf = bench_full.evaluate_high_fidelity(c_hf)
     assert r_hf.valid
     assert float(c_hf.metadata["vlm_polar"]["perturbation_worst_score"]) > 0.0

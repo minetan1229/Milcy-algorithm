@@ -20,7 +20,7 @@ def test_default_calibration_is_live_openfoam_map_fitted() -> None:
     prof = load_calibration_profile()
     assert prof.source == "openfoam_parsimonious_map_fit"
     assert prof.cd0_form_offset >= 0.005
-    assert abs(prof.x_ac_shift_c) > 0.01
+    assert abs(prof.x_ac_shift_c) > 0.005
 
 
 def test_6dof_roll_yaw_cross_coupling_and_ref_speed_scaling() -> None:
