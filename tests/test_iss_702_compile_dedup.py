@@ -16,14 +16,19 @@ from milcy.search.mutation import mutate_parametric_config
 
 def test_compile_candidate_calls_penetration_and_grip_exactly_once(monkeypatch: Any) -> None:
     """compile_candidate must invoke detect_penetrations, evaluate_grip, and adjacent_panel_pairs exactly once."""
-    counts = {"detect": 0, "grip": 0, "adj": 0}
+    counts = {"detect": 0, "strict": 0, "grip": 0, "adj": 0}
     orig_det = adapter_mod.detect_penetrations
+    orig_strict = adapter_mod.detect_strict_self_intersections
     orig_grip = adapter_mod.evaluate_grip
     orig_adj = adapter_mod.adjacent_panel_pairs
 
     def spy_det(*args: Any, **kwargs: Any) -> Any:
         counts["detect"] += 1
         return orig_det(*args, **kwargs)
+
+    def spy_strict(*args: Any, **kwargs: Any) -> Any:
+        counts["strict"] += 1
+        return orig_strict(*args, **kwargs)
 
     def spy_grip(*args: Any, **kwargs: Any) -> Any:
         counts["grip"] += 1
@@ -34,6 +39,7 @@ def test_compile_candidate_calls_penetration_and_grip_exactly_once(monkeypatch: 
         return orig_adj(*args, **kwargs)
 
     monkeypatch.setattr(adapter_mod, "detect_penetrations", spy_det)
+    monkeypatch.setattr(adapter_mod, "detect_strict_self_intersections", spy_strict)
     monkeypatch.setattr(genome_mod, "detect_penetrations", spy_det)
     monkeypatch.setattr(adapter_mod, "evaluate_grip", spy_grip)
     monkeypatch.setattr(adapter_mod, "adjacent_panel_pairs", spy_adj)
@@ -41,7 +47,8 @@ def test_compile_candidate_calls_penetration_and_grip_exactly_once(monkeypatch: 
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss702-once")
     assert cand.metadata["tier0_valid"] is True
-    assert counts["detect"] == 1, f"Expected 1 detect_penetrations call, got {counts['detect']}"
+    assert counts["strict"] == 1, f"Expected 1 single-pass detect_strict_self_intersections call, got {counts['strict']}"
+    assert counts["detect"] == 0, f"Expected 0 redundant detect_penetrations calls (ISS-303), got {counts['detect']}"
     assert counts["grip"] == 1, f"Expected 1 evaluate_grip call, got {counts['grip']}"
     assert counts["adj"] == 1, f"Expected 1 adjacent_panel_pairs call, got {counts['adj']}"
 

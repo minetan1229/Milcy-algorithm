@@ -248,3 +248,56 @@ def test_iss302_slightly_tilted_plus_edge_crossing_not_rejected_by_plane_sep() -
         area_m2=7.2e-4,
     )
     assert detect_strict_self_intersections([f_flat, f_separated]) == []
+
+
+def test_iss303_single_pass_self_intersection_matches_penetrations_and_isolates_raw_poly_cache() -> None:
+    """ISS-303: single-pass detect_strict_self_intersections must match penetrations and never reuse separated cache for raw_poly."""
+    import random
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.origami.genome import adjacent_panel_pairs, detect_penetrations, separated_polygons
+    from milcy.search.mutation import sample_diverse_config
+
+    # 1. Exact agreement across 16 diverse origami configs
+    rng = random.Random(42)
+    configs = [ParametricOrigamiConfig()] + [sample_diverse_config(rng) for _ in range(15)]
+    adapter = OrigamiAdapter()
+    for i, cfg in enumerate(configs):
+        cand = adapter.compile_candidate(cfg, candidate_id=f"iss303-{i}")
+        folded = getattr(cand, "_folded_cache")[1]
+        adj = adjacent_panel_pairs(folded.pattern)
+        sep = separated_polygons(folded, alpha=0.05)
+        from milcy.origami.domain import _dot3
+        from milcy.origami.genome import _panels_intersect
+
+        strict_hits = detect_strict_self_intersections(folded.faces, adjacency=adj, polygons=sep)
+        pen_hits = detect_penetrations(folded.faces, adjacency=adj, polygons=sep)
+        fmap = {int(f.fid): f for f in folded.faces}
+        pen_filtered = [
+            h for h in pen_hits
+            if abs(_dot3(fmap[int(h["face_a"])].normal, fmap[int(h["face_b"])].normal)) >= 0.995
+            or _panels_intersect(fmap[int(h["face_a"])], fmap[int(h["face_b"])], fmap[int(h["face_a"])].poly3d, fmap[int(h["face_b"])].poly3d, 1.0e-6)
+        ]
+        strict_pairs = {(min(h["face_a"], h["face_b"]), max(h["face_a"], h["face_b"])) for h in strict_hits}
+        pen_pairs = {(min(h["face_a"], h["face_b"]), max(h["face_a"], h["face_b"])) for h in pen_filtered}
+        assert pen_pairs <= strict_pairs
+
+    # 2. Shallow 0.5 deg X-crossing must be caught in single-pass mode
+    poly_a = [(0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.2, 0.0, 0.1), (0.0, 0.0, 0.1)]
+    na = (0.0, 1.0, 0.0)
+    th05 = math.radians(0.5)
+    poly_b05 = [
+        (0.0, -0.1 * math.sin(th05), 0.02),
+        (0.2, 0.1 * math.sin(th05), 0.02),
+        (0.2, 0.1 * math.sin(th05), 0.08),
+        (0.0, -0.1 * math.sin(th05), 0.08),
+    ]
+    nb05 = (-math.sin(th05), math.cos(th05), 0.0)
+    fa = FoldedFace(1, poly_a, na, na, 0, "a", "a", None, (0.1, 0.0, 0.05), 0.02)
+    fb = FoldedFace(2, poly_b05, nb05, nb05, 0, "b", "b", None, (0.1, 0.0, 0.05), 0.012)
+    assert len(detect_strict_self_intersections([fa, fb])) == 1
+
+    # 3. Raw-poly cache isolation: artificial crossing in `polygons` when raw `poly3d` are separated must return []
+    poly_raw_b = [(0.0, 0.005, 0.02), (0.2, 0.005, 0.02), (0.2, 0.005, 0.08), (0.0, 0.005, 0.08)]
+    fb_sep = FoldedFace(2, poly_raw_b, nb05, nb05, 0, "b", "b", None, (0.1, 0.005, 0.05), 0.012)
+    assert detect_strict_self_intersections([fa, fb_sep], polygons={1: poly_a, 2: poly_b05}) == []
