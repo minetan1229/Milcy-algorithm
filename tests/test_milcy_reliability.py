@@ -297,3 +297,45 @@ def test_benchmark_clamps_dihedral_to_layout_ssot_in_polar_and_hf() -> None:
         hf_raw = bench.evaluate_high_fidelity(c_raw, n_span=12, n_chord=6)
         assert hf_raw.composite_score == hf_ref.composite_score
         assert c_raw.metadata["vlm_polar"]["cl_beta"] == c_ref.metadata["vlm_polar"]["cl_beta"]
+
+
+def test_elastica_follower_load_high_load_never_returns_nan_and_preserves_inextensibility() -> None:
+    """ISS-202: follower-load elastica must remain finite, inextensible, and buckled across extreme loads."""
+    import math
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+
+    L, ei = 0.1, 1.0e-3
+    for n_st in (40, 80):
+        for exp_i in range(10, 101, 5):
+            lam = 10.0 ** (exp_i / 10.0)
+            z, y, th = elastica_cantilever_tip(L, lam * ei / (L ** 3), ei, n_steps=n_st, follower_load=True)
+            assert math.isfinite(z) and math.isfinite(y) and math.isfinite(th)
+            assert math.hypot(z, y) <= L + 1.0e-9
+
+    # Extreme loads that previously overflowed RK4 to NaN must report a buckled state
+    for w_ext in (10.0, 1.0e6, float("inf")):
+        z, y, th = elastica_cantilever_tip(0.15, w_ext, 1.0e-7, n_steps=40, follower_load=True)
+        assert math.isfinite(z) and math.isfinite(y) and math.isfinite(th)
+        assert (z <= 0.0) or (abs(th) > 0.5 * math.pi)
+        assert math.hypot(z, y) <= 0.15 + 1.0e-9
+
+
+def test_compute_aeroelastic_flex_treats_nonfinite_elastica_as_buckled(monkeypatch) -> None:
+    """ISS-202: benchmark.py must treat non-finite elastica output as buckled (never stiffness_factor=1.0)."""
+    import math
+    import pytest
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="nan-buckle-01")
+    polar = bench.build_polar(cand, speed_mps=8.0)
+
+    monkeypatch.setattr(
+        "milcy.aero.benchmark.elastica_cantilever_tip",
+        lambda *args, **kwargs: (float("nan"), float("nan"), float("nan")),
+    )
+    tip_ratio, dih_shift, stiff = bench.compute_aeroelastic_flex(cand, polar, speed_mps=10.0)
+    assert tip_ratio == 1.0
+    assert dih_shift == 30.0
+    assert stiff == pytest.approx(math.exp(-2.5 * 0.75), rel=1.0e-12)
+    assert stiff < 0.2

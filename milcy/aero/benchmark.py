@@ -274,7 +274,11 @@ class DeterministicFlightBenchmark:
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = 0.45 * (half_lift_n / semispan)
         z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
-        buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
+        buckled = (
+            not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(theta_tip))
+            or (float(z_tip) <= 0.0)
+            or (abs(float(theta_tip)) > 0.5 * math.pi)
+        )
         tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
         dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
         # Smooth penalty when wingtip bends beyond 25% of semispan (strong penalty on curling buckling)

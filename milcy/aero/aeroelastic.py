@@ -95,35 +95,51 @@ def elastica_cantilever_tip(
     w_abs = abs(w)
 
     if follower_load:
+        if not math.isfinite(w_abs):
+            return 0.0, sign_w * L, sign_w * math.pi
         # Cosserat/elastica exact 1-pass backward IVP for normal follower load:
         #   dN/ds = kappa * Q,  dQ/ds = -kappa * N - w_abs,  dkappa/ds = -Q / EI
         # with free-tip IC at s=L: N(L)=0, Q(L)=0, kappa(L)=0 (decoupled from theta!).
-        h = -ds
-        N_val = 0.0
-        Q_val = 0.0
-        kap_val = 0.0
-        kappas = np.zeros(n + 1, dtype=np.float64)
-        kappas[n] = 0.0
-
+        # Zero-overhead fast path at n_steps; refine up to max_n_steps only on divergence.
         def _rhs_f(nv: float, qv: float, kv: float) -> Tuple[float, float, float]:
             return (kv * qv, -kv * nv - w_abs, -qv / ei)
 
-        for i in range(n - 1, -1, -1):
-            k1 = _rhs_f(N_val, Q_val, kap_val)
-            k2 = _rhs_f(N_val + 0.5 * h * k1[0], Q_val + 0.5 * h * k1[1], kap_val + 0.5 * h * k1[2])
-            k3 = _rhs_f(N_val + 0.5 * h * k2[0], Q_val + 0.5 * h * k2[1], kap_val + 0.5 * h * k2[2])
-            k4 = _rhs_f(N_val + h * k3[0], Q_val + h * k3[1], kap_val + h * k3[2])
-            N_val += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
-            Q_val += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
-            kap_val += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
-            kappas[i] = kap_val
-
-        theta = np.zeros(n + 1, dtype=np.float64)
-        theta[1:] = sign_w * np.cumsum(0.5 * (kappas[:-1] + kappas[1:]) * ds)
-        th_mid = 0.5 * (theta[:-1] + theta[1:])
-        z_tip = float(np.sum(np.cos(th_mid) * ds))
-        y_tip = float(np.sum(np.sin(th_mid) * ds))
-        return z_tip, y_tip, float(theta[-1])
+        max_n_steps = max(n, 640)
+        kap_limit = 1.0e4 / L
+        n_cur = n
+        while True:
+            ds_cur = L / n_cur
+            h = -ds_cur
+            N_val = 0.0
+            Q_val = 0.0
+            kap_val = 0.0
+            kappas = np.zeros(n_cur + 1, dtype=np.float64)
+            kappas[n_cur] = 0.0
+            diverged = False
+            for i in range(n_cur - 1, -1, -1):
+                k1 = _rhs_f(N_val, Q_val, kap_val)
+                k2 = _rhs_f(N_val + 0.5 * h * k1[0], Q_val + 0.5 * h * k1[1], kap_val + 0.5 * h * k1[2])
+                k3 = _rhs_f(N_val + 0.5 * h * k2[0], Q_val + 0.5 * h * k2[1], kap_val + 0.5 * h * k2[2])
+                k4 = _rhs_f(N_val + h * k3[0], Q_val + h * k3[1], kap_val + h * k3[2])
+                N_val += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
+                Q_val += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
+                kap_val += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+                if not math.isfinite(kap_val) or abs(kap_val) > kap_limit:
+                    diverged = True
+                    break
+                kappas[i] = kap_val
+            if not diverged:
+                theta = np.zeros(n_cur + 1, dtype=np.float64)
+                theta[1:] = sign_w * np.cumsum(0.5 * (kappas[:-1] + kappas[1:]) * ds_cur)
+                th_mid = 0.5 * (theta[:-1] + theta[1:])
+                z_tip = float(np.sum(np.cos(th_mid) * ds_cur))
+                y_tip = float(np.sum(np.sin(th_mid) * ds_cur))
+                th_end = float(theta[-1])
+                if math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end):
+                    return z_tip, y_tip, th_end
+            if n_cur >= max_n_steps:
+                return 0.0, sign_w * L, sign_w * math.pi
+            n_cur = min(max_n_steps, n_cur * 2)
 
     # Dead vertical load: exact 1D shooting from free tip s=L (kappa=0, theta=theta_tip) to s=0 (theta(0)=0)
     def _shoot_dead(th_tip: float) -> Tuple[float, np.ndarray]:
