@@ -301,3 +301,47 @@ def test_iss303_single_pass_self_intersection_matches_penetrations_and_isolates_
     poly_raw_b = [(0.0, 0.005, 0.02), (0.2, 0.005, 0.02), (0.2, 0.005, 0.08), (0.0, 0.005, 0.08)]
     fb_sep = FoldedFace(2, poly_raw_b, nb05, nb05, 0, "b", "b", None, (0.1, 0.005, 0.05), 0.012)
     assert detect_strict_self_intersections([fa, fb_sep], polygons={1: poly_a, 2: poly_b05}) == []
+
+
+def test_iss304_assign_layers_precomputed_aabb_matches_convex_overlap_exact() -> None:
+    """ISS-304: precomputed 2D AABB + _convex_overlap_sat in assign_layers must match _convex_overlap bit-for-bit."""
+    import random
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.origami.domain import _convex_overlap, _convex_overlap_sat, _project_polygon, assign_layers
+    from milcy.search.mutation import sample_diverse_config
+
+    # Public _convex_overlap API compatibility
+    sq_a = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    sq_b = [(0.5, 0.5), (1.5, 0.5), (1.5, 1.5), (0.5, 1.5)]
+    sq_far = [(5.0, 5.0), (6.0, 5.0), (6.0, 6.0), (5.0, 6.0)]
+    assert _convex_overlap(sq_a, sq_b) is True
+    assert _convex_overlap(sq_a, sq_far) is False
+    assert _convex_overlap([], sq_a) is False
+
+    # Exact bit-for-bit parity across 16 diverse origami configs
+    rng = random.Random(42)
+    configs = [ParametricOrigamiConfig()] + [sample_diverse_config(rng) for _ in range(15)]
+    adapter = OrigamiAdapter()
+    for i, cfg in enumerate(configs):
+        cand = adapter.compile_candidate(cfg, candidate_id=f"iss304-{i}")
+        folded = getattr(cand, "_folded_cache")[1]
+        lay = assign_layers(folded.faces)
+        assert lay.max_layers >= 1 and not lay.has_cycle
+        # Verify every face pair in same cluster matches _convex_overlap identically
+        ref_n = lay.reference[folded.faces[0].fid]
+        projs = [_project_polygon(f.poly3d, ref_n) for f in folded.faces]
+        aabbs = [
+            (min(pt[0] for pt in pr), max(pt[0] for pt in pr), min(pt[1] for pt in pr), max(pt[1] for pt in pr))
+            if len(pr) >= 3
+            else None
+            for pr in projs
+        ]
+        for a in range(len(projs)):
+            for b in range(a + 1, len(projs)):
+                ba, bb = aabbs[a], aabbs[b]
+                if ba is None or bb is None or ba[1] < bb[0] - 1e-9 or bb[1] < ba[0] - 1e-9 or ba[3] < bb[2] - 1e-9 or bb[3] < ba[2] - 1e-9:
+                    fast_ov = False
+                else:
+                    fast_ov = _convex_overlap_sat(projs[a], projs[b])
+                assert fast_ov == _convex_overlap(projs[a], projs[b])
