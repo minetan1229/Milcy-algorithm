@@ -205,3 +205,53 @@ def test_live_openfoam_blockmesh_and_decompose_par(tmp_path: Path) -> None:
     assert dp.returncode == 0, f"decomposePar -force failed:\n{dp.stderr}\n{dp.stdout}"
     assert (case_dir / "processor0" / "constant" / "polyMesh").is_dir()
     assert (case_dir / "processor1" / "constant" / "polyMesh").is_dir()
+
+
+def test_iss405_asme_gci_no_overflow_phase_b_warning_and_latex_parity() -> None:
+    """ISS-405: compute_asme_gci avoids OverflowError, Phase B warning covers all mesh_ok=false cases, and LaTeX is valid."""
+    import json
+    import math
+    from pathlib import Path
+    from tools.run_openfoam_vv_suite import compute_asme_gci
+
+    repo_root = Path(__file__).resolve().parents[1]
+    vv = json.loads((repo_root / "docs" / "data" / "cfd_vv_report.json").read_text(encoding="utf-8"))
+    n3 = vv["cases"]["grid_coarse"]["cells"]
+    n2 = vv["cases"]["grid_medium"]["cells"]
+    n1 = vv["cases"]["grid_fine"]["cells"]
+    r32 = (n2 / n3) ** (1.0 / 3.0)
+    r21 = (n1 / n2) ** (1.0 / 3.0)
+
+    # Legacy 3-grid data (r21=1.1508) must not raise OverflowError; falls back to p_used=2.0, Fs=3.0
+    for coeff in ("cl", "cd", "cm_pitch"):
+        res = compute_asme_gci(
+            vv["cases"]["grid_coarse"][coeff],
+            vv["cases"]["grid_medium"][coeff],
+            vv["cases"]["grid_fine"][coeff],
+            r32,
+            r21,
+        )
+        assert math.isfinite(float(res["gci_fine_pct"]))
+        assert float(res["p_used"]) == 2.0
+        assert float(res["Fs"]) == 3.0
+
+    # Synthetic exact O(h^2) monotonic convergence still recovers p_obs ~= 2.0, Fs = 1.25
+    h1, h2, h3 = 1.0, 1.5, 2.25
+    res_exact = compute_asme_gci(1.0 + 0.1 * h3**2, 1.0 + 0.1 * h2**2, 1.0 + 0.1 * h1**2, 1.5, 1.5)
+    assert res_exact["convergence_type"] == "monotonic"
+    assert res_exact["p_obs"] is not None
+    assert abs(float(res_exact["p_obs"]) - 2.0) < 1.0e-5
+    assert float(res_exact["Fs"]) == 1.25
+
+    # Phase B mesh_quality_warning must include every mesh_ok=false case (incl. a12_pimple_unsteady)
+    pb = json.loads((repo_root / "docs" / "data" / "cfd_vv_phase_b_report.json").read_text(encoding="utf-8"))
+    failed_cases = {k for k, v in pb["cases"].items() if not v.get("checkMesh", {}).get("mesh_ok", True)}
+    warned_cases = set(pb.get("mesh_quality_warning", []))
+    assert failed_cases.issubset(warned_cases), f"Missing mesh_quality_warning: {failed_cases - warned_cases}"
+    assert "a12_pimple_unsteady" in warned_cases
+    assert "reproducibility_note" in pb["provenance"]
+
+    # PAPER_VERIFICATION_AND_LIMITATIONS.md L81 LaTeX fix
+    doc = (repo_root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
+    assert r"12^\\circ" not in doc
+    assert r"$\alpha=12^\circ$" in doc
