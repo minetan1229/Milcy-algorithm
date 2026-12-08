@@ -329,3 +329,33 @@ def test_iss105_flat_fold_does_not_silently_flip_v_fold_and_exposes_hinge_penetr
         assert cand.metadata["tier0_valid"] is True
         folded = getattr(cand, "_folded_cache")[1]
         assert detect_hinge_layer_penetrations(folded.pattern, folded.faces, assign_layers(folded.faces)) == []
+
+
+def test_iss107_part_a_elevons_never_pierce_centerline_at_high_dihedral_and_large_deflection() -> None:
+    """ISS-107 Part A: left/right elevons must never cross z=0 and pierce each other at large dihedral + elevon."""
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter, detect_strict_self_intersections
+    from milcy.origami.genome import adjacent_panel_pairs, separated_polygons
+
+    adapter = OrigamiAdapter()
+    for dih in (3.5, 10.0, 15.0):
+        for el_deg in (10.0, 15.0):
+            cfg = ParametricOrigamiConfig(
+                wing=ParametricWingSpec(
+                    has_winglet=False,
+                    dihedral_deg=dih,
+                    elevon_left_deg=el_deg,
+                    elevon_right_deg=el_deg,
+                )
+            )
+            cand = adapter.compile_candidate(cfg, candidate_id=f"iss107-d{dih}-e{el_deg}")
+            assert cand.metadata["tier0_valid"] is True, f"dih={dih}, el={el_deg}: {cand.metadata.get('tier0_reasons')}"
+            folded = getattr(cand, "_folded_cache")[1]
+            el_faces = [f for f in folded.faces if f.group == "elevon_l"]
+            er_faces = [f for f in folded.faces if f.group == "elevon_r"]
+            assert el_faces and er_faces
+            assert max(pt[2] for f in el_faces for pt in f.poly3d) <= -1.0e-5 + 1.0e-9
+            assert min(pt[2] for f in er_faces for pt in f.poly3d) >= 1.0e-5 - 1.0e-9
+            adj = adjacent_panel_pairs(folded.pattern)
+            hits = detect_strict_self_intersections(folded.faces, adjacency=adj, polygons=separated_polygons(folded, alpha=0.30))
+            assert hits == []
