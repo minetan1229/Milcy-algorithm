@@ -178,7 +178,7 @@ def validate_crease_pattern_physics(
         raw_uv_segments.append(seg)
         if not s.group and s.set_group_pair is None:
             finite_uv_segments.append(seg)
-    uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
+    replayed_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
@@ -235,7 +235,7 @@ def validate_crease_pattern_physics(
                     min(math.hypot(mp0[0] - raw_p0[0], mp0[1] - raw_p0[1]), math.hypot(mp0[0] - raw_p1[0], mp0[1] - raw_p1[1])) > 2.0e-3
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
-                    uv_segments.append((mp0, mp1, eff_sense))
+                    replayed_uv_segments.append((mp0, mp1, eff_sense))
             if not replayed_any and s.group:
                 for prev in flat_steps[:step_idx]:
                     pu0, pv0, pu1, pv1 = prev.crease_line[0][0], prev.crease_line[0][1], prev.crease_line[1][0], prev.crease_line[1][1]
@@ -244,7 +244,7 @@ def validate_crease_pattern_physics(
                         rm = make_reflection_matrix((pu0, pv0), (pu1 - pu0, pv1 - pv0), SHEET_WIDTH_M, SHEET_LENGTH_M)
                         other = (u1, v1) if math.hypot(u0 - ipt_uv[0], v0 - ipt_uv[1]) <= math.hypot(u1 - ipt_uv[0], v1 - ipt_uv[1]) else (u0, v0)
                         _, c_end = _clip_line_to_unit_square(ipt_uv, _matvec3(rm, (other[0], other[1], 1.0))[:2])
-                        uv_segments.append(((ipt_uv[0] * SHEET_WIDTH_M, ipt_uv[1] * SHEET_LENGTH_M), (c_end[0] * SHEET_WIDTH_M, c_end[1] * SHEET_LENGTH_M), -step_sense))
+                        replayed_uv_segments.append(((ipt_uv[0] * SHEET_WIDTH_M, ipt_uv[1] * SHEET_LENGTH_M), (c_end[0] * SHEET_WIDTH_M, c_end[1] * SHEET_LENGTH_M), -step_sense))
                         break
 
             # Advance 2.5D kernel: symmetric crease-and-open folds (set_group_pair) split in place
@@ -278,6 +278,9 @@ def validate_crease_pattern_physics(
                     cu1, cv1 = cut_seg[1]
                     t0, t1 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv), ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
                     if min(1.0, max(t0, t1)) - max(0.0, min(t0, t1)) <= 1.0e-3:
+                        next_polys.append(poly)
+                        continue
+                    if not s.group and (min(t0, t1) < -1.0e-3 or max(t0, t1) > 1.0 + 1.0e-3):
                         next_polys.append(poly)
                         continue
                     if stay_v is not None:
@@ -362,14 +365,16 @@ def validate_crease_pattern_physics(
 
         return clusters
 
-    # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
-    # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
-    if any(bool(s.group) for s in flat_steps) and len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters = _collect_vertex_clusters(uv_segments)
-    else:
-        vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
-        if len(uv_segments) > len(raw_uv_segments):
-            vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
+    # Put 2.5D-replayed reflected segments before raw segments so sign-flipped rays win ray deduplication.
+    uv_segments = replayed_uv_segments + raw_uv_segments
+    vertex_clusters = _collect_vertex_clusters(uv_segments)
+    # Preserve raw odd-degree T-junction rejection for ungrouped crease patterns without
+    # re-running Maekawa sign checks on un-replayed raw rays (prevents false positives & double counting).
+    if not any(bool(s.group) for s in flat_steps) and replayed_uv_segments:
+        for anchor, rays in _collect_vertex_clusters(raw_uv_segments):
+            if len(rays) < 4 or len(rays) % 2 != 0:
+                if not (len(rays) == 2 and abs(((rays[1][0] - rays[0][0]) % 360.0) - 180.0) <= 1.5):
+                    vertex_clusters.append((anchor, rays))
     # Unconditionally catch isolated slits and degree-1 interior dead-end endpoints
     bmargin = 1.0e-4
 
