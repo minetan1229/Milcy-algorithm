@@ -1,9 +1,9 @@
 """3D MAP-Elites grid archive for behavior-space illumination.
 
 Behavior Descriptors (3D):
-  1. Wing loading (kg/m^2): [0.10, 0.45] (realistic range for folded A4 paper planes)
-  2. Static stability margin: [0.10, 0.90] (geometric static stability spectrum)
-  3. Aspect ratio: [0.30, 2.20] (folded aircraft aspect ratio spectrum)
+  1. Wing loading (kg/m^2): [0.18, 0.34] (calibrated range for folded A4 paper planes)
+  2. Static stability margin: [0.10, 0.65] (geometric static stability spectrum)
+  3. Aspect ratio: [0.62, 1.25] (portrait-A4 uncut folded aircraft aspect ratio spectrum)
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class MAPElitesGridArchive:
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (0.18, 0.34),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
             (0.10, 0.65),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
-            (0.75, 1.85),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
+            (0.62, 1.25),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
         ),
         min_improvement_eps: float = 1.0e-4,
         reject_out_of_bounds: bool = False,

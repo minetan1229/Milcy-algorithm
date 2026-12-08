@@ -180,7 +180,7 @@ def test_calibration_skin_friction_preserved_and_spearman_ties() -> None:
 def test_grid_default_bounds_match_yaml_and_robustness_applies_stiffness() -> None:
     """MAPElitesGridArchive default ranges must match config/milcy_map_elites.yaml."""
     grid = MAPElitesGridArchive()
-    assert grid.ranges == ((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
+    assert grid.ranges == ((0.18, 0.34), (0.10, 0.65), (0.62, 1.25))
     ev = RobustnessEvaluator(benchmark=DeterministicFlightBenchmark(device="cpu"))
     cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="rob-check")
     rep = ev.evaluate(cand, seed=42)
@@ -311,3 +311,43 @@ def test_p2_follower_load_elastica_and_specific_energy_score_and_backend_cache()
     assert m_land.deterministic_score < 3.0 * math.sqrt(3.0)
 
     assert resolve_backend("cpu") is resolve_backend("cpu")
+
+
+def test_iss403_map_elites_ar_range_ssot_consistency() -> None:
+    """ISS-403: YAML, grid, CLI fallback, run_paper_benchmarks, and README must share AR SSOT [0.62, 1.25]."""
+    from pathlib import Path
+    import yaml
+    from tools.run_paper_benchmarks import ARCHIVE_BINS, ARCHIVE_RANGES
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg = yaml.safe_load((repo_root / "config" / "milcy_map_elites.yaml").read_text(encoding="utf-8"))
+    me = cfg["map_elites"]
+    yaml_bins = tuple(int(x) for x in me["bins"])
+    yaml_ranges = (
+        tuple(float(x) for x in me["wing_loading_range"]),
+        tuple(float(x) for x in me["stability_range"]),
+        tuple(float(x) for x in me["aspect_ratio_range"]),
+    )
+    assert yaml_ranges[2] == (0.62, 1.25)
+
+    grid = MAPElitesGridArchive()
+    assert grid.bins == yaml_bins
+    assert grid.ranges == yaml_ranges
+    assert ARCHIVE_BINS == yaml_bins
+    assert ARCHIVE_RANGES == yaml_ranges
+
+    # All 6 AR bins must overlap the portrait-A4 uncut reachable AR domain [0.632, 1.210]
+    ar_lo, ar_hi = yaml_ranges[2]
+    ar_bins = yaml_bins[2]
+    step = (ar_hi - ar_lo) / ar_bins
+    for i in range(ar_bins):
+        b_lo, b_hi = ar_lo + i * step, ar_lo + (i + 1) * step
+        assert not (b_hi < 0.632 or b_lo > 1.210), f"AR bin {i} [{b_lo:.3f}, {b_hi:.3f}] unreachable"
+
+    # CLI fallback and README must stay synchronized with [0.62, 1.25]
+    cli_src = (repo_root / "milcy" / "cli.py").read_text(encoding="utf-8")
+    assert "[0.62, 1.25]" in cli_src
+    assert "[0.75, 1.85]" not in cli_src
+    readme_src = (repo_root / "README.md").read_text(encoding="utf-8")
+    assert "`[0.62, 1.25]`" in readme_src
+    assert "`[0.75, 1.85]`" not in readme_src
