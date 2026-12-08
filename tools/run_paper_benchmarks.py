@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import random
 import subprocess
@@ -88,27 +89,42 @@ def _make_archive() -> MAPElitesGridArchive:
     return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
 
 
+# SSOT design-space bounds aligned 1-to-1 with milcy/search/mutation.py:mutate_parametric_config (ISS-404)
+UNIFORM_SEARCH_BOUNDS: Dict[str, Any] = {
+    "fold_count": (3, 4, 5),
+    "taper_ratio": (0.45, 0.85),
+    "nose_length_ratio": (0.22, 0.42),
+    "nose_ballast_g": (0.0, 1.5),
+    "keel_depth_ratio": (0.06, 0.14),
+    "wingspan_ratio": (0.55, 0.88),
+    "dihedral_deg": (0.0, 8.0),
+    "elevon_deg": (-4.0, 8.0),
+    "winglet_angle_deg": (15.0, 80.0),
+    "paper_gsm": (75.0, 125.0),
+}
+
+
 def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
-    """Draw a uniform random candidate across the full parametric portrait-A4 design space."""
+    """Draw a uniform random candidate across the exact milcy/search/mutation.py design space."""
     has_wl = bool(rng.choice((False, True)))
-    el = rng.uniform(-1.5, 5.5)
+    el = rng.uniform(*UNIFORM_SEARCH_BOUNDS["elevon_deg"])
     return ParametricOrigamiConfig(
         nose=ParametricNoseSpec(
-            fold_count=rng.choice((3, 4, 5, 6)),
-            taper_ratio=rng.uniform(0.45, 0.82),
-            nose_length_ratio=rng.uniform(0.22, 0.36),
-            nose_ballast_g=rng.uniform(0.0, 1.5),
+            fold_count=rng.choice(UNIFORM_SEARCH_BOUNDS["fold_count"]),
+            taper_ratio=rng.uniform(*UNIFORM_SEARCH_BOUNDS["taper_ratio"]),
+            nose_length_ratio=rng.uniform(*UNIFORM_SEARCH_BOUNDS["nose_length_ratio"]),
+            nose_ballast_g=rng.uniform(*UNIFORM_SEARCH_BOUNDS["nose_ballast_g"]),
         ),
-        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.05, 0.11)),
+        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(*UNIFORM_SEARCH_BOUNDS["keel_depth_ratio"])),
         wing=ParametricWingSpec(
-            wingspan_ratio=rng.uniform(0.56, 0.88),
-            dihedral_deg=rng.uniform(0.0, 9.0),
+            wingspan_ratio=rng.uniform(*UNIFORM_SEARCH_BOUNDS["wingspan_ratio"]),
+            dihedral_deg=rng.uniform(*UNIFORM_SEARCH_BOUNDS["dihedral_deg"]),
             elevon_left_deg=el,
             elevon_right_deg=el,
             has_winglet=has_wl,
-            winglet_angle_deg=rng.uniform(25.0, 85.0) if has_wl else 0.0,
+            winglet_angle_deg=rng.uniform(*UNIFORM_SEARCH_BOUNDS["winglet_angle_deg"]) if has_wl else 0.0,
         ),
-        paper_gsm=rng.uniform(80.0, 120.0),
+        paper_gsm=rng.uniform(*UNIFORM_SEARCH_BOUNDS["paper_gsm"]),
     )
 
 
@@ -220,6 +236,44 @@ class _CountingBenchmarkProxy:
         return self._inner.evaluate_batch(candidates)
 
 
+def _reevaluate_archive_scores(
+    archive: MAPElitesGridArchive,
+    eval_benchmark: DeterministicFlightBenchmark,
+) -> List[Any]:
+    """Re-evaluate all archive elites on eval_benchmark and rebuild archive.cells scores deterministically."""
+    elites = archive.get_elites()
+    if not elites:
+        return []
+    eval_benchmark.evaluate_batch(elites)
+    rebuilt: Dict[tuple[int, int, int], tuple[float, Any]] = {}
+    for bin_idx in sorted(archive.cells.keys()):
+        _, cand = archive.cells[bin_idx]
+        if cand.benchmark is not None and cand.benchmark.valid and math.isfinite(float(cand.benchmark.composite_score)):
+            new_score = float(cand.benchmark.composite_score)
+            rebuilt[bin_idx] = (new_score, cand)
+            archive._cell_peak_score[bin_idx] = new_score
+    archive.cells = rebuilt
+    return archive.get_elites()
+
+
+def _bootstrap_uniform_population(engine: MAPElitesEngine, count: int) -> None:
+    """Seed archive uniformly without MCTS for the no_mcts ablation."""
+    added = 0
+    attempts = 0
+    max_attempts = max(count * 12, 24)
+    while added < count and attempts < max_attempts:
+        cfg = _sample_uniform_config(engine.rng)
+        cand = engine.adapter.compile_candidate(cfg, candidate_id=f"nomcts-seed-{attempts:03d}")
+        attempts += 1
+        if not validate_tier0(cand)[0]:
+            continue
+        engine.benchmark.evaluate_candidate(cand)
+        obs = cand.benchmark.composite_score if (cand.benchmark and cand.benchmark.valid) else 0.0
+        engine.surrogate.observe(cand.config, obs)
+        if engine.archive.add_candidate(cand):
+            added += 1
+
+
 def _run_variant(
     variant: str,
     iterations: int,
@@ -230,6 +284,7 @@ def _run_variant(
     eval_benchmark: DeterministicFlightBenchmark,
     rob_eval: RobustnessEvaluator,
     random_budget_override: Optional[int] = None,
+    trim_iterations: int = 0,
 ) -> Dict[str, float]:
     if variant == "random_search":
         budget = random_budget_override if random_budget_override is not None else (iterations + bootstrap_count)
@@ -242,6 +297,8 @@ def _run_variant(
 
     t0 = time.perf_counter()
     use_surrogate = variant != "no_surrogate"
+    use_mcts = variant != "no_mcts"
+    use_trim = variant != "no_trim"
     train_pert = 0.0 if variant == "no_perturbation" else 0.25
     train_bench_raw = DeterministicFlightBenchmark(
         duration_s=eval_benchmark.duration_s,
@@ -251,24 +308,41 @@ def _run_variant(
     )
     train_bench = _CountingBenchmarkProxy(train_bench_raw)
     archive = _make_archive()
+    adapter = OrigamiAdapter()
     engine = MAPElitesEngine(
         archive=archive,
-        adapter=OrigamiAdapter(),
+        adapter=adapter,
         benchmark=train_bench,  # type: ignore[arg-type]
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
+    if use_mcts:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
+    else:
+        _bootstrap_uniform_population(engine, count=max(1, bootstrap_count))
     if batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
         engine.run_iterations(iterations)
+    if use_trim and trim_iterations > 0:
+        from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+        best_before_trim = archive.get_global_best()
+        if best_before_trim is not None:
+            trimmer = NelderMeadTrimOptimizer(
+                adapter=adapter,
+                benchmark=train_bench,  # type: ignore[arg-type]
+                max_iter=trim_iterations,
+                high_fidelity=False,
+            )
+            trimmer.optimize_trim(best_before_trim)
+            archive.add_candidate(best_before_trim)
     wall_time_s = time.perf_counter() - t0
 
-    # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) for fair comparison
+    # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) and refresh archive.cells
     elites = archive.get_elites()
     if train_pert != eval_benchmark.perturbation_weight and elites:
-        eval_benchmark.evaluate_batch(elites)
+        elites = _reevaluate_archive_scores(archive, eval_benchmark)
     scores = [float(e.benchmark.composite_score) for e in elites if e.benchmark and e.benchmark.valid]
     stage4 = _evaluate_stage4_best(archive, rob_eval, seed=seed)
     return {
@@ -320,8 +394,9 @@ def run_paper_benchmarks(
     mcts_iterations: int = 12,
     batch_size: int = 4,
     duration_s: float = 4.0,
-    variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "random_search"),
+    variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "no_mcts", "no_trim", "random_search"),
     output_dir: Path | None = None,
+    trim_iterations: int = 0,
 ) -> Dict[str, Any]:
     """Execute multi-seed ablation & reference baseline benchmark suite."""
     from scipy.stats import mannwhitneyu
@@ -362,6 +437,7 @@ def run_paper_benchmarks(
                 eval_benchmark=eval_bench,
                 rob_eval=rob_eval,
                 random_budget_override=full_evals_by_seed.get(s_int) if v == "random_search" else None,
+                trim_iterations=trim_iterations,
             )
             run_metrics["seed"] = float(s_int)
             if v == "full_milcy":
@@ -372,11 +448,13 @@ def run_paper_benchmarks(
     ref_best = [r["best_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_qd = [r["qd_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_s4 = [r["stage4_robustness"] for r in per_variant_runs.get("full_milcy", [])]
+    ref_cov = [r["coverage"] for r in per_variant_runs.get("full_milcy", [])]
 
     comp_variants: List[str] = []
     raw_p_best: List[float] = []
     raw_p_qd: List[float] = []
     raw_p_s4: List[float] = []
+    raw_p_cov: List[float] = []
 
     for v, runs in per_variant_runs.items():
         bests = [r["best_score"] for r in runs]
@@ -397,29 +475,42 @@ def run_paper_benchmarks(
             _, p_best = mannwhitneyu(ref_best, bests, alternative="two-sided")
             _, p_qd = mannwhitneyu(ref_qd, qds, alternative="two-sided")
             _, p_s4 = mannwhitneyu(ref_s4, s4s, alternative="two-sided")
+            _, p_cov = mannwhitneyu(ref_cov, covs, alternative="two-sided")
             entry["mannwhitney_p_vs_full_best"] = float(p_best)
             entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
             entry["mannwhitney_p_vs_full_stage4"] = float(p_s4)
+            entry["mannwhitney_p_vs_full_coverage"] = float(p_cov)
             entry["cliffs_delta_vs_full_best"] = cliffs_delta(ref_best, bests)
             entry["cliffs_delta_vs_full_qd"] = cliffs_delta(ref_qd, qds)
             entry["cliffs_delta_vs_full_stage4"] = cliffs_delta(ref_s4, s4s)
+            entry["cliffs_delta_vs_full_coverage"] = cliffs_delta(ref_cov, covs)
             entry["vargha_delaney_a12_vs_full_best"] = vargha_delaney_a12(ref_best, bests)
             entry["vargha_delaney_a12_vs_full_qd"] = vargha_delaney_a12(ref_qd, qds)
             entry["vargha_delaney_a12_vs_full_stage4"] = vargha_delaney_a12(ref_s4, s4s)
+            entry["vargha_delaney_a12_vs_full_coverage"] = vargha_delaney_a12(ref_cov, covs)
             comp_variants.append(v)
             raw_p_best.append(float(p_best))
             raw_p_qd.append(float(p_qd))
             raw_p_s4.append(float(p_s4))
+            raw_p_cov.append(float(p_cov))
         summary[v] = entry
 
     if comp_variants:
         holm_best = holm_bonferroni_adjust(raw_p_best)
         holm_qd = holm_bonferroni_adjust(raw_p_qd)
         holm_s4 = holm_bonferroni_adjust(raw_p_s4)
-        for v_c, pb, pq, ps in zip(comp_variants, holm_best, holm_qd, holm_s4):
-            summary[v_c]["mannwhitney_p_holm_best"] = float(pb)
-            summary[v_c]["mannwhitney_p_holm_qd"] = float(pq)
-            summary[v_c]["mannwhitney_p_holm_stage4"] = float(ps)
+        holm_cov = holm_bonferroni_adjust(raw_p_cov)
+        n_c = len(comp_variants)
+        holm_global = holm_bonferroni_adjust(raw_p_best + raw_p_qd + raw_p_s4 + raw_p_cov)
+        for idx, v_c in enumerate(comp_variants):
+            summary[v_c]["mannwhitney_p_holm_best"] = float(holm_best[idx])
+            summary[v_c]["mannwhitney_p_holm_qd"] = float(holm_qd[idx])
+            summary[v_c]["mannwhitney_p_holm_stage4"] = float(holm_s4[idx])
+            summary[v_c]["mannwhitney_p_holm_coverage"] = float(holm_cov[idx])
+            summary[v_c]["mannwhitney_p_holm_global_best"] = float(holm_global[idx])
+            summary[v_c]["mannwhitney_p_holm_global_qd"] = float(holm_global[n_c + idx])
+            summary[v_c]["mannwhitney_p_holm_global_stage4"] = float(holm_global[2 * n_c + idx])
+            summary[v_c]["mannwhitney_p_holm_global_coverage"] = float(holm_global[3 * n_c + idx])
 
     provenance = _build_provenance()
     report: Dict[str, Any] = {
