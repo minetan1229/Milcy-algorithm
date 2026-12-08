@@ -72,3 +72,45 @@ def test_iss_509_pimple_and_asme_gci_disclosed_without_raw_tabs() -> None:
     assert "mesh_ok=false" in doc
     assert "1,359" in doc or "1359" in doc
     assert "CSG" in doc
+
+
+def test_iss_401_paper_benchmarks_json_doc_sync() -> None:
+    """ISS-401: PAPER_VERIFICATION_AND_LIMITATIONS.md §3/§5.5 must match docs/data/paper_benchmarks.json 1-to-1."""
+    pb_path = REPO_ROOT / "docs" / "data" / "paper_benchmarks.json"
+    pb = json.loads(pb_path.read_text(encoding="utf-8"))
+    doc = DOC_PATH.read_text(encoding="utf-8")
+
+    # Provenance & reproduction command
+    commit12 = pb["provenance"]["git_commit"][:12]
+    iters = int(pb["iterations"])
+    assert commit12 in doc, f"Missing paper_benchmarks commit {commit12}"
+    assert f"--iterations {iters}" in doc, f"Missing --iterations {iters} in §3"
+    assert "--iterations 60" not in doc
+
+    # Reference hand-designed baselines (Stage-2 composite score)
+    for name, entry in pb["reference_hand_designs"].items():
+        val = f"{name}={entry['composite_score']:.4f}"
+        assert val in doc, f"Missing reference baseline {val}"
+
+    # All 4 variants' summary metrics
+    for variant, s in pb["summary"].items():
+        row_tokens = (
+            f"`{variant}`",
+            f"{s['best_score']['mean']:.3f} ± {s['best_score']['std']:.3f}",
+            f"{s['qd_score']['mean']:.3f} ± {s['qd_score']['std']:.3f}",
+            f"{s['stage4_robustness']['mean']:.3f} ± {s['stage4_robustness']['std']:.3f}",
+            f"{s['coverage']['mean']:.3f}",
+            f"{s['physical_evals']['mean']:.1f}",
+            f"{s['wall_time_s']['mean']:.2f}",
+        )
+        for tok in row_tokens:
+            assert tok in doc, f"Missing {variant} metric token '{tok}' in {DOC_PATH}"
+
+    # Holm-corrected Mann-Whitney U p-values & Stage-4 ISS-204 provenance boundary
+    assert f"{pb['summary']['no_surrogate']['mannwhitney_p_holm_best']:.4f}" in doc
+    assert f"{pb['summary']['random_search']['mannwhitney_p_holm_best']:.4f}" in doc
+    assert f"{pb['summary']['random_search']['mannwhitney_p_holm_qd']:.4f}" in doc
+    assert f"{pb['summary']['random_search']['mannwhitney_p_holm_stage4']:.4f}" in doc
+    assert f"{pb['summary']['no_perturbation']['mannwhitney_p_holm_best']:.4f}" in doc
+    assert "ISS-204" in doc
+    assert "0.002306" not in doc and "0.000738" not in doc
