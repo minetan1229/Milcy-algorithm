@@ -294,9 +294,25 @@ def extract_vlm_panels_from_faces(
         n_valid = np.where(flip_y[:, None], -n_valid, n_valid)
     z_tri_mean = np.mean(t_valid[:, :, 2], axis=1)
 
-    # Single geometric criterion (|n_z| > 0.42): low-angle winglets stay unified in lifting_tris
-    # so co-planar winglet/tip faces never split into duplicate overlapping vortex sheets (ISS-201).
-    is_steep_tip = (np.abs(z_tri_mean) > 0.015) & (np.abs(n_valid[:, 2]) > 0.42)
+    # Per-half-wing area-weighted inboard reference normal prevents high-dihedral (>=25 deg) wings
+    # from being misclassified as steep winglets while keeping low-angle winglets unified (ISS-205).
+    area_valid = 0.5 * n_mag_all[area_mask]
+    is_steep_tip = np.zeros(t_valid.shape[0], dtype=bool)
+    cos_steep_thresh = math.cos(math.radians(25.0))
+    abs_z = np.abs(z_tri_mean)
+    for side_mask in (z_tri_mean < 0.0, z_tri_mean >= 0.0):
+        if not np.any(side_mask):
+            continue
+        z_max_s = float(np.max(abs_z[side_mask]))
+        inboard = side_mask & (abs_z <= 0.70 * z_max_s) & (np.abs(n_valid[:, 1]) >= 0.25)
+        if not np.any(inboard):
+            continue
+        n_ref = np.sum(n_valid[inboard] * area_valid[inboard, None], axis=0)
+        n_ref_len = float(np.linalg.norm(n_ref))
+        if n_ref_len <= 1.0e-12:
+            continue
+        dot_ref = np.abs(n_valid @ (n_ref / n_ref_len))
+        is_steep_tip |= side_mask & (abs_z > max(0.015, 0.70 * z_max_s)) & (dot_ref < cos_steep_thresh)
     winglet_tris: dict[str, List[Tuple[np.ndarray, np.ndarray]]] = {"left": [], "right": []}
     if np.any(is_steep_tip):
         for idx_w in np.nonzero(is_steep_tip)[0]:
@@ -843,7 +859,8 @@ class VLMSolver:
         """Solve panel circulations at a single alpha with body-axis (-X) trailing wake and mutual bound induction."""
         alpha = math.radians(float(alpha_deg))
         wake_dir = (-1.0, 0.0, 0.0)
-        v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
+        v_solve = float(speed_mps) if float(speed_mps) > 1.0e-6 else 1.0
+        v_inf = np.array([-v_solve * math.cos(alpha), v_solve * math.sin(alpha), 0.0], dtype=float)
 
         aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
         norms = np.stack([p.normal for p in panels], axis=0)
@@ -871,7 +888,7 @@ class VLMSolver:
         lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
         drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
 
-        q_dyn = 0.5 * self.rho * speed_mps * speed_mps
+        q_dyn = 0.5 * self.rho * v_solve * v_solve
         s_ref = max(float(ref_area_m2), 1e-12)
         c_ref = max(float(ref_chord_m), 1e-9)
         span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-9)
@@ -959,7 +976,8 @@ class VLMSolver:
         alphas_rad = np.radians(np.asarray(alphas_deg, dtype=float))
         cos_a = np.cos(alphas_rad)
         sin_a = np.sin(alphas_rad)
-        v_inf_all = np.stack((-speed_mps * cos_a, speed_mps * sin_a, np.zeros(k_alphas, dtype=float)), axis=-1)  # (K, 3)
+        v_solve = float(speed_mps) if float(speed_mps) > 1.0e-6 else 1.0
+        v_inf_all = np.stack((-v_solve * cos_a, v_solve * sin_a, np.zeros(k_alphas, dtype=float)), axis=-1)  # (K, 3)
 
         rhs_all = -(norms @ v_inf_all.T)  # (N, K)
         try:
@@ -967,7 +985,7 @@ class VLMSolver:
         except np.linalg.LinAlgError:
             gamma_all, *_ = np.linalg.lstsq(aic_eff, rhs_all, rcond=None)
 
-        q_dyn = 0.5 * self.rho * speed_mps * speed_mps
+        q_dyn = 0.5 * self.rho * v_solve * v_solve
         s_ref = max(float(ref_area_m2), 1e-4)
         c_ref = max(float(ref_chord_m), 1e-3)
         span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)
