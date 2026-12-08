@@ -77,3 +77,50 @@ def test_kernel_25d_respects_has_winglet_and_omits_trailing_flap() -> None:
     step_names = [getattr(s, "name", "") for s in fold_steps]
     assert "trailing_l" not in step_names
     assert "trailing_r" not in step_names
+
+
+def test_iss106_kernel25d_macro_order_matches_3d_compiler_and_a4_badges_all_fold_counts() -> None:
+    """ISS-106: 2.5D macro step order and Page 2 manual numbers must match Page 1 A4 badges 1-to-1 for fc=3..6."""
+    from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+    from tools._crease_style import build_dynamic_badge_map
+    from tools.generate_printable_a4 import build_folding_instructions
+
+    title_keywords = {
+        "body": "センターライン",
+        "corner": "機首斜め三角",
+        "collar": "機首サイド襟",
+        "nose_lock": "先端ロック",
+        "nose_reinforce": "機首内側襟補強",
+        "nose_tuck": "機首内側タック",
+        "wing": "主翼",
+        "winglet": "ウィングレット",
+        "elevon": "エレボン",
+    }
+
+    adapter = OrigamiAdapter()
+    for has_wl in (True, False):
+        for fc in (3, 4, 5, 6):
+            cfg = ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=fc),
+                wing=ParametricWingSpec(has_winglet=has_wl),
+            )
+            cand = adapter.compile_candidate(cfg, candidate_id=f"iss106-fc{fc}-wl{int(has_wl)}")
+            assert cand.raw_genome is not None
+            macro_names = [m["name"] for m in cand.metadata["macro_steps"]]
+            keel_idx = macro_names.index("body_keel_fold")
+            wing_idx = macro_names.index("wing_folds")
+            assert keel_idx < wing_idx
+            if fc >= 5:
+                assert macro_names.index("nose_reinforce_fold") < keel_idx
+            if fc >= 6:
+                assert macro_names.index("nose_tuck_fold") < keel_idx
+                assert macro_names.index("nose_reinforce_fold") < macro_names.index("nose_tuck_fold")
+
+            badge_map = build_dynamic_badge_map(cand.raw_genome.steps)
+            manual_by_step = {inst["step"]: inst["title"] for inst in build_folding_instructions(cand.to_dict())}
+            for key, badge in badge_map.items():
+                assert badge in manual_by_step, f"fc={fc} wl={has_wl}: missing badge {badge} for {key}"
+                assert title_keywords[key] in manual_by_step[badge], (
+                    f"fc={fc} wl={has_wl}: badge {badge} ({key}) mapped to '{manual_by_step[badge]}'"
+                )
