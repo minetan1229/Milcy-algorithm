@@ -100,10 +100,10 @@ python tools/run_paper_benchmarks.py \
 ### 5.4 7 機体 21 ケース OpenFOAM 再校正（低 AR 帯拡張・無次元 `core_eps` VLM 同期済: `docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`）
 - 全 21 ケース完全収束（`skipped_unconverged_count = 0`）。`ISS-104` 幾何変化 2 機体 6 ケースの生 CFD 再計算（`ISS-504`）と縦向き A4 低 AR 2 機体 6 ケース（`cal_low_ar_dart_070`: AR `0.704`、`cal_low_ar_dart_080`: AR `0.796`, `ISS-506`）を統合し、実測 AR レンジ `[0.704, 1.181]` に対して無次元スケール不変 `core_eps` 導入後の現行 HEAD VLM と完全同期済み（`low_ar_cl_alpha_blend = 0.0`, MAP 正則化 `reg_weight = 0.10`, `active_bound_count = 0`）。
 - 校正前（Raw HEAD VLM, 21 ケース）→ 校正後（`ISS-509` 統合後・全 21 ケース最新値）:
-  - $C_L$ RMSE: `0.0198` → **`0.0109`**（7-fold LOO-CV: `0.0110`）
-  - $C_D$ RMSE: `0.0174` → **`0.0042`**（7-fold LOO-CV: `0.0045`）
-  - $C_m$ RMSE: `0.0037` → **`0.0037`**（7-fold LOO-CV: `0.0041`）
-  - $L/D$ Spearman $\rho$: `0.930` → **`0.949`**（7-fold LOO-CV: `0.949`）
+  - $C_L$ RMSE: `0.0198` → **`0.0109`**（5-fold Group CV: `0.0110`, 7-fold LOO-CV: `0.0110`）
+  - $C_D$ RMSE: `0.0174` → **`0.0042`**（5-fold Group CV: `0.0046`, 7-fold LOO-CV: `0.0044`）
+  - $C_m$ RMSE: `0.0037` → **`0.0037`**（5-fold Group CV: `0.0041`, 7-fold LOO-CV: `0.0040`）
+  - $L/D$ Spearman $\rho$: `0.930` → **`0.949`**（5-fold Group CV: `0.949`, 7-fold LOO-CV: `0.949`）
   - $C_m$ 符号一致率: `66.7%` → **`66.7%`**（追加した低 AR 2 機体の $\alpha = 4^\circ$ トリム近傍 $|C_m| \approx 0.001$ における微小符号反転を含む正直開示）
   - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0238`**, $C_D$ RMSE **`0.0055`**, $C_m$ RMSE **`0.0028`**, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
 - 同定パラメータ: `polhamus_kv = 1.219`、`cd0_form_offset = 0.0121`、`oswald_efficiency_cap = 0.582`、`x_ac_shift_c = +0.0031`（`active_bound_count = 0`）。

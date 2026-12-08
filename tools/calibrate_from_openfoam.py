@@ -61,7 +61,7 @@ def _openfoam_env() -> Dict[str, str]:
 
 CALIBRATION_AR_DOMAIN_META: Dict[str, Any] = {
     "portrait_a4_reachable_ar_range": [0.632, 1.210],
-    "uncovered_low_ar_range": [0.63, 0.99],
+    "uncovered_low_ar_range": [0.632, 0.703],
     "next_recalibration_target_ar_range": [0.65, 1.21],
     "naming_note": (
         "cal_glider_high_ar (wingspan_ratio=0.88, winglet_angle_deg=55 deg) has measured "

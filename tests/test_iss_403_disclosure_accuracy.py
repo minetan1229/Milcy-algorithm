@@ -114,3 +114,19 @@ def test_iss_401_paper_benchmarks_json_doc_sync() -> None:
     assert f"{pb['summary']['no_perturbation']['mannwhitney_p_holm_best']:.4f}" in doc
     assert "ISS-204" in doc
     assert "0.002306" not in doc and "0.000738" not in doc
+
+
+def test_iss402_cv_disclosure_and_uncovered_low_ar_consistency() -> None:
+    """ISS-402: CV metrics in PAPER_VERIFICATION_AND_LIMITATIONS.md must match 5-fold Group CV in JSON, and uncovered_low_ar_range must match measured_suite_ar_range."""
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    cal = json.loads(CAL_PATH.read_text(encoding="utf-8"))
+    ar_dom = cal["ar_domain"]
+    measured_lo = float(ar_dom["measured_suite_ar_range"][0])
+    assert ar_dom["uncovered_low_ar_range"] == [0.632, measured_lo]
+    assert ar_dom["uncovered_low_ar_range"] != [0.63, 0.99]
+
+    after = cal["after_cfd_fitted"]
+    assert f"5-fold Group CV: `{after['cv_cl_rmse']:.4f}`" in doc
+    assert f"5-fold Group CV: `{after['cv_cd_rmse']:.4f}`" in doc
+    assert f"5-fold Group CV: `{after['cv_cm_rmse']:.4f}`" in doc
+    assert f"5-fold Group CV: `{after['cv_ld_spearman_rho']:.3f}`" in doc
