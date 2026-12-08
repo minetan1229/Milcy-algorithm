@@ -907,6 +907,22 @@ def _group_order(genome: OrigamiGenome) -> Dict[str, int]:
     return order
 
 
+def _clip_poly3d_z(poly: Sequence[Vec3], z_lim: float, keep_le: bool) -> List[Vec3]:
+    """Clip a 3D convex polygon against half-space z <= z_lim (or z >= z_lim)."""
+    out: List[Vec3] = []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da = (z_lim - a[2]) if keep_le else (a[2] - z_lim)
+        db = (z_lim - b[2]) if keep_le else (b[2] - z_lim)
+        if da >= 0.0:
+            out.append(a)
+        if (da >= 0.0) != (db >= 0.0):
+            t = da / (da - db)
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), z_lim))
+    return out
+
+
 def fold_genome(
     genome: OrigamiGenome,
     alpha: float = 1.0,
@@ -952,6 +968,30 @@ def fold_genome(
                     )
                     for lk in pf.links
                 ]
+    # ISS-107 Part A: keep left/right elevons strictly on their own side of z=0 symmetry plane
+    z_clear = 1.0e-5
+    if any((f.group == "elevon_l" and any(pt[2] > -z_clear for pt in f.poly3d)) or (f.group == "elevon_r" and any(pt[2] < z_clear for pt in f.poly3d)) for f in faces):
+        from dataclasses import replace as _dc_replace_el
+        from milcy.origami.geometry_utils import area_weighted_centroid_3d as _aw_cent
+
+        pf_by_fid = {pf.fid: pf for pf in pattern.faces}
+        clipped_faces: List[FoldedFace] = []
+        for f in faces:
+            if f.group == "elevon_l" and any(pt[2] > -z_clear for pt in f.poly3d):
+                cp = _clip_poly3d_z(f.poly3d, -z_clear, True)
+            elif f.group == "elevon_r" and any(pt[2] < z_clear for pt in f.poly3d):
+                cp = _clip_poly3d_z(f.poly3d, z_clear, False)
+            else:
+                clipped_faces.append(f)
+                continue
+            if len(cp) >= 3:
+                c3, a3 = _aw_cent(cp)
+                clipped_faces.append(_dc_replace_el(f, poly3d=cp, centroid3d=c3, area_m2=a3))
+                if f.fid in pf_by_fid:
+                    pf_by_fid[f.fid].poly3d = cp
+            else:
+                clipped_faces.append(f)
+        faces = clipped_faces
     layers = assign_layers(faces, _group_order(genome))
 
     areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
