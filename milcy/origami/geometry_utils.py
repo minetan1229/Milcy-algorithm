@@ -146,14 +146,27 @@ def panels_intersect_3d(
     - Non-coplanar cross-penetration (edge piercing triangle)
     - Coplanar strict area overlap (+ cross overlap, not just edge contact)
     """
-    na = np.asarray(normal_a, dtype=np.float64)
-    nb = np.asarray(normal_b, dtype=np.float64)
+    if len(poly_a) < 3 or len(poly_b) < 3:
+        return False
+    nax, nay, naz = float(normal_a[0]), float(normal_a[1]), float(normal_a[2])
+    nbx, nby, nbz = float(normal_b[0]), float(normal_b[1]), float(normal_b[2])
+    na_len, nb_len = math.sqrt(nax * nax + nay * nay + naz * naz), math.sqrt(nbx * nbx + nby * nby + nbz * nbz)
+    if na_len <= 1.0e-12 or nb_len <= 1.0e-12:
+        return False
+    nax, nay, naz = nax / na_len, nay / na_len, naz / na_len
+    nbx, nby, nbz = nbx / nb_len, nby / nb_len, nbz / nb_len
 
-    # 1. Coplanar check
-    if abs(float(np.dot(na, nb))) > 0.9999:
-        plane_dist = abs(float(np.dot(np.asarray(poly_b[0]) - np.asarray(poly_a[0]), na)))
-        if plane_dist <= eps:
-            return _coplanar_polys_strict_overlap(poly_a, poly_b, na, eps=eps)
+    # 1. Exact O(|V|) all-vertex signed-distance plane-side rejection & coplanar check
+    a0x, a0y, a0z = float(poly_a[0][0]), float(poly_a[0][1]), float(poly_a[0][2])
+    db = [(float(p[0]) - a0x) * nax + (float(p[1]) - a0y) * nay + (float(p[2]) - a0z) * naz for p in poly_b]
+    db_min, db_max = min(db), max(db)
+    if db_min > eps or db_max < -eps:
+        return False
+    if db_min >= -eps and db_max <= eps:
+        return _coplanar_polys_strict_overlap(poly_a, poly_b, np.array([nax, nay, naz], dtype=np.float64), eps=eps)
+    b0x, b0y, b0z = float(poly_b[0][0]), float(poly_b[0][1]), float(poly_b[0][2])
+    da = [(float(p[0]) - b0x) * nbx + (float(p[1]) - b0y) * nby + (float(p[2]) - b0z) * nbz for p in poly_a]
+    if min(da) > eps or max(da) < -eps:
         return False
 
     # 2. Non-coplanar 3D penetration: segment vs triangle (both directions)

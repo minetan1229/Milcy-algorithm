@@ -189,3 +189,65 @@ def test_iss302_area_weighted_centroid_3d_scalar_matches_reference_all_cases() -
     assert isinstance(a_got, float) and all(isinstance(v, float) for v in c_got)
     assert abs(a_got - a_exp) <= 1.0e-15
     assert max(abs(c_got[d] - c_exp[d]) for d in range(3)) <= 1.0e-15
+
+
+def test_iss103_shallow_x_crossing_and_1mm_piercing_detected_without_normal_false_positives() -> None:
+    """ISS-103: shallow-angle X-crossings (0.5/3.0 deg) and 1mm piercing must be caught with zero normal FPs."""
+    import math
+    from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, _TIER0_LAYER_ALPHA
+    from milcy.origami.domain import FoldedFace, _face_normal
+    from milcy.origami.genome import adjacent_panel_pairs, detect_penetrations, separated_polygons
+    from milcy.origami.geometry_utils import panels_intersect_3d
+
+    poly_a = [(0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.2, 0.0, 0.1), (0.0, 0.0, 0.1)]
+    na = (0.0, 1.0, 0.0)
+    fa = FoldedFace(1, poly_a, na, na, 0, "a", "a", None, (0.1, 0.0, 0.05), 0.02)
+
+    # 1. 0.5 deg X-crossing caught by panels_intersect_3d
+    th05 = math.radians(0.5)
+    poly_b05 = [
+        (0.0, -0.1 * math.sin(th05), 0.02),
+        (0.2, 0.1 * math.sin(th05), 0.02),
+        (0.2, 0.1 * math.sin(th05), 0.08),
+        (0.0, -0.1 * math.sin(th05), 0.08),
+    ]
+    nb05 = (-math.sin(th05), math.cos(th05), 0.0)
+    assert panels_intersect_3d(poly_a, na, poly_b05, nb05) is True
+
+    # 2. 3.0 deg X-crossing caught by detect_penetrations
+    th3 = math.radians(3.0)
+    poly_b3 = [
+        (0.0, -0.1 * math.sin(th3), 0.02),
+        (0.2, 0.1 * math.sin(th3), 0.02),
+        (0.2, 0.1 * math.sin(th3), 0.08),
+        (0.0, -0.1 * math.sin(th3), 0.08),
+    ]
+    nb3 = (-math.sin(th3), math.cos(th3), 0.0)
+    fb3 = FoldedFace(2, poly_b3, nb3, nb3, 0, "b", "b", None, (0.1, 0.0, 0.05), 0.012)
+    assert len(detect_penetrations([fa, fb3])) == 1
+
+    # 3. 1mm-per-side piercing caught by detect_penetrations
+    poly_b10 = [(0.09, -0.001, 0.02), (0.11, 0.001, 0.02), (0.11, 0.001, 0.08), (0.09, -0.001, 0.08)]
+    nb10 = _face_normal(poly_b10)
+    fb10 = FoldedFace(3, poly_b10, nb10, nb10, 0, "c", "c", None, (0.1, 0.0, 0.05), 0.001)
+    assert len(detect_penetrations([fa, fb10])) == 1
+
+    # 4. Separated parallel panel rejected cleanly (early O(|V|) plane-side rejection)
+    poly_sep = [(0.0, 0.002, 0.0), (0.2, 0.002, 0.0), (0.2, 0.002, 0.1), (0.0, 0.002, 0.1)]
+    fb_sep = FoldedFace(4, poly_sep, na, na, 0, "d", "d", None, (0.1, 0.002, 0.05), 0.02)
+    assert panels_intersect_3d(poly_a, na, poly_sep, na) is False
+    assert len(detect_penetrations([fa, fb_sep])) == 0
+
+    # 5. Zero false positives on canonical fc=3..6 origami configs
+    adapter = OrigamiAdapter()
+    for fc in (3, 4, 5, 6):
+        cand = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc)), f"iss103-fc{fc}")
+        assert cand.metadata["tier0_valid"] is True
+        folded = getattr(cand, "_folded_cache")[1]
+        hits = detect_penetrations(
+            folded.faces,
+            adjacency=adjacent_panel_pairs(folded.pattern),
+            polygons=separated_polygons(folded, alpha=_TIER0_LAYER_ALPHA),
+        )
+        assert hits == []
