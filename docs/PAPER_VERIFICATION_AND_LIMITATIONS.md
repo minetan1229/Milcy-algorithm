@@ -37,7 +37,7 @@ OpenFOAM 校正（`tools/calibrate_from_openfoam.py`）およびエリート機�
 ```bash
 python tools/run_paper_benchmarks.py \
   --seeds 42,43,44,45,46,47,48,49,50,51 \
-  --iterations 60 \
+  --iterations 250 \
   --duration-s 6.0 \
   --output-dir docs/data
 ```
@@ -109,16 +109,17 @@ python tools/run_paper_benchmarks.py \
 - 同定パラメータ: `polhamus_kv = 1.219`、`cd0_form_offset = 0.0121`、`oswald_efficiency_cap = 0.582`、`x_ac_shift_c = +0.0030`（`active_bound_count = 0`）。
 - **残存する CFD・実験上の Limitations**: OpenFOAM 数値検証 4 課題（`yplus` 112 万セル細分化、低 AR 21 ケース拡張、$\alpha = 12^\circ$ `pimpleFoam` 比較、153 万セル ASME V&V 20 3 格子 GCI）はすべて実計算完了済み。残存課題は (1) 単一水密 CSG STL 化による完全 $y^+ \le 1$ および漸近 GCI 収束達成（v2 課題）、および (2) A4 実機 Sim-to-Real 飛行検証の 2 点に限定される。
 
-### 5.5 多シード基準ベンチマーク（10シード × 60反復、6 s: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
+### 5.5 多シード基準ベンチマーク（10シード × 250反復、6 s: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
 
-この固定済み出力はシード `42..51`、60反復、1ラン6秒の設定（実物理評価は平均約61回/シード）です。生成元コミットは `f14fe5c` で、今回取り込んだ最新リモートコード上での再実行ではありません。したがって、統合後HEADの性能測定とは区別してください。参照手設計3機体のComposite Scoreは `ref_classic_dart=0.4685`, `ref_balanced_glider=0.9481`, `ref_wide_glider=0.4368`（すべて `valid=1`）です。
+この固定済み出力はシード `42..51`、250反復、1ラン6秒の設定（実物理評価は平均約238〜242回/シード、Archive AR `[0.62, 1.25]`）です。生成元コミットは `870711cfe3c1` であり、参照手設計3機体の Stage-2 Composite Score は `ref_classic_dart=0.4405`, `ref_balanced_glider=0.9963`, `ref_wide_glider=0.4517`（すべて `valid=1`、現行 HEAD と誤差 `0.000000` で一致）です。なお、Stage-4 Robustness については `870711cfe3c1` 固定データ上の値（`0.1794 / 0.7611 / 0.7316`）に対し、後続の `ISS-204`（Stage-4 空力弾性スパン短縮誘導抗力および `stiffness_factor` ゲート整合）適用後の現行 HEAD 評価モデルでは参照3機体が `0.1011 / 0.5518 / 0.4214` へ更新されるため、Provenance 境界（`870711cfe3c1` 固定データ vs `ISS-204` 適用後モデル）を明確に区別してください。
 
 | Variant | Best Score | QD Score | Stage-4 robustness | Coverage | Phys. evals | Wall (s) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 1.226 ± 0.108 | 11.314 ± 1.966 | 0.760 ± 0.022 | 0.074 | 60.7 | 12.07 |
-| `no_surrogate` | 1.161 ± 0.075 | 10.677 ± 2.304 | 0.720 ± 0.139 | 0.071 | 60.9 | 12.30 |
-| `no_perturbation` | 1.237 ± 0.104 | 11.269 ± 1.744 | 0.757 ± 0.031 | 0.071 | 60.3 | 6.60 |
-| `random_search` | 1.259 ± 0.112 | 16.136 ± 1.329 | 0.664 ± 0.133 | 0.161 | 60.7 | 11.17 |
+| `full_milcy` | 1.443 ± 0.039 | 41.007 ± 4.275 | 0.696 ± 0.069 | 0.220 | 238.2 | 28.98 |
+| `no_surrogate` | 1.381 ± 0.062 | 41.880 ± 2.960 | 0.729 ± 0.046 | 0.242 | 241.7 | 27.16 |
+| `no_perturbation` | 1.432 ± 0.036 | 42.196 ± 2.501 | 0.713 ± 0.074 | 0.222 | 239.8 | 17.07 |
+| `random_search` | 1.360 ± 0.092 | 43.464 ± 3.165 | 0.673 ± 0.063 | 0.355 | 238.2 | 26.22 |
 
-- Holm補正後、`full_milcy` は `random_search` よりStage-4 robustnessが高い（平均0.760 vs 0.664、$p_{Holm}=0.002306$、Cliff's $\delta=+0.90$、$\hat{A}_{12}=0.95$）。一方でQD Scoreは `random_search` が高い（16.136 vs 11.314、$p_{Holm}=0.000738$）。Best Scoreの差は有意ではありません（$p_{Holm}=0.94535$）。
-- `no_surrogate` / `no_perturbation` と `full_milcy` のBest/QD/Stage-4差も有意ではありません（各variantのHolm補正 $p$ は `0.4859/1.0/1.0`、`0.9454/1.0/1.0`）。Coverageにはこの出力内の有意差検定がありません。10シード・約61評価/シードの小規模条件であり、統計的結果の一般化には追加シード・より大きな評価予算が必要です。
+- Holm補正後、`full_milcy` は `no_surrogate` より Best Score が有意に高い（平均 `1.443` vs `1.381`、$p_{\text{Holm}}=0.0340$、Cliff's $\delta=+0.680$、$\hat{A}_{12}=0.840$）。一方、`no_surrogate` との QD Score（$p_{\text{Holm}}=0.9454$）および Stage-4 robustness（$p_{\text{Holm}}=0.9225$）の差は有意ではありません。
+- `full_milcy` vs `random_search` は Best Score（`1.443` vs `1.360`、$p_{\text{Holm}}=0.0903$、Cliff's $\delta=+0.540$、$\hat{A}_{12}=0.770$）、QD Score（`41.007` vs `43.464`、$p_{\text{Holm}}=0.4859$、Cliff's $\delta=-0.380$）、Stage-4 robustness（`0.696` vs `0.673`、$p_{\text{Holm}}=0.9225$、Cliff's $\delta=+0.240$）のいずれも Holm 補正後で有意ではありません。
+- `full_milcy` vs `no_perturbation` の Best / QD / Stage-4 差もいずれも非有意です（Holm 補正 $p_{\text{Holm}} = 0.4961 / 0.9454 / 0.9225$）。Coverage にはこの出力内の有意差検定がありません。
