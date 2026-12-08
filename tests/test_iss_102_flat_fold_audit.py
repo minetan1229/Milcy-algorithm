@@ -125,3 +125,37 @@ def test_iss101_true_maekawa_violations_rejected_without_double_count() -> None:
     assert res_2m2v.flat_foldable_ok is False
     assert res_2m2v.maekawa_violations == 1
     assert any("Maekawa theorem violation" in r for r in res_2m2v.reasons)
+
+
+def test_iss102_asymmetric_keel_long_nose_reaches_top_edge_without_tear_or_fold_violation() -> None:
+    """ISS-102: asymmetric keel (u_c in [0.48, 0.52]) + long nose must hit v=1.0 with zero tear & valid Kawasaki/Maekawa."""
+    from milcy.interfaces import ParametricKeelSpec
+    from milcy.origami.adapter import OrigamiAdapter, check_uncut_continuity
+    from milcy.origami.genome import adjacent_panel_pairs
+    from milcy.origami.layout import compute_origami_layout_params
+
+    adapter = OrigamiAdapter()
+    for ku in (0.48, 0.49, 0.50, 0.51, 0.52):
+        for fc in (3, 4, 5, 6):
+            cfg = ParametricOrigamiConfig(
+                keel=ParametricKeelSpec(crease_offset_u=ku),
+                nose=ParametricNoseSpec(fold_count=fc, nose_length_ratio=0.55, taper_ratio=0.85),
+            )
+            lay = compute_origami_layout_params(cfg)
+            assert max(lay.crease_l[0][1], lay.crease_l[1][1]) >= 0.9999
+            assert max(lay.crease_r[0][1], lay.crease_r[1][1]) >= 0.9999
+            if ku == 0.50:
+                assert abs(lay.eff_nose_v - 0.658) < 1.0e-12
+
+            cand = adapter.compile_candidate(cfg, candidate_id=f"asym-{ku:.2f}-fc{fc}")
+            assert cand.metadata["tier0_valid"] is True, f"ku={ku}, fc={fc}: {cand.metadata.get('tier0_reasons')}"
+            folded = getattr(cand, "_folded_cache")[1]
+            ok_s, gap_s, viols_s = check_uncut_continuity(
+                folded.pattern, adjacency=adjacent_panel_pairs(folded.pattern), allow_elevon_slit=True
+            )
+            assert ok_s is True and gap_s < 1.0e-5 and not viols_s
+            assert cand.raw_genome is not None
+            audit = validate_crease_pattern_physics(
+                cand.raw_genome.steps, paper_gsm=cfg.paper_gsm, nose_fold_count=fc, nose_length_ratio=0.55
+            )
+            assert audit.flat_foldable_ok is True and audit.maekawa_violations == 0
