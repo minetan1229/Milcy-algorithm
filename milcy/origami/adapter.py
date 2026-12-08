@@ -38,6 +38,7 @@ from milcy.origami.compiler import (
     ParametricOrigamiCompiler,
     validate_crease_pattern_physics,
 )
+from milcy.origami.geometry_utils import planform_area_silhouette
 
 
 def _segment_pierces_polygon_3d(
@@ -637,7 +638,12 @@ def extract_airframe_geometry(
         faces = geometry_obj.faces
         if faces:
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
-            planform_area = _compute_true_silhouette_area_m2(faces)
+            # ISS-305 (Option A): reuse exact Shapely silhouette area (wing_area_m2) as SSOT
+            planform_area = (
+                wing_area
+                if hasattr(geometry_obj, "wing_area_m2") and wing_area > 1.0e-5
+                else planform_area_silhouette(faces)
+            )
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = adjacent_panel_pairs(geometry_obj.pattern)
             sep_polys = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)

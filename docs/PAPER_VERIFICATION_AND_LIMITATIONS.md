@@ -103,10 +103,10 @@ python tools/run_paper_benchmarks.py \
   - $C_L$ RMSE: `0.0198` → **`0.0109`**（7-fold LOO-CV: `0.0110`）
   - $C_D$ RMSE: `0.0174` → **`0.0042`**（7-fold LOO-CV: `0.0045`）
   - $C_m$ RMSE: `0.0037` → **`0.0037`**（7-fold LOO-CV: `0.0041`）
-  - $L/D$ Spearman $\rho$: `0.930` → **`0.952`**（7-fold LOO-CV: `0.949`）
+  - $L/D$ Spearman $\rho$: `0.930` → **`0.949`**（7-fold LOO-CV: `0.949`）
   - $C_m$ 符号一致率: `66.7%` → **`66.7%`**（追加した低 AR 2 機体の $\alpha = 4^\circ$ トリム近傍 $|C_m| \approx 0.001$ における微小符号反転を含む正直開示）
-  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0239`**, $C_D$ RMSE **`0.0055`**, $C_m$ RMSE **`0.0028`**, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
-- 同定パラメータ: `polhamus_kv = 1.219`、`cd0_form_offset = 0.0121`、`oswald_efficiency_cap = 0.582`、`x_ac_shift_c = +0.0030`（`active_bound_count = 0`）。
+  - 未見機体ホールドアウト（`cal_dart_narrow_no_winglet`, 3 点）: $C_L$ RMSE **`0.0238`**, $C_D$ RMSE **`0.0055`**, $C_m$ RMSE **`0.0028`**, $C_m$ 符号一致率 **`100.0%`**, $L/D$ Spearman $\rho = 0.500$
+- 同定パラメータ: `polhamus_kv = 1.219`、`cd0_form_offset = 0.0121`、`oswald_efficiency_cap = 0.582`、`x_ac_shift_c = +0.0031`（`active_bound_count = 0`）。
 - **残存する CFD・実験上の Limitations**: OpenFOAM 数値検証 4 課題（`yplus` 112 万セル細分化、低 AR 21 ケース拡張、$\alpha = 12^\circ$ `pimpleFoam` 比較、153 万セル ASME V&V 20 3 格子 GCI）はすべて実計算完了済み。残存課題は (1) 単一水密 CSG STL 化による完全 $y^+ \le 1$ および漸近 GCI 収束達成（v2 課題）、および (2) A4 実機 Sim-to-Real 飛行検証の 2 点に限定される。
 
 ### 5.5 多シード基準ベンチマーク（10シード × 250反復、6 s: `docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`）
