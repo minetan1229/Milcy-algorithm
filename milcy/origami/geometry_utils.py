@@ -197,23 +197,33 @@ def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
 
     Uses triangle fan from vertex 0, weighting each triangle's centroid by its area.
     """
-    if len(poly) < 3:
+    n = len(poly)
+    if n < 3:
         return (0.0, 0.0, 0.0), 0.0
-    p0 = np.asarray(poly[0], dtype=np.float64)
+    p0 = poly[0]
+    p0x, p0y, p0z = float(p0[0]), float(p0[1]), float(p0[2])
     total_a = 0.0
-    moment = np.zeros(3, dtype=np.float64)
-    for k in range(1, len(poly) - 1):
-        p1 = np.asarray(poly[k], dtype=np.float64)
-        p2 = np.asarray(poly[k + 1], dtype=np.float64)
-        cross = np.cross(p1 - p0, p2 - p0)
-        area = 0.5 * float(np.linalg.norm(cross))
+    mx = my = mz = 0.0
+    p1 = poly[1]
+    p1x, p1y, p1z = float(p1[0]), float(p1[1]), float(p1[2])
+    for k in range(2, n):
+        p2 = poly[k]
+        p2x, p2y, p2z = float(p2[0]), float(p2[1]), float(p2[2])
+        u0, u1, u2 = p1x - p0x, p1y - p0y, p1z - p0z
+        v0, v1, v2 = p2x - p0x, p2y - p0y, p2z - p0z
+        cx = u1 * v2 - u2 * v1
+        cy = u2 * v0 - u0 * v2
+        cz = u0 * v1 - u1 * v0
+        area = 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
         if area > 1.0e-15:
             total_a += area
-            moment += area * ((p0 + p1 + p2) / 3.0)
+            mx += area * ((p0x + p1x + p2x) / 3.0)
+            my += area * ((p0y + p1y + p2y) / 3.0)
+            mz += area * ((p0z + p1z + p2z) / 3.0)
+        p1x, p1y, p1z = p2x, p2y, p2z
     if total_a <= 1.0e-15:
         return (0.0, 0.0, 0.0), 0.0
-    c = moment / total_a
-    return (float(c[0]), float(c[1]), float(c[2])), total_a
+    return (mx / total_a, my / total_a, mz / total_a), total_a
 
 
 def origami_to_frd_inertia(tensor_orig: Sequence[Sequence[float]]) -> Dict[str, float]:
