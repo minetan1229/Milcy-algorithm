@@ -1080,7 +1080,12 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
             max_by = py
     if max_ax < min_bx - 1e-9 or max_bx < min_ax - 1e-9 or max_ay < min_by - 1e-9 or max_by < min_ay - 1e-9:
         return False
+    return _convex_overlap_sat(a, b)
 
+
+def _convex_overlap_sat(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
+    """SAT core for convex overlap after 2D AABB rejection (shared by _convex_overlap and assign_layers)."""
+    na, nb = len(a), len(b)
     for poly, count in ((a, na), (b, nb)):
         p0 = poly[-1]
         for i in range(count):
@@ -1206,8 +1211,16 @@ def assign_layers(
         for i in members:
             reference[faces[i].fid] = ref
         projections: Dict[int, List[Vec2]] = {}
+        proj_aabbs: Dict[int, Optional[Tuple[float, float, float, float]]] = {}
         for i in members:
-            projections[i] = _project_polygon(faces[i].poly3d, ref)
+            pts2 = _project_polygon(faces[i].poly3d, ref)
+            projections[i] = pts2
+            if len(pts2) >= 3:
+                xs2 = [pt[0] for pt in pts2]
+                ys2 = [pt[1] for pt in pts2]
+                proj_aabbs[i] = (min(xs2), max(xs2), min(ys2), max(ys2))
+            else:
+                proj_aabbs[i] = None
         depths: Dict[int, float] = {}
         for i in members:
             face = faces[i]
@@ -1215,15 +1228,19 @@ def assign_layers(
             # This fixes the 180-degree fold layer ordering bug
             depths[i] = cluster_signed_depth(face.centroid3d, faces[lead].centroid3d, ref)
 
-        # 3. build the "A is below B" DAG.
+        # 3. build the "A is below B" DAG with precomputed O(n_mem) 2D AABB rejection (ISS-304).
         overlaps: Dict[Tuple[int, int], bool] = {}
         n_mem = len(members)
         for ia in range(n_mem):
             a = members[ia]
-            pa = projections[a]
+            pa, ba = projections[a], proj_aabbs[a]
             for ib in range(ia + 1, n_mem):
                 b = members[ib]
-                ov = _convex_overlap(pa, projections[b])
+                bb = proj_aabbs[b]
+                if ba is None or bb is None or ba[1] < bb[0] - 1e-9 or bb[1] < ba[0] - 1e-9 or ba[3] < bb[2] - 1e-9 or bb[3] < ba[2] - 1e-9:
+                    ov = False
+                else:
+                    ov = _convex_overlap_sat(pa, projections[b])
                 overlaps[(a, b)] = ov
                 overlaps[(b, a)] = ov
         edges: Dict[int, List[int]] = {i: [] for i in members}
