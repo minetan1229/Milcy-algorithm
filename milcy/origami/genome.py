@@ -1156,17 +1156,12 @@ def _point_in_polygon3d(point: Vec3, polygon: Sequence[Vec3], normal: Vec3, eps:
     )
     if distance > eps:
         return False
-    # Project onto the plane of the polygon and use the even-odd rule.
+    return _point_in_polygon3d_precomp(point, *_project_2d_dom(polygon, normal), eps)
+def _project_2d_dom(polygon: Sequence[Vec3], normal: Vec3) -> Tuple[int, List[Tuple[float, float]]]:
     axis = _dominant_axis(normal)
-    if axis == 0:
-        px, py = point[1], point[2]
-        coords = [(vertex[1], vertex[2]) for vertex in polygon]
-    elif axis == 1:
-        px, py = point[0], point[2]
-        coords = [(vertex[0], vertex[2]) for vertex in polygon]
-    else:
-        px, py = point[0], point[1]
-        coords = [(vertex[0], vertex[1]) for vertex in polygon]
+    return (0, [(v[1], v[2]) for v in polygon]) if axis == 0 else ((1, [(v[0], v[2]) for v in polygon]) if axis == 1 else (2, [(v[0], v[1]) for v in polygon]))
+def _point_in_polygon3d_precomp(point: Vec3, axis: int, coords: Sequence[Tuple[float, float]], eps: float) -> bool:
+    px, py = (point[1], point[2]) if axis == 0 else ((point[0], point[2]) if axis == 1 else (point[0], point[1]))
     for index in range(len(coords)):
         ax, ay = coords[index]
         bx, by = coords[(index + 1) % len(coords)]

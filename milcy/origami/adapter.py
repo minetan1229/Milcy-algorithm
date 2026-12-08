@@ -86,33 +86,10 @@ def detect_strict_self_intersections(
     polygons: Optional[Dict[int, List[Vec3]]] = None,
 ) -> List[Dict[str, Any]]:
     """Detect both vertex-containment and 3D edge-piercing-face (X-crossing) penetrations."""
-    hits = detect_penetrations(
-        faces,
-        adjacency=adjacency,
-        tolerance=tolerance,
-        polygons=polygons,
-    )
-    if hits and polygons is not None:
-        from milcy.origami.genome import _panels_intersect
+    from milcy.origami.genome import _panels_intersect, _point_in_polygon3d_precomp, _project_2d_dom
 
-        fmap_hit = {int(f.fid): f for f in faces}
-        filtered_hits: List[Dict[str, Any]] = []
-        for h in hits:
-            fa_h = fmap_hit.get(int(h["face_a"]))
-            fb_h = fmap_hit.get(int(h["face_b"]))
-            if (
-                fa_h is not None
-                and fb_h is not None
-                and abs(_dot3(fa_h.normal, fb_h.normal)) < 0.995
-                and not _panels_intersect(fa_h, fb_h, fa_h.poly3d, fb_h.poly3d, tolerance)
-            ):
-                continue
-            filtered_hits.append(h)
-        hits = filtered_hits
-    seen_pairs = {
-        (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
-        for h in hits
-    }
+    hits: List[Dict[str, Any]] = []
+    seen_pairs: set[Tuple[int, int]] = set()
     adjacent = {
         (min(int(a), int(b)), max(int(a), int(b)))
         for a, b in (adjacency or ())
@@ -122,8 +99,9 @@ def detect_strict_self_intersections(
     polys: List[Sequence[Tuple[float, float, float]]] = [
         (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
     ]
-    eps_box = max(float(tolerance), 1.6e-3)
+    eps_box, stack_clear = max(float(tolerance), 1.6e-3), max(float(tolerance), 0.15e-3)
     aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
+    proj2d: List[Optional[Tuple[int, List[Tuple[float, float]]]]] = [None] * count
     for idx, pts in enumerate(polys):
         if len(pts) < 3:
             continue
@@ -145,6 +123,7 @@ def detect_strict_self_intersections(
             elif pz > z1:
                 z1 = pz
         aabbs[idx] = (x0 - eps_box, x1 + eps_box, y0 - eps_box, y1 + eps_box, z0 - eps_box, z1 + eps_box)
+        proj2d[idx] = _project_2d_dom(pts, faces[idx].normal)
 
     for i in range(count):
         bi = aabbs[i]
@@ -168,16 +147,27 @@ def detect_strict_self_intersections(
                 continue
             pj = polys[j]
 
+            p2i, p2j, ni, nj, pi0, pj0, n_pi, n_pj = proj2d[i], proj2d[j], fi.normal, fj.normal, pi[0], pj[0], len(pi), len(pj)
+            assert p2i is not None and p2j is not None
+            di, dj = [(p[0] - pj0[0]) * nj[0] + (p[1] - pj0[1]) * nj[1] + (p[2] - pj0[2]) * nj[2] for p in pi], [(p[0] - pi0[0]) * ni[0] + (p[1] - pi0[1]) * ni[1] + (p[2] - pi0[2]) * ni[2] for p in pj]
+            da_min, da_max, db_min, db_max = min(di), max(di), min(dj), max(dj)
+            if da_min <= tolerance and da_max >= -tolerance and db_min <= tolerance and db_max >= -tolerance:
+                if any(abs(di[k]) <= tolerance and _point_in_polygon3d_precomp(pi[k], p2j[0], p2j[1], tolerance) for k in range(n_pi)) or any(abs(dj[k]) <= tolerance and _point_in_polygon3d_precomp(pj[k], p2i[0], p2i[1], tolerance) for k in range(n_pj)):
+                    if polygons is None or abs(_dot3(ni, nj)) >= 0.995 or _panels_intersect(fi, fj, raw_pi, fj.poly3d, tolerance):
+                        hits.append({"face_a": fid_i, "face_b": fid_j, "group_a": fi.group, "group_b": fj.group})
+                        continue
             pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
-                        pierced = True
-                        break
+            for pts_e, d_e, d_lo, d_hi, p2_o in ((pi, di, da_min, da_max, p2j), (pj, dj, db_min, db_max, p2i)):
+                if pierced or not (d_lo < -stack_clear and d_hi > stack_clear):
+                    continue
+                n_e = len(pts_e)
+                for k in range(n_e):
+                    d0, d1 = d_e[k], d_e[(k + 1) % n_e]
+                    if ((d0 < -stack_clear and d1 > stack_clear) or (d0 > stack_clear and d1 < -stack_clear)) and 1.0e-4 < (t := d0 / (d0 - d1)) < 1.0 - 1.0e-4:
+                        p0, p1 = pts_e[k], pts_e[(k + 1) % n_e]
+                        if _point_in_polygon3d_precomp((p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2])), p2_o[0], p2_o[1], tolerance):
+                            pierced = True
+                            break
             # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
             if pierced and polygons is not None:
                 raw_pj = list(fj.poly3d)
