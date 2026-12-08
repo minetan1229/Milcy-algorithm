@@ -47,45 +47,13 @@ from milcy.interfaces import (
 )
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import folded_nose_thickness_m
-import platform
-import numpy as np
-from datetime import datetime, timezone
-
 from tools.calibrate_from_openfoam import (
+    CALIBRATION_AR_DOMAIN_META,
+    _build_provenance,
     _default_calibration_suite,
     build_calibration_point_from_vlm_cfd,
     compute_raw_vlm_x_ac_rel,
 )
-
-CALIBRATION_AR_DOMAIN_META: Dict[str, Any] = {
-    "portrait_a4_reachable_ar_range": [0.632, 1.210],
-    "uncovered_low_ar_range": [0.63, 0.99],
-    "next_recalibration_target_ar_range": [0.65, 1.21],
-    "naming_note": (
-        "cal_glider_high_ar (wingspan_ratio=0.88, winglet_angle_deg=55 deg) has measured "
-        "AR ~ 0.995 < cal_dart_narrow_no_winglet (AR ~ 1.181) because 55 deg upward winglets "
-        "reduce horizontal projected span; legacy ID is retained for offline report parity."
-    ),
-}
-
-
-def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
-    try:
-        git_commit = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            cwd=_REPO_ROOT,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except Exception:
-        git_commit = "unknown"
-    return {
-        "git_commit": git_commit,
-        "python_version": platform.python_version(),
-        "numpy_version": str(np.__version__),
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "command": command if command is not None else " ".join(sys.argv),
-    }
 
 VALID_TASKS = ("yplus", "gci", "pimple", "low_ar")
 WARM_START_FIELDS = ("U", "p", "k", "omega", "nut", "gammaInt", "ReThetat")
