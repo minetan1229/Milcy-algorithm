@@ -171,7 +171,7 @@ def quaternion_rates_from_body_omega(
 
 def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
     """Compute RK4 sub-step counts matching CPU scalar path without NaN/inf int64 casts."""
-    finite_mid = xp.where(xp.isfinite(lam_dt), xp.clip(lam_dt, 0.0, 192.0), 3.0)
+    finite_mid = xp.where(xp.isfinite(lam_dt), xp.minimum(xp.maximum(lam_dt, 0.0), 192.0), 3.0)
     n_mid = xp.minimum(128, xp.maximum(2, xp.ceil(finite_mid / 1.5).astype(xp.int64)))
     return xp.where(
         lam_dt <= 1.5,
@@ -181,7 +181,7 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
 
 
 class LightweightFlight6DoF:
-    _SCALAR_FASTPATH_MAX_BATCH: int = 64
+    _SCALAR_FASTPATH_MAX_BATCH: int = 128
     """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
@@ -377,16 +377,16 @@ class LightweightFlight6DoF:
 
             vx_safe = xp.where((xp.abs(vx) > 1e-6) | (xp.abs(vy) > 1e-6), vx, 1e-6)
             alpha = xp.arctan2(-vy, vx_safe)
-            beta = xp.arcsin(xp.clip(vz / safe_speed, -0.999, 0.999))
+            beta = xp.arcsin(xp.minimum(xp.maximum(vz / safe_speed, -0.999), 0.999))
 
             # Polar evaluation with smooth Hoerner post-stall blend
             a_abs = xp.abs(alpha)
-            t_s = xp.clip((a_abs - a_stall) * inv_stall_span, 0.0, 1.0)
+            t_s = xp.minimum(xp.maximum((a_abs - a_stall) * inv_stall_span, 0.0), 1.0)
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
             # Dynamic low-Re cd0 scaling from each polar's reference speed
-            cd0_dyn = cd0 * xp.clip((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70, 1.85)
+            cd0_dyn = cd0 * xp.minimum(xp.maximum((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70), 1.85)
             # SSOT calibrated attached-flow aerodynamics with CG-relative vortex lever arm
             with np.errstate(invalid="ignore", over="ignore"):
                 cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
@@ -447,7 +447,7 @@ class LightweightFlight6DoF:
             dv_bx = abx + r * vy - q * vz
             dv_by = aby + p * vz - r * vx
             vxy_sq = xp.maximum(vx * vx + vy * vy, 0.25)
-            alpha_dot = xp.where(moving, xp.clip((-vx * dv_by + vy * dv_bx) / vxy_sq, -25.0, 25.0), 0.0)
+            alpha_dot = xp.where(moving, xp.minimum(xp.maximum((-vx * dv_by + vy * dv_bx) / vxy_sq, -25.0), 25.0), 0.0)
             alpha_dot_hat = alpha_dot * c_ref / (2.0 * safe_speed)
 
             # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
@@ -510,48 +510,55 @@ class LightweightFlight6DoF:
         L_u = 3.0
         L_vw = 1.5
         zero_roll_gust = xp.zeros(B, dtype=xp.float64)
+        q_eff_c = 0.25 * self.rho * s_ref
+        lam_dt_coeff_arr = xp.maximum(xp.maximum(xp.maximum(xp.maximum(q_eff_c * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0]), q_eff_c * (c_ref * c_ref) * (xp.abs(cm_q_arr) + xp.abs(cm_adot_arr)) * xp.abs(I_inv[:, 2, 2])), q_eff_c * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])), (0.5 * self.rho * s_ref) * (xp.maximum(xp.abs(cl_alpha), 2.0) + cd0 + 2.0) / m), xp.maximum(xp.sqrt(0.5 * self.rho * s_ref * c_ref * xp.abs(cm_alpha) * xp.abs(I_inv[:, 2, 2])), xp.sqrt(0.5 * self.rho * s_ref * b_ref * xp.abs(cn_beta) * xp.abs(I_inv[:, 1, 1])))) * dt
+        orig_idx = np.arange(B, dtype=np.intp)
+        compacted = False
 
         sync_stride = 64 if self.backend.is_gpu else 1
         for step_idx in range(steps):
             if step_idx % sync_stride == 0 and not bool(xp.any(active)):
                 break
+            if not self.backend.is_gpu and int(np.count_nonzero(active)) < int(0.75 * len(active)):
+                if not compacted:
+                    out_y, out_t, out_max_alt, out_max_roll, out_steady, out_ld_sum, out_skim, out_tot, out_land, out_crash, out_div, compacted = y.copy(), flight_t.copy(), max_alt.copy(), max_roll.copy(), steady_steps.copy(), steady_ld_sum.copy(), skim_steps.copy(), total_steps.copy(), landed.copy(), crashed.copy(), diverged.copy(), True
+                else:
+                    di = orig_idx[~active]
+                    if len(di):
+                        out_y[di], out_t[di], out_max_alt[di], out_max_roll[di], out_steady[di], out_ld_sum[di], out_skim[di], out_tot[di], out_land[di], out_crash[di], out_div[di] = y[~active], flight_t[~active], max_alt[~active], max_roll[~active], steady_steps[~active], steady_ld_sum[~active], skim_steps[~active], total_steps[~active], landed[~active], crashed[~active], diverged[~active]
+                k = active
+                orig_idx, y, base_wind, gust_amp, gust_s1, gust_s2, gust_state, roll_gust_state, zero_roll_gust = orig_idx[k], y[k], base_wind[k], gust_amp[k], gust_s1[k], gust_s2[k], gust_state[k], roll_gust_state[k], zero_roll_gust[k]
+                m, s_ref, c_ref, b_ref, cl0, cl_alpha, cm0, cm_alpha, cd0, induced_k, cl_max, a_stall, cl_roll0, cn_yaw0, polhamus_kv, polhamus_cm_arr = m[k], s_ref[k], c_ref[k], b_ref[k], cl0[k], cl_alpha[k], cm0[k], cm_alpha[k], cd0[k], induced_k[k], cl_max[k], a_stall[k], cl_roll0[k], cn_yaw0[k], polhamus_kv[k], polhamus_cm_arr[k]
+                cm_q_arr, cm_adot_arr, cl_p_arr, cn_r_arr, ref_speed_arr, cd0_re_exp_arr, cl_beta, cn_beta, cy_beta, I_mat, I_inv, inv_stall_span, x_ac_rel, sm_post, lam_dt_coeff_arr = cm_q_arr[k], cm_adot_arr[k], cl_p_arr[k], cn_r_arr[k], ref_speed_arr[k], cd0_re_exp_arr[k], cl_beta[k], cn_beta[k], cy_beta[k], I_mat[k], I_inv[k], inv_stall_span[k], x_ac_rel[k], sm_post[k], lam_dt_coeff_arr[k]
+                flight_t, max_alt, max_roll, steady_steps, steady_ld_sum, skim_steps, total_steps, active, landed, crashed, diverged = flight_t[k], max_alt[k], max_roll[k], steady_steps[k], steady_ld_sum[k], skim_steps[k], total_steps[k], active[k], landed[k], crashed[k], diverged[k]
 
             if noise_all is not None:
+                n_step = noise_all[step_idx, orig_idx] if compacted else noise_all[step_idx]
                 v_air = xp.maximum(xp.sqrt(xp.sum((y[:, 3:6] - base_wind) ** 2, axis=1)), 1.5)
                 tau_u = xp.maximum(L_u / v_air, 4.0 * dt)
                 tau_vw = xp.maximum(L_vw / v_air, 4.0 * dt)
                 # Longitudinal u: 1st-order Dryden filter
                 dec_u = xp.exp(-dt / tau_u)
                 sig_u = xp.sqrt(xp.maximum(1.0 - dec_u * dec_u, 0.0))
-                gust_state[:, 0] = dec_u * gust_state[:, 0] + sig_u * gust_amp * noise_all[step_idx, :, 0]
+                gust_state[:, 0] = dec_u * gust_state[:, 0] + sig_u * gust_amp * n_step[:, 0]
                 # Vertical & lateral (v, w): exact 2nd-order Dryden shaping filter with numerator zero
                 dec_vw = xp.exp(-dt / tau_vw)
                 sig_vw = xp.sqrt(xp.maximum(1.0 - dec_vw * dec_vw, 0.0))
                 for ax in (1, 2):
-                    gust_s1[:, ax] = dec_vw * gust_s1[:, ax] + sig_vw * gust_amp * noise_all[step_idx, :, ax]
+                    gust_s1[:, ax] = dec_vw * gust_s1[:, ax] + sig_vw * gust_amp * n_step[:, ax]
                     gust_s2[:, ax] = dec_vw * gust_s2[:, ax] + (1.0 - dec_vw) * gust_s1[:, ax]
                     gust_state[:, ax] = dryden_c1 * gust_s1[:, ax] + dryden_c2 * gust_s2[:, ax]
                 # Decorrelated spanwise roll-gust channel (isotropic turbulence: <w_g * dw_g/dz> = 0)
-                roll_gust_state = dec_vw * roll_gust_state + sig_vw * gust_amp * noise_all[step_idx, :, 3]
+                roll_gust_state = dec_vw * roll_gust_state + sig_vw * gust_amp * n_step[:, 3]
                 roll_gust = 0.25 * roll_gust_state / L_vw
             else:
                 roll_gust = zero_roll_gust
 
             wind_now = base_wind + gust_state
 
-            # Adaptive RK4 sub-stepping when rotational or translational aero stiffness exceeds explicit RK4 stability
+            # Adaptive RK4 sub-stepping using precomputed rotational + translational stiffness coefficient
             v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
-            q_eff_v = 0.25 * self.rho * v_air_now * s_ref
-            lam_p = q_eff_v * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0])
-            lam_q = q_eff_v * (c_ref * c_ref) * (xp.abs(cm_q_arr) + xp.abs(cm_adot_arr)) * xp.abs(I_inv[:, 2, 2])
-            lam_r = q_eff_v * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])
-            lam_v = (0.5 * self.rho * v_air_now * s_ref) * (xp.maximum(xp.abs(cl_alpha), 2.0) + cd0 + 2.0) / m
-            q_dyn_now = 0.5 * self.rho * v_air_now * v_air_now * s_ref
-            wn_pitch = xp.sqrt(q_dyn_now * c_ref * xp.abs(cm_alpha) * xp.abs(I_inv[:, 2, 2]))
-            wn_yaw = xp.sqrt(q_dyn_now * b_ref * xp.abs(cn_beta) * xp.abs(I_inv[:, 1, 1]))
-            lam_damp = xp.maximum(xp.maximum(xp.maximum(lam_p, lam_q), lam_r), lam_v)
-            lam_max = xp.where(active, xp.maximum(lam_damp, xp.maximum(wn_pitch, wn_yaw)), 0.0)
-            lam_dt = lam_max * dt
+            lam_dt = xp.where(active, lam_dt_coeff_arr * v_air_now, 0.0)
             n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
             max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
             sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
@@ -590,7 +597,7 @@ class LightweightFlight6DoF:
             r11_s = 1.0 - 2.0 * (qx_s * qx_s + qz_s * qz_s)
             r12_s = 2.0 * (qy_s * qz_s - qw_s * qx_s)
             roll_rad = xp.arctan2(-r12_s, r11_s)
-            pitch_rad = xp.arcsin(xp.clip(r10_s, -1.0, 1.0))
+            pitch_rad = xp.arcsin(xp.minimum(xp.maximum(r10_s, -1.0), 1.0))
 
             roll_deg = xp.abs(roll_rad) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)
@@ -598,7 +605,7 @@ class LightweightFlight6DoF:
             pitch_deg = xp.abs(pitch_rad) * deg_per_rad
             is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (pitch_deg < 35.0) & (vx1 > 1.0)
             steady_steps = xp.where(is_steady, steady_steps + 1, steady_steps)
-            steady_ld_sum = xp.where(is_steady, steady_ld_sum + xp.clip(ld1, 0.0, 25.0), steady_ld_sum)
+            steady_ld_sum = xp.where(is_steady, steady_ld_sum + xp.minimum(xp.maximum(ld1, 0.0), 25.0), steady_ld_sum)
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
@@ -609,6 +616,10 @@ class LightweightFlight6DoF:
             y[:, 1] = xp.where(hit_ground, 0.0, y[:, 1])
 
             active = still_ok & (~hit_ground)
+
+        if compacted:
+            out_y[orig_idx], out_t[orig_idx], out_max_alt[orig_idx], out_max_roll[orig_idx], out_steady[orig_idx], out_ld_sum[orig_idx], out_skim[orig_idx], out_tot[orig_idx], out_land[orig_idx], out_crash[orig_idx], out_div[orig_idx] = y, flight_t, max_alt, max_roll, steady_steps, steady_ld_sum, skim_steps, total_steps, landed, crashed, diverged
+            y, flight_t, max_alt, max_roll, steady_steps, steady_ld_sum, skim_steps, total_steps, landed, crashed, diverged = out_y, out_t, out_max_alt, out_max_roll, out_steady, out_ld_sum, out_skim, out_tot, out_land, out_crash, out_div
 
         # Transfer final summary arrays back to host once
         y_h = self.backend.to_numpy(y)

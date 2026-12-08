@@ -71,15 +71,15 @@ def evaluate_attached_aero(
     cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * sign_a
 
     if cl_max is not None:
-        cl_lin_eff = xp.clip(cl_lin, -cl_max, cl_max)
-        cl_att = xp.clip(cl_lin_eff + cl_vortex_raw, -cl_max, cl_max)
+        cl_lin_eff = xp.minimum(xp.maximum(cl_lin, -cl_max), cl_max)
+        cl_att = xp.minimum(xp.maximum(cl_lin_eff + cl_vortex_raw, -cl_max), cl_max)
         cl_vortex = cl_att - cl_lin_eff
     else:
         cl_lin_eff = cl_lin
         cl_att = cl_lin_eff + cl_vortex_raw
         cl_vortex = cl_vortex_raw
 
-    cd_vortex = xp.abs(cl_vortex * xp.tan(xp.clip(alpha, -1.2, 1.2)))
+    cd_vortex = xp.abs(cl_vortex * xp.tan(xp.minimum(xp.maximum(alpha, -1.2), 1.2)))
     cd_att = cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + cd_vortex
     cm_vortex = (x_ac_rel + polhamus_cm_coeff) * cl_vortex
     cm_att = cm_lin + cm_vortex
