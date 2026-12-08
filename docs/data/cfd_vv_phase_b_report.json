@@ -10,7 +10,8 @@
     "openfoam_version": "OpenFOAM-v2512",
     "grid_execution_mpi_ranks": 1,
     "pimple_execution_mpi_ranks": 8,
-    "openmpi_oversubscribe": true
+    "openmpi_oversubscribe": true,
+    "reproducibility_note": "Original Phase B run used a temporary host script (/tmp/milcy_phase_b_pimple_mpi.py) not committed to git. Reproduce the closest in-repo workflow via `tools/run_openfoam_vv_suite.py --tasks gci,pimple` using the block resolutions, alpha=12.0 deg, and pimple endTime=0.5 s / maxCo=5.0 recorded in `run_context`."
   },
   "run_context": {
     "end_time_simplefoam": 250,
@@ -306,6 +307,7 @@
     "grid_coarse_phase_b",
     "grid_medium_phase_b",
     "grid_fine_phase_b",
-    "a12_steady_simplefoam"
+    "a12_steady_simplefoam",
+    "a12_pimple_unsteady"
   ]
 }
