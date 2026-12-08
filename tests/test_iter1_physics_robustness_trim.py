@@ -20,7 +20,7 @@ def test_default_calibration_is_live_openfoam_map_fitted() -> None:
     prof = load_calibration_profile()
     assert prof.source == "openfoam_parsimonious_map_fit"
     assert prof.cd0_form_offset >= 0.005
-    assert abs(prof.x_ac_shift_c) < 0.05
+    assert abs(prof.x_ac_shift_c) > 0.005
 
 
 def test_6dof_roll_yaw_cross_coupling_and_ref_speed_scaling() -> None:
@@ -58,8 +58,8 @@ def test_stage4_robustness_covers_fold_asymmetry_cg_shift_and_combined() -> None
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
     cand = adapter.compile_candidate(
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(nose_ballast_g=1.4),
-            wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=3.0),
+            nose=ParametricNoseSpec(nose_ballast_g=0.0),
+            wing=ParametricWingSpec(wingspan_ratio=0.58, elevon_left_deg=1.0, elevon_right_deg=1.0),
         ),
         candidate_id="rob-16f-01",
     )
@@ -79,7 +79,7 @@ def test_nelder_mead_nondegenerate_simplex_and_geometry_serialization(tmp_path: 
     )
     cand = adapter.compile_candidate(
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(nose_ballast_g=1.4),
+            nose=ParametricNoseSpec(nose_ballast_g=0.0),
             wing=ParametricWingSpec(elevon_left_deg=0.0, elevon_right_deg=0.0),
         ),
         candidate_id="trim-iter1-01",

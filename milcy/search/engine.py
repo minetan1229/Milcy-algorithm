@@ -9,11 +9,7 @@ from milcy.interfaces import AircraftCandidate, ParametricNoseSpec, ParametricOr
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import (
-    crossover_parametric_config,
-    mutate_parametric_config,
-    sample_diverse_config,
-)
+from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
 from milcy.search.surrogate import RBFSurrogateModel
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 
@@ -32,7 +28,7 @@ class MAPElitesEngine:
         migration_interval: int = 20,
         use_surrogate: bool = True,
         surrogate_oversample: int = 3,
-        surrogate_ucb_kappa: float = 1.2,
+        surrogate_ucb_kappa: float = 0.5,
         surrogate_min_samples: int = 12,
     ) -> None:
         self.archive = archive or MAPElitesGridArchive()
@@ -92,24 +88,23 @@ class MAPElitesEngine:
     def _select_parent_curiosity(
         self, island_idx: int
     ) -> Tuple[Optional[Tuple[int, int, int]], Optional[AircraftCandidate]]:
-        """Select parent via balanced uniform + softened curiosity across island/archive."""
+        """Select parent via softmax over per-island curiosity scores."""
         pool = self._islands[island_idx]
-        use_global = (not pool) or (self.archive.cells and self.rng.random() < 0.25)
-        if use_global:
+        if not pool:
             if not self.archive.cells:
                 return None, None
             keys = list(self.archive.cells.keys())
-            if self.rng.random() < 0.5:
-                chosen_key = self.rng.choice(keys)
-            else:
-                weights = [math.exp(0.35 * max(-5.0, min(5.0, self.archive.curiosity.get(k, 0.0)))) for k in keys]
-                chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
+            weights = [
+                math.exp(max(-5.0, min(5.0, self.archive.curiosity.get(k, 0.0)))) for k in keys
+            ]
+            chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
             return chosen_key, self.archive.cells[chosen_key][1]
+
         keys = list(pool.keys())
-        if self.rng.random() < 0.5:
-            return (k := self.rng.choice(keys)), pool[k]
         local_cur = self._island_curiosity[island_idx]
-        weights = [math.exp(0.35 * max(-5.0, min(5.0, local_cur.get(k, 0.0)))) for k in keys]
+        weights = [
+            math.exp(max(-5.0, min(5.0, local_cur.get(k, 0.0)))) for k in keys
+        ]
         chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
         return chosen_key, pool[chosen_key]
 
@@ -168,8 +163,9 @@ class MAPElitesEngine:
         )
         if not has_stable_seed:
             stable_cfg = ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.35, nose_ballast_g=1.3),
-                wing=ParametricWingSpec(wingspan_ratio=0.78, dihedral_deg=3.5, elevon_left_deg=3.0, elevon_right_deg=3.0),
+                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                wing=ParametricWingSpec(wingspan_ratio=0.58, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5),
+                paper_gsm=80.0,
             )
             stable_cand = self.adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed")
             valid_s, _ = validate_tier0(stable_cand)
@@ -216,29 +212,31 @@ class MAPElitesEngine:
                 continue
 
             adaptive_rate = min(0.85, base_mutation_rate * (1.0 + 0.05 * min(stagnation_steps, 10)))
-            use_explore = self.rng.random() < (0.45 - 0.25 * (float(it) / float(max(1, iterations - 1))))
             use_sail = (
-                (not use_explore)
-                and self.use_surrogate
+                self.use_surrogate
                 and self.surrogate.is_ready
                 and self.surrogate_oversample > 1
                 and (it % self.surrogate_oversample != 0)
             )
             pool_n = self.surrogate_oversample if use_sail else 1
             prop_cfgs: List[ParametricOrigamiConfig] = []
-            for p_idx in range(pool_n):
-                if use_explore:
-                    prop_cfgs.append(sample_diverse_config(self.rng))
-                    break
-                p_cand = parent if p_idx == 0 else (self._select_parent_curiosity(island_idx)[1] or parent)
-                base_cfg = p_cand.config
+            for _ in range(pool_n):
+                base_cfg = parent.config
                 if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
                     _, mate = self._select_parent_curiosity(island_idx)
-                    if mate is not None and mate is not p_cand:
-                        base_cfg = crossover_parametric_config(p_cand.config, mate.config, rng=self.rng)
-                prop_cfgs.append(mutate_parametric_config(base_cfg, mutation_rate=adaptive_rate, rng=self.rng))
+                    if mate is not None and mate is not parent:
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
+                prop_cfgs.append(
+                    mutate_parametric_config(
+                        base_cfg,
+                        mutation_rate=adaptive_rate,
+                        rng=self.rng,
+                    )
+                )
             if use_sail and len(prop_cfgs) > 1:
-                best_idx = self.surrogate.select_top_indices(prop_cfgs, k=1, kappa=self.surrogate_ucb_kappa)[0]
+                best_idx = self.surrogate.select_top_indices(
+                    prop_cfgs, k=1, kappa=self.surrogate_ucb_kappa
+                )[0]
                 mutated_cfg = prop_cfgs[best_idx]
             else:
                 mutated_cfg = prop_cfgs[0]

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import numpy as np
 import textwrap
 import sys
 from pathlib import Path
@@ -201,8 +203,8 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
         {
             "step": "⑧ & ⑨",
             "type": "山折り (Mountain)" if elevon >= 0.0 else "谷折り (Valley)",
-            "title": f"エレボントリム（仕上げ反り {elevon}°）",
-            "desc": f"主翼後縁（後ろ端）の{'赤線' if elevon >= 0.0 else '青線'}⑧⑨を指先で約1〜2mm（{elevon}度）{'上向き' if elevon >= 0.0 else '下向き'}に反らせます。",
+            "title": f"後縁斜めリフレックス折り＋ガセット（無切断・{elevon}°）",
+            "desc": f"主翼後縁の斜め折り線（{'赤線' if elevon >= 0.0 else '青線'}）⑧⑨とウィングレット後端ガセット折り線に沿って、切り込みなしで{elevon}度{'上向き' if elevon >= 0.0 else '下向き'}に折り上げます。",
         },
         {
             "step": "調整",
@@ -225,6 +227,38 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     return steps_out
 
 
+def _is_finite_real_number(val: Any) -> bool:
+    return (
+        isinstance(val, (int, float, np.number))
+        and not isinstance(val, (bool, np.bool_))
+        and math.isfinite(float(val))
+    )
+
+
+def _format_benchmark_subtitle(cid: str, cand_data: Any) -> str:
+    """Format Page 1 benchmark subtitle without fabricated fallback numbers."""
+    data = cand_data if isinstance(cand_data, dict) else {}
+    bench = data.get("benchmark") if isinstance(data.get("benchmark"), dict) else {}
+    mid = bench.get("mid_speed") if isinstance(bench.get("mid_speed"), dict) else {}
+    score_raw = bench.get("composite_score", data.get("composite_score"))
+    ft_raw = mid.get("flight_time_s")
+    dist_raw = mid.get("distance_m")
+    score_s = f"{float(score_raw):.4f}" if _is_finite_real_number(score_raw) else "N/A"
+    ft_s = f"{float(ft_raw):.2f}s" if _is_finite_real_number(ft_raw) else "N/A"
+    dist_s = f"{float(dist_raw):.2f}m" if _is_finite_real_number(dist_raw) else "N/A"
+    return f"機体ID: {cid} | 複合滑空スコア: {score_s} | 6DoF滞空時間: {ft_s} | 飛行距離: {dist_s}"
+
+
+def _build_tuning_tip_text(dihedral_deg: float) -> str:
+    """Build Page 2 aerodynamic tuning tips aligned with aircraft dihedral and 0-deg launch spec."""
+    return (
+        "1. 後縁トリム（エレボン）: 急降下（機首から落ちる）する場合は後ろ端を0.5mmずつ上に反らせてください。\n"
+        "   逆に失速（頭を上げて波打つ）する場合は、反りを少し戻して平らにします。\n"
+        f"2. 上反角の維持: 投げる前に正面から見て主翼が水平より約 {float(dihedral_deg):.1f}度 上がったV字形状（本機体設定値）であることを確認してください。\n"
+        "3. 投げ方: シミュレーション基準（水平 0° 射出）を目安に、力任せに投げず水平に滑らかに押し出すようにリリースし、実機の癖に応じて微調整します。"
+    )
+
+
 def render_a4_printable_sheet(
     cand_data: Dict[str, Any],
     out_path: Path,
@@ -242,9 +276,7 @@ def render_a4_printable_sheet(
     if not isinstance(cfg_d, dict) or not cfg_d:
         raise ValueError("Candidate JSON is missing required 'config' dictionary")
     cid = cand_data.get("candidate_id", "map-elite-plane")
-    bench = cand_data.get("benchmark", {})
-    mid = bench.get("mid_speed", {})
-    score = bench.get("composite_score", cand_data.get("composite_score", 0.0))
+    subtitle_text = _format_benchmark_subtitle(cid, cand_data)
 
     cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
@@ -253,11 +285,15 @@ def render_a4_printable_sheet(
     instructions = build_folding_instructions(cand.to_dict())
 
     # A4 dimensions in inches (210 x 297 mm)
-    # Page 1: Printable Crease Pattern (Actual 1:1 scale for direct folding)
-    fig = plt.figure(figsize=(210.0 / 25.4, 297.0 / 25.4), dpi=dpi)
+    # Page 1: Reference Preview Sheet (84% scaled preview; 1:1 full-size sheet is exported as *_max_fullsize.png)
+    fig = plt.figure(figsize=(8.27, 11.69), dpi=dpi)
 
-    # True 1:1 physical A4 scale: [0, 1] x [0, 1] maps directly to 210mm x 297mm
-    ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+    # True isotropic A4 aspect ratio (zero horizontal stretch: pw == ph)
+    margin_x = 0.08
+    pw = 1.0 - 2 * margin_x
+    ph = pw
+    margin_bottom = 0.06
+    ax = fig.add_axes([margin_x, margin_bottom, pw, ph])
 
     # Sheet rectangle border (Simulates A4 paper boundary)
     sheet_rect = patches.Rectangle(
@@ -283,6 +319,27 @@ def render_a4_printable_sheet(
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
+        if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
+            dx_n, dy_n = p1[0] - p0[0], p1[1] - p0[1]
+            if abs(dx_n) > 1.0e-9 or abs(dy_n) > 1.0e-9:
+                u_min, u_max = (0.0, 0.5) if slabel.endswith("_l") else (0.5, 1.0)
+                t_hits: list[float] = []
+                if abs(dx_n) > 1.0e-9:
+                    for ub in (u_min, u_max):
+                        t_v = (ub - p0[0]) / dx_n
+                        yv = p0[1] + t_v * dy_n
+                        if -1.0e-6 <= yv <= 1.0 + 1.0e-6:
+                            t_hits.append(t_v)
+                if abs(dy_n) > 1.0e-9:
+                    for vb in (0.0, 1.0):
+                        t_v = (vb - p0[1]) / dy_n
+                        xv = p0[0] + t_v * dx_n
+                        if u_min - 1.0e-6 <= xv <= u_max + 1.0e-6:
+                            t_hits.append(t_v)
+                if len(t_hits) >= 2:
+                    t_lo, t_hi = min(t_hits), max(t_hits)
+                    p0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(0.0, min(1.0, p0[1] + t_lo * dy_n)))
+                    p1 = (max(0.0, min(1.0, p0[0] + (t_hi - t_lo) * dx_n)), max(0.0, min(1.0, p0[1] + (t_hi - t_lo) * dy_n)))
         if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
             p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
         elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
@@ -293,18 +350,10 @@ def render_a4_printable_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            # Keep elevon fingertip-curl guide strictly inboard of winglet to avoid non-developable 90-deg crease crossing
-            wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-            wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
-            color = "#059669"  # Green = gentle fingertip curl (no sharp crease)
-            ls = (0, (2, 2))
-            lw = 1.8
+            # Draw uncut diagonal elevon and 4-valent winglet gusset creases verbatim from SSOT coordinates
+            color = "#059669" if "gusset" not in slabel else "#0d9488"
+            ls = (0, (4, 2)) if is_mtn else (0, (2, 2))
+            lw = 1.8 if "gusset" not in slabel else 1.5
         else:
             color = "#dc2626" if is_mtn else "#2563eb"  # Red = mountain, Blue = valley
             ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
@@ -334,7 +383,7 @@ def render_a4_printable_sheet(
     # Title & Headers outside paper area
     fig.text(
         0.5, 0.955,
-        "milcy 実機印刷用 A4 折り図テンプレート（型紙）",
+        "milcy A4 折り図テンプレート（84%縮小・参照用プレビュー）",
         fontsize=15,
         fontweight="bold",
         ha="center",
@@ -342,7 +391,7 @@ def render_a4_printable_sheet(
     )
     fig.text(
         0.5, 0.932,
-        f"機体ID: {cid} | 複合滑空スコア: {score:.4f} | 6DoF滞空時間: {mid.get('flight_time_s', 2.4):.2f}s | 飛行距離: {mid.get('distance_m', 4.5):.2f}m",
+        subtitle_text,
         fontsize=9,
         ha="center",
         color="#475569"
@@ -353,7 +402,7 @@ def render_a4_printable_sheet(
     ax.text(
         0.5, 0.04,
         "【線の見方】  赤の破線 ( - - - ) : 山折り (Mountain Fold)    ／    青の一点鎖線 ( - · - · ) : 谷折り (Valley Fold)\n"
-        "番号順（① → ② → ③ → ④胴体半分折り → ⑤主翼...）に折るだけで、航空工学的に最適な高性能グライダーが完成します。",
+        "丸番号バッジ（① → ② → ...）と併出力される Page 2 折り手順マニュアルに従って順に折ってください。",
         fontsize=8.5,
         ha="center",
         va="center",
@@ -387,15 +436,15 @@ def render_a4_printable_sheet(
         zorder=6
     )
 
-    # Exact 1:1 physical sheet bounds [0, 1] x [0, 1] == 210mm x 297mm
-    ax.set_xlim(0.0, 1.0)
-    ax.set_ylim(0.0, 1.0)
+    # Clean up axis ticks
+    ax.set_xlim(-0.02, 1.02)
+    ax.set_ylim(-0.02, 1.02)
     ax.axis("off")
 
     # Footer notice
     fig.text(
         0.5, 0.025,
-        "※A4普通紙に「等倍（倍率100% / ページに合わせない）」でプリントアウトしてご使用ください。",
+        "※本シートは参照用プレビュー（84%縮小表示）です。実機製作・1:1 原寸印刷は併出力される *_max_fullsize.png を等倍（倍率100%・フチなし）で印刷してください。",
         fontsize=8,
         ha="center",
         color="#64748b"
@@ -455,11 +504,30 @@ def render_a4_max_fullsize_sheet(
     badge_map = _build_dynamic_badge_map(genome.steps)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
-    wl_l_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_l" in str(st.label).lower()), None)
-    wl_r_u = next((st.crease_line[0][0] for st in genome.steps if "winglet_r" in str(st.label).lower()), None)
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
+        if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
+            dx_n, dy_n = p1[0] - p0[0], p1[1] - p0[1]
+            if abs(dx_n) > 1.0e-9 or abs(dy_n) > 1.0e-9:
+                u_min, u_max = (0.0, 0.5) if slabel.endswith("_l") else (0.5, 1.0)
+                t_hits: list[float] = []
+                if abs(dx_n) > 1.0e-9:
+                    for ub in (u_min, u_max):
+                        t_v = (ub - p0[0]) / dx_n
+                        yv = p0[1] + t_v * dy_n
+                        if -1.0e-6 <= yv <= 1.0 + 1.0e-6:
+                            t_hits.append(t_v)
+                if abs(dy_n) > 1.0e-9:
+                    for vb in (0.0, 1.0):
+                        t_v = (vb - p0[1]) / dy_n
+                        xv = p0[0] + t_v * dx_n
+                        if u_min - 1.0e-6 <= xv <= u_max + 1.0e-6:
+                            t_hits.append(t_v)
+                if len(t_hits) >= 2:
+                    t_lo, t_hi = min(t_hits), max(t_hits)
+                    p0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(0.0, min(1.0, p0[1] + t_lo * dy_n)))
+                    p1 = (max(0.0, min(1.0, p0[0] + (t_hi - t_lo) * dx_n)), max(0.0, min(1.0, p0[1] + (t_hi - t_lo) * dy_n)))
         if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
             p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
         elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
@@ -469,15 +537,9 @@ def render_a4_max_fullsize_sheet(
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
-            if "elevon_l" in slabel and wl_l_u is not None:
-                x0 = max(x0, wl_l_u + 0.025)
-                x1 = max(x0 + 0.02, x1 - 0.015)
-            elif "elevon_r" in slabel and wl_r_u is not None:
-                x1 = min(x1, wl_r_u - 0.025)
-                x0 = min(x1 - 0.02, x0 + 0.015)
-            color = "#059669"
-            ls = (0, (2, 2))
-            lw = 2.0
+            color = "#059669" if "gusset" not in slabel else "#0d9488"
+            ls = (0, (4, 2)) if is_mtn else (0, (2, 2))
+            lw = 2.0 if "gusset" not in slabel else 1.6
         else:
             color = "#dc2626" if is_mtn else "#2563eb"
             ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
@@ -665,19 +727,15 @@ def render_a4_step_manual(
 
     tip_ax.text(
         0.03, 0.80,
-        "【航空力学の極意】最長滑空のためのプロの投擲＆微調整テクニック",
+        "【機体調整ガイド】滑空テストのための投擲＆微調整ポイント",
         fontsize=10.5,
         fontweight="bold",
         color="#0369a1",
         zorder=2
     )
 
-    tip_text = (
-        "1. 後縁トリム（エレボン）: 急降下（機首から落ちる）する場合は後ろ端を0.5mmずつ上に反らせてください。\n"
-        "   逆に失速（頭を上げて波打つ）する場合は、反りを少し戻して平らにします。\n"
-        "2. 上反角の維持: 投げる前に正面から見て主翼が水平より約3〜4度だけ上がったV字形状であることを確認してください。\n"
-        "3. 投げ方: 力任せに投げず、水平からやや上向き（5度程度）に向けて滑らかに押し出すようにリリースします。"
-    )
+    cfg_p2 = ParametricOrigamiConfig.from_dict(cand_data.get("config", {}))
+    tip_text = _build_tuning_tip_text(cfg_p2.wing.dihedral_deg)
     tip_ax.text(
         0.03, 0.38,
         tip_text,

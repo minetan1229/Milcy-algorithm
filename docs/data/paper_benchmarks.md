@@ -1,21 +1,21 @@
 # Milcy-algorithm Multi-Seed Ablation & Baseline Benchmark
 
-- **Git Commit:** `870711cfe3c1` | **Seeds:** `[42, 43, 44, 45, 46, 47, 48, 49, 50, 51]` | **Iterations:** `250` | **Duration:** `6.0s`
-- **Archive AR Range:** `[0.62, 1.25]` (aligned to portrait-A4 reachable AR `[0.632, 1.210]`)
+Commit: `72168f0` | CFD Calibration: `1.3-openfoam-4param-map` | Seeds: [42, 43, 44, 45, 46, 47, 48, 49, 50, 51] | Iterations: 150 | Duration: 6.0s | Batch: 4 | MCTS: 12 | Grid: [6, 6, 6]
 
-## Reference Hand-Designed Baselines
+## Variant Comparison (Stage 2 + Stage 4 Robustness)
 
-| Reference Design | Composite Score | Low-Speed Dist (m) | Mid-Speed Dist (m) | Stage-4 Robustness | Valid |
+| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) | QD Score (mean +/- std; med / IQR) | Coverage (mean) | Stage 4 Robustness (mean +/- std; med / IQR) | p-val vs full (Best / QD / Rob) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full_milcy` | 149.0 | 0.817 +/- 0.039 (0.801 / 0.061) | 4.590 +/- 0.674 (4.769 / 0.898) | 0.031 | 0.596 +/- 0.123 (0.544 / 0.229) | - |
+| `no_surrogate` | 149.1 | 0.782 +/- 0.032 (0.791 / 0.045) | 4.645 +/- 0.897 (4.768 / 0.855) | 0.034 | 0.592 +/- 0.128 (0.594 / 0.200) | 0.1041 / 0.9097 / 1.0000 |
+| `no_perturbation` | 146.7 | 0.825 +/- 0.081 (0.795 / 0.028) | 4.905 +/- 1.574 (4.565 / 1.700) | 0.033 | 0.576 +/- 0.108 (0.577 / 0.202) | 0.6776 / 1.0000 / 0.4727 |
+| `no_mcts` | 148.4 | 0.831 +/- 0.051 (0.808 / 0.089) | 4.945 +/- 0.950 (5.050 / 1.200) | 0.034 | 0.658 +/- 0.089 (0.676 / 0.087) | 0.5708 / 0.4727 / 0.5205 |
+| `random_search` | 147.5 | 0.738 +/- 0.034 (0.732 / 0.052) | 3.727 +/- 0.304 (3.717 / 0.267) | 0.028 | 0.513 +/- 0.125 (0.481 / 0.084) | 0.0010 / 0.0036 / 0.1620 |
+
+## Hand-Designed Reference Baselines (Tier-0 Validated)
+
+| Reference Design | Tier 0 Valid | Composite Score | Low Speed Dist (m) | Mid Speed Dist (m) | Stage 4 Robustness |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `ref_classic_dart` | 0.4405 | 5.03 | 10.53 | 0.1794 | 1 |
-| `ref_balanced_glider` | 0.9963 | 6.96 | 15.52 | 0.7611 | 1 |
-| `ref_wide_glider` | 0.4517 | 9.71 | 14.40 | 0.7316 | 1 |
-
-## Multi-Seed Ablation & Baseline Comparison
-
-| Variant | Best Score (mean +/- std) | QD Score (mean +/- std) | Stage-4 (mean) | Coverage | Phys Evals | Wall (s) | p_Holm (Best) | Cliff's d (Best) | A12 (Best) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 1.443 +/- 0.039 | 41.007 +/- 4.275 | 0.696 | 0.220 | 238.2 | 28.98 | - | - | - |
-| `no_surrogate` | 1.381 +/- 0.062 | 41.880 +/- 2.960 | 0.729 | 0.242 | 241.7 | 27.16 | 0.0340 | +0.680 | 0.840 |
-| `no_perturbation` | 1.432 +/- 0.036 | 42.196 +/- 2.501 | 0.713 | 0.222 | 239.8 | 17.07 | 0.4961 | +0.190 | 0.595 |
-| `random_search` | 1.360 +/- 0.092 | 43.464 +/- 3.165 | 0.673 | 0.355 | 238.2 | 26.22 | 0.0903 | +0.540 | 0.770 |
+| `ref_classic_dart` | YES | 0.2507 | 5.08 | 8.73 | 0.2288 |
+| `ref_balanced_glider` | YES | 0.6174 | 8.80 | 14.73 | 0.3654 |
+| `ref_wide_glider` | YES | 0.5993 | 8.73 | 14.83 | 0.3014 |

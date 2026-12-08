@@ -42,6 +42,14 @@ def orthotropic_spanwise_modulus(
           and the material MD direction. If grain_angle_deg=0 (MD along x),
           then φ = 90° for spanwise bending.
     """
+    if not (
+        math.isfinite(e_md_pa)
+        and math.isfinite(anisotropy_ratio)
+        and math.isfinite(grain_angle_deg)
+        and math.isfinite(nu_md_cd)
+        and e_md_pa > 0.0
+    ):
+        return float("nan")
     e_cd = e_md_pa / max(anisotropy_ratio, 1.0)
     # Poisson's ratio in the transverse direction
     nu_cd_md = nu_md_cd * (e_cd / e_md_pa)

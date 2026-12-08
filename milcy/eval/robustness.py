@@ -1,4 +1,4 @@
-"""Stage 4 multi-dimensional robustness stress-test evaluator (10-flight single batch on CPU/GPU)."""
+"""Stage 4 multi-dimensional robustness stress-test evaluator (16-flight single batch on CPU/GPU)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from milcy.interfaces import AircraftCandidate, RobustnessReport
 class RobustnessEvaluator:
     """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb.
 
-    All 10 stress-test flights (5 Dryden seeds + 4 launch jitters + 1 high-pitch climb)
+    All 16 stress-test flights (5 Dryden seeds + 4 launch jitters + 1 high-pitch climb + 2 fold asymmetry + 2 CG shift + 2 combined disturbance)
     are executed in a single vectorized / GPU batch call via ``simulate_batch``.
     """
 
@@ -38,7 +38,7 @@ class RobustnessEvaluator:
         self.n_chord = int(n_chord)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
-        """Run all 10 stress tests in a single vectorized/GPU batch."""
+        """Run all 16 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
         if candidate.metadata.get("tier0_valid") is False:
             return RobustnessReport(
@@ -81,21 +81,42 @@ class RobustnessEvaluator:
         tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
             candidate, polar, speed_mps=10.0
         )
+        if not (
+            math.isfinite(tip_ratio)
+            and math.isfinite(flex_dih_deg)
+            and math.isfinite(stiff_factor)
+            and stiff_factor > 0.0
+            and tip_ratio <= 0.60
+        ):
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={
+                    "error": "aeroelastic_buckled",
+                    "aeroelastic_tip_ratio": float(tip_ratio),
+                    "stiffness_factor": float(stiff_factor),
+                },
+            )
         cl_beta_flex = (
             max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar.cl_beta is not None
             else None
         )
+        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
         polar_flex = replace(
             polar,
             dihedral_deg=polar.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_flex,
             cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
+            induced_k=polar.induced_k / foreshorten_eff,
         )
-        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch;
-        # +X fwd / +Y up / +Z right frame: adverse yaw has the same sign as roll moment)
-        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0010)
-        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0010)
+        # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch; right-hand +Y-up adverse yaw has same sign as roll)
+        polar_asym_pos = replace(polar, cl_roll0=polar.cl_roll0 + 0.0025, cn_yaw0=polar.cn_yaw0 + 0.0006)
+        polar_asym_neg = replace(polar, cl_roll0=polar.cl_roll0 - 0.0025, cn_yaw0=polar.cn_yaw0 - 0.0006)
         # Physics-scaled CG shift perturbations (+/- 4mm clip/fold shift):
         #   dCm_alpha = (dx_cg / c_ref) * CL_alpha,  dCm0 = (dx_cg / c_ref) * CL0
         dx_cg_m = 0.004

@@ -71,8 +71,9 @@ def evaluate_attached_aero(
     cl_vortex_raw = polhamus_kv * (sa * sa) * xp.abs(ca) * sign_a
 
     if cl_max is not None:
-        cl_lin_eff = xp.clip(cl_lin, -cl_max, cl_max)
-        cl_att = xp.clip(cl_lin_eff + cl_vortex_raw, -cl_max, cl_max)
+        cl_cap = xp.where(xp.isnan(cl_max), cl_max, xp.maximum(cl_max, 0.0))
+        cl_lin_eff = xp.clip(cl_lin, -cl_cap, cl_cap)
+        cl_att = xp.clip(cl_lin_eff + cl_vortex_raw, -cl_cap, cl_cap)
         cl_vortex = cl_att - cl_lin_eff
     else:
         cl_lin_eff = cl_lin
@@ -87,8 +88,9 @@ def evaluate_attached_aero(
 def evaluate_attached_aero_scalar(alpha: float, cl_lin: float, cm_lin: float, cd0: float, induced_k: float, polhamus_kv: float, x_ac_rel: float, polhamus_cm_coeff: float = 0.08, cl_max: Optional[float] = None, sa: Optional[float] = None, ca: Optional[float] = None) -> Tuple[float, float, float, float]:
     """NaN-preserving scalar SSOT mirror of evaluate_attached_aero for CPU 6DoF fastpath."""
     s_a, c_a = (math.sin(alpha) if sa is None else sa), (math.cos(alpha) if ca is None else ca)
-    cl_lin_eff, cl_v_raw = ((float("nan") if math.isnan(cl_max) else (-cl_max if cl_lin < -cl_max else (cl_max if cl_lin > cl_max else cl_lin))) if cl_max is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
+    cl_cap = (float("nan") if math.isnan(cl_max) else (0.0 if cl_max < 0.0 else cl_max)) if cl_max is not None else None
+    cl_lin_eff, cl_v_raw = ((float("nan") if math.isnan(cl_cap) else (-cl_cap if cl_lin < -cl_cap else (cl_cap if cl_lin > cl_cap else cl_lin))) if cl_cap is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
     cl_sum = cl_lin_eff + cl_v_raw
-    cl_att = (-cl_max if cl_sum < -cl_max else (cl_max if cl_sum > cl_max else cl_sum)) if cl_max is not None else cl_sum
+    cl_att = ((float("nan") if math.isnan(cl_cap) else (-cl_cap if cl_sum < -cl_cap else (cl_cap if cl_sum > cl_cap else cl_sum))) if cl_cap is not None else cl_sum)
     cl_v = cl_att - cl_lin_eff
     return cl_att, cl_v, cd0 + induced_k * (cl_lin_eff * cl_lin_eff) + abs(cl_v * math.tan(-1.2 if alpha < -1.2 else (1.2 if alpha > 1.2 else alpha))), cm_lin + (x_ac_rel + polhamus_cm_coeff) * cl_v

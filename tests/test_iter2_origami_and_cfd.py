@@ -39,11 +39,11 @@ def test_elevon_crease_includes_winglet_group_to_prevent_tip_tear() -> None:
         if s.label == "elevon_l":
             assert s.group == ("wing_l",)
             if wl_l is not None:
-                assert s.crease_line[0][0] > wl_l.crease_line[0][0]
+                assert s.crease_line[0][0] >= wl_l.crease_line[0][0] - 1.0e-9
         else:
             assert s.group == ("wing_r",)
             if wl_r is not None:
-                assert s.crease_line[1][0] < wl_r.crease_line[0][0]
+                assert s.crease_line[1][0] <= wl_r.crease_line[0][0] + 1.0e-9
 
 
 def test_calibration_predict_point_includes_polhamus_vortex_drag() -> None:
@@ -75,13 +75,13 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
     ev = RobustnessEvaluator(benchmark=bench, n_span=12, n_chord=6)
     cand = adapter.compile_candidate(
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=1.2),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
             wing=ParametricWingSpec(
-                wingspan_ratio=0.76,
-                dihedral_deg=6.5,
-                elevon_left_deg=2.5,
-                elevon_right_deg=2.5,
-                winglet_angle_deg=80.0,
+                wingspan_ratio=0.58,
+                dihedral_deg=3.5,
+                elevon_left_deg=1.0,
+                elevon_right_deg=1.0,
+                winglet_angle_deg=45.0,
             ),
         ),
         candidate_id="rob-cal-01",

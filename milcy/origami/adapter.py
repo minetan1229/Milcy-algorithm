@@ -8,10 +8,8 @@ Navigation Guide:
 
 from __future__ import annotations
 
-from dataclasses import asdict
-import hashlib
-import json
 import math
+import uuid
 import numpy as np
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -22,7 +20,7 @@ from milcy.interfaces import (
     AirframeGeometry,
     ParametricOrigamiConfig,
 )
-from milcy.origami.domain import FoldedFace, _dot3, _project_polygon, _sub3, Vec3
+from milcy.origami.domain import FoldedFace, Vec3
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
@@ -92,23 +90,6 @@ def detect_strict_self_intersections(
         tolerance=tolerance,
         polygons=polygons,
     )
-    if hits and polygons is not None:
-        from milcy.origami.genome import _panels_intersect
-
-        fmap_hit = {int(f.fid): f for f in faces}
-        filtered_hits: List[Dict[str, Any]] = []
-        for h in hits:
-            fa_h = fmap_hit.get(int(h["face_a"]))
-            fb_h = fmap_hit.get(int(h["face_b"]))
-            if (
-                fa_h is not None
-                and fb_h is not None
-                and abs(_dot3(fa_h.normal, fb_h.normal)) < 0.995
-                and not _panels_intersect(fa_h, fb_h, fa_h.poly3d, fb_h.poly3d, tolerance)
-            ):
-                continue
-            filtered_hits.append(h)
-        hits = filtered_hits
     seen_pairs = {
         (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
         for h in hits
@@ -119,51 +100,31 @@ def detect_strict_self_intersections(
     }
 
     count = len(faces)
-    polys: List[Sequence[Tuple[float, float, float]]] = [
-        (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
-    ]
-    eps_box = max(float(tolerance), 1.6e-3)
-    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
-    for idx, pts in enumerate(polys):
-        if len(pts) < 3:
+    edge_eps = max(float(tolerance), 1.0e-5)
+    polys = [(polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces]
+    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = []
+    for poly in polys:
+        if len(poly) < 3:
+            aabbs.append(None)
             continue
-        x0 = x1 = pts[0][0]
-        y0 = y1 = pts[0][1]
-        z0 = z1 = pts[0][2]
-        for k in range(1, len(pts)):
-            px, py, pz = pts[k]
-            if px < x0:
-                x0 = px
-            elif px > x1:
-                x1 = px
-            if py < y0:
-                y0 = py
-            elif py > y1:
-                y1 = py
-            if pz < z0:
-                z0 = pz
-            elif pz > z1:
-                z1 = pz
-        aabbs[idx] = (x0 - eps_box, x1 + eps_box, y0 - eps_box, y1 + eps_box, z0 - eps_box, z1 + eps_box)
-
+        x0, y0, z0 = poly[0]
+        x1, y1, z1 = x0, y0, z0
+        for px, py, pz in poly[1:]:
+            x0, x1 = (px if px < x0 else x0), (px if px > x1 else x1)
+            y0, y1 = (py if py < y0 else y0), (py if py > y1 else y1)
+            z0, z1 = (pz if pz < z0 else z0), (pz if pz > z1 else z1)
+        aabbs.append((x0, x1, y0, y1, z0, z1))
     for i in range(count):
-        bi = aabbs[i]
-        if bi is None:
+        ai = aabbs[i]
+        if ai is None:
             continue
-        fi = faces[i]
-        pi = polys[i]
-        raw_pi = fi.poly3d
-        ix0, ix1, iy0, iy1, iz0, iz1 = bi
-        fid_i = fi.fid
+        fi, pi, raw_pi = faces[i], polys[i], faces[i].poly3d
         for j in range(i + 1, count):
-            bj = aabbs[j]
-            if bj is None:
-                continue
-            if ix1 < bj[0] or bj[1] < ix0 or iy1 < bj[2] or bj[3] < iy0 or iz1 < bj[4] or bj[5] < iz0:
+            aj = aabbs[j]
+            if aj is None or ai[1] < aj[0] - edge_eps or aj[1] < ai[0] - edge_eps or ai[3] < aj[2] - edge_eps or aj[3] < ai[2] - edge_eps or ai[5] < aj[4] - edge_eps or aj[5] < ai[4] - edge_eps:
                 continue
             fj = faces[j]
-            fid_j = fj.fid
-            pair_key = (fid_i, fid_j) if fid_i < fid_j else (fid_j, fid_i)
+            pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
             if pair_key in adjacent or pair_key in seen_pairs:
                 continue
             pj = polys[j]
@@ -196,21 +157,6 @@ def detect_strict_self_intersections(
                     + fi.normal[2] * fj.normal[2]
                 )
                 if n_dot > 0.99:
-                    edge_eps = max(float(tolerance), 1.0e-5)
-                    # Reject only when all vertices of pj lie strictly on one side of pi's plane
-                    nx_i, ny_i, nz_i = fi.normal
-                    p0x, p0y, p0z = pi[0]
-                    sep_thresh = edge_eps + 1.0e-5
-                    d_min = math.inf
-                    d_max = -math.inf
-                    for qx, qy, qz in pj:
-                        dk = (qx - p0x) * nx_i + (qy - p0y) * ny_i + (qz - p0z) * nz_i
-                        if dk < d_min:
-                            d_min = dk
-                        if dk > d_max:
-                            d_max = dk
-                    if d_min > sep_thresh or d_max < -sep_thresh:
-                        continue
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
                     for ki in range(len(pi)):
                         a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
@@ -220,29 +166,6 @@ def detect_strict_self_intersections(
                                 break
                         if pierced:
                             break
-                    # Exclude artificial V-keel inward layer-separation collisions when unseparated poly3d do not cross
-                    if pierced and polygons is not None:
-                        raw_pj = fj.poly3d
-                        raw_cross = any(
-                            segments_cross(
-                                raw_pi[ki],
-                                raw_pi[(ki + 1) % len(raw_pi)],
-                                raw_pj[kj],
-                                raw_pj[(kj + 1) % len(raw_pj)],
-                                edge_eps,
-                            )
-                            for ki in range(len(raw_pi))
-                            for kj in range(len(raw_pj))
-                        )
-                        if not raw_cross:
-                            raw_cross = any(
-                                _segment_pierces_polygon_3d(raw_pi[k], raw_pi[(k + 1) % len(raw_pi)], raw_pj, fj.normal, tolerance)
-                                for k in range(len(raw_pi))
-                            ) or any(
-                                _segment_pierces_polygon_3d(raw_pj[k], raw_pj[(k + 1) % len(raw_pj)], raw_pi, fi.normal, tolerance)
-                                for k in range(len(raw_pj))
-                            )
-                        pierced = raw_cross
 
             if pierced:
                 seen_pairs.add(pair_key)
@@ -265,44 +188,23 @@ def _compute_true_silhouette_area_m2(
     """Compute non-overlapping horizontal (x-z) silhouette planform area via scanline."""
     if not faces:
         return 0.0
-    min_x = math.inf
-    max_x = -math.inf
-    min_z = math.inf
-    max_z = -math.inf
-    # Precompute z-bounds and non-horizontal edges per polygon; keep exact mul/div order for bit parity.
-    poly_edges: List[Tuple[float, float, List[Tuple[float, float, float, float]]]] = []
+    xs: List[float] = []
+    zs: List[float] = []
+    polys: List[List[Tuple[float, float]]] = []
     for face in faces:
-        poly3 = face.poly3d
-        m = len(poly3)
-        if m < 3:
+        if len(face.poly3d) < 3:
             continue
-        p2 = [(float(pt[0]), float(pt[2])) for pt in poly3]
-        pz0 = pz1 = p2[0][1]
+        p2 = [(float(pt[0]), float(pt[2])) for pt in face.poly3d]
+        polys.append(p2)
         for px, pz in p2:
-            if px < min_x:
-                min_x = px
-            if px > max_x:
-                max_x = px
-            if pz < pz0:
-                pz0 = pz
-            elif pz > pz1:
-                pz1 = pz
-        if pz0 < min_z:
-            min_z = pz0
-        if pz1 > max_z:
-            max_z = pz1
-        edges: List[Tuple[float, float, float, float]] = []
-        for k in range(m):
-            ax, az = p2[k]
-            bx, bz = p2[(k + 1) % m]
-            if az != bz:
-                edges.append((ax, az, bx, bz))
-        if edges:
-            poly_edges.append((pz0, pz1, edges))
+            xs.append(px)
+            zs.append(pz)
 
-    if not poly_edges:
+    if not polys:
         return 0.0
 
+    min_x, max_x = min(xs), max(xs)
+    min_z, max_z = min(zs), max(zs)
     nx = max(1, min(400, int(math.ceil((max_x - min_x) / cell_m))))
     nz = max(1, min(400, int(math.ceil((max_z - min_z) / cell_m))))
     dx = max((max_x - min_x) / nx, 1.0e-6)
@@ -312,11 +214,12 @@ def _compute_true_silhouette_area_m2(
     for row in range(nz):
         z_line = min_z + (row + 0.5) * dz
         intervals: List[Tuple[float, float]] = []
-        for pz0, pz1, edges in poly_edges:
-            if z_line < pz0 or z_line >= pz1:
-                continue
+        for poly in polys:
             crossings: List[float] = []
-            for ax, az, bx, bz in edges:
+            m = len(poly)
+            for k in range(m):
+                ax, az = poly[k]
+                bx, bz = poly[(k + 1) % m]
                 if (az <= z_line < bz) or (bz <= z_line < az):
                     t = (z_line - az) / (bz - az)
                     crossings.append(ax + t * (bx - ax))
@@ -355,52 +258,66 @@ def _compute_mesh_inertia_tensor(
     """
     if not faces or mass_kg <= 0.0:
         return None, None
-    cg = np.asarray(cg_m, dtype=float)
+    cgx = float(cg_m[0])
+    cgy = float(cg_m[1])
+    cgz = float(cg_m[2])
     tri_areas: List[float] = []
     tri_m2: List[Tuple[float, float, float, float, float, float]] = []
     for f in faces:
         poly = getattr(f, "poly3d", None)
         if not poly or len(poly) < 3:
             continue
-        arr = np.asarray(poly, dtype=float)
-        if arr.ndim != 2 or arr.shape[1] != 3:
+        if len(poly[0]) != 3:
             continue
-        v0 = arr[0] - cg
-        for k in range(1, len(arr) - 1):
-            v1 = arr[k] - cg
-            v2 = arr[k + 1] - cg
-            e1x, e1y, e1z = float(v1[0] - v0[0]), float(v1[1] - v0[1]), float(v1[2] - v0[2])
-            e2x, e2y, e2z = float(v2[0] - v0[0]), float(v2[1] - v0[1]), float(v2[2] - v0[2])
-            cx_a = e1y * e2z - e1z * e2y
-            cy_a = e1z * e2x - e1x * e2z
-            cz_a = e1x * e2y - e1y * e2x
-            area = 0.5 * math.sqrt(cx_a * cx_a + cy_a * cy_a + cz_a * cz_a)
+        p0 = poly[0]
+        v0x = float(p0[0]) - cgx
+        v0y = float(p0[1]) - cgy
+        v0z = float(p0[2]) - cgz
+        for k in range(1, len(poly) - 1):
+            p1 = poly[k]
+            p2 = poly[k + 1]
+            v1x = float(p1[0]) - cgx
+            v1y = float(p1[1]) - cgy
+            v1z = float(p1[2]) - cgz
+            v2x = float(p2[0]) - cgx
+            v2y = float(p2[1]) - cgy
+            v2z = float(p2[2]) - cgz
+            e1x = v1x - v0x
+            e1y = v1y - v0y
+            e1z = v1z - v0z
+            e2x = v2x - v0x
+            e2y = v2y - v0y
+            e2z = v2z - v0z
+            cx = e1y * e2z - e1z * e2y
+            cy = e1z * e2x - e1x * e2z
+            cz = e1x * e2y - e1y * e2x
+            area = 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
             if area <= 1.0e-12:
                 continue
             # Exact second moments of a uniform triangle about cg
-            xx = (v0[0]*v0[0] + v1[0]*v1[0] + v2[0]*v2[0] + v0[0]*v1[0] + v1[0]*v2[0] + v2[0]*v0[0]) / 6.0
-            yy = (v0[1]*v0[1] + v1[1]*v1[1] + v2[1]*v2[1] + v0[1]*v1[1] + v1[1]*v2[1] + v2[1]*v0[1]) / 6.0
-            zz = (v0[2]*v0[2] + v1[2]*v1[2] + v2[2]*v2[2] + v0[2]*v1[2] + v1[2]*v2[2] + v2[2]*v0[2]) / 6.0
+            xx = (v0x*v0x + v1x*v1x + v2x*v2x + v0x*v1x + v1x*v2x + v2x*v0x) / 6.0
+            yy = (v0y*v0y + v1y*v1y + v2y*v2y + v0y*v1y + v1y*v2y + v2y*v0y) / 6.0
+            zz = (v0z*v0z + v1z*v1z + v2z*v2z + v0z*v1z + v1z*v2z + v2z*v0z) / 6.0
             xy = (
-                2.0 * (v0[0]*v0[1] + v1[0]*v1[1] + v2[0]*v2[1])
-                + v0[0]*v1[1] + v1[0]*v0[1]
-                + v1[0]*v2[1] + v2[0]*v1[1]
-                + v2[0]*v0[1] + v0[0]*v2[1]
+                2.0 * (v0x*v0y + v1x*v1y + v2x*v2y)
+                + v0x*v1y + v1x*v0y
+                + v1x*v2y + v2x*v1y
+                + v2x*v0y + v0x*v2y
             ) / 12.0
             xz = (
-                2.0 * (v0[0]*v0[2] + v1[0]*v1[2] + v2[0]*v2[2])
-                + v0[0]*v1[2] + v1[0]*v0[2]
-                + v1[0]*v2[2] + v2[0]*v1[2]
-                + v2[0]*v0[2] + v0[0]*v2[2]
+                2.0 * (v0x*v0z + v1x*v1z + v2x*v2z)
+                + v0x*v1z + v1x*v0z
+                + v1x*v2z + v2x*v1z
+                + v2x*v0z + v0x*v2z
             ) / 12.0
             yz = (
-                2.0 * (v0[1]*v0[2] + v1[1]*v1[2] + v2[1]*v2[2])
-                + v0[1]*v1[2] + v1[1]*v0[2]
-                + v1[1]*v2[2] + v2[1]*v1[2]
-                + v2[1]*v0[2] + v0[1]*v2[2]
+                2.0 * (v0y*v0z + v1y*v1z + v2y*v2z)
+                + v0y*v1z + v1y*v0z
+                + v1y*v2z + v2y*v1z
+                + v2y*v0z + v0y*v2z
             ) / 12.0
             tri_areas.append(area)
-            tri_m2.append((float(xx), float(yy), float(zz), float(xy), float(xz), float(yz)))
+            tri_m2.append((xx, yy, zz, xy, xz, yz))
     total_area = sum(tri_areas)
     if total_area <= 1.0e-12:
         return None, None
@@ -427,138 +344,10 @@ def _compute_mesh_inertia_diag(
     return diag
 
 
-_TIER0_LAYER_ALPHA: float = 0.30
-
-
-def detect_hinge_layer_penetrations(
-    pattern: Any,
-    faces: Sequence[FoldedFace],
-    layers: Any,
-) -> List[Dict[str, Any]]:
-    """O(|E_links| * F_coplanar) topological hinge-layer penetration check (Justin / Bern-Hayes).
-
-    For each flat-fold hinge link between coplanar faces (A, B) with layer indices
-    L(A) and L(B), verifies that no third coplanar face C with min(L(A), L(B)) < L(C) < max(L(A), L(B))
-    contains the hinge midpoint strictly in its projected 2D interior.
-    """
-    if pattern is None or layers is None or not faces:
-        return []
-    pfaces = list(pattern.faces) if hasattr(pattern, "faces") else []
-    if not pfaces:
-        return []
-    fmap = {f.fid: f for f in faces}
-    l_index: Dict[int, int] = getattr(layers, "index", {})
-    l_ref: Dict[int, Tuple[float, float, float]] = getattr(layers, "reference", {})
-
-    # Pre-cache projected 2D polygons and AABBs per (fid, ref) on demand
-    proj_cache: Dict[Tuple[int, Tuple[float, float, float]], Tuple[List[Tuple[float, float]], float, float, float, float]] = {}
-
-    def _get_proj(face: FoldedFace, ref: Tuple[float, float, float]) -> Tuple[List[Tuple[float, float]], float, float, float, float]:
-        key = (face.fid, ref)
-        cached = proj_cache.get(key)
-        if cached is not None:
-            return cached
-        poly2 = _project_polygon(face.poly3d, ref)
-        xs = [p[0] for p in poly2]
-        ys = [p[1] for p in poly2]
-        res = (poly2, min(xs), max(xs), min(ys), max(ys))
-        proj_cache[key] = res
-        return res
-
-    hits: List[Dict[str, Any]] = []
-    seen_edges: set[Tuple[int, int, str]] = set()
-    for pf in pfaces:
-        fa = fmap.get(pf.fid)
-        if fa is None or not fa.poly3d or not pf.poly3d:
-            continue
-        la_idx = l_index.get(fa.fid)
-        ref_a = l_ref.get(fa.fid)
-        if la_idx is None or ref_a is None:
-            continue
-        dy = fa.poly3d[0][1] - pf.poly3d[0][1]
-        for lk in getattr(pf, "links", ()):
-            nb_fid = int(getattr(lk, "neighbour_fid", -1))
-            fb = fmap.get(nb_fid)
-            if fb is None:
-                continue
-            edge_key = (min(fa.fid, fb.fid), max(fa.fid, fb.fid), str(getattr(lk, "key", "")))
-            if edge_key in seen_edges:
-                continue
-            seen_edges.add(edge_key)
-            if abs(_dot3(fa.normal, fb.normal)) < 0.9999:
-                continue
-            lb_idx = l_index.get(fb.fid)
-            if lb_idx is None:
-                continue
-            lo_l, hi_l = (la_idx, lb_idx) if la_idx < lb_idx else (lb_idx, la_idx)
-            if hi_l - lo_l <= 1:
-                continue
-            a_pt, b_pt = lk.a, lk.b
-            if math.sqrt((b_pt[0] - a_pt[0]) ** 2 + (b_pt[1] - a_pt[1]) ** 2 + (b_pt[2] - a_pt[2]) ** 2) <= 5.0e-4:
-                continue
-            # Sample 3 interior points t in {0.2, 0.5, 0.8} along the hinge segment so
-            # asymmetric near-endpoint piercings missed by midpoint-only checks are caught.
-            s_pts = [
-                (
-                    a_pt[0] + frac * (b_pt[0] - a_pt[0]),
-                    a_pt[1] + frac * (b_pt[1] - a_pt[1]) + dy,
-                    a_pt[2] + frac * (b_pt[2] - a_pt[2]),
-                )
-                for frac in (0.2, 0.5, 0.8)
-            ]
-            p_samples = _project_polygon(s_pts, ref_a)
-            for fc in faces:
-                if fc.fid == fa.fid or fc.fid == fb.fid:
-                    continue
-                lc_idx = l_index.get(fc.fid)
-                if lc_idx is None or not (lo_l < lc_idx < hi_l):
-                    continue
-                if abs(_dot3(fc.normal, fa.normal)) < 0.9999:
-                    continue
-                if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
-                    continue
-                poly_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
-                m_c = len(poly_c)
-                pierced_c = False
-                for mx, my in p_samples:
-                    if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
-                        continue
-                    inside = False
-                    on_edge = False
-                    for k in range(m_c):
-                        ax, ay = poly_c[k]
-                        bx, by = poly_c[(k + 1) % m_c]
-                        ex, ey = bx - ax, by - ay
-                        l2 = ex * ex + ey * ey
-                        if l2 > 1.0e-18:
-                            t = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
-                            if math.hypot(mx - (ax + t * ex), my - (ay + t * ey)) < 1.0e-4:
-                                on_edge = True
-                                break
-                        if (ay > my) != (by > my) and mx < ax + (my - ay) * (bx - ax) / (by - ay):
-                            inside = not inside
-                    if inside and not on_edge:
-                        pierced_c = True
-                        break
-                if pierced_c:
-                    hits.append(
-                        {
-                            "face_a": int(fa.fid),
-                            "face_b": int(fb.fid),
-                            "pierced_face": int(fc.fid),
-                            "group_a": fa.group,
-                            "group_b": fb.group,
-                            "pierced_group": fc.group,
-                            "type": "hinge_layer_penetration",
-                        }
-                    )
-    return hits
-
-
 _ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
 
 
-def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = True) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
+def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int, int]]] = None, max_gap_m: float = 1.0e-3, direct_link_max_gap_m: float = 2.0e-4, allow_elevon_slit: bool = False, max_elevon_slit_gap_m: float = 0.0) -> Tuple[bool, float, List[Tuple[str, str, float, float]]]:
     """O(|E_links|) 3D seam continuity check along shared flat-sheet edges."""
     faces = list(pattern.faces) if hasattr(pattern, "faces") else list(pattern)
     if len(faces) < 2:
@@ -582,9 +371,13 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
         fi, fj = faces[i], faces[j]
         gi, gj = str(getattr(fi, "group", "")), str(getattr(fj, "group", ""))
         is_dir = (min(fid_i, fid_j), max(fid_i, fid_j)) in direct
-        if allow_elevon_slit and frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS:
-            continue
-        ri, ti, rj, tj, thresh = fi.rot, fi.trans, fj.rot, fj.trans, (direct_link_max_gap_m if is_dir else max_gap_m)
+        is_slit_pair = (not is_dir) and (frozenset((gi, gj)) in _ELEVON_SLIT_PAIRS)
+        ri, ti, rj, tj = fi.rot, fi.trans, fj.rot, fj.trans
+        thresh = (
+            direct_link_max_gap_m
+            if is_dir
+            else (max_elevon_slit_gap_m if (allow_elevon_slit and is_slit_pair) else max_gap_m)
+        )
         for a0x, a0z, _, _, dx, dz, la in face_edges[i]:
             for b0x, b0z, b1x, b1z, _, _, _ in face_edges[j]:
                 if abs(dx*(b0z-a0z)-dz*(b0x-a0x)) > 1.0e-5 or abs(dx*(b1z-a0z)-dz*(b1x-a0x)) > 1.0e-5:
@@ -594,7 +387,8 @@ def check_uncut_continuity(pattern: Any, adjacency: Optional[Sequence[Tuple[int,
                 if hi - lo <= 5.0e-4:
                     continue
                 pm = max(math.sqrt(sum(((ri[c][0]*(a0x+s*dx)+ri[c][2]*(a0z+s*dz)+ti[c])-(rj[c][0]*(a0x+s*dx)+rj[c][2]*(a0z+s*dz)+tj[c]))**2 for c in (0, 1, 2))) for s in (lo, hi))
-                worst_gap = max(worst_gap, pm)
+                if not (allow_elevon_slit and is_slit_pair and pm <= thresh):
+                    worst_gap = max(worst_gap, pm)
                 if pm > thresh:
                     viols.append((gi, gj, (hi - lo) * 1000.0, pm * 1000.0))
     return (len(viols) == 0), worst_gap, viols
@@ -662,25 +456,23 @@ def extract_airframe_geometry(
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
             planform_area = _compute_true_silhouette_area_m2(faces)
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
-            adj = adjacent_panel_pairs(geometry_obj.pattern)
-            sep_polys = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
+            adj = getattr(geometry_obj, "_cached_adj_pairs", None)
+            if adj is None:
+                adj = adjacent_panel_pairs(geometry_obj.pattern)
+                setattr(geometry_obj, "_cached_adj_pairs", adj)
+            sep_polys = separated_polygons(geometry_obj, alpha=0.30)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
-            layers_info = getattr(geometry_obj, "layers", None)
-            hinge_hits = detect_hinge_layer_penetrations(geometry_obj.pattern, faces, layers_info)
-            if hinge_hits:
-                strict_hits = list(strict_hits) + hinge_hits
-                fold_valid = False
             penetrations_count = len(strict_hits)
-            if layers_info is not None and bool(getattr(layers_info, "has_cycle", False)):
+            layers_info = getattr(geometry_obj, "layers", None)
+            if layers_info is not None and (
+                bool(getattr(layers_info, "has_cycle", False))
+                or int(getattr(layers_info, "taco_tortilla_violations", 0)) > 0
+            ):
                 fold_valid = False
-            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj)[0]:
+            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)[0]:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
-                try:
-                    setattr(geometry_obj, "_tier0_grip_report_cache", report)
-                except Exception:
-                    pass
                 keel_height = float(report.grip_height_m)
                 keel_length = float(report.grip_length_m)
                 keel_layers = int(report.grip_layers)
@@ -729,6 +521,53 @@ def validate_tier0(
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
+    cfg = getattr(candidate, "config", None)
+    if cfg is not None:
+        cfg_fields = [
+            ("paper_gsm", getattr(cfg, "paper_gsm", None)),
+            ("grain_angle_deg", getattr(cfg, "grain_angle_deg", None)),
+        ]
+        nose_cfg = getattr(cfg, "nose", None)
+        if nose_cfg is not None:
+            cfg_fields.extend([
+                ("nose.fold_count", getattr(nose_cfg, "fold_count", None)),
+                ("nose.nose_ballast_g", getattr(nose_cfg, "nose_ballast_g", None)),
+                ("nose.nose_length_ratio", getattr(nose_cfg, "nose_length_ratio", None)),
+                ("nose.taper_ratio", getattr(nose_cfg, "taper_ratio", None)),
+            ])
+        keel_cfg = getattr(cfg, "keel", None)
+        if keel_cfg is not None:
+            cfg_fields.extend([
+                ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", None)),
+                ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", None)),
+            ])
+        wing_cfg = getattr(cfg, "wing", None)
+        if wing_cfg is not None:
+            cfg_fields.extend([
+                ("wing.wingspan_ratio", getattr(wing_cfg, "wingspan_ratio", None)),
+                ("wing.dihedral_deg", getattr(wing_cfg, "dihedral_deg", None)),
+                ("wing.elevon_left_deg", getattr(wing_cfg, "elevon_left_deg", None)),
+                ("wing.elevon_right_deg", getattr(wing_cfg, "elevon_right_deg", None)),
+                ("wing.winglet_angle_deg", getattr(wing_cfg, "winglet_angle_deg", None)),
+            ])
+        for fname, fval in cfg_fields:
+            if fval is None or isinstance(fval, (bool, np.bool_)):
+                reasons.append(f"Invalid config parameter {fname}: {fval!r}")
+                continue
+            try:
+                fnum = float(fval)
+            except (TypeError, ValueError):
+                reasons.append(f"Invalid config parameter {fname}: {fval!r}")
+                continue
+            if not math.isfinite(fnum):
+                reasons.append(f"Non-finite config parameter {fname}: {fval!r}")
+                continue
+            if fname == "paper_gsm" and not (79.0 <= fnum <= 81.0):
+                reasons.append(f"paper_gsm {fnum:.2f} violates pure A4 80gsm standard [79.0, 81.0]")
+            elif fname == "nose.nose_ballast_g" and abs(fnum) > 1.0e-9:
+                reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
+            elif fname == "nose.fold_count" and fnum != int(fnum):
+                reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -789,10 +628,15 @@ def validate_tier0(
         reasons.append(
             f"Keel layers {geom.keel_layers} < required {active_thresh.min_grip_layers}"
         )
+    max_gl = int(getattr(active_thresh, "max_grip_layers", 20))
+    if not _invalid_nonneg(geom.keel_layers) and geom.keel_layers > max_gl:
+        reasons.append(
+            f"Keel layers {geom.keel_layers} > max allowable {max_gl}"
+        )
     pen_raw = getattr(geom, "penetrations", None)
     pen_count: Optional[int] = None
     pen_invalid = False
-    if pen_raw is None or isinstance(pen_raw, bool):
+    if pen_raw is None or isinstance(pen_raw, (bool, np.bool_)):
         pen_invalid = True
     else:
         try:
@@ -828,7 +672,7 @@ def validate_tier0(
         }
         dims_ok = True
         for name, val in dims.items():
-            if val is None or isinstance(val, bool):
+            if val is None or isinstance(val, (bool, np.bool_)):
                 dims_ok = False
                 reasons.append(f"Invalid {name} value: {val!r}")
                 continue
@@ -866,8 +710,11 @@ def validate_tier0(
             genome = candidate.raw_genome
             if hasattr(genome, "faces") and genome.faces is not None:
                 if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
-                    adj = adjacent_panel_pairs(genome.pattern)
-                    sep = separated_polygons(genome, alpha=_TIER0_LAYER_ALPHA)
+                    adj = getattr(genome, "_cached_adj_pairs", None)
+                    if adj is None:
+                        adj = adjacent_panel_pairs(genome.pattern)
+                        setattr(genome, "_cached_adj_pairs", adj)
+                    sep = separated_polygons(genome)
                     hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
                 else:
                     hits = detect_penetrations(genome.faces)
@@ -884,47 +731,27 @@ def validate_tier0(
                 ):
                     geometry_obj = cached_fold[1]
                 else:
-                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 100.0))
+                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
                     setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
                 gc = getattr(candidate, "_tier0_grip_cache", None)
-                if (
-                    isinstance(gc, tuple)
-                    and len(gc) == 5
-                    and gc[0] == candidate.config
-                    and gc[1] is candidate.raw_genome
-                    and gc[2] is candidate.geometry
-                    and candidate.geometry is not None
-                    and int(candidate.geometry.penetrations) == gc[3]
-                ):
+                if isinstance(gc, tuple) and len(gc) == 5 and gc[0] == candidate.config and gc[1] is candidate.raw_genome and gc[2] is candidate.geometry and candidate.geometry is not None and int(candidate.geometry.penetrations) == gc[3]:
                     p_raw = gc[4]
                 else:
-                    cached_rep = getattr(geometry_obj, "_tier0_grip_report_cache", None)
-                    if cached_rep is not None:
-                        report = cached_rep
-                    elif hasattr(geometry_obj, "faces") and hasattr(geometry_obj, "pattern"):
-                        adj_t0 = adjacent_panel_pairs(geometry_obj.pattern)
-                        sep_t0 = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
-                        hits_t0 = detect_strict_self_intersections(geometry_obj.faces, adjacency=adj_t0, polygons=sep_t0)
-                        hits_t0.extend(
-                            detect_hinge_layer_penetrations(
-                                geometry_obj.pattern,
-                                geometry_obj.faces,
-                                getattr(geometry_obj, "layers", None),
-                            )
-                        )
-                        report = evaluate_grip(geometry_obj, penetrations=hits_t0)
-                    else:
-                        report = evaluate_grip(geometry_obj)
-                    p_raw = getattr(report, "penetrations", None)
+                    cached_adj = getattr(geometry_obj, "_cached_adj_pairs", None)
+                    if cached_adj is None:
+                        cached_adj = adjacent_panel_pairs(geometry_obj.pattern)
+                        setattr(geometry_obj, "_cached_adj_pairs", cached_adj)
+                    p_hits = detect_penetrations(
+                        geometry_obj.faces,
+                        adjacency=cached_adj,
+                        polygons=separated_polygons(geometry_obj),
+                    )
+                    p_raw = len(p_hits)
                     if candidate.geometry is not None:
-                        setattr(
-                            candidate,
-                            "_tier0_grip_cache",
-                            (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw),
-                        )
+                        setattr(candidate, "_tier0_grip_cache", (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw))
                 p_invalid = False
                 p_count: Optional[int] = None
-                if p_raw is None or isinstance(p_raw, bool):
+                if p_raw is None or isinstance(p_raw, (bool, np.bool_)):
                     p_invalid = True
                 else:
                     try:
@@ -955,28 +782,6 @@ def validate_tier0(
     return (len(reasons) == 0), reasons
 
 
-def _normalize_for_hash(obj: Any) -> Any:
-    """Normalize -0.0 to 0.0 recursively for deterministic JSON serialization."""
-    if isinstance(obj, float):
-        return 0.0 if obj == 0.0 else obj
-    if isinstance(obj, dict):
-        return {k: _normalize_for_hash(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_normalize_for_hash(v) for v in obj]
-    return obj
-
-
-def _deterministic_candidate_id(config: ParametricOrigamiConfig) -> str:
-    """Compute a deterministic SHA-256 candidate ID from a ParametricOrigamiConfig."""
-    payload = json.dumps(
-        _normalize_for_hash(asdict(config)),
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
-    return f"v3-cand-{digest}"
-
-
 class OrigamiAdapter:
     """Bridges parametric configs to OrigamiGenome and strictly audited folded geometry."""
 
@@ -992,7 +797,7 @@ class OrigamiAdapter:
         **kwargs: Any,
     ) -> AircraftCandidate:
         """Compile a parametric config into a strictly validated AircraftCandidate."""
-        cid = candidate_id or _deterministic_candidate_id(config)
+        cid = candidate_id or f"v3-cand-{uuid.uuid4().hex[:8]}"
         steps = self.compiler.compile_steps(config)
         step_count = len(steps)
         genome = OrigamiGenome(
@@ -1022,11 +827,17 @@ class OrigamiAdapter:
         else:
             clamped_nose_length_ratio = 0.22
 
+        from milcy.origami.domain import SHEET_LENGTH_M
+        from milcy.origami.layout import compute_origami_layout_params
+
+        _layout_phys = compute_origami_layout_params(config)
+        _actual_nose_len_m = max(1.0e-4, (1.0 - float(_layout_phys.eff_nose_v)) * SHEET_LENGTH_M)
         foldability = validate_crease_pattern_physics(
             steps=steps,
             paper_gsm=config.paper_gsm,
             nose_fold_count=clamped_nose_fold_count,
             nose_length_ratio=clamped_nose_length_ratio,
+            actual_nose_length_m=_actual_nose_len_m,
         )
 
         geometry: Optional[AirframeGeometry] = None
@@ -1042,7 +853,8 @@ class OrigamiAdapter:
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
             )
-            ballast_g = max(0.0, min(1.5, float(getattr(config.nose, "nose_ballast_g", 0.0))))
+            raw_ballast_g = float(getattr(config.nose, "nose_ballast_g", 0.0))
+            ballast_g = max(0.0, min(1.5, raw_ballast_g)) if math.isfinite(raw_ballast_g) else 0.0
             if ballast_g > 0.0 and geometry is not None:
                 m_paper = float(geometry.mass_kg)
                 m_b = ballast_g * 1.0e-3
@@ -1106,9 +918,21 @@ class OrigamiAdapter:
         )
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
-            if geometry is not None and not fold_failed and hasattr(geometry_obj, "faces") and hasattr(geometry_obj, "pattern"):
-                pen_i = int(geometry.penetrations)
-                setattr(candidate, "_tier0_grip_cache", (config, genome, geometry, pen_i, pen_i))
+            if hasattr(geometry_obj, "pattern"):
+                _, _strict_gap_m, _strict_viols = check_uncut_continuity(
+                    geometry_obj.pattern,
+                    adjacency=getattr(geometry_obj, "_cached_adj_pairs", None),
+                    allow_elevon_slit=False,
+                )
+                _slit_mm = max(
+                    (
+                        v[3]
+                        for v in _strict_viols
+                        if frozenset((v[0], v[1])) in _ELEVON_SLIT_PAIRS
+                    ),
+                    default=0.0,
+                )
+                candidate.metadata["elevon_slit_gap_mm"] = round(float(_slit_mm), 4)
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True

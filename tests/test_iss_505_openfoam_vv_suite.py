@@ -205,3 +205,84 @@ def test_live_openfoam_blockmesh_and_decompose_par(tmp_path: Path) -> None:
     assert dp.returncode == 0, f"decomposePar -force failed:\n{dp.stderr}\n{dp.stdout}"
     assert (case_dir / "processor0" / "constant" / "polyMesh").is_dir()
     assert (case_dir / "processor1" / "constant" / "polyMesh").is_dir()
+
+
+def test_low_ar_suite_enforces_pure_a4_80gsm_no_ballast() -> None:
+    """All low-AR V&V airframes must conform to ISS-802 (80g/m^2, 0.0g ballast) and pass Tier 0."""
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    for cid, cfg, _sweeps in low_ar_suite():
+        assert cfg.paper_gsm == pytest.approx(80.0), f"{cid}: expected paper_gsm=80.0"
+        assert cfg.nose.nose_ballast_g == pytest.approx(0.0), f"{cid}: expected nose_ballast_g=0.0"
+        cand = adapter.compile_candidate(cfg, candidate_id=cid)
+        ok, reasons = adapter.validate_tier0(cand)
+        assert ok, f"{cid} failed Tier 0: {reasons}"
+
+
+def test_80gsm_uncut_live_cfd_verification_json_and_doc_parity() -> None:
+    """Live OpenFOAM v1912 80gsm strict-uncut verification JSON must stay synchronized with doc §5.5."""
+    import json
+    import math
+
+    repo_root = Path(__file__).resolve().parent.parent
+    json_path = repo_root / "docs" / "data" / "cfd_80gsm_uncut_verification.json"
+    doc_path = repo_root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md"
+
+    assert json_path.is_file(), f"Missing live CFD verification report: {json_path}"
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    doc_text = doc_path.read_text(encoding="utf-8")
+
+    # Provenance & 80gsm strict-uncut spec
+    spec = data["provenance"]["spec"]
+    assert spec["paper_gsm"] == pytest.approx(80.0)
+    assert spec["nose_ballast_g"] == pytest.approx(0.0)
+    assert spec["allow_elevon_slit"] is False
+    assert data["provenance"]["solver"] == "simpleFoam"
+    assert "kOmegaSSTLM" in data["provenance"]["turbulence_model"]
+    assert len(data["provenance"]["mesh_resolution_caveat"]) > 40
+
+    # All 4 live cases converged & finite
+    cases = data["cases"]
+    assert len(cases) == 4
+    assert data["summary"]["n_cases"] == 4
+    assert data["summary"]["n_converged"] == 4
+
+    seen_pairs = set()
+    for rec in cases:
+        assert rec["paper_gsm"] == pytest.approx(80.0)
+        assert rec["nose_ballast_g"] == pytest.approx(0.0)
+        assert rec["allow_elevon_slit"] is False
+        assert rec["tier0_passed"] is True
+        assert rec["mesh"]["cells"] >= 40_000
+        assert rec["cfd"]["converged"] is True
+        for key in ("cl", "cd", "l_over_d", "cm_pitch"):
+            assert math.isfinite(float(rec["cfd"][key]))
+            assert math.isfinite(float(rec["vlm_calibrated"][key]))
+        assert rec["cfd"]["yplus_avg"] is not None and float(rec["cfd"]["yplus_avg"]) > 0.0
+        seen_pairs.add((rec["candidate_id"], float(rec["alpha_deg"])))
+
+    assert seen_pairs == {
+        ("ref_classic_dart", 4.0),
+        ("ref_classic_dart", 8.0),
+        ("ref_balanced_glider", 4.0),
+        ("ref_balanced_glider", 8.0),
+    }
+
+    # Sign & monotonicity agreement for both airframes
+    for cid in ("ref_classic_dart", "ref_balanced_glider"):
+        chk = data["summary"]["sign_and_monotonicity"][cid]
+        assert chk["cl_monotonic_agree"] is True
+        assert chk["cm_slope_sign_agree"] is True
+
+    # Doc §5.5 parity check
+    assert "### 5.5" in doc_text
+    assert "docs/data/cfd_80gsm_uncut_verification.json" in doc_text
+    assert f"rmse_cl = {data['summary']['rmse_cl']:.4f}" in doc_text
+    assert f"rmse_cd = {data['summary']['rmse_cd']:.4f}" in doc_text
+    assert f"rmse_cm_pitch = {data['summary']['rmse_cm_pitch']:.4f}" in doc_text
+    for rec in cases:
+        assert f"{rec['mesh']['cells']:,}" in doc_text
+        assert f"{rec['cfd']['cl']:.4f}" in doc_text
+        assert f"{rec['cfd']['cd']:.4f}" in doc_text
+    assert "y^+" in doc_text

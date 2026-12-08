@@ -174,9 +174,10 @@ class DeterministicFlightBenchmark:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
 
+        layout = compute_origami_layout_params(candidate.config)
         geom_key = (
-            compute_origami_layout_params(candidate.config),
-            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            layout,
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
         )
@@ -221,13 +222,13 @@ class DeterministicFlightBenchmark:
             ref_span_m=geom.wingspan_m,
             speed_mps=speed_mps,
             elevon_deg=0.0,
-            dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            dihedral_deg=float(layout.dihedral),
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
-                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+                fold_count=int(layout.fold_count),
             ),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
@@ -249,29 +250,32 @@ class DeterministicFlightBenchmark:
         semispan = max(0.5 * float(geom.wingspan_m), 1.0e-3)
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
-        t_m = paper_thickness_m(float(getattr(candidate.config, "paper_gsm", 100.0)))
+        raw_gsm = float(getattr(candidate.config, "paper_gsm", 80.0))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
+        if not (math.isfinite(raw_gsm) and raw_gsm > 0.0 and math.isfinite(grain_deg)):
+            return 1.0, 30.0, 0.0
+        t_m = paper_thickness_m(raw_gsm)
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
-        # Winglet flange + multi-ply folded leading-edge root stiffening (continuous sin^2(angle) scaling)
+        if not (math.isfinite(t_m) and t_m > 0.0 and math.isfinite(e_span) and e_span > 0.0):
+            return 1.0, 30.0, 0.0
         layout = compute_origami_layout_params(candidate.config)
-        has_winglet = bool(layout.has_winglet and layout.winglet_v_top >= layout.elevon_v + 0.06)
-        fold_count = int(getattr(getattr(candidate.config, "nose", None), "fold_count", 4))
-        # Multi-ply folded leading-edge root stiffening + continuous winglet-angle stiffening
-        # Uses layout.winglet_angle (SSOT with 3D folded mesh) weighted by sin^2(theta)
-        winglet_stiff = (
-            1.0 + 0.35 * (math.sin(math.radians(abs(float(layout.winglet_angle)))) ** 2)
-            if has_winglet
-            else 1.0
-        )
-        k_struct = winglet_stiff * (1.0 + 0.35 * max(0, fold_count - 2))
-        ei_nm2 = k_struct * e_span * (c_mean * (t_m ** 3) / 12.0)
+        fold_count = int(layout.fold_count)
+        # Timoshenko plate bending factor 1 / (1 - nu_md * nu_cd) with nu_md=0.25, nu_cd=0.25/1.8
+        timoshenko_factor = 1.0 / (1.0 - 0.25 * (0.25 / 1.8))
+        # Inboard multi-ply leading-edge root stiffening capped at 1.5x (no free-tip winglet inflation)
+        k_struct = min(1.5, 1.0 + 0.15 * max(0, fold_count - 2))
+        ei_nm2 = k_struct * timoshenko_factor * e_span * (c_mean * (t_m ** 3) / 12.0)
         # Realistic launch-transient aerodynamic load (capped at 3.5g); elliptic/triangular
         # spanwise lift distribution produces ~0.45x the tip deflection of a uniform load.
         cl_load = max(0.20, min(0.85, abs(polar.cl0 + polar.cl_alpha * math.radians(4.0))))
         q_lift = 0.5 * 1.225 * (speed_mps ** 2) * s_ref * cl_load
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = 0.45 * (half_lift_n / semispan)
+        if not (math.isfinite(ei_nm2) and ei_nm2 > 0.0 and math.isfinite(w_npm)):
+            return 1.0, 30.0, 0.0
         z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
+        if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(theta_tip)):
+            return 1.0, 30.0, 0.0
         buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
         tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
         dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
@@ -323,6 +327,33 @@ class DeterministicFlightBenchmark:
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
                 cand, polar, speed_mps=self.MID_SPEED_MPS
             )
+            if not (
+                math.isfinite(tip_ratio)
+                and math.isfinite(flex_dih_deg)
+                and math.isfinite(stiff_factor)
+                and stiff_factor > 0.0
+                and tip_ratio <= 0.60
+            ):
+                cand.metadata["vlm_polar"] = {
+                    "cd0": float(polar.cd0),
+                    "aeroelastic_tip_ratio": float(tip_ratio),
+                    "aeroelastic_dihedral_deg": float(flex_dih_deg),
+                    "stiffness_factor": float(stiff_factor),
+                }
+                res_fail = FlightBenchmarkResult(
+                    low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckled"),
+                    mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckled"),
+                    composite_score=0.0,
+                    valid=False,
+                    rejection_reason=(
+                        f"Aeroelastic buckling/collapse: tip_ratio={tip_ratio:.3f} > 0.60"
+                        if math.isfinite(tip_ratio)
+                        else "Non-finite aeroelastic stiffness or structural collapse"
+                    ),
+                )
+                cand.benchmark = res_fail
+                results[idx] = res_fail
+                continue
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
             re_exp = float(self.vlm.calibration.cd0_re_exp)
             cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
@@ -365,7 +396,7 @@ class DeterministicFlightBenchmark:
                     cd0=polar_low.cd0 * 1.20,
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
-                    cm0=polar_low.cm0 - 0.015,
+                    cm0=polar_low.cm0 - 0.005,
                     cm_alpha=cm_a_pert,
                     static_margin_norm=sm_norm_pert,
                 )
@@ -374,17 +405,17 @@ class DeterministicFlightBenchmark:
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
                 )
                 polar_trim_neg = replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
                 )
                 batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
                 batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
@@ -416,13 +447,17 @@ class DeterministicFlightBenchmark:
                 low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
                 mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
 
-                if low_m.diverged or mid_m.diverged:
+                if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
                         mid_speed=mid_m,
                         composite_score=0.0,
                         valid=False,
-                        rejection_reason="Flight diverged",
+                        rejection_reason=(
+                            "Flight diverged"
+                            if (low_m.diverged or mid_m.diverged)
+                            else "Flight crashed"
+                        ),
                     )
                     cand.benchmark = res
                 else:
@@ -509,9 +544,10 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_fail
+        layout = compute_origami_layout_params(candidate.config)
         geom_key = (
-            compute_origami_layout_params(candidate.config),
-            float(getattr(candidate.config, "paper_gsm", 100.0)),
+            layout,
+            float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
         )
@@ -528,12 +564,12 @@ class DeterministicFlightBenchmark:
             ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
             ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
             speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
-            elevon_deg=0.0, dihedral_deg=float(candidate.config.wing.dihedral_deg),
+            elevon_deg=0.0, dihedral_deg=float(layout.dihedral),
             n_span=n_span, n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
-                fold_count=int(getattr(candidate.config.nose, "fold_count", 4)),
+                fold_count=int(layout.fold_count),
             ),
         )
         if not polar_low.valid or not polar_mid.valid:
@@ -551,6 +587,26 @@ class DeterministicFlightBenchmark:
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
+        if not (
+            math.isfinite(tip_ratio)
+            and math.isfinite(flex_dih_deg)
+            and math.isfinite(stiff_factor)
+            and stiff_factor > 0.0
+            and tip_ratio <= 0.60
+        ):
+            res_flex_fail = FlightBenchmarkResult(
+                low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckled"),
+                mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckled"),
+                composite_score=0.0,
+                valid=False,
+                rejection_reason=(
+                    f"High-fidelity aeroelastic buckling/collapse: tip_ratio={tip_ratio:.3f} > 0.60"
+                    if math.isfinite(tip_ratio)
+                    else "Non-finite aeroelastic stiffness or structural collapse"
+                ),
+            )
+            candidate.benchmark = res_flex_fail
+            return res_flex_fail
         cl_beta_hf_flex = (
             max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar_mid.cl_beta is not None
@@ -580,7 +636,7 @@ class DeterministicFlightBenchmark:
                     cd0=polar_low.cd0 * 1.20,
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
-                    cm0=polar_low.cm0 - 0.015,
+                    cm0=polar_low.cm0 - 0.005,
                     cm_alpha=cm_a_pert,
                     static_margin_norm=sm_norm_pert,
                 ),
@@ -588,17 +644,17 @@ class DeterministicFlightBenchmark:
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
                 ),
                 replace(
                     polar_mid_flex,
                     cd0=polar_mid_flex.cd0 * 1.15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.015,
+                    cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0015,
+                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
                 ),
             ])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
@@ -619,13 +675,17 @@ class DeterministicFlightBenchmark:
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
-        if low_m.diverged or mid_m.diverged:
+        if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
             res_div = FlightBenchmarkResult(
                 low_speed=low_m,
                 mid_speed=mid_m,
                 composite_score=0.0,
                 valid=False,
-                rejection_reason="High-fidelity flight diverged",
+                rejection_reason=(
+                    "High-fidelity flight diverged"
+                    if (low_m.diverged or mid_m.diverged)
+                    else "High-fidelity flight crashed"
+                ),
             )
             candidate.benchmark = res_div
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
