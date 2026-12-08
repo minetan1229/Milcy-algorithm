@@ -451,17 +451,19 @@ def detect_hinge_layer_penetrations(
     l_ref: Dict[int, Tuple[float, float, float]] = getattr(layers, "reference", {})
 
     # Pre-cache projected 2D polygons and AABBs per (fid, ref) on demand
-    proj_cache: Dict[Tuple[int, Tuple[float, float, float]], Tuple[List[Tuple[float, float]], float, float, float, float]] = {}
+    proj_cache: Dict[Tuple[int, Tuple[float, float, float]], Tuple[List[Tuple[float, float, float, float, float]], float, float, float, float]] = {}
 
-    def _get_proj(face: FoldedFace, ref: Tuple[float, float, float]) -> Tuple[List[Tuple[float, float]], float, float, float, float]:
+    def _get_proj(face: FoldedFace, ref: Tuple[float, float, float]) -> Tuple[List[Tuple[float, float, float, float, float]], float, float, float, float]:
         key = (face.fid, ref)
         cached = proj_cache.get(key)
         if cached is not None:
             return cached
         poly2 = _project_polygon(face.poly3d, ref)
-        xs = [p[0] for p in poly2]
-        ys = [p[1] for p in poly2]
-        res = (poly2, min(xs), max(xs), min(ys), max(ys))
+        xs, ys, m_v = [p[0] for p in poly2], [p[1] for p in poly2], len(poly2)
+        area2 = sum(poly2[k][0] * poly2[(k + 1) % m_v][1] - poly2[(k + 1) % m_v][0] * poly2[k][1] for k in range(m_v))
+        orient = 1.0 if area2 > 0.0 else (-1.0 if area2 < -1.0e-12 else 0.0)
+        edges = [(poly2[k][0], poly2[k][1], -(poly2[(k + 1) % m_v][1] - poly2[k][1]) * orient, (poly2[(k + 1) % m_v][0] - poly2[k][0]) * orient, 1.0e-4 * elen) for k in range(m_v) if orient != 0.0 and (elen := math.hypot(poly2[(k + 1) % m_v][0] - poly2[k][0], poly2[(k + 1) % m_v][1] - poly2[k][1])) > 1.0e-9] if abs(area2) > 1.0e-12 else []
+        res = (edges, min(xs), max(xs), min(ys), max(ys))
         proj_cache[key] = res
         return res
 
@@ -496,50 +498,35 @@ def detect_hinge_layer_penetrations(
             a_pt, b_pt = lk.a, lk.b
             if math.sqrt((b_pt[0] - a_pt[0]) ** 2 + (b_pt[1] - a_pt[1]) ** 2 + (b_pt[2] - a_pt[2]) ** 2) <= 5.0e-4:
                 continue
-            # Sample 3 interior points t in {0.2, 0.5, 0.8} along the hinge segment so
-            # asymmetric near-endpoint piercings missed by midpoint-only checks are caught.
-            s_pts = [
-                (
-                    a_pt[0] + frac * (b_pt[0] - a_pt[0]),
-                    a_pt[1] + frac * (b_pt[1] - a_pt[1]) + dy,
-                    a_pt[2] + frac * (b_pt[2] - a_pt[2]),
-                )
-                for frac in (0.2, 0.5, 0.8)
-            ]
-            p_samples = _project_polygon(s_pts, ref_a)
+            # Exact 2D Cyrus-Beck segment-vs-convex-polygon strict interior clipping (S ∩ int(C) != ∅)
+            seg2 = _project_polygon([(a_pt[0], a_pt[1] + dy, a_pt[2]), (b_pt[0], b_pt[1] + dy, b_pt[2])], ref_a)
+            (sx0, sy0), (sx1, sy1) = seg2[0], seg2[1]
+            dx, dy2, seg_x_lo, seg_x_hi, seg_y_lo, seg_y_hi = sx1 - sx0, sy1 - sy0, min(sx0, sx1), max(sx0, sx1), min(sy0, sy1), max(sy0, sy1)
             for fc in faces:
                 if fc.fid == fa.fid or fc.fid == fb.fid:
                     continue
                 lc_idx = l_index.get(fc.fid)
-                if lc_idx is None or not (lo_l < lc_idx < hi_l):
+                if lc_idx is None or not (lo_l < lc_idx < hi_l) or abs(_dot3(fc.normal, fa.normal)) < 0.9999 or abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
                     continue
-                if abs(_dot3(fc.normal, fa.normal)) < 0.9999:
+                edges_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
+                if not edges_c or seg_x_hi < x0 - 1.0e-4 or seg_x_lo > x1 + 1.0e-4 or seg_y_hi < y0 - 1.0e-4 or seg_y_lo > y1 + 1.0e-4:
                     continue
-                if abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
-                    continue
-                poly_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
-                m_c = len(poly_c)
-                pierced_c = False
-                for mx, my in p_samples:
-                    if mx < x0 - 1.0e-4 or mx > x1 + 1.0e-4 or my < y0 - 1.0e-4 or my > y1 + 1.0e-4:
-                        continue
-                    inside = False
-                    on_edge = False
-                    for k in range(m_c):
-                        ax, ay = poly_c[k]
-                        bx, by = poly_c[(k + 1) % m_c]
-                        ex, ey = bx - ax, by - ay
-                        l2 = ex * ex + ey * ey
-                        if l2 > 1.0e-18:
-                            t = max(0.0, min(1.0, ((mx - ax) * ex + (my - ay) * ey) / l2))
-                            if math.hypot(mx - (ax + t * ex), my - (ay + t * ey)) < 1.0e-4:
-                                on_edge = True
-                                break
-                        if (ay > my) != (by > my) and mx < ax + (my - ay) * (bx - ax) / (by - ay):
-                            inside = not inside
-                    if inside and not on_edge:
-                        pierced_c = True
-                        break
+                t_min, t_max = 0.0, 1.0
+                for ax, ay, nx, ny, inset in edges_c:
+                    num, den = (sx0 - ax) * nx + (sy0 - ay) * ny - inset, dx * nx + dy2 * ny
+                    if abs(den) <= 1.0e-15:
+                        if num < 0.0:
+                            t_min = 2.0
+                            break
+                    else:
+                        t_e = -num / den
+                        if den > 0.0:
+                            t_min = t_e if t_e > t_min else t_min
+                        elif t_e < t_max:
+                            t_max = t_e
+                        if t_min >= t_max:
+                            break
+                pierced_c = (t_max - t_min) > 1.0e-4 and t_max > 1.0e-4 and t_min < 1.0 - 1.0e-4
                 if pierced_c:
                     hits.append(
                         {

@@ -251,3 +251,49 @@ def test_iss103_shallow_x_crossing_and_1mm_piercing_detected_without_normal_fals
             polygons=separated_polygons(folded, alpha=_TIER0_LAYER_ALPHA),
         )
         assert hits == []
+
+
+def test_iss104_hinge_layer_cyrus_beck_catches_between_samples_and_ignores_boundary_contact() -> None:
+    """ISS-104: Cyrus-Beck clipping must catch mid-layer piercings between {0.2,0.5,0.8} without boundary FPs."""
+    from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, detect_hinge_layer_penetrations
+    from milcy.origami.domain import CreaseLink, CreasePattern, Face, FoldedFace, LayerAssignment, assign_layers
+
+    poly_a = [(0.0, 0.0, 0.0), (0.2, 0.0, 0.0), (0.2, 0.0, 0.05), (0.0, 0.0, 0.05)]
+    poly_b = [(0.0, 0.0, 0.05), (0.2, 0.0, 0.05), (0.2, 0.0, 0.0), (0.0, 0.0, 0.0)]
+    poly_c_ccw = [(0.05, 0.0, 0.01), (0.09, 0.0, 0.01), (0.09, 0.0, 0.09), (0.05, 0.0, 0.09)]
+    pf_a = Face(0, poly_a, None, "a", 0, "a", links=[CreaseLink("h", (0.0, 0.0, 0.05), (0.2, 0.0, 0.05), 1)])
+    pf_b = Face(1, poly_b, 0, "b", 1, "b", links=[CreaseLink("h", (0.0, 0.0, 0.05), (0.2, 0.0, 0.05), 0)])
+
+    # 1. Both CCW and reversed CW winding of pierced mid-layer face C (t in [0.25, 0.45]) must be detected
+    for poly_c in (poly_c_ccw, list(reversed(poly_c_ccw))):
+        pf_c = Face(2, poly_c, None, "c", 0, "c", links=[])
+        pat = CreasePattern("t", "t", [pf_a, pf_b, pf_c], [], [])
+        ff = [
+            FoldedFace(0, poly_a, (0, 1, 0), (0, 1, 0), 0, "a", "a", None, (0.1, 0, 0.025), 0.01),
+            FoldedFace(1, poly_b, (0, -1, 0), (0, -1, 0), 1, "b", "b", 0, (0.1, 0, 0.025), 0.01),
+            FoldedFace(2, poly_c, (0, 1, 0), (0, 1, 0), 0, "c", "c", None, (0.07, 0, 0.05), 0.0032),
+        ]
+        layers = LayerAssignment(index={0: 0, 2: 1, 1: 2}, reference={0: (0, 1, 0), 1: (0, 1, 0), 2: (0, 1, 0)}, max_layers=3)
+        hits = detect_hinge_layer_penetrations(pat, ff, layers)
+        assert len(hits) == 1 and hits[0]["pierced_face"] == 2
+
+    # 2. Boundary-only edge contact (face C lies strictly in z >= 0.05 touching hinge z=0.05) -> 0 hits
+    poly_touch = [(0.05, 0.0, 0.05), (0.09, 0.0, 0.05), (0.09, 0.0, 0.09), (0.05, 0.0, 0.09)]
+    pf_t = Face(2, poly_touch, None, "c", 0, "c", links=[])
+    pat_t = CreasePattern("t", "t", [pf_a, pf_b, pf_t], [], [])
+    ff_t = [
+        FoldedFace(0, poly_a, (0, 1, 0), (0, 1, 0), 0, "a", "a", None, (0.1, 0, 0.025), 0.01),
+        FoldedFace(1, poly_b, (0, -1, 0), (0, -1, 0), 1, "b", "b", 0, (0.1, 0, 0.025), 0.01),
+        FoldedFace(2, poly_touch, (0, 1, 0), (0, 1, 0), 0, "c", "c", None, (0.07, 0, 0.07), 0.0016),
+    ]
+    layers_t = LayerAssignment(index={0: 0, 2: 1, 1: 2}, reference={0: (0, 1, 0), 1: (0, 1, 0), 2: (0, 1, 0)}, max_layers=3)
+    assert detect_hinge_layer_penetrations(pat_t, ff_t, layers_t) == []
+
+    # 3. Zero false positives on canonical fc=3..6 origami configs
+    adapter = OrigamiAdapter()
+    for fc in (3, 4, 5, 6):
+        cand = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc)), f"iss104-fc{fc}")
+        assert cand.metadata["tier0_valid"] is True
+        folded = getattr(cand, "_folded_cache")[1]
+        assert detect_hinge_layer_penetrations(folded.pattern, folded.faces, assign_layers(folded.faces)) == []
