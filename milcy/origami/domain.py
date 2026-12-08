@@ -739,7 +739,7 @@ def _compile_pattern(
                     for lk in cf.links
                 )
                 if (
-                    (above and ((not below) or (pocket_above and not pocket_below)))
+                    (above and below and pocket_above and not pocket_below)
                     or (not above and not below and cut_s_max <= 1.0e-9 and cut_s_min < -1.0e-9)
                     or (
                         not above
@@ -754,8 +754,12 @@ def _compile_pattern(
                     above_flipped = [-s for s in below]
                     if above_flipped:
                         next_above_s = min(above_flipped)
-                elif above:
+                elif above and below:
                     next_above_s = min(above)
+                elif above:
+                    # Uncut layer blocks +v_fold with no backing layer below: honor requested +v_fold
+                    # (do not silently invert mountain/valley) so hinge-layer penetration is exposed.
+                    cut_s_max = max(cut_s_max, max(above))
 
         produced: List[Face] = []
         split_map: Dict[int, List[Face]] = {}

@@ -297,3 +297,35 @@ def test_iss104_hinge_layer_cyrus_beck_catches_between_samples_and_ignores_bound
         assert cand.metadata["tier0_valid"] is True
         folded = getattr(cand, "_folded_cache")[1]
         assert detect_hinge_layer_penetrations(folded.pattern, folded.faces, assign_layers(folded.faces)) == []
+
+
+def test_iss105_flat_fold_does_not_silently_flip_v_fold_and_exposes_hinge_penetration() -> None:
+    """ISS-105: folding bottom layer up (+y) through an uncut upper layer must preserve +v_fold and trigger hinge penetration."""
+    from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, detect_hinge_layer_penetrations
+    from milcy.origami.domain import Crease, _fold_faces, assign_layers, compile_creases
+
+    sheet = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    creases = [
+        Crease(key="f1", p0=(0.5, 0.0), p1=(0.5, 1.0), angle_deg=180.0, side=1, up=True, level=1, set_group="top"),
+        Crease(
+            key="f2", p0=(0.0, 0.5), p1=(1.0, 0.5), angle_deg=180.0, side=1, up=True, level=2,
+            groups=("base",), set_group="base_folded",
+        ),
+    ]
+    pat = compile_creases(creases, sheet=sheet, alpha=1.0)
+    ff = _fold_faces(pat)
+    lay = assign_layers(ff)
+    by_grp = {f.group: f for f in ff}
+    assert by_grp["base_folded"].stack_axis[1] > 0.99
+    assert lay.index[by_grp["base_folded"].fid] < lay.index[by_grp["top"].fid] < lay.index[by_grp["base"].fid]
+    hits = detect_hinge_layer_penetrations(pat, ff, lay)
+    assert len(hits) == 1 and hits[0]["pierced_group"] == "top"
+
+    # Canonical fc=3..6 origami configs remain unaffected
+    adapter = OrigamiAdapter()
+    for fc in (3, 4, 5, 6):
+        cand = adapter.compile_candidate(ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=fc)), f"iss105-fc{fc}")
+        assert cand.metadata["tier0_valid"] is True
+        folded = getattr(cand, "_folded_cache")[1]
+        assert detect_hinge_layer_penetrations(folded.pattern, folded.faces, assign_layers(folded.faces)) == []
