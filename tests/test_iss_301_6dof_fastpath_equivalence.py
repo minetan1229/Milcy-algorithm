@@ -209,3 +209,71 @@ def test_iss701_scalar_hotloop_nan_propagation_inf_sum_and_polhamus_parity() -> 
         assert sc_r.status == vc_r.status
         for fld in ("flight_time_s", "distance_m", "max_altitude_m", "max_ld_ratio", "steady_glide_fraction", "stability", "max_abs_roll_deg", "ground_skim_fraction"):
             assert abs(getattr(sc_r, fld) - getattr(vc_r, fld)) < 1.0e-12
+
+
+def test_iss301_batch_80_compaction_and_gust_scalar_vs_vectorized_parity() -> None:
+    """B=80 (16 cands x 5) scalar fastpath and compacted CPU vectorized path must agree within <=1e-12 (<=1e-14 calm)."""
+    import random
+    from milcy.search.mutation import sample_diverse_config
+
+    rng = random.Random(42)
+    configs = [ParametricOrigamiConfig()] + [sample_diverse_config(rng) for _ in range(15)]
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+    cands = [adapter.compile_candidate(c, candidate_id=f"b80-{i}") for i, c in enumerate(configs)]
+
+    polars = [bench.build_polar(c) for c in cands] * 5
+    masses = [c.geometry.mass_kg for c in cands if c.geometry is not None] * 5
+    inertias = [c.geometry.inertia_kg_m2 for c in cands if c.geometry is not None] * 5
+    speeds = [6.0 + 4.0 * (i % 2) for i in range(80)]
+    pitches = [0.0 + 2.0 * (i % 3) for i in range(80)]
+
+    assert LightweightFlight6DoF._SCALAR_FASTPATH_MAX_BATCH >= 128
+
+    for has_gust, dist_tol in ((False, 1.0e-14), (True, 1.0e-12)):
+        sim_sc = LightweightFlight6DoF(device="cpu")
+        sim_sc._SCALAR_FASTPATH_MAX_BATCH = 128
+        sim_vc = LightweightFlight6DoF(device="cpu")
+        sim_vc._SCALAR_FASTPATH_MAX_BATCH = 0
+        kw = dict(
+            polars=polars,
+            masses_kg=masses,
+            launch_speeds_mps=speeds,
+            launch_pitches_deg=pitches,
+            inertias_kg_m2=inertias,
+            duration_s=3.5,
+            dt=0.002,
+            winds_mps=[(-1.2, 0.2, 0.8)] * 80 if has_gust else None,
+            gust_intensities=[0.8] * 80 if has_gust else None,
+            seeds=list(range(100, 180)) if has_gust else None,
+        )
+        r_sc = sim_sc.simulate_batch(**kw)  # type: ignore[arg-type]
+        r_vc = sim_vc.simulate_batch(**kw)  # type: ignore[arg-type]
+        for idx, (a, b) in enumerate(zip(r_sc, r_vc)):
+            assert a.status == b.status, f"gust={has_gust} idx={idx}: {a.status} != {b.status}"
+            assert abs(a.flight_time_s - b.flight_time_s) == 0.0
+            assert abs(a.distance_m - b.distance_m) <= dist_tol
+
+
+def test_iss301_evaluate_attached_aero_minmax_clip_nan_parity() -> None:
+    """minimum(maximum(...)) replacement in evaluate_attached_aero must preserve NaN propagation identically to np.clip."""
+    import numpy as np
+
+    alpha = np.array([-1.5, -0.2, 0.0, 0.3, 1.5, np.nan], dtype=np.float64)
+    cl_lin = np.array([-2.0, -0.4, 0.05, 0.9, 2.5, 0.2], dtype=np.float64)
+    cm_lin = np.array([0.3, 0.06, 0.02, -0.08, -0.4, 0.0], dtype=np.float64)
+    cl_max = np.array([1.2, 1.2, 1.2, 1.2, 1.2, 1.2], dtype=np.float64)
+
+    cl_att, cl_v, cd_att, cm_att = evaluate_attached_aero(
+        alpha, cl_lin, cm_lin, 0.03, 0.35, 1.5, -0.11, 0.08, cl_max=cl_max, xp=np
+    )
+    assert np.all(np.isfinite(cl_att[:5])) and np.isnan(cl_att[5])
+    assert np.all(np.isfinite(cd_att[:5])) and np.isnan(cd_att[5])
+    assert np.all(np.isfinite(cm_att[:5])) and np.isnan(cm_att[5])
+
+    # NaN in cl_max must propagate to cl_att and cd_att
+    cl_max_nan = np.array([1.2, np.nan, 1.2, 1.2, 1.2, 1.2], dtype=np.float64)
+    cl_att2, _, cd_att2, _ = evaluate_attached_aero(
+        alpha, cl_lin, cm_lin, 0.03, 0.35, 1.5, -0.11, 0.08, cl_max=cl_max_nan, xp=np
+    )
+    assert np.isnan(cl_att2[1]) and np.isnan(cd_att2[1])
