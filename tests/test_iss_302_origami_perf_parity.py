@@ -345,3 +345,51 @@ def test_iss304_assign_layers_precomputed_aabb_matches_convex_overlap_exact() ->
                 else:
                     fast_ov = _convex_overlap_sat(projs[a], projs[b])
                 assert fast_ov == _convex_overlap(projs[a], projs[b])
+
+
+def test_iss305_planform_area_shapely_ssot_and_renormalization_parity(monkeypatch) -> None:
+    """ISS-305 (Option A): planform_area_m2 reuses exact Shapely wing_area_m2 without scanline."""
+    import json
+    import random
+    from pathlib import Path
+    import milcy.origami.adapter as adapter_mod
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, _compute_true_silhouette_area_m2, extract_airframe_geometry
+    from milcy.origami.geometry_utils import planform_area_silhouette
+    from milcy.search.mutation import sample_diverse_config
+    from tools.calibrate_from_openfoam import _default_calibration_suite
+    from tools.run_openfoam_vv_suite import low_ar_suite
+
+    def _forbid_scanline(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("_compute_true_silhouette_area_m2 must not be called in extract_airframe_geometry")
+
+    monkeypatch.setattr(adapter_mod, "_compute_true_silhouette_area_m2", _forbid_scanline)
+
+    rng = random.Random(42)
+    configs = [ParametricOrigamiConfig()] + [sample_diverse_config(rng) for _ in range(15)]
+    adapter = OrigamiAdapter()
+    for i, cfg in enumerate(configs):
+        cand = adapter.compile_candidate(cfg, candidate_id=f"iss305-{i}")
+        geom = cand.geometry
+        assert geom is not None
+        folded = getattr(cand, "_folded_cache")[1]
+        exact = planform_area_silhouette(folded.faces)
+        assert geom.planform_area_m2 == geom.wing_area_m2
+        assert abs(geom.planform_area_m2 - exact) <= 1.0e-12
+        # Direct call also avoids scanline
+        geom2 = extract_airframe_geometry(folded, step_count=cand.step_count)
+        assert geom2.planform_area_m2 == exact
+
+    # Verify OpenFOAM calibration report ISS-305 area-ratio renormalization provenance
+    monkeypatch.undo()
+    report = json.loads(Path("docs/data/openfoam_calibration_report.json").read_text(encoding="utf-8"))
+    renorm = report["provenance"]["iss_305_sref_renormalization"]["airframes"]
+    for cid, cfg, _ in list(_default_calibration_suite()) + list(low_ar_suite()):
+        cand = adapter.compile_candidate(cfg, candidate_id=cid)
+        folded = getattr(cand, "_folded_cache")[1]
+        s_old = _compute_true_silhouette_area_m2(folded.faces)
+        s_new = planform_area_silhouette(folded.faces)
+        rec = renorm[cid]
+        assert abs(float(rec["s_ref_scanline_m2"]) - s_old) < 1.0e-7
+        assert abs(float(rec["s_ref_shapely_m2"]) - s_new) < 1.0e-7
+        assert abs(float(rec["area_scale_old_over_new"]) - (s_old / s_new)) < 1.0e-7
