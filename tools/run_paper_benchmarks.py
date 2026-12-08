@@ -44,9 +44,23 @@ from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
 
-# Aligned to the proven portrait-A4 uncut reachable AR domain [0.632, 1.210] (ISS-404 / ISS-402)
-ARCHIVE_BINS = (6, 6, 6)
-ARCHIVE_RANGES = ((0.18, 0.34), (0.10, 0.65), (0.62, 1.25))
+# Aligned to config/milcy_map_elites.yaml SSOT (portrait-A4 uncut reachable AR domain [0.632, 1.210])
+def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+    cfg_path = Path(_REPO_ROOT) / "config" / "milcy_map_elites.yaml"
+    if cfg_path.exists():
+        import yaml
+
+        me = (yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("map_elites", {})
+        b = [int(x) for x in me.get("bins", [6, 6, 6])]
+        wl = [float(x) for x in me.get("wing_loading_range", [0.18, 0.34])]
+        st = [float(x) for x in me.get("stability_range", [0.10, 0.65])]
+        ar = [float(x) for x in me.get("aspect_ratio_range", [0.62, 1.25])]
+        return (b[0], b[1], b[2]), ((wl[0], wl[1]), (st[0], st[1]), (ar[0], ar[1]))
+    default_grid = MAPElitesGridArchive()
+    return default_grid.bins, default_grid.ranges
+
+
+ARCHIVE_BINS, ARCHIVE_RANGES = _load_archive_ssot()
 
 
 def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
