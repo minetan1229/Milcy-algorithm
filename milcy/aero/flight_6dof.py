@@ -539,16 +539,17 @@ class LightweightFlight6DoF:
 
             wind_now = base_wind + gust_state
 
-            # Adaptive RK4 sub-stepping when slender-dart rotational damping exceeds explicit RK4 stability
+            # Adaptive RK4 sub-stepping when rotational or translational aero stiffness exceeds explicit RK4 stability
             v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
             q_eff_v = 0.25 * self.rho * v_air_now * s_ref
             lam_p = q_eff_v * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0])
             lam_q = q_eff_v * (c_ref * c_ref) * (xp.abs(cm_q_arr) + xp.abs(cm_adot_arr)) * xp.abs(I_inv[:, 2, 2])
             lam_r = q_eff_v * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])
+            lam_v = (0.5 * self.rho * v_air_now * s_ref) * (xp.maximum(xp.abs(cl_alpha), 2.0) + cd0 + 2.0) / m
             q_dyn_now = 0.5 * self.rho * v_air_now * v_air_now * s_ref
             wn_pitch = xp.sqrt(q_dyn_now * c_ref * xp.abs(cm_alpha) * xp.abs(I_inv[:, 2, 2]))
             wn_yaw = xp.sqrt(q_dyn_now * b_ref * xp.abs(cn_beta) * xp.abs(I_inv[:, 1, 1]))
-            lam_damp = xp.maximum(xp.maximum(lam_p, lam_q), lam_r)
+            lam_damp = xp.maximum(xp.maximum(xp.maximum(lam_p, lam_q), lam_r), lam_v)
             lam_max = xp.where(active, xp.maximum(lam_damp, xp.maximum(wn_pitch, wn_yaw)), 0.0)
             lam_dt = lam_max * dt
             n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
@@ -657,8 +658,8 @@ class LightweightFlight6DoF:
             inv_st, pkv, pcm, ref_v, cd0_e, cl_p, cm_q, cm_ad, cn_r, cl_b, cn_b, cy_b, cl_r0, cn_y0, x_ac, sm_raw, half_rho_s = 1.0 / max(math.radians(45.0) - a_st, 1e-6), float(getattr(pol, "polhamus_kv", 0.0)), float(getattr(pol, "polhamus_cm_coeff", 0.08)), max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5), float(getattr(pol, "cd0_re_exp", 0.35)), float(getattr(pol, "cl_p", -0.50)), float(getattr(pol, "cm_q", -0.95)), float(getattr(pol, "cm_alpha_dot", -0.20)), float(getattr(pol, "cn_r", -0.22)), float(cl_beta_list[i]), float(pol.cn_beta), float(pol.cy_beta), float(pol.cl_roll0), float(pol.cn_yaw0), cm_a / max(cl_a, 0.2), -cm_a / max(cl_a, 0.2) / 0.18, 0.5 * rho * s_ref
             cl_mx_nan, x_ac_pcm, half_b, half_c = isnan(cl_mx), x_ac + pcm, 0.5 * b_ref, 0.5 * c_ref
             sm_p, im00, im01, im02, im10, im11, im12, im20, im21, im22, ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22 = (0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))), float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2]), float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2]), float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2]), float(Ii[0, 0]), float(Ii[0, 1]), float(Ii[0, 2]), float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2]), float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
-            lp_c, lq_c, lr_c, wp_c, wy_c, (px, py, pz, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r) = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00), 0.25 * rho * s_ref * c_ref * c_ref * (fabs(cm_q) + fabs(cm_ad)) * fabs(ii22), 0.25 * rho * s_ref * b_ref * b_ref * fabs(cn_r) * fabs(ii11), half_rho_s * c_ref * fabs(cm_a) * fabs(ii22), half_rho_s * b_ref * fabs(cn_b) * fabs(ii11), (float(v) for v in y0_np[i])
-            lam_dt_coeff = (float("nan") if (isnan(lp_c) or isnan(lq_c) or isnan(lr_c) or isnan(wp_c) or isnan(wy_c)) else float("inf")) if not isfinite(lp_c * 0.0 + lq_c * 0.0 + lr_c * 0.0 + wp_c * 0.0 + wy_c * 0.0) else max(lp_c, lq_c, lr_c, sqrt(wp_c), sqrt(wy_c)) * dt
+            lp_c, lq_c, lr_c, lv_c, wp_c, wy_c, (px, py, pz, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r) = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00), 0.25 * rho * s_ref * c_ref * c_ref * (fabs(cm_q) + fabs(cm_ad)) * fabs(ii22), 0.25 * rho * s_ref * b_ref * b_ref * fabs(cn_r) * fabs(ii11), half_rho_s * ((float("nan") if isnan(cl_a) else (fabs(cl_a) if fabs(cl_a) > 2.0 else 2.0)) + cd0 + 2.0) * inv_m, half_rho_s * c_ref * fabs(cm_a) * fabs(ii22), half_rho_s * b_ref * fabs(cn_b) * fabs(ii11), (float(v) for v in y0_np[i])
+            lam_dt_coeff = (float("nan") if (isnan(lp_c) or isnan(lq_c) or isnan(lr_c) or isnan(lv_c) or isnan(wp_c) or isnan(wy_c)) else float("inf")) if not isfinite(lp_c * 0.0 + lq_c * 0.0 + lr_c * 0.0 + lv_c * 0.0 + wp_c * 0.0 + wy_c * 0.0) else max(lp_c, lq_c, lr_c, lv_c, sqrt(wp_c), sqrt(wy_c)) * dt
             bwx, bwy, bwz, g_amp, gs1_y, gs1_z, gs2_y, gs2_z, gx, gy, gz, rg_s, flight_t, max_alt, max_roll, steady_s, steady_ld, skim_s, tot_s, landed, crashed, diverged = float(winds[i][0]), float(winds[i][1]), float(winds[i][2]), float(gusts[i]), float(gs1_np[i, 1]), float(gs1_np[i, 2]), float(gs2_np[i, 1]), float(gs2_np[i, 2]), float(gst_np[i, 0]), float(gst_np[i, 1]), float(gst_np[i, 2]), float(rg_np[i]), 0.0, float(alts[i]), fabs(float(rolls[i])), 0, 0.0, 0, 0, False, False, False
             noise_i = noise_np[:, i, :].tolist() if (noise_np is not None and g_amp > 0.0) else None
             def _d(svx: float, svy: float, svz: float, sqw: float, sqx: float, sqy: float, sqz: float, sp: float, sq: float, sr: float, wx: float, wy: float, wz: float, rg: float) -> Tuple[float, ...]:
