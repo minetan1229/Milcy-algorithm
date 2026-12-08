@@ -1350,27 +1350,34 @@ def _panels_intersect(
     strictly inside the other panel means the paper of the first one is
     inside the second one, which no pair of hands can produce.
     """
+    n_a, n_b = len(poly_a), len(poly_b)
+    if n_a < 3 or n_b < 3:
+        return False
+    # Exact O(|V|) all-vertex signed-distance plane-side early rejection
+    na, nb, a0, b0 = face_a.normal, face_b.normal, poly_a[0], poly_b[0]
+    db = [(p[0] - a0[0]) * na[0] + (p[1] - a0[1]) * na[1] + (p[2] - a0[2]) * na[2] for p in poly_b]
+    db_min, db_max = min(db), max(db)
+    if db_min > tolerance or db_max < -tolerance:
+        return False
+    da = [(p[0] - b0[0]) * nb[0] + (p[1] - b0[1]) * nb[1] + (p[2] - b0[2]) * nb[2] for p in poly_a]
+    da_min, da_max = min(da), max(da)
+    if da_min > tolerance or da_max < -tolerance:
+        return False
     for point in poly_a:
-        if _point_in_polygon3d(point, poly_b, face_b.normal, tolerance):
+        if _point_in_polygon3d(point, poly_b, nb, tolerance):
             return True
     for point in poly_b:
-        if _point_in_polygon3d(point, poly_a, face_a.normal, tolerance):
+        if _point_in_polygon3d(point, poly_a, na, tolerance):
             return True
-    # Test proper 3D edge-through-polygon piercing for non-parallel faces (catches X-crossings
-    # missed by vertex-containment alone while avoiding false positives on flat-stacked parallel plies).
-    n_a, n_b = len(poly_a), len(poly_b)
-    ndot = abs(
-        face_a.normal[0] * face_b.normal[0]
-        + face_a.normal[1] * face_b.normal[1]
-        + face_a.normal[2] * face_b.normal[2]
-    )
-    if ndot < 0.995:
-        pierce_tol = max(tolerance, 1.6e-3)
+    # Test proper 3D edge-through-polygon piercing whenever either face straddles the other's plane
+    pierce_tol = max(tolerance, 1.5e-4)
+    if da_min < -pierce_tol and da_max > pierce_tol:
         for i in range(n_a):
-            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, face_b.normal, pierce_tol):
+            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, nb, pierce_tol):
                 return True
+    if db_min < -pierce_tol and db_max > pierce_tol:
         for j in range(n_b):
-            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, face_a.normal, pierce_tol):
+            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, na, pierce_tol):
                 return True
     return False
 
