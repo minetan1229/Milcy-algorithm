@@ -25,8 +25,8 @@ class RobustnessEvaluator:
         duration_s: Optional[float] = None,
         dt: Optional[float] = None,
         device: str = "auto",
-        n_span: int = 8,
-        n_chord: int = 4,
+        n_span: int = 12,
+        n_chord: int = 6,
     ) -> None:
         default_dur = 6.0 if duration_s is None else float(duration_s)
         default_dt = 0.002 if dt is None else float(dt)
