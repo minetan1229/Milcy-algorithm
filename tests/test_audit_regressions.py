@@ -1268,3 +1268,41 @@ def test_t09_nelder_mead_asymmetric_boundary_and_max_iter_zero() -> None:
     assert tr_zw.optimized_score >= tr_zw.initial_score
     assert tr_zw.optimized_score == pytest.approx(0.85, abs=1.0e-9)
     assert (c_zw.config.wing.elevon_left_deg, c_zw.config.wing.elevon_right_deg, c_zw.config.wing.dihedral_deg) == (2.0, 2.0, 4.0)
+
+
+def test_t10_asme_gci_rejects_nonfinite_and_divergent_extrapolation() -> None:
+    """T-10: compute_asme_gci must not fabricate Richardson extrapolation or GCI on NaN/Inf, invalid ratios, or divergent grids (F-06, QP-09)."""
+    import json
+    from tools.run_openfoam_vv_suite import compute_asme_gci
+
+    # 1. F-06: NaN/Inf input must return convergence_type='invalid' with None outputs and valid strict JSON (no NaN)
+    res_nan = compute_asme_gci(float("nan"), 0.52, 0.55, 1.5, 1.5)
+    assert res_nan["convergence_type"] == "invalid"
+    assert res_nan["coarse"] is None
+    assert res_nan["p_obs"] is None
+    assert res_nan["p_used"] is None
+    assert res_nan["extrapolated_fine"] is None
+    assert res_nan["gci_fine_pct"] is None
+    json.dumps(res_nan, allow_nan=False)
+
+    res_inf = compute_asme_gci(0.50, float("inf"), 0.55, 1.5, 1.5)
+    assert res_inf["convergence_type"] == "invalid"
+    assert res_inf["extrapolated_fine"] is None
+    assert res_inf["gci_fine_pct"] is None
+    json.dumps(res_inf, allow_nan=False)
+
+    # 1b. Invalid refinement ratio (r <= 1.0) must return 'invalid' cleanly (batch survival contract)
+    res_ratio = compute_asme_gci(0.50, 0.52, 0.55, 1.0, 1.5)
+    assert res_ratio["convergence_type"] == "invalid"
+    assert res_ratio["extrapolated_fine"] is None
+    assert res_ratio["gci_fine_pct"] is None
+
+    # 2. QP-09: Monotonic divergence (R >= 1.0) must NOT fabricate Richardson extrapolation or GCI
+    res_div = compute_asme_gci(0.50, 0.52, 0.58, 1.5, 1.5)
+    assert res_div["convergence_type"] == "divergent"
+    assert math.isclose(res_div["R"], 3.0, rel_tol=1.0e-12)
+    assert res_div["p_obs"] is None
+    assert res_div["p_used"] is None
+    assert res_div["extrapolated_fine"] is None
+    assert res_div["gci_fine_pct"] is None
+    json.dumps(res_div, allow_nan=False)

@@ -134,11 +134,20 @@ def compute_asme_gci(
         safety factor Fs (1.25 monotonic; 3.0 oscillatory/divergent/non-asymptotic),
         extrapolated_fine, rel_diff_med_fine_pct, and gci_fine_pct.
     """
-    if r21 <= 1.0 or r32 <= 1.0:
-        raise ValueError(f"Grid refinement ratios must exceed 1.0 (got r32={r32}, r21={r21}).")
+    fc, fm, ff = float(f_coarse), float(f_medium), float(f_fine)
+    rr32, rr21 = float(r32), float(r21)
+    if not all(math.isfinite(v) for v in (fc, fm, ff, rr32, rr21)) or rr21 <= 1.0 or rr32 <= 1.0:
+        opt = lambda v: v if math.isfinite(v) else None
+        return {
+            "coarse": opt(fc), "medium": opt(fm), "fine": opt(ff),
+            "r32": opt(rr32), "r21": opt(rr21),
+            "e32": None, "e21": None, "R": None, "convergence_type": "invalid",
+            "p_obs": None, "p_used": None, "Fs": None,
+            "rel_diff_med_fine_pct": None, "extrapolated_fine": None, "gci_fine_pct": None,
+        }
 
-    e32 = float(f_coarse - f_medium)
-    e21 = float(f_medium - f_fine)
+    e32 = float(fc - fm)
+    e21 = float(fm - ff)
     denom_f = max(abs(float(f_fine)), 1.0e-12)
     ea21 = abs(e21) / denom_f
 
@@ -206,9 +215,15 @@ def compute_asme_gci(
             fs = 3.0
             p_used = 2.0
 
-    denom_p = max((r21 ** p_used) - 1.0, 1.0e-9)
-    extrap_fine = float(((r21 ** p_used) * f_fine - f_medium) / denom_p)
-    gci_fine_pct = float(fs * ea21 / denom_p * 100.0)
+    if conv_type == "divergent":
+        p_used_out: Optional[float] = None
+        extrap_out: Optional[float] = None
+        gci_out: Optional[float] = None
+    else:
+        denom_p = max((r21 ** p_used) - 1.0, 1.0e-9)
+        extrap_out = round(float(((r21 ** p_used) * f_fine - f_medium) / denom_p), 6)
+        gci_out = round(float(fs * ea21 / denom_p * 100.0), 4)
+        p_used_out = round(p_used, 6)
 
     return {
         "coarse": float(f_coarse),
@@ -221,11 +236,11 @@ def compute_asme_gci(
         "R": float(r_ratio) if r_ratio is not None else None,
         "convergence_type": conv_type,
         "p_obs": round(p_obs, 6) if p_obs is not None else None,
-        "p_used": round(p_used, 6),
+        "p_used": p_used_out,
         "Fs": float(fs),
         "rel_diff_med_fine_pct": round(ea21 * 100.0, 4),
-        "extrapolated_fine": round(extrap_fine, 6),
-        "gci_fine_pct": round(gci_fine_pct, 4),
+        "extrapolated_fine": extrap_out,
+        "gci_fine_pct": gci_out,
     }
 
 
