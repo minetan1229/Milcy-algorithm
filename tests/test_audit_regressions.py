@@ -314,7 +314,7 @@ def test_p1_grid_defaults_match_yaml_and_mcts_key_includes_winglet_and_gsm() -> 
 
     archive = MAPElitesGridArchive()
     assert archive.bins == (6, 6, 6)
-    assert archive.ranges[1] == (0.10, 0.65)
+    assert archive.ranges[1] == (0.00, 0.40)
 
     c1 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=30.0, has_winglet=True), paper_gsm=100.0)
     c2 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=60.0, has_winglet=True), paper_gsm=100.0)
@@ -1193,3 +1193,11 @@ def test_to04_calibration_cv_defaults_to_true_leave_one_airframe_out() -> None:
     assert rep["after_cfd_fitted"]["cv_folds"] == 7.0
     assert rep["after_cfd_fitted"]["cv_cd_rmse"] < 0.01
     assert rep["after_cfd_fitted"]["cv_ld_spearman_rho"] > 0.80
+
+
+def test_to06_map_elites_ranges_recalibrated_to_a4_reachable_envelope() -> None:
+    """TO-06 Option A: MAP-Elites archive ranges match reachable A4 80gsm envelope."""
+    from milcy.search.grid import MAPElitesGridArchive
+
+    archive = MAPElitesGridArchive()
+    assert archive.ranges == ((0.14, 0.24), (0.00, 0.40), (0.65, 1.25))
