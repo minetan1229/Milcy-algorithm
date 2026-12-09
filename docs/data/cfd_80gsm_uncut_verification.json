@@ -15,15 +15,16 @@
       "allow_elevon_slit": false,
       "geometry_model": "4-valent-strict-uncut-gusset"
     },
-    "mesh_resolution_caveat": "VM-constrained coarse-to-medium snappyHexMesh (block_res=[32,22,22], surf_levels=[4,5], n_layers=6) run single-rank within 6.6 GiB RAM / 3.9 GiB /tmp; surface y+ exceeds ideal kOmegaSSTLM wall-resolved target (y+<=1) and represents a live directional spot-verification rather than a converged DNS/LES benchmark."
+    "mesh_resolution_caveat": "VM-constrained coarse-to-medium snappyHexMesh (block_res=[32,22,22], surf_levels=[4,5], n_layers=6) run single-rank within 6.6 GiB RAM / 3.9 GiB /tmp; surface y+ exceeds ideal kOmegaSSTLM wall-resolved target (y+<=1) and represents a live directional spot-verification rather than a converged DNS/LES benchmark.",
+    "vlm_calibration_version": "1.3-openfoam-4param-map"
   },
   "summary": {
     "n_cases": 4,
     "n_converged": 4,
-    "rmse_cl": 0.023394,
-    "rmse_cd": 0.005406,
-    "rmse_cm_pitch": 0.010064,
-    "rmse_l_over_d": 1.942118,
+    "rmse_cl": 0.023076,
+    "rmse_cd": 0.005606,
+    "rmse_cm_pitch": 0.009876,
+    "rmse_l_over_d": 1.9761,
     "sign_and_monotonicity": {
       "ref_classic_dart": {
         "cfd_dcl_4_to_8": 0.128421,
@@ -94,17 +95,17 @@
         "solve_wall_s": 43.21
       },
       "vlm_calibrated": {
-        "cl": 0.103184,
-        "cl_vortex": 0.00366,
-        "cd": 0.025069,
-        "l_over_d": 4.116,
-        "cm_pitch": -0.006057
+        "cl": 0.103296,
+        "cl_vortex": 0.003773,
+        "cd": 0.025336,
+        "l_over_d": 4.0771,
+        "cm_pitch": -0.006236
       },
       "diff_vlm_minus_cfd": {
-        "d_cl": -0.018119,
-        "d_cd": 0.008471,
-        "d_l_over_d": -3.1925,
-        "d_cm_pitch": 0.008339
+        "cl": -0.018007,
+        "cd": 0.008738,
+        "l_over_d": -3.2314,
+        "cm_pitch": 0.00816
       }
     },
     {
@@ -157,17 +158,17 @@
         "solve_wall_s": 70.75
       },
       "vlm_calibrated": {
-        "cl": 0.220371,
-        "cl_vortex": 0.014464,
-        "cd": 0.043331,
-        "l_over_d": 5.0858,
-        "cm_pitch": -0.014177
+        "cl": 0.220816,
+        "cl_vortex": 0.014909,
+        "cd": 0.043954,
+        "l_over_d": 5.0238,
+        "cm_pitch": -0.013402
       },
       "diff_vlm_minus_cfd": {
-        "d_cl": -0.029353,
-        "d_cd": 0.00025,
-        "d_l_over_d": -0.7108,
-        "d_cm_pitch": 0.011498
+        "cl": -0.028908,
+        "cd": 0.000873,
+        "l_over_d": -0.7728,
+        "cm_pitch": 0.012273
       }
     },
     {
@@ -220,17 +221,17 @@
         "solve_wall_s": 75.17
       },
       "vlm_calibrated": {
-        "cl": 0.09393,
-        "cl_vortex": 0.003817,
-        "cd": 0.026194,
-        "l_over_d": 3.5859,
-        "cm_pitch": 0.001477
+        "cl": 0.094047,
+        "cl_vortex": 0.003935,
+        "cd": 0.026452,
+        "l_over_d": 3.5554,
+        "cm_pitch": 0.000897
       },
       "diff_vlm_minus_cfd": {
-        "d_cl": -0.015025,
-        "d_cd": 0.006708,
-        "d_l_over_d": -2.0055,
-        "d_cm_pitch": 0.009084
+        "cl": -0.014908,
+        "cd": 0.006966,
+        "l_over_d": -2.036,
+        "cm_pitch": 0.008504
       }
     },
     {
@@ -283,17 +284,17 @@
         "solve_wall_s": 68.19
       },
       "vlm_calibrated": {
-        "cl": 0.203228,
-        "cl_vortex": 0.015084,
-        "cd": 0.043057,
-        "l_over_d": 4.72,
-        "cm_pitch": 0.001068
+        "cl": 0.203693,
+        "cl_vortex": 0.015549,
+        "cd": 0.043646,
+        "l_over_d": 4.6669,
+        "cm_pitch": 0.000106
       },
       "diff_vlm_minus_cfd": {
-        "d_cl": -0.027813,
-        "d_cd": -0.000318,
-        "d_l_over_d": -0.6066,
-        "d_cm_pitch": 0.010993
+        "cl": -0.027348,
+        "cd": 0.000271,
+        "l_over_d": -0.6597,
+        "cm_pitch": 0.010031
       }
     }
   ]

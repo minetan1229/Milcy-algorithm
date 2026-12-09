@@ -1119,3 +1119,31 @@ def test_audit12_paper_benchmarks_emits_holm_bonferroni_and_cliffs_delta(tmp_pat
         assert key in rs and math.isfinite(float(rs[key]))
     assert rs["holm_p_vs_full_best"] >= rs["mannwhitney_p_vs_full_best"] - 1.0e-12
     assert -1.0 <= rs["cliffs_delta_vs_full_best"] <= 1.0
+
+
+def test_audit13_paper_doc_factual_sync_and_disclosures() -> None:
+    """AUDIT-13 (PRA-01..05/SHA-04): PAPER_VERIFICATION_AND_LIMITATIONS.md must accurately disclose CV folds, divergent C_D, checkMesh, and Holm/Cliff stats."""
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    doc = (root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
+    ver = json.loads((root / "docs" / "data" / "cfd_80gsm_uncut_verification.json").read_text(encoding="utf-8"))
+
+    # PRA-04: Must report 5-fold group CV (not false 7-fold)
+    assert "5-fold 機体グループ CV" in doc
+    assert "7-fold 機体グループ CV" not in doc
+    assert "7-fold CV" not in doc
+
+    # PRA-02: Must disclose divergent C_D and checkMesh mesh_ok=false
+    assert "divergent" in doc
+    assert "mesh_ok = false" in doc
+    assert "cfd_vv_phase_b_report.json" in doc
+
+    # SHA-04: Must disclose Holm-Bonferroni p, Cliff's delta, and null ablation results
+    assert "Holm-Bonferroni" in doc
+    assert "Cliff's" in doc
+
+    # PRA-05: Section 5.5 must match refreshed HEAD v1.3 verification JSON summary
+    assert ver["provenance"]["vlm_calibration_version"] == "1.3-openfoam-4param-map"
+    assert f"rmse_cm_pitch = {ver['summary']['rmse_cm_pitch']:.4f}" in doc

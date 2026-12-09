@@ -63,7 +63,8 @@ python tools/run_paper_benchmarks.py \
 - **ASME V&V 20-2009 GCI 評価（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）**:
   - 格子細分化比は $r_{32} = 1.8126 \ge 1.3$、$r_{21} = 1.4515 \ge 1.3$ と ASME 推奨下限を満たす。
   - $C_L$: Medium vs Fine 相対差 **0.3324%**（振動収束 $R = -0.0150$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{0.9011\%}$）
-  - $C_D$: Medium vs Fine 相対差 **3.5781%**（非単調 $R = 17.245$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{9.6986\%}$）
+  - $C_D$: Medium vs Fine 相対差 **3.5781%**（**発散 `divergent`** $R = 17.245 \ge 1.0$。ASME V&V 20-2009 上は Richardson 外挿・GCI 算出は無効であり、旧記録の参考値 $\text{GCI}_{\text{fine}} = 9.6986\%$ は発散系列に対する形式値に過ぎない）
+  - **格子相似性・`checkMesh` 品質の制約開示**: 3 格子組は `grid_medium_asme`（背景 `50×34×34`, `featureAngle=60`）から `grid_yplus_refined`（背景 `48×32×32`, `featureAngle=120`）へ背景格子およびスナップ条件が変化しており厳密な幾何相似を満たさない。また採択した 3 格子すべてで `checkMesh` は `mesh_ok = false`（最大歪度 `max skewness = 11.07–19.07`）である。なお OpenFOAM v2512 による $\alpha = 12^\circ$・最大 1,699,780 セル 3 格子および `pimpleFoam` 比較は `docs/data/cfd_vv_phase_b_report.json` に別途記録済み（こちらも `mesh_ok = false`）。
   - $C_m$: Medium vs Fine 相対差 **37.1335%**（振動収束 $R = -0.1048$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{100.6516\%}$）。絶対差としては $|\Delta C_m| = 0.00156$（等価空力中心ズレ $|\Delta x_{\text{ac}}/c| \approx 0.96\%$）でありゼロ近傍分母により相対 GCI が増幅しているが、ピッチングモーメントの単調格子収束は未達である。
 - **150 万セル超での失敗原因と実行可能最大解像度**:
   - `grid_fine_asme`（1,515,216 セル）は OOM ではなく、`snappyHexMesh` による薄肉 0.8 mm エッジ近傍への 14 層付加時に負体積セル 2 個（`min = -2.028734e-11`, `max non-orthogonality = 132.86°`, `Failed 9 mesh checks`）が発生し、`simpleFoam` rank 1 が iteration 10 で `SIGFPE`（exit 136）終了した（150 万セル級での単調収束解および厳密な全面 $y^+ \lesssim 1$ 解は未取得）。
@@ -77,6 +78,7 @@ python tools/run_paper_benchmarks.py \
   - `grid_coarse`（91,934 セル, 壁面最大 $y^+ = 36.49$）、`grid_medium`（321,619 セル, 壁面最大 $y^+ = 28.78$）、`grid_fine`（490,209 セル, 壁面最大 $y^+ = 26.82$, $r_{21} = 1.1508$）における $C_m$ 相対差は **27.81%**（$\text{GCI}_{\text{fine}} = 107.15\%$）であり、`cfd_vv_report.json` に併記している。
 
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
+- *注記（ジオメトリ由来）*: 本厚み感度スイープ（`0.8 mm`: $C_L = 0.13685$）は `ISS-801`/`ISS-802` 適用前のベースラインジオメトリ（`grid_medium` 系統）で計測された値であり、Section 5.1 の厳格無切断 80g/m² ジオメトリ（`grid_medium_asme`: $C_L = 0.16180$）とは別ジオメトリである。
 - `0.4 mm`: $C_D = 0.02952, C_L = 0.13953, C_m = -0.00401$
 - `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.00171$）
 - `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +36.9% 過大評価）
@@ -84,11 +86,12 @@ python tools/run_paper_benchmarks.py \
 ### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 既存 5 機体 15 ケース（各ケースの同一ジオメトリ VLM 値を保持）に低アスペクト比 Tier-0 適合 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施（`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・7-fold 機体グループ CV）:
-  - $C_L$ RMSE: `0.0185` → **`0.0125`**（7-fold CV: `0.0126`）
-  - $C_D$ RMSE: `0.0174` → **`0.0039`**（7-fold CV: `0.0044`）
-  - $C_m$ RMSE: `0.0040` → **`0.0042`**（7-fold CV: `0.0044`）
-  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（7-fold CV: `0.871`）
+- *注記（混在データセット開示）*: 本 21 ケースは `ISS-801`/`ISS-802` 適用前の既存 5 機体 15 ケース（旧ジオメトリ CFD 実測値＋$e_{\text{VLM}}=0.95$ フォールバック分解）と、適用後の厳格無切断 80g/m² 低 AR 2 機体 6 ケースを統合したハイブリッド校正データである。
+- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV；`fit_parsimonious_cfd_calibration` 既定 `k_folds=5`）:
+  - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
+  - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
+  - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）
+  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（5-fold CV: `0.871`）
   - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
 - **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
   - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
@@ -110,20 +113,21 @@ python tools/run_paper_benchmarks.py \
   - `ref_classic_dart`: Composite `0.2507`（Low `5.08 m` / Mid `8.73 m`, Stage 4 Robustness `0.2288`）
   - `ref_balanced_glider`: Composite `0.6174`（Low `8.80 m` / Mid `14.73 m`, Stage 4 Robustness `0.3654`）
   - `ref_wide_glider`: Composite `0.5993`（Low `8.73 m` / Mid `14.83 m`, Stage 4 Robustness `0.3014`）
-- `full_milcy` は `random_search` に対して Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
+- `full_milcy` は `random_search` に対して、全 12 ペア検定（4 変種 × 3 指標）に対する Holm-Bonferroni 多重比較補正後でも Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$, $p_{\text{Holm}} = 0.0121$, Cliff's $\delta = +0.880$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$, $p_{\text{Holm}} = 0.0397$, Cliff's $\delta = +0.780$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
+- **アブレーション有意差の誠実開示**: 一方、150 反復予算下での 3 種のコンポーネント除去（`no_surrogate`, `no_perturbation`, `no_mcts`）はいずれの指標でも `full_milcy` に対して統計的有意な劣化を示さなかった（全 raw $p \ge 0.1041$, 全 $p_{\text{Holm}} = 1.0000$；特に `no_mcts` は 3 指標すべてで負の Cliff's $\delta = -0.160, -0.200, -0.180$）。また 10 シード（`42–51`）ベンチマーク記録時点では Stage 4 の連続シード重複があった（`AUDIT-03` で `SeedSequence` 独立化済み）。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
 
 | 機体 | $\alpha$ | セル数 | 壁面平均/最大 $y^+$ | CFD $C_L$ | VLM $C_L$ | CFD $C_D$ | VLM $C_D$ | CFD $L/D$ | VLM $L/D$ | CFD $C_m$ | VLM $C_m$ |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `ref_classic_dart` (`AR=1.006`) | $4^\circ$ | 51,104 | 23.6 / 49.7 | 0.1213 | 0.1032 | 0.0166 | 0.0251 | 7.31 | 4.12 | -0.0144 | -0.0061 |
-| `ref_classic_dart` (`AR=1.006`) | $8^\circ$ | 51,104 | 24.4 / 49.6 | 0.2497 | 0.2204 | 0.0431 | 0.0433 | 5.80 | 5.09 | -0.0257 | -0.0142 |
-| `ref_balanced_glider` (`AR=0.921`) | $4^\circ$ | 51,880 | 23.3 / 48.3 | 0.1090 | 0.0939 | 0.0195 | 0.0262 | 5.59 | 3.59 | -0.0076 | +0.0015 |
-| `ref_balanced_glider` (`AR=0.921`) | $8^\circ$ | 51,880 | 24.7 / 49.5 | 0.2310 | 0.2032 | 0.0434 | 0.0431 | 5.33 | 4.72 | -0.0099 | +0.0011 |
+| `ref_classic_dart` (`AR=1.006`) | $4^\circ$ | 51,104 | 23.6 / 49.7 | 0.1213 | 0.1033 | 0.0166 | 0.0253 | 7.31 | 4.08 | -0.0144 | -0.0062 |
+| `ref_classic_dart` (`AR=1.006`) | $8^\circ$ | 51,104 | 24.4 / 49.6 | 0.2497 | 0.2208 | 0.0431 | 0.0440 | 5.80 | 5.02 | -0.0257 | -0.0134 |
+| `ref_balanced_glider` (`AR=0.921`) | $4^\circ$ | 51,880 | 23.3 / 48.3 | 0.1090 | 0.0940 | 0.0195 | 0.0265 | 5.59 | 3.56 | -0.0076 | +0.0009 |
+| `ref_balanced_glider` (`AR=0.921`) | $8^\circ$ | 51,880 | 24.7 / 49.5 | 0.2310 | 0.2037 | 0.0434 | 0.0436 | 5.33 | 4.67 | -0.0099 | +0.0001 |
 
-- **全体一致指標（4 ケース）**:
-  - `rmse_cl = 0.0234`、`rmse_cd = 0.0054`、`rmse_cm_pitch = 0.0101`、`rmse_l_over_d = 1.94`
+- **全体一致指標（4 ケース、HEAD `v1.3-openfoam-4param-map` VLM 同期済み）**:
+  - `rmse_cl = 0.0231`、`rmse_cd = 0.0056`、`rmse_cm_pitch = 0.0099`、`rmse_l_over_d = 1.98`（なお 4 ケースとも `checkMesh.mesh_ok = false` である）
   - **単調性・静安定勾配の一致**: 両機体とも $4^\circ \to 8^\circ$ で $C_L$ は単調増加（`cl_monotonic_agree = true`）、ピッチングモーメント勾配 $\Delta C_m / \Delta \alpha < 0$（静安定方向）も CFD・VLM ともに 2/2 機体で符号一致（`cm_slope_sign_agree = true`）。また `ref_classic_dart`（$\Delta C_m = -0.0113$）が `ref_balanced_glider`（$\Delta C_m = -0.0023$）より強い静安定性を持つ序列も再現された。
 - **解像度・$y^+$ に関する誠実な制約開示（VM-Constrained Mesh Caveat）**:
   - 本スポット検証は VM 計算資源制約（2 コア / 6.6 GiB RAM / 3.9 GiB `/tmp`）下で `block_res = (32, 22, 22)`・`surf_levels = (4, 5)`・`n_layers = 6`（約 5.1 万〜5.2 万セル）の粗〜中解像度メッシュにより実行している。
