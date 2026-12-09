@@ -496,18 +496,27 @@ def compile_macro_origami(
             )
         )
 
-    if p.elevon_gusset_l_crease is not None:
+    if p.elevon_gusset_l_crease is not None or p.elevon_gusset_r_crease is not None:
+        g_crease = p.elevon_gusset_l_crease if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_crease
+        g_angle = p.elevon_gusset_l_angle_deg if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_angle_deg
+        g_up = p.elevon_gusset_l_up if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_up
+        assert g_crease is not None
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="elevon_gusset_fold",
                 fold_type="bilateral_symmetric",
-                line_p0=p.elevon_gusset_l_crease[0],
-                line_p1=p.elevon_gusset_l_crease[1],
-                angle_deg=p.elevon_gusset_l_angle_deg,
-                mountain=p.elevon_gusset_l_up,
-                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{p.elevon_gusset_l_angle_deg:.1f}°）",
+                line_p0=g_crease[0],
+                line_p1=g_crease[1],
+                angle_deg=g_angle,
+                mountain=g_up,
+                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
             )
         )
+
+    # Physical fold order: nose_reinforce_fold / nose_tuck_fold precede body_keel_fold
+    _order = {"centerline_crease": 0, "nose_corner_folds": 1, "nose_collar_folds": 2, "nose_lock_fold": 3, "nose_reinforce_fold": 4, "nose_tuck_fold": 5, "body_keel_fold": 6, "wing_folds": 7, "winglet_folds": 8, "elevon_reflex_trim": 9, "elevon_gusset_fold": 10}
+    macro_steps.sort(key=lambda m: _order.get(m.name, 99))
+    macro_steps = [MacroFoldStep(step_index=i + 1, name=m.name, fold_type=m.fold_type, line_p0=m.line_p0, line_p1=m.line_p1, angle_deg=m.angle_deg, mountain=m.mountain, desc=m.desc) for i, m in enumerate(macro_steps)]
 
     return macro_steps, fold_steps

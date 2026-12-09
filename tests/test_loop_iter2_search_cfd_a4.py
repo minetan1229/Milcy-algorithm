@@ -96,6 +96,7 @@ def test_iss106_kernel25d_macro_order_matches_3d_compiler_and_a4_badges_all_fold
         "wing": "主翼",
         "winglet": "ウィングレット",
         "elevon": "エレボン",
+        "elevon_gusset": "ガセット",
     }
 
     adapter = OrigamiAdapter()
@@ -112,9 +113,9 @@ def test_iss106_kernel25d_macro_order_matches_3d_compiler_and_a4_badges_all_fold
             wing_idx = macro_names.index("wing_folds")
             assert keel_idx < wing_idx
             if fc >= 5:
-                assert keel_idx < macro_names.index("nose_reinforce_fold")
+                assert macro_names.index("nose_reinforce_fold") < keel_idx
             if fc >= 6:
-                assert keel_idx < macro_names.index("nose_tuck_fold")
+                assert macro_names.index("nose_tuck_fold") < keel_idx
                 assert macro_names.index("nose_reinforce_fold") < macro_names.index("nose_tuck_fold")
 
             badge_map = build_dynamic_badge_map(cand.raw_genome.steps)

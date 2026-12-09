@@ -78,6 +78,8 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "wing"
         elif "winglet" in k:
             g = "winglet"
+        elif "elevon_gusset" in k or "gusset" in k:
+            g = "elevon_gusset"
         elif "elevon" in k:
             g = "elevon"
         else:
@@ -90,11 +92,12 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
         "corner",
         "collar",
         "nose_lock",
+        "nose_reinforce",
+        "nose_tuck",
         "wing",
         "winglet",
         "elevon",
-        "nose_reinforce",
-        "nose_tuck",
+        "elevon_gusset",
     )
     ordered_groups = [g for g in canonical_order if g in present_groups] + [
         g for g in present_groups if g not in canonical_order
@@ -119,14 +122,14 @@ def resolve_step_crease_style(
     """Resolve crease style for a FoldStep, aligning badges & elevon sense 1-to-1 with Page 2."""
     raw_mtn = step_mountain
     key = str(step_label).lower()
-    if "elevon" in key:
+    if "elevon" in key and "gusset" not in key:
         if key.endswith("_r"):
             raw_mtn = float(wing_cfg.elevon_right_deg) >= 0.0
         else:
             raw_mtn = float(wing_cfg.elevon_left_deg) >= 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon_gusset", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:
