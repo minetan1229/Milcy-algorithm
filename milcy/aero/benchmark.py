@@ -244,29 +244,29 @@ class DeterministicFlightBenchmark:
         return polar
 
     @staticmethod
-    def compute_aeroelastic_flex(
+    def compute_aeroelastic_flex_detailed(
         candidate: AircraftCandidate,
         polar: VLMPolar,
         speed_mps: float = 10.0,
-    ) -> Tuple[float, float, float]:
-        """Compute wingtip deflection ratio, effective dihedral shift [deg], and stiffness penalty.
+    ) -> Tuple[float, float, float, float]:
+        """Compute wingtip deflection ratio, dihedral shift [deg], stiffness penalty, and exact (z_tip/L)^2 foreshortening.
 
         Uses orthotropic paper bending modulus + inextensible elastica cantilever model.
         """
         geom = candidate.geometry
         if geom is None:
-            return 0.0, 0.0, 1.0
+            return 0.0, 0.0, 1.0, 1.0
         semispan = max(0.5 * float(geom.wingspan_m), 1.0e-3)
         s_ref = max(float(geom.planform_area_m2 or geom.wing_area_m2), 1.0e-4)
         c_mean = max(s_ref / max(float(geom.wingspan_m), 1.0e-3), 1.0e-2)
         raw_gsm = float(getattr(candidate.config, "paper_gsm", 80.0))
         grain_deg = float(getattr(candidate.config, "grain_angle_deg", 0.0))
         if not (math.isfinite(raw_gsm) and raw_gsm > 0.0 and math.isfinite(grain_deg)):
-            return 1.0, 30.0, 0.0
+            return 1.0, 30.0, 0.0, 0.35
         t_m = paper_thickness_m(raw_gsm)
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
         if not (math.isfinite(t_m) and t_m > 0.0 and math.isfinite(e_span) and e_span > 0.0):
-            return 1.0, 30.0, 0.0
+            return 1.0, 30.0, 0.0, 0.35
         layout = compute_origami_layout_params(candidate.config)
         fold_count = int(layout.fold_count)
         # Timoshenko plate bending factor 1 / (1 - nu_md * nu_cd) with nu_md=0.25, nu_cd=0.25/1.8
@@ -281,16 +281,31 @@ class DeterministicFlightBenchmark:
         half_lift_n = 0.5 * min(q_lift, max(3.5 * float(geom.mass_kg) * 9.80665, 1.0e-3))
         w_npm = 0.45 * (half_lift_n / semispan)
         if not (math.isfinite(ei_nm2) and ei_nm2 > 0.0 and math.isfinite(w_npm)):
-            return 1.0, 30.0, 0.0
+            return 1.0, 30.0, 0.0, 0.35
         z_tip, y_tip, theta_tip = elastica_cantilever_tip(semispan, w_npm, ei_nm2, n_steps=40, follower_load=True)
         if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(theta_tip)):
-            return 1.0, 30.0, 0.0
+            return 1.0, 30.0, 0.0, 0.35
         buckled = (float(z_tip) <= 0.0) or (abs(float(theta_tip)) > 0.5 * math.pi)
         tip_ratio = 1.0 if buckled else max(0.0, float(y_tip) / semispan)
         dihedral_shift_deg = 30.0 if buckled else min(30.0, math.degrees(math.atan2(y_tip, max(z_tip, 1.0e-6))) * 0.5)
+        # Exact inextensible elastica projected-span^2 foreshortening factor (b_eff / b)^2 = (z_tip / L)^2
+        foreshorten_eff = 0.35 if buckled else max(0.35, min(1.0, (float(z_tip) / semispan) ** 2))
         # Smooth penalty when wingtip bends beyond 25% of semispan (strong penalty on curling buckling)
         stiffness_factor = math.exp(-2.5 * max(0.0, tip_ratio - 0.25))
-        return float(tip_ratio), float(dihedral_shift_deg), float(stiffness_factor)
+        return float(tip_ratio), float(dihedral_shift_deg), float(stiffness_factor), float(foreshorten_eff)
+
+    @classmethod
+    def compute_aeroelastic_flex(
+        cls,
+        candidate: AircraftCandidate,
+        polar: VLMPolar,
+        speed_mps: float = 10.0,
+    ) -> Tuple[float, float, float]:
+        """Compute wingtip deflection ratio, effective dihedral shift [deg], and stiffness penalty."""
+        tip_ratio, dihedral_shift_deg, stiffness_factor, _ = cls.compute_aeroelastic_flex_detailed(
+            candidate, polar, speed_mps=speed_mps
+        )
+        return tip_ratio, dihedral_shift_deg, stiffness_factor
 
     def evaluate_batch(self, candidates: Sequence[AircraftCandidate]) -> List[FlightBenchmarkResult]:
         """Evaluate multiple candidates simultaneously in one vectorized/GPU 6-DoF batch."""
@@ -333,7 +348,7 @@ class DeterministicFlightBenchmark:
                 cand.benchmark = res_fail
                 results[idx] = res_fail
                 continue
-            tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
+            tip_ratio, flex_dih_deg, stiff_factor, foreshorten_eff = self.compute_aeroelastic_flex_detailed(
                 cand, polar, speed_mps=self.MID_SPEED_MPS
             )
             if not (
@@ -373,7 +388,6 @@ class DeterministicFlightBenchmark:
                 if polar.cl_beta is not None
                 else None
             )
-            foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
             polar_mid_flex = replace(
                 polar,
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
@@ -593,7 +607,7 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_degen
-        tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
+        tip_ratio, flex_dih_deg, stiff_factor, foreshorten_eff = self.compute_aeroelastic_flex_detailed(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
         )
         if not (
@@ -621,7 +635,6 @@ class DeterministicFlightBenchmark:
             if polar_mid.cl_beta is not None
             else None
         )
-        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
         polar_mid_flex = replace(
             polar_mid,
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,

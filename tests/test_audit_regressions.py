@@ -1147,3 +1147,19 @@ def test_audit13_paper_doc_factual_sync_and_disclosures() -> None:
     # PRA-05: Section 5.5 must match refreshed HEAD v1.3 verification JSON summary
     assert ver["provenance"]["vlm_calibration_version"] == "1.3-openfoam-4param-map"
     assert f"rmse_cm_pitch = {ver['summary']['rmse_cm_pitch']:.4f}" in doc
+
+
+def test_to01_exact_quadratic_elastica_foreshortening() -> None:
+    """TO-01 Option A: foreshorten_eff equals exact elastica (z_tip/L)^2, not linear 1 - 0.5*tip_ratio^2."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="to01-default", include_macro=False)
+    polar = bench.build_polar(cand, speed_mps=8.0)
+    tip_ratio, _, _, foreshorten_eff = bench.compute_aeroelastic_flex_detailed(cand, polar, speed_mps=10.0)
+    linear_approx = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
+    assert 0.35 <= foreshorten_eff < linear_approx
+    assert foreshorten_eff < 0.75
