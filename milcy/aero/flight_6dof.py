@@ -262,6 +262,20 @@ class LightweightFlight6DoF:
                         p_i.cl_roll0, p_i.cn_yaw0, p_i.cn_beta, p_i.cy_beta,
                     )
                 )
+                and all(
+                    (val is None or math.isfinite(float(val)))
+                    for val in (
+                        p_i.cl_max, p_i.cl_beta, p_i.polhamus_kv, p_i.polhamus_cm_coeff,
+                        p_i.cm_q, p_i.cm_alpha_dot, p_i.cl_p, p_i.cn_r,
+                        p_i.ref_speed_mps, p_i.cd0_re_exp, p_i.dihedral_deg, p_i.static_margin_norm,
+                    )
+                )
+                and float(p_i.cd0) >= 0.0
+                and float(p_i.induced_k) >= 0.0
+                and (p_i.cl_p is None or float(p_i.cl_p) <= 0.0)
+                and (p_i.cm_q is None or float(p_i.cm_q) <= 0.0)
+                and (p_i.cn_r is None or float(p_i.cn_r) <= 0.0)
+                and (p_i.ref_speed_mps is None or float(p_i.ref_speed_mps) > 0.0)
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
                 and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
             )
