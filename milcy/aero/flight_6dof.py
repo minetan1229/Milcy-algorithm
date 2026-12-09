@@ -108,6 +108,10 @@ def _safe_symmetric_inertia_inv(
     ixx: float, iyy: float, izz: float, ixy: float, ixz: float, iyz: float
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return strictly positive-definite 3x3 inertia matrix I and its inverse I^{-1}."""
+    if not all(math.isfinite(float(v)) for v in (ixx, iyy, izz, ixy, ixz, iyz)):
+        raise ValueError("Inertia tensor components must be finite")
+    if float(ixx) <= 0.0 or float(iyy) <= 0.0 or float(izz) <= 0.0:
+        raise ValueError("Diagonal inertia components must be strictly positive")
     mat = np.array(
         [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]],
         dtype=np.float64,
@@ -532,7 +536,7 @@ class LightweightFlight6DoF:
             sy_norm = xp.maximum(xp.sqrt(sy_x * sy_x + sy_y * sy_y + sy_z * sy_z), 1.0e-9)
             sy_x = xp.where(has_xy, sy_x / sy_norm, 0.0)
             sy_y = xp.where(has_xy, sy_y / sy_norm, 0.0)
-            sy_z = xp.where(has_xy, sy_z / sy_norm, 1.0)
+            sy_z = xp.where(has_xy, sy_z / sy_norm, 0.0)
 
             fbx = -drag_n * vhx + lift_n * lx + side_n * sy_x
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
@@ -547,9 +551,13 @@ class LightweightFlight6DoF:
             alpha_dot = xp.where(moving, xp.minimum(xp.maximum((-vx * dv_by + vy * dv_bx) / vxy_sq, -25.0), 25.0), 0.0)
             alpha_dot_hat = alpha_dot * c_ref / (2.0 * safe_speed)
 
-            # Analytical roll-yaw cross-coupling in (+X fwd, +Y up, +Z right) body frame
-            cl_r_term = -0.25 * cl * yaw_hat
-            cn_p_term = 0.125 * cl * p_hat
+            # Analytical roll-yaw cross-coupling with rotational damping passivity bound (D_sym <= 0)
+            cross_pass = xp.minimum(
+                1.0,
+                0.9 * xp.sqrt(xp.maximum(cl_p_arr * cn_r_arr, 0.0)) / xp.maximum(0.0625 * xp.abs(cl), 1.0e-9),
+            )
+            cl_r_term = -0.25 * cl * cross_pass * yaw_hat
+            cn_p_term = 0.125 * cl * cross_pass * p_hat
             cm = cm_static + cm_q_arr * pitch_hat + cm_adot_arr * alpha_dot_hat
             c_roll = cl_roll0 + cl_beta * beta + cl_p_arr * p_hat + cl_r_term
             c_yaw = cn_yaw0 + cn_beta * beta + cn_r_arr * yaw_hat + cn_p_term
@@ -782,7 +790,7 @@ class LightweightFlight6DoF:
             sm_raw = -x_ac / 0.18
             sm_p = 0.0 if cm_a >= 0.0 else (0.0 if sm_raw < 0.0 else (1.0 if sm_raw > 1.0 else sm_raw))
             cm_pl_c = -0.35 * sm_p
-            half_rho_s, half_b, half_c = 0.5 * rho * s_ref, 0.5 * b_ref, 0.5 * c_ref
+            half_rho_s, half_b, half_c, damp_pass_num = 0.5 * rho * s_ref, 0.5 * b_ref, 0.5 * c_ref, 0.9 * sqrt(max(cl_p * cn_r, 0.0))
             im00, im01, im02, im10, im11, im12, im20, im21, im22 = float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2]), float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2]), float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2])
             ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22 = float(Ii[0, 0]), float(Ii[0, 1]), float(Ii[0, 2]), float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2]), float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
             lp_c = 0.25 * rho * s_ref * b_ref * b_ref * fabs(cl_p) * fabs(ii00)
@@ -866,7 +874,7 @@ class LightweightFlight6DoF:
                     sn = sqrt(sx * sx + sy * sy + sz * sz)
                     inv_sn = 1.0 / (1e-9 if sn < 1e-9 else sn)
                 else:
-                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 1.0, 1.0
+                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 0.0, 1.0
                 cy_s = cy_b * beta * inv_sn
                 fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
                 fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)
@@ -881,8 +889,10 @@ class LightweightFlight6DoF:
                 hx = im00 * sp + im01 * sq + im02 * sr
                 hy = im10 * sp + im11 * sq + im12 * sr
                 hz = im20 * sp + im21 * sq + im22 * sr
-                rx = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy)
-                ry = q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz)
+                _cl_d = 0.0625 * fabs(cl)
+                _cp = 1.0 if _cl_d <= 1.0e-9 else (1.0 if damp_pass_num >= _cl_d else damp_pass_num / _cl_d)
+                rx = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * _cp * y_hat) - (sq * hz - sr * hy)
+                ry = q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * _cp * p_hat) - (sr * hx - sp * hz)
                 rz = q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ad_c) - (sp * hy - sq * hx)
                 return (
                     svx, svy, svz,

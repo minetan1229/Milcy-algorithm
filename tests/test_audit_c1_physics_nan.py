@@ -118,3 +118,64 @@ def test_t01b_benchmark_nan_guards() -> None:
     assert static_pitch_stability_factor(-0.3, cl_alpha=float("nan")) == 0.02
     assert static_pitch_stability_factor(-0.3, cl_alpha=float("inf")) == 0.02
     assert static_pitch_stability_factor(float("nan"), cl_alpha=3.0) == 0.02
+
+
+# ---------------------------------------------------------------------------
+# T-02: 6DoF passivity, pure sideslip orthogonality, inertia SPD, fail-closed tier0
+# ---------------------------------------------------------------------------
+def test_t02_inertia_spd_rejects_nonfinite_and_nonpositive() -> None:
+    import pytest
+    from milcy.aero.flight_6dof import _safe_symmetric_inertia_inv
+
+    with pytest.raises(ValueError):
+        _safe_symmetric_inertia_inv(float("nan"), 1e-5, 1e-5, 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError):
+        _safe_symmetric_inertia_inv(1e-5, 1e-5, 1e-5, float("inf"), 0.0, 0.0)
+    with pytest.raises(ValueError):
+        _safe_symmetric_inertia_inv(-1e-5, 1e-5, 1e-5, 0.0, 0.0, 0.0)
+    with pytest.raises(ValueError):
+        _safe_symmetric_inertia_inv(0.0, 1e-5, 1e-5, 0.0, 0.0, 0.0)
+
+
+def test_t02_pure_sideslip_orthogonality_and_scalar_vec_parity() -> None:
+    # At pure sideslip (v_body = (0, 0, +4)), e_Y must be (0, 0, 0) so cy_beta exerts zero force along v_hat
+    sim_sc = LightweightFlight6DoF(gravity=0.0, device="cpu")
+    sim_vec = LightweightFlight6DoF(gravity=0.0, device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+
+    p_lo = _base_polar(cl0=0.0, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0, cl_beta=0.0, cn_beta=0.0, cy_beta=-0.2)
+    p_hi = _base_polar(cl0=0.0, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0, cl_beta=0.0, cn_beta=0.0, cy_beta=-5.0)
+    kw = dict(mass_kg=0.005, launch_speed_mps=5.0, wind_mps=(5.0, 0.0, -4.0), duration_s=0.02, dt=0.002)
+    r_lo_sc = sim_sc.simulate(p_lo, **kw)
+    r_hi_sc = sim_sc.simulate(p_hi, **kw)
+    r_lo_vc = sim_vec.simulate(p_lo, **kw)
+    r_hi_vc = sim_vec.simulate(p_hi, **kw)
+    assert math.isclose(r_lo_sc.distance_m, r_hi_sc.distance_m, rel_tol=1e-12, abs_tol=1e-12)
+    assert math.isclose(r_lo_vc.distance_m, r_hi_vc.distance_m, rel_tol=1e-12, abs_tol=1e-12)
+    assert math.isclose(r_lo_sc.distance_m, r_lo_vc.distance_m, rel_tol=1e-12, abs_tol=1e-12)
+
+
+def test_t02_rotational_damping_passivity_under_weak_damping_high_cl() -> None:
+    # Weak cl_p=-0.06, cn_r=-0.015 with high CL=1.2 would have positive eigenvalue in D_sym without passivity scaling
+    sim_sc = LightweightFlight6DoF(gravity=0.0, device="cpu")
+    sim_vec = LightweightFlight6DoF(gravity=0.0, device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+    pol = _base_polar(
+        cl0=1.2, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0, cl_max=1.5,
+        cl_p=-0.06, cn_r=-0.015, cl_beta=0.0, cn_beta=0.0, cy_beta=0.0,
+        cl_roll0=0.001, cn_yaw0=0.001,
+    )
+    r_sc = sim_sc.simulate(pol, mass_kg=0.005, launch_speed_mps=12.0, inertia_kg_m2=(1e-6, 1e-6, 1e-6), duration_s=1.0, dt=0.002)
+    r_vc = sim_vec.simulate(pol, mass_kg=0.005, launch_speed_mps=12.0, inertia_kg_m2=(1e-6, 1e-6, 1e-6), duration_s=1.0, dt=0.002)
+    assert not r_sc.diverged and not r_vc.diverged
+    assert math.isclose(r_sc.distance_m, r_vc.distance_m, rel_tol=1e-12, abs_tol=1e-12)
+
+
+def test_t02_robustness_fail_closed_when_tier0_valid_missing() -> None:
+    from milcy.eval.robustness import RobustnessEvaluator
+    from milcy.interfaces import AircraftCandidate, ParametricOrigamiConfig
+
+    cand = AircraftCandidate(candidate_id="missing_tier0", config=ParametricOrigamiConfig(), step_count=10, metadata={})
+    rep = RobustnessEvaluator(device="cpu").evaluate(cand)
+    assert rep.overall_robustness_score == 0.0
+    assert rep.details.get("error") == "tier0_invalid"

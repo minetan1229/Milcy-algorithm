@@ -40,7 +40,7 @@ class RobustnessEvaluator:
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 16 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
-        if candidate.metadata.get("tier0_valid") is False:
+        if not bool(candidate.metadata.get("tier0_valid", False)):
             return RobustnessReport(
                 candidate_id=candidate.candidate_id,
                 dryden_survival_rate=0.0,
@@ -211,7 +211,8 @@ class RobustnessEvaluator:
         if r_hi.diverged or r_hi.crashed or r_hi.flight_time_s < 1.2:
             hi_recovery = 0.0
         else:
-            hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
+            hi_f = float(r_hi.steady_glide_fraction)
+            hi_recovery = max(0.0, min(1.0, hi_f)) if math.isfinite(hi_f) else 0.0
 
         # 4. Real-world manufacturing & combined disturbances (indices 10..15)
         fold_asym_score = sum(_flight_quality(r) for r in results[10:12]) / 2.0
