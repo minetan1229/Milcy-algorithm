@@ -1180,3 +1180,16 @@ def test_to09_timeout_no_discontinuous_penalty_cliff() -> None:
         landed=False, crashed=False, diverged=False, status="timeout",
     )
     assert m_600.deterministic_score > m_599.deterministic_score
+
+
+def test_to04_calibration_cv_defaults_to_true_leave_one_airframe_out() -> None:
+    """TO-04 Option A: evaluate_calibration_kfold defaults to true LOO (k_folds == unique airframes)."""
+    import json
+    from pathlib import Path
+
+    rep = json.loads(Path("docs/data/openfoam_calibration_report.json").read_text(encoding="utf-8"))
+    unique_airframes = len({c["candidate_id"] for c in rep["cases"]})
+    assert unique_airframes == 7
+    assert rep["after_cfd_fitted"]["cv_folds"] == 7.0
+    assert rep["after_cfd_fitted"]["cv_cd_rmse"] < 0.01
+    assert rep["after_cfd_fitted"]["cv_ld_spearman_rho"] > 0.80
