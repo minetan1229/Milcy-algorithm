@@ -379,6 +379,7 @@ def compile_macro_origami(
             )
         )
 
+
     macro_steps.append(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
@@ -438,7 +439,8 @@ def compile_macro_origami(
         )
     )
 
-    # 2. Exact Single Source of Truth: compile 3D fold steps first so fc=5,6 macros share exact geometry
+
+    # Exact Single Source of Truth: compile 3D fold steps so fc=5,6 macros share exact geometry & fold order
     fold_steps = ParametricOrigamiCompiler().compile_steps(config)
     step_by_label = {str(s.label): s for s in fold_steps}
 

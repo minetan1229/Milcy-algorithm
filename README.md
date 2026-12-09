@@ -11,7 +11,7 @@
 2. **Stage 2: 3D メッシュ直接 VLM + 軽量 6DoF + 3D MAP-Elites (`milcy/aero/`, `milcy/search/`)**
    - `milcy/aero/vlm.py`: 折りたたまれた 3D ポリゴン群を直接馬蹄渦パネルへ変換し、ウィングレット・上反角・エレボン・キール・重心位置から $C_L(\alpha), C_{Di}(\alpha), C_m(\alpha)$ および横・方向安定微係数を直接算出します（`config/cfd_calibration.json` による OpenFOAM 校正を適用）。
    - `milcy/aero/flight_6dof.py`: VLM 極曲線で駆動するエネルギー受動・単位クォータニオン `(B, 13)` 6DoF RK4 積分器です。
-   - `milcy/search/`: 翼面荷重・静安定余裕・アスペクト比の 3 次元行動空間を探索します（SAIL 型 RBF/GP 事前スクリーニング対応）。
+   - `milcy/search/`: 翼面荷重 `[0.14, 0.24]`・静安定余裕 `[0.10, 0.65]`・アスペクト比 `[0.62, 1.25]` の 3 次元行動空間（`6×6×6 = 216` ニッチ）を探索します（SAIL 型 RBF/GP 事前スクリーニング対応）。
 3. **Stage 3: Nelder-Mead 局所トリム最適化 (`milcy/trim/`)**
    - 上位エリートのエレボン角・上反角を解析トリム初期解から連続最適化します。
 4. **Stage 4: 多次元頑健性ストレステスト (`milcy/eval/`)**
@@ -33,15 +33,19 @@ python -m milcy.cli --iterations 20 --seed 42
 | :--- | :--- |
 | `tools/view_milcy_elite.py` | 探索結果 JSON から Three.js 3D ビューア＆折り紙展開図 HTML を生成 |
 | `tools/generate_printable_a4.py` | エリート機体 JSON から印刷用 A4 展開図・折り手順マニュアルを生成 |
-| `tools/export_origami_stl.py` | 機体 JSON から水密薄肉 STL および OpenFOAM ケースを出力 |
+| `tools/export_origami_stl.py` | 機体 JSON から薄肉重畳閉角柱 STL（非単一多様体）および OpenFOAM ケースを出力 |
 | `tools/calibrate_from_openfoam.py` | OpenFOAM 3D 粘性 CFD 結果を用いた VLM 校正（`config/cfd_calibration.json`）を実行 |
 | `tools/verify_elites_with_cfd.py` | 上位エリート機体の OpenFOAM スポット監査を実行 |
+| `tools/run_paper_benchmarks.py` | 多シード比較・アブレーション実験（`docs/data/paper_benchmarks.json` / `.md`）を実行 |
+| `tools/run_openfoam_vv_suite.py` | OpenFOAM 格子収束（ASME V&V 20 GCI）・$y^+$・非定常 PIMPLE・低 AR 検証スイートを実行 |
+| `tools/analyze_sim_to_real.py` | A4 実機 Sim-to-Real 飛行試験テンプレート生成および層別統計解析を実行 |
 
 ## ドキュメント
 
 - [アーキテクチャ & 物理忠実・高効率ロードマップ](docs/ARCHITECTURE_AND_ROADMAP.md)
 - [milcy プロジェクト実践ガイド](docs/MILCY_PROJECT_GUIDE.md)
 - [高校生でもわかる！AI紙飛行機研究所「milcy」完全入門](docs/MILCY_FOR_HIGH_SCHOOL.md)
+- [学術論文向け検証・妥当性確認・限界開示ガイド](docs/PAPER_VERIFICATION_AND_LIMITATIONS.md)
 - [エージェント運用規約・ガードレール](AGENTS.md)
 
 ## GPU・バッチ高速化

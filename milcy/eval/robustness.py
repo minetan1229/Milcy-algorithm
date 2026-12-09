@@ -102,7 +102,7 @@ class RobustnessEvaluator:
                 },
             )
         cl_beta_flex = (
-            max(-0.60, min(0.15, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+            max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
             if polar.cl_beta is not None
             else None
         )
@@ -239,6 +239,7 @@ class RobustnessEvaluator:
                 "cm_alpha": polar.cm_alpha,
                 "static_stability_factor": stab_gate,
                 "stiffness_factor": stiff_factor,
+                "induced_k_flex": float(polar_flex.induced_k),
                 "fold_asymmetry_score": float(fold_asym_score),
                 "cg_shift_score": float(cg_shift_score),
                 "combined_disturbance_score": float(combined_score),

@@ -231,3 +231,112 @@ def test_parametric_origami_config_from_dict_roundtrip() -> None:
     restored = ParametricOrigamiConfig.from_dict(payload)
     assert restored == orig
     assert isinstance(restored.nose.fold_angles_deg, tuple)
+
+
+def test_benchmark_clamps_fold_count_to_layout_ssot_preventing_stiffness_reward_hacking() -> None:
+    """Out-of-range fold_count (>6 or <3) must match canonical layout SSOT [3, 6] in polar, flex, and HF."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+
+    # Upper bound: fold_count=50 must not inflate aeroelastic stiffness beyond fold_count=6
+    c6 = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6), paper_gsm=80.0),
+        candidate_id="ssot-fc6",
+    )
+    c50 = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=50), paper_gsm=80.0),
+        candidate_id="ssot-fc50",
+    )
+    r6 = bench.evaluate(c6)
+    r50 = bench.evaluate(c50)
+    assert r50.composite_score == r6.composite_score
+    assert c50.metadata["vlm_polar"]["stiffness_factor"] == c6.metadata["vlm_polar"]["stiffness_factor"]
+    assert c50.metadata["vlm_polar"]["cd0"] == c6.metadata["vlm_polar"]["cd0"]
+
+    hf6 = bench.evaluate_high_fidelity(c6, n_span=12, n_chord=6)
+    hf50 = bench.evaluate_high_fidelity(c50, n_span=12, n_chord=6)
+    assert hf50.composite_score == hf6.composite_score
+    assert c50.metadata["vlm_polar"]["stiffness_factor"] == c6.metadata["vlm_polar"]["stiffness_factor"]
+
+    # Lower bound: fold_count=1 must match canonical fold_count=3 (no underestimated nose thickness drag)
+    c3 = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=3), paper_gsm=80.0),
+        candidate_id="ssot-fc3",
+    )
+    c1 = adapter.compile_candidate(
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=1), paper_gsm=80.0),
+        candidate_id="ssot-fc1",
+    )
+    r3 = bench.evaluate(c3)
+    r1 = bench.evaluate(c1)
+    assert r1.composite_score == r3.composite_score
+    assert c1.metadata["vlm_polar"]["cd0"] == c3.metadata["vlm_polar"]["cd0"]
+    assert c1.metadata["vlm_polar"]["stiffness_factor"] == c3.metadata["vlm_polar"]["stiffness_factor"]
+
+
+def test_benchmark_clamps_dihedral_to_layout_ssot_in_polar_and_hf() -> None:
+    """Out-of-range dihedral_deg (>15 or <-5) must match canonical layout SSOT [-5, 15] in VLM Cl_beta."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+
+    for clamped_deg, raw_deg in ((15.0, 45.0), (-5.0, -20.0)):
+        c_ref = adapter.compile_candidate(
+            ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=clamped_deg, has_winglet=False)),
+            candidate_id=f"ssot-dih-ref-{clamped_deg}",
+        )
+        c_raw = adapter.compile_candidate(
+            ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=raw_deg, has_winglet=False)),
+            candidate_id=f"ssot-dih-raw-{raw_deg}",
+        )
+        p_ref = bench.build_polar(c_ref, speed_mps=8.0)
+        p_raw = bench.build_polar(c_raw, speed_mps=8.0)
+        assert p_raw.dihedral_deg == clamped_deg
+        assert p_raw.cl_beta == p_ref.cl_beta
+
+        hf_ref = bench.evaluate_high_fidelity(c_ref, n_span=12, n_chord=6)
+        hf_raw = bench.evaluate_high_fidelity(c_raw, n_span=12, n_chord=6)
+        assert hf_raw.composite_score == hf_ref.composite_score
+        if "vlm_polar" in c_ref.metadata:
+            assert c_raw.metadata["vlm_polar"]["cl_beta"] == c_ref.metadata["vlm_polar"]["cl_beta"]
+
+
+def test_elastica_follower_load_high_load_never_returns_nan_and_preserves_inextensibility() -> None:
+    """ISS-202: follower-load elastica must remain finite, inextensible, and buckled across extreme loads."""
+    import math
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+
+    L, ei = 0.1, 1.0e-3
+    for n_st in (40, 80):
+        for exp_i in range(10, 101, 5):
+            lam = 10.0 ** (exp_i / 10.0)
+            z, y, th = elastica_cantilever_tip(L, lam * ei / (L ** 3), ei, n_steps=n_st, follower_load=True)
+            assert math.isfinite(z) and math.isfinite(y) and math.isfinite(th)
+            assert math.hypot(z, y) <= L + 1.0e-9
+
+    # Extreme loads that previously overflowed RK4 to NaN must report a buckled state
+    for w_ext in (10.0, 1.0e6, float("inf")):
+        z, y, th = elastica_cantilever_tip(0.15, w_ext, 1.0e-7, n_steps=40, follower_load=True)
+        assert math.isfinite(z) and math.isfinite(y) and math.isfinite(th)
+        assert (z <= 0.0) or (abs(th) > 0.5 * math.pi)
+        assert math.hypot(z, y) <= 0.15 + 1.0e-9
+
+
+def test_compute_aeroelastic_flex_treats_nonfinite_elastica_as_buckled(monkeypatch) -> None:
+    """ISS-202: benchmark.py must treat non-finite elastica output as buckled (never stiffness_factor=1.0)."""
+    import math
+    import pytest
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="nan-buckle-01")
+    polar = bench.build_polar(cand, speed_mps=8.0)
+
+    monkeypatch.setattr(
+        "milcy.aero.benchmark.elastica_cantilever_tip",
+        lambda *args, **kwargs: (float("nan"), float("nan"), float("nan")),
+    )
+    tip_ratio, dih_shift, stiff = bench.compute_aeroelastic_flex(cand, polar, speed_mps=10.0)
+    assert tip_ratio == 1.0
+    assert dih_shift == 30.0
+    assert stiff == 0.0
+    assert stiff < 0.2

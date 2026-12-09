@@ -91,3 +91,44 @@ def test_nelder_mead_nondegenerate_simplex_and_geometry_serialization(tmp_path: 
     assert "nose_tip_x_m" in gdict
     stl_path, _ = export_candidate_to_stl(cand, tmp_path / "stl")
     assert stl_path.exists()
+
+
+def test_stage4_robustness_penalizes_buckled_thin_paper_and_applies_foreshortening_induced_k() -> None:
+    """ISS-204: Stage 4 must gate overall_robustness_score by stiff_factor and apply span-foreshortening induced_k."""
+    import pytest
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=3.0, device="cpu")
+    rob = RobustnessEvaluator(benchmark=bench, device="cpu", n_span=10, n_chord=5)
+
+    c_thin = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=3),
+            wing=ParametricWingSpec(wingspan_ratio=0.85, has_winglet=False),
+            paper_gsm=40.0,
+        ),
+        candidate_id="iss204-40gsm",
+    )
+    c_stiff = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=3),
+            wing=ParametricWingSpec(wingspan_ratio=0.85, has_winglet=False),
+            paper_gsm=120.0,
+        ),
+        candidate_id="iss204-120gsm",
+    )
+    pol_thin = bench.build_polar(c_thin, speed_mps=8.0, n_span=10, n_chord=5)
+    tip_r, _, stiff_expected = bench.compute_aeroelastic_flex(c_thin, pol_thin, speed_mps=10.0)
+    f_eff = max(0.55, 1.0 - 0.5 * (min(tip_r, 0.9) ** 2))
+
+    c_thin.metadata["tier0_valid"] = True
+    c_stiff.metadata["tier0_valid"] = True
+    rr_thin = rob.evaluate(c_thin, seed=42)
+    rr_stiff = rob.evaluate(c_stiff, seed=42)
+
+    assert stiff_expected < 0.2
+    assert rr_thin.details["stiffness_factor"] == pytest.approx(stiff_expected, rel=1.0e-12)
+    if "induced_k_flex" in rr_thin.details:
+        assert rr_thin.details["induced_k_flex"] == pytest.approx(pol_thin.induced_k / f_eff, rel=1.0e-12)
+    assert rr_thin.overall_robustness_score <= stiff_expected + 1.0e-12
+    assert rr_thin.overall_robustness_score < 0.35 * rr_stiff.overall_robustness_score

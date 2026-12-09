@@ -174,19 +174,23 @@ def compute_asme_gci(
         conv_type = "divergent"
     else:
         conv_type = "monotonic"
-        s = 1.0  # sign(e32 / e21) == +1 for monotonic convergence
         ln_r21 = math.log(r21)
+        ln_r32 = math.log(r32)
         ln_ratio = math.log(abs(e32 / e21))
+        max_ln_r = max(ln_r21, ln_r32)
         p_curr = max(abs(ln_ratio) / ln_r21, 0.1)
         converged_fp = False
         for _ in range(200):
-            r21_p = r21 ** p_curr
-            r32_p = r32 ** p_curr
-            if r21_p <= s or r32_p <= s:
+            if not math.isfinite(p_curr) or p_curr <= 0.0 or p_curr > 50.0 or (p_curr * max_ln_r) > 500.0:
                 break
-            q_p = math.log((r21_p - s) / (r32_p - s))
+            a21 = p_curr * ln_r21
+            a32 = p_curr * ln_r32
+            if a21 <= 0.0 or a32 <= 0.0:
+                break
+            # Log-space evaluation of ln((r21^p - 1) / (r32^p - 1)) to avoid OverflowError
+            q_p = (a21 + math.log(-math.expm1(-a21))) - (a32 + math.log(-math.expm1(-a32)))
             p_next = abs(ln_ratio + q_p) / ln_r21
-            if not math.isfinite(p_next) or p_next <= 0.0:
+            if not math.isfinite(p_next) or p_next <= 0.0 or p_next > 50.0 or (p_next * max_ln_r) > 500.0:
                 break
             if abs(p_next - p_curr) < 1.0e-9:
                 p_curr = p_next

@@ -908,6 +908,22 @@ def _group_order(genome: OrigamiGenome) -> Dict[str, int]:
     return order
 
 
+def _clip_poly3d_z(poly: Sequence[Vec3], z_lim: float, keep_le: bool) -> List[Vec3]:
+    """Clip a 3D convex polygon against half-space z <= z_lim (or z >= z_lim)."""
+    out: List[Vec3] = []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da = (z_lim - a[2]) if keep_le else (a[2] - z_lim)
+        db = (z_lim - b[2]) if keep_le else (b[2] - z_lim)
+        if da >= 0.0:
+            out.append(a)
+        if (da >= 0.0) != (db >= 0.0):
+            t = da / (da - db)
+            out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), z_lim))
+    return out
+
+
 def fold_genome(
     genome: OrigamiGenome,
     alpha: float = 1.0,
@@ -961,6 +977,30 @@ def fold_genome(
                     )
                     for lk in pf.links
                 ]
+    # ISS-107 Part A: keep left/right elevons strictly on their own side of z=0 symmetry plane
+    z_clear = 1.0e-5
+    if any((f.group == "elevon_l" and any(pt[2] > -z_clear for pt in f.poly3d)) or (f.group == "elevon_r" and any(pt[2] < z_clear for pt in f.poly3d)) for f in faces):
+        from dataclasses import replace as _dc_replace_el
+        from milcy.origami.geometry_utils import area_weighted_centroid_3d as _aw_cent
+
+        pf_by_fid = {pf.fid: pf for pf in pattern.faces}
+        clipped_faces: List[FoldedFace] = []
+        for f in faces:
+            if f.group == "elevon_l" and any(pt[2] > -z_clear for pt in f.poly3d):
+                cp = _clip_poly3d_z(f.poly3d, -z_clear, True)
+            elif f.group == "elevon_r" and any(pt[2] < z_clear for pt in f.poly3d):
+                cp = _clip_poly3d_z(f.poly3d, z_clear, False)
+            else:
+                clipped_faces.append(f)
+                continue
+            if len(cp) >= 3:
+                c3, a3 = _aw_cent(cp)
+                clipped_faces.append(_dc_replace_el(f, poly3d=cp, centroid3d=c3, area_m2=a3))
+                if f.fid in pf_by_fid:
+                    pf_by_fid[f.fid].poly3d = cp
+            else:
+                clipped_faces.append(f)
+        faces = clipped_faces
     layers = assign_layers(faces, _group_order(genome))
 
     areal_density = max(float(paper_gsm), 1.0e-3) * 1.0e-3  # g/m^2 -> kg/m^2
@@ -1125,17 +1165,12 @@ def _point_in_polygon3d(point: Vec3, polygon: Sequence[Vec3], normal: Vec3, eps:
     )
     if distance > eps:
         return False
-    # Project onto the plane of the polygon and use the even-odd rule.
+    return _point_in_polygon3d_precomp(point, *_project_2d_dom(polygon, normal), eps)
+def _project_2d_dom(polygon: Sequence[Vec3], normal: Vec3) -> Tuple[int, List[Tuple[float, float]]]:
     axis = _dominant_axis(normal)
-    if axis == 0:
-        px, py = point[1], point[2]
-        coords = [(vertex[1], vertex[2]) for vertex in polygon]
-    elif axis == 1:
-        px, py = point[0], point[2]
-        coords = [(vertex[0], vertex[2]) for vertex in polygon]
-    else:
-        px, py = point[0], point[1]
-        coords = [(vertex[0], vertex[1]) for vertex in polygon]
+    return (0, [(v[1], v[2]) for v in polygon]) if axis == 0 else ((1, [(v[0], v[2]) for v in polygon]) if axis == 1 else (2, [(v[0], v[1]) for v in polygon]))
+def _point_in_polygon3d_precomp(point: Vec3, axis: int, coords: Sequence[Tuple[float, float]], eps: float) -> bool:
+    px, py = (point[1], point[2]) if axis == 0 else ((point[0], point[2]) if axis == 1 else (point[0], point[1]))
     for index in range(len(coords)):
         ax, ay = coords[index]
         bx, by = coords[(index + 1) % len(coords)]
@@ -1307,7 +1342,15 @@ def detect_penetrations(
             fid_pair = (fid_i, fid_j) if fid_i < fid_j else (fid_j, fid_i)
             if fid_pair in adjacent:
                 continue
-            if _panels_intersect(face_i, face_j, poly_i, polys[j], tolerance):
+            if _panels_intersect(face_i, face_j, poly_i, polys[j], tolerance) and (
+                polygons is None
+                or abs(
+                    face_i.normal[0] * face_j.normal[0]
+                    + face_i.normal[1] * face_j.normal[1]
+                    + face_i.normal[2] * face_j.normal[2]
+                ) >= 0.995
+                or _panels_intersect(face_i, face_j, face_i.poly3d, face_j.poly3d, tolerance)
+            ):
                 hits.append(
                     {
                         "face_a": int(face_i.fid),
@@ -1359,27 +1402,34 @@ def _panels_intersect(
     strictly inside the other panel means the paper of the first one is
     inside the second one, which no pair of hands can produce.
     """
+    n_a, n_b = len(poly_a), len(poly_b)
+    if n_a < 3 or n_b < 3:
+        return False
+    # Exact O(|V|) all-vertex signed-distance plane-side early rejection
+    na, nb, a0, b0 = face_a.normal, face_b.normal, poly_a[0], poly_b[0]
+    db = [(p[0] - a0[0]) * na[0] + (p[1] - a0[1]) * na[1] + (p[2] - a0[2]) * na[2] for p in poly_b]
+    db_min, db_max = min(db), max(db)
+    if db_min > tolerance or db_max < -tolerance:
+        return False
+    da = [(p[0] - b0[0]) * nb[0] + (p[1] - b0[1]) * nb[1] + (p[2] - b0[2]) * nb[2] for p in poly_a]
+    da_min, da_max = min(da), max(da)
+    if da_min > tolerance or da_max < -tolerance:
+        return False
     for point in poly_a:
-        if _point_in_polygon3d(point, poly_b, face_b.normal, tolerance):
+        if _point_in_polygon3d(point, poly_b, nb, tolerance):
             return True
     for point in poly_b:
-        if _point_in_polygon3d(point, poly_a, face_a.normal, tolerance):
+        if _point_in_polygon3d(point, poly_a, na, tolerance):
             return True
-    # Test proper 3D edge-through-polygon piercing for non-parallel faces (catches X-crossings
-    # missed by vertex-containment alone while avoiding false positives on flat-stacked parallel plies).
-    n_a, n_b = len(poly_a), len(poly_b)
-    ndot = abs(
-        face_a.normal[0] * face_b.normal[0]
-        + face_a.normal[1] * face_b.normal[1]
-        + face_a.normal[2] * face_b.normal[2]
-    )
-    if ndot < 0.995:
-        pierce_tol = max(tolerance, 1.6e-3)
+    # Test proper 3D edge-through-polygon piercing whenever either face straddles the other's plane
+    pierce_tol = max(tolerance, 1.5e-4)
+    if da_min < -pierce_tol and da_max > pierce_tol:
         for i in range(n_a):
-            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, face_b.normal, pierce_tol):
+            if _segment_pierces_polygon(poly_a[i], poly_a[(i + 1) % n_a], poly_b, nb, pierce_tol):
                 return True
+    if db_min < -pierce_tol and db_max > pierce_tol:
         for j in range(n_b):
-            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, face_a.normal, pierce_tol):
+            if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, na, pierce_tol):
                 return True
     return False
 

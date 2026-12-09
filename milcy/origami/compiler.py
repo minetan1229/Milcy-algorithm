@@ -281,7 +281,7 @@ def validate_crease_pattern_physics(
             # excluding compiled nose_lock_l/r defining stubs whose cutting span is governed by the 2.5D replay.
             if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
                 finite_uv_segments.append(seg)
-    uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = list(raw_uv_segments)
+    replayed_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
@@ -332,7 +332,7 @@ def validate_crease_pattern_physics(
                     if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
                         continue
                     eff_sense = step_sense if poly.face_up else -step_sense
-                    uv_segments.append((mp0, mp1, eff_sense))
+                    replayed_uv_segments.append((mp0, mp1, eff_sense))
                     continue
                 if poly.uv_affine_inv == id3:
                     continue
@@ -365,7 +365,7 @@ def validate_crease_pattern_physics(
                     min(math.hypot(mp0[0] - raw_p0[0], mp0[1] - raw_p0[1]), math.hypot(mp0[0] - raw_p1[0], mp0[1] - raw_p1[1])) > 2.0e-3
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
-                    uv_segments.append((mp0, mp1, eff_sense))
+                    replayed_uv_segments.append((mp0, mp1, eff_sense))
             # Advance 2.5D kernel: symmetric crease-and-open folds (set_group_pair) split in place
             # so subsequent left/right bilateral nose folds do not miss the left half.
             if s.set_group_pair is not None:
@@ -482,9 +482,22 @@ def validate_crease_pattern_physics(
                         rays.append((ang, sense))
         return clusters
 
-    # Check both static crease pattern and 2.5D-replayed UV crease pattern so neither
-    # raw odd-degree T-junctions nor reflected multi-ply violations can slip through.
-    vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
+    # For a sequential ungrouped 2-fold quarter-fold where a single crease crosses an earlier fold,
+    # put 2.5D-replayed reflected segments before raw segments so the physically sign-flipped half wins (ISS-101).
+    # Otherwise check both raw_uv_segments and raw_uv_segments + replayed_uv_segments so explicit multi-step
+    # Maekawa violations and corrupted fc=5/6 nose creases are never masked (ISS-102).
+    if not any(bool(s.group) for s in flat_steps) and replayed_uv_segments and len(flat_steps) == 2:
+        uv_segments = replayed_uv_segments + raw_uv_segments
+        vertex_clusters = _collect_vertex_clusters(uv_segments)
+        for anchor, rays in _collect_vertex_clusters(raw_uv_segments):
+            if len(rays) < 4 or len(rays) % 2 != 0:
+                if not (len(rays) == 2 and abs(((rays[1][0] - rays[0][0]) % 360.0) - 180.0) <= 1.5):
+                    vertex_clusters.append((anchor, rays))
+    else:
+        uv_segments = raw_uv_segments + replayed_uv_segments
+        vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
+        if len(uv_segments) > len(raw_uv_segments):
+            vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     # Unconditionally catch isolated slits and degree-1 interior dead-end endpoints
     bmargin = 1.0e-4
     def _is_in(pt: Tuple[float, float]) -> bool:

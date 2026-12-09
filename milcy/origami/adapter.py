@@ -20,6 +20,7 @@ from milcy.interfaces import (
     AirframeGeometry,
     ParametricOrigamiConfig,
 )
+from milcy.origami.domain import _dot3, _project_polygon, _sub3  # noqa: F401
 from milcy.origami.domain import FoldedFace, Vec3
 from milcy.origami.genome import (
     GripThresholds,
@@ -36,6 +37,7 @@ from milcy.origami.compiler import (
     ParametricOrigamiCompiler,
     validate_crease_pattern_physics,
 )
+from milcy.origami.geometry_utils import planform_area_silhouette
 
 
 def _segment_pierces_polygon_3d(
@@ -84,16 +86,10 @@ def detect_strict_self_intersections(
     polygons: Optional[Dict[int, List[Vec3]]] = None,
 ) -> List[Dict[str, Any]]:
     """Detect both vertex-containment and 3D edge-piercing-face (X-crossing) penetrations."""
-    hits = detect_penetrations(
-        faces,
-        adjacency=adjacency,
-        tolerance=tolerance,
-        polygons=polygons,
-    )
-    seen_pairs = {
-        (min(int(h["face_a"]), int(h["face_b"])), max(int(h["face_a"]), int(h["face_b"])))
-        for h in hits
-    }
+    from milcy.origami.genome import _panels_intersect, _point_in_polygon3d_precomp, _project_2d_dom
+
+    hits: List[Dict[str, Any]] = []
+    seen_pairs: set[Tuple[int, int]] = set()
     adjacent = {
         (min(int(a), int(b)), max(int(a), int(b)))
         for a, b in (adjacency or ())
@@ -101,19 +97,35 @@ def detect_strict_self_intersections(
 
     count = len(faces)
     edge_eps = max(float(tolerance), 1.0e-5)
-    polys = [(polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces]
-    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = []
-    for poly in polys:
-        if len(poly) < 3:
-            aabbs.append(None)
+    polys: List[Sequence[Tuple[float, float, float]]] = [
+        (polygons.get(f.fid, f.poly3d) if polygons is not None else f.poly3d) for f in faces
+    ]
+    eps_box, stack_clear = max(float(tolerance), 1.6e-3), max(float(tolerance), 0.15e-3)
+    aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
+    proj2d: List[Optional[Tuple[int, List[Tuple[float, float]]]]] = [None] * count
+    for idx, pts in enumerate(polys):
+        if len(pts) < 3:
             continue
-        x0, y0, z0 = poly[0]
-        x1, y1, z1 = x0, y0, z0
-        for px, py, pz in poly[1:]:
-            x0, x1 = (px if px < x0 else x0), (px if px > x1 else x1)
-            y0, y1 = (py if py < y0 else y0), (py if py > y1 else y1)
-            z0, z1 = (pz if pz < z0 else z0), (pz if pz > z1 else z1)
-        aabbs.append((x0, x1, y0, y1, z0, z1))
+        x0 = x1 = pts[0][0]
+        y0 = y1 = pts[0][1]
+        z0 = z1 = pts[0][2]
+        for k in range(1, len(pts)):
+            px, py, pz = pts[k]
+            if px < x0:
+                x0 = px
+            elif px > x1:
+                x1 = px
+            if py < y0:
+                y0 = py
+            elif py > y1:
+                y1 = py
+            if pz < z0:
+                z0 = pz
+            elif pz > z1:
+                z1 = pz
+        aabbs[idx] = (x0 - eps_box, x1 + eps_box, y0 - eps_box, y1 + eps_box, z0 - eps_box, z1 + eps_box)
+        proj2d[idx] = _project_2d_dom(pts, faces[idx].normal)
+
     for i in range(count):
         ai = aabbs[i]
         if ai is None:
@@ -124,21 +136,33 @@ def detect_strict_self_intersections(
             if aj is None or ai[1] < aj[0] - edge_eps or aj[1] < ai[0] - edge_eps or ai[3] < aj[2] - edge_eps or aj[3] < ai[2] - edge_eps or ai[5] < aj[4] - edge_eps or aj[5] < ai[4] - edge_eps:
                 continue
             fj = faces[j]
-            pair_key = (min(fi.fid, fj.fid), max(fi.fid, fj.fid))
+            fid_i, fid_j = int(fi.fid), int(fj.fid)
+            pair_key = (min(fid_i, fid_j), max(fid_i, fid_j))
             if pair_key in adjacent or pair_key in seen_pairs:
                 continue
             pj = polys[j]
 
+            p2i, p2j, ni, nj, pi0, pj0, n_pi, n_pj = proj2d[i], proj2d[j], fi.normal, fj.normal, pi[0], pj[0], len(pi), len(pj)
+            assert p2i is not None and p2j is not None
+            di, dj = [(p[0] - pj0[0]) * nj[0] + (p[1] - pj0[1]) * nj[1] + (p[2] - pj0[2]) * nj[2] for p in pi], [(p[0] - pi0[0]) * ni[0] + (p[1] - pi0[1]) * ni[1] + (p[2] - pi0[2]) * ni[2] for p in pj]
+            da_min, da_max, db_min, db_max = min(di), max(di), min(dj), max(dj)
+            if da_min <= tolerance and da_max >= -tolerance and db_min <= tolerance and db_max >= -tolerance:
+                if any(abs(di[k]) <= tolerance and _point_in_polygon3d_precomp(pi[k], p2j[0], p2j[1], tolerance) for k in range(n_pi)) or any(abs(dj[k]) <= tolerance and _point_in_polygon3d_precomp(pj[k], p2i[0], p2i[1], tolerance) for k in range(n_pj)):
+                    if polygons is None or abs(_dot3(ni, nj)) >= 0.995 or _panels_intersect(fi, fj, raw_pi, fj.poly3d, tolerance):
+                        hits.append({"face_a": fid_i, "face_b": fid_j, "group_a": fi.group, "group_b": fj.group})
+                        continue
             pierced = False
-            for k in range(len(pi)):
-                if _segment_pierces_polygon_3d(pi[k], pi[(k + 1) % len(pi)], pj, fj.normal, tolerance):
-                    pierced = True
-                    break
-            if not pierced:
-                for k in range(len(pj)):
-                    if _segment_pierces_polygon_3d(pj[k], pj[(k + 1) % len(pj)], pi, fi.normal, tolerance):
-                        pierced = True
-                        break
+            for pts_e, d_e, d_lo, d_hi, p2_o in ((pi, di, da_min, da_max, p2j), (pj, dj, db_min, db_max, p2i)):
+                if pierced or not (d_lo < -stack_clear and d_hi > stack_clear):
+                    continue
+                n_e = len(pts_e)
+                for k in range(n_e):
+                    d0, d1 = d_e[k], d_e[(k + 1) % n_e]
+                    if ((d0 < -stack_clear and d1 > stack_clear) or (d0 > stack_clear and d1 < -stack_clear)) and 1.0e-4 < (t := d0 / (d0 - d1)) < 1.0 - 1.0e-4:
+                        p0, p1 = pts_e[k], pts_e[(k + 1) % n_e]
+                        if _point_in_polygon3d_precomp((p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2])), p2_o[0], p2_o[1], tolerance):
+                            pierced = True
+                            break
             # Exclude artificial layer-separation hinge crossings when unseparated poly3d do not pierce
             if pierced and polygons is not None:
                 raw_pj = list(fj.poly3d)
@@ -344,6 +368,121 @@ def _compute_mesh_inertia_diag(
     return diag
 
 
+_TIER0_LAYER_ALPHA: float = 0.30
+
+
+def detect_hinge_layer_penetrations(
+    pattern: Any,
+    faces: Sequence[FoldedFace],
+    layers: Any,
+) -> List[Dict[str, Any]]:
+    """O(|E_links| * F_coplanar) topological hinge-layer penetration check (Justin / Bern-Hayes).
+
+    For each flat-fold hinge link between coplanar faces (A, B) with layer indices
+    L(A) and L(B), verifies that no third coplanar face C with min(L(A), L(B)) < L(C) < max(L(A), L(B))
+    contains the hinge midpoint strictly in its projected 2D interior.
+    """
+    if pattern is None or layers is None or not faces:
+        return []
+    pfaces = list(pattern.faces) if hasattr(pattern, "faces") else []
+    if not pfaces:
+        return []
+    fmap = {f.fid: f for f in faces}
+    l_index: Dict[int, int] = getattr(layers, "index", {})
+    l_ref: Dict[int, Tuple[float, float, float]] = getattr(layers, "reference", {})
+
+    # Pre-cache projected 2D polygons and AABBs per (fid, ref) on demand
+    proj_cache: Dict[Tuple[int, Tuple[float, float, float]], Tuple[List[Tuple[float, float, float, float, float]], float, float, float, float]] = {}
+
+    def _get_proj(face: FoldedFace, ref: Tuple[float, float, float]) -> Tuple[List[Tuple[float, float, float, float, float]], float, float, float, float]:
+        key = (face.fid, ref)
+        cached = proj_cache.get(key)
+        if cached is not None:
+            return cached
+        poly2 = _project_polygon(face.poly3d, ref)
+        xs, ys, m_v = [p[0] for p in poly2], [p[1] for p in poly2], len(poly2)
+        area2 = sum(poly2[k][0] * poly2[(k + 1) % m_v][1] - poly2[(k + 1) % m_v][0] * poly2[k][1] for k in range(m_v))
+        orient = 1.0 if area2 > 0.0 else (-1.0 if area2 < -1.0e-12 else 0.0)
+        edges = [(poly2[k][0], poly2[k][1], -(poly2[(k + 1) % m_v][1] - poly2[k][1]) * orient, (poly2[(k + 1) % m_v][0] - poly2[k][0]) * orient, 1.0e-4 * elen) for k in range(m_v) if orient != 0.0 and (elen := math.hypot(poly2[(k + 1) % m_v][0] - poly2[k][0], poly2[(k + 1) % m_v][1] - poly2[k][1])) > 1.0e-9] if abs(area2) > 1.0e-12 else []
+        res = (edges, min(xs), max(xs), min(ys), max(ys))
+        proj_cache[key] = res
+        return res
+
+    hits: List[Dict[str, Any]] = []
+    seen_edges: set[Tuple[int, int, str]] = set()
+    for pf in pfaces:
+        fa = fmap.get(pf.fid)
+        if fa is None or not fa.poly3d or not pf.poly3d:
+            continue
+        la_idx = l_index.get(fa.fid)
+        ref_a = l_ref.get(fa.fid)
+        if la_idx is None or ref_a is None:
+            continue
+        dy = fa.poly3d[0][1] - pf.poly3d[0][1]
+        for lk in getattr(pf, "links", ()):
+            nb_fid = int(getattr(lk, "neighbour_fid", -1))
+            fb = fmap.get(nb_fid)
+            if fb is None:
+                continue
+            edge_key = (min(fa.fid, fb.fid), max(fa.fid, fb.fid), str(getattr(lk, "key", "")))
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
+            if abs(_dot3(fa.normal, fb.normal)) < 0.9999:
+                continue
+            lb_idx = l_index.get(fb.fid)
+            if lb_idx is None:
+                continue
+            lo_l, hi_l = (la_idx, lb_idx) if la_idx < lb_idx else (lb_idx, la_idx)
+            if hi_l - lo_l <= 1:
+                continue
+            a_pt, b_pt = lk.a, lk.b
+            if math.sqrt((b_pt[0] - a_pt[0]) ** 2 + (b_pt[1] - a_pt[1]) ** 2 + (b_pt[2] - a_pt[2]) ** 2) <= 5.0e-4:
+                continue
+            # Exact 2D Cyrus-Beck segment-vs-convex-polygon strict interior clipping (S ∩ int(C) != ∅)
+            seg2 = _project_polygon([(a_pt[0], a_pt[1] + dy, a_pt[2]), (b_pt[0], b_pt[1] + dy, b_pt[2])], ref_a)
+            (sx0, sy0), (sx1, sy1) = seg2[0], seg2[1]
+            dx, dy2, seg_x_lo, seg_x_hi, seg_y_lo, seg_y_hi = sx1 - sx0, sy1 - sy0, min(sx0, sx1), max(sx0, sx1), min(sy0, sy1), max(sy0, sy1)
+            for fc in faces:
+                if fc.fid == fa.fid or fc.fid == fb.fid:
+                    continue
+                lc_idx = l_index.get(fc.fid)
+                if lc_idx is None or not (lo_l < lc_idx < hi_l) or abs(_dot3(fc.normal, fa.normal)) < 0.9999 or abs(_dot3(_sub3(fc.centroid3d, fa.centroid3d), fa.normal)) > 1.0e-4:
+                    continue
+                edges_c, x0, x1, y0, y1 = _get_proj(fc, ref_a)
+                if not edges_c or seg_x_hi < x0 - 1.0e-4 or seg_x_lo > x1 + 1.0e-4 or seg_y_hi < y0 - 1.0e-4 or seg_y_lo > y1 + 1.0e-4:
+                    continue
+                t_min, t_max = 0.0, 1.0
+                for ax, ay, nx, ny, inset in edges_c:
+                    num, den = (sx0 - ax) * nx + (sy0 - ay) * ny - inset, dx * nx + dy2 * ny
+                    if abs(den) <= 1.0e-15:
+                        if num < 0.0:
+                            t_min = 2.0
+                            break
+                    else:
+                        t_e = -num / den
+                        if den > 0.0:
+                            t_min = t_e if t_e > t_min else t_min
+                        elif t_e < t_max:
+                            t_max = t_e
+                        if t_min >= t_max:
+                            break
+                pierced_c = (t_max - t_min) > 1.0e-4 and t_max > 1.0e-4 and t_min < 1.0 - 1.0e-4
+                if pierced_c:
+                    hits.append(
+                        {
+                            "face_a": int(fa.fid),
+                            "face_b": int(fb.fid),
+                            "pierced_face": int(fc.fid),
+                            "group_a": fa.group,
+                            "group_b": fb.group,
+                            "pierced_group": fc.group,
+                            "type": "hinge_layer_penetration",
+                        }
+                    )
+    return hits
+
+
 _ELEVON_SLIT_PAIRS = frozenset({frozenset(("elevon_l", "body_l")), frozenset(("elevon_r", "body_r")), frozenset(("elevon_l", "winglet_l")), frozenset(("elevon_r", "winglet_r"))})
 
 
@@ -454,7 +593,12 @@ def extract_airframe_geometry(
         faces = geometry_obj.faces
         if faces:
             nose_tip_x = max(float(pt[0]) for f in faces for pt in f.poly3d)
-            planform_area = _compute_true_silhouette_area_m2(faces)
+            # ISS-305 (Option A): reuse exact Shapely silhouette area (wing_area_m2) as SSOT
+            planform_area = (
+                wing_area
+                if hasattr(geometry_obj, "wing_area_m2") and wing_area > 1.0e-5
+                else planform_area_silhouette(faces)
+            )
             inertia_diag, inertia_products = _compute_mesh_inertia_tensor(faces, mass, cg_tuple)
             adj = getattr(geometry_obj, "_cached_adj_pairs", None)
             if adj is None:

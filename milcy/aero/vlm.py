@@ -266,11 +266,30 @@ def extract_vlm_panels_from_faces(
         flip = norms[:, 1] < 0.0
         norms[flip] = -norms[flip]
         z_means = np.mean(tris[:, :, 2], axis=1)
+        # Per-half-wing area-weighted inboard reference normal prevents high-dihedral (>=25 deg) wings
+        # from being misclassified as steep winglets while keeping low-angle winglets unified (ISS-205).
+        area_all = 0.5 * n_mags
+        is_steep_tip = np.zeros(len(tris), dtype=bool)
+        cos_steep_thresh = math.cos(math.radians(25.0))
+        abs_z_all = np.abs(z_means)
+        for side_mask in (valid_m & (z_means < 0.0), valid_m & (z_means >= 0.0)):
+            if not np.any(side_mask):
+                continue
+            z_max_s = float(np.max(abs_z_all[side_mask]))
+            inboard = side_mask & (abs_z_all <= 0.70 * z_max_s) & (np.abs(norms[:, 1]) >= 0.25)
+            if not np.any(inboard):
+                continue
+            n_ref = np.sum(norms[inboard] * area_all[inboard, None], axis=0)
+            n_ref_len = float(np.linalg.norm(n_ref))
+            if n_ref_len <= 1.0e-12:
+                continue
+            dot_ref = np.abs(norms @ (n_ref / n_ref_len))
+            is_steep_tip |= side_mask & (abs_z_all > max(0.015, 0.70 * z_max_s)) & (dot_ref < cos_steep_thresh)
         for idx in np.flatnonzero(valid_m):
             tri = tris[idx]
             normal = norms[idx]
             z_tri_mean = float(z_means[idx])
-            if abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42:
+            if bool(is_steep_tip[idx]):
                 side_key = "left" if z_tri_mean < 0.0 else "right"
                 if abs(normal[1]) < 1.0e-3:
                     target_z = -1.0 if side_key == "left" else 1.0
@@ -718,7 +737,8 @@ class VLMSolver:
         """Solve panel circulations at a single alpha with body-axis (-X) trailing wake and mutual bound induction."""
         alpha = math.radians(float(alpha_deg))
         wake_dir = (-1.0, 0.0, 0.0)
-        v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
+        v_solve = float(speed_mps) if float(speed_mps) > 1.0e-6 else 1.0
+        v_inf = np.array([-v_solve * math.cos(alpha), v_solve * math.sin(alpha), 0.0], dtype=float)
 
         aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
         norms = np.stack([p.normal for p in panels], axis=0)
@@ -746,7 +766,7 @@ class VLMSolver:
         lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
         drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
 
-        q_dyn = 0.5 * self.rho * speed_mps * speed_mps
+        q_dyn = 0.5 * self.rho * v_solve * v_solve
         s_ref = max(float(ref_area_m2), 1e-12)
         c_ref = max(float(ref_chord_m), 1e-9)
         span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-9)
@@ -794,6 +814,128 @@ class VLMSolver:
         cn_yaw = float(total_moment[1]) / (q_dyn * s_ref * b_ref)
         cm = float(total_moment[2]) / (q_dyn * s_ref * c_ref)
         return float(cl), float(cdi), float(cm), float(cl_roll), float(cn_yaw)
+
+    def solve_alphas_batch(
+        self,
+        panels: Sequence[VLMPanel],
+        aic: Optional[np.ndarray],
+        alphas_deg: Sequence[float],
+        speed_mps: float,
+        cg_m: Tuple[float, float, float],
+        ref_area_m2: float,
+        ref_chord_m: float,
+        ref_span_m: Optional[float] = None,
+        wake_mat: Optional[np.ndarray] = None,
+    ) -> Tuple[List[float], List[float], List[float], List[float], List[float]]:
+        """Batch-solve multiple angles of attack with one LU factorization and precomputed Trefftz K_T.
+
+        Invariant: fixed body-axis wake ``wake_dir = (-1.0, 0.0, 0.0)`` makes AIC, wake_mat,
+        and the 2-point Gauss-Legendre Trefftz operator K_T independent of alpha.
+        """
+        wake_dir = (-1.0, 0.0, 0.0)
+        assert wake_dir == (-1.0, 0.0, 0.0)
+        n_pan = len(panels)
+        k_alphas = len(alphas_deg)
+        if k_alphas == 0:
+            return [], [], [], [], []
+
+        aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
+        if wake_mat is None:
+            wake_mat = self._build_wake_matrix(panels, wake_dir=wake_dir)
+
+        norms = np.stack([p.normal for p in panels], axis=0)
+        a = np.stack([p.bound_a for p in panels], axis=0)
+        b = np.stack([p.bound_b for p in panels], axis=0)
+        l_vecs = b - a
+        mids = 0.5 * (a + b)
+        cg = np.asarray(cg_m, dtype=float)
+        r_arm = mids - cg[None, :]
+
+        alphas_rad = np.radians(np.asarray(alphas_deg, dtype=float))
+        cos_a = np.cos(alphas_rad)
+        sin_a = np.sin(alphas_rad)
+        v_solve = float(speed_mps) if float(speed_mps) > 1.0e-6 else 1.0
+        v_inf_all = np.stack((-v_solve * cos_a, v_solve * sin_a, np.zeros(k_alphas, dtype=float)), axis=-1)  # (K, 3)
+
+        rhs_all = -(norms @ v_inf_all.T)  # (N, K)
+        try:
+            gamma_all = np.linalg.solve(aic_eff, rhs_all)
+        except np.linalg.LinAlgError:
+            gamma_all, *_ = np.linalg.lstsq(aic_eff, rhs_all, rcond=None)
+
+        q_dyn = 0.5 * self.rho * v_solve * v_solve
+        s_ref = max(float(ref_area_m2), 1e-4)
+        c_ref = max(float(ref_chord_m), 1e-3)
+        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)
+        b_ref = max(span_eff, 1e-3)
+        ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
+
+        # Precompute alpha-independent 2-point Gauss-Legendre Trefftz operator K_T (N, N) once
+        a_e1, a_e2 = a[:, 1], a[:, 2]
+        b_e1, b_e2 = b[:, 1], b[:, 2]
+        ds_e1, ds_e2 = b_e1 - a_e1, b_e2 - a_e2
+        eps_t2 = (0.25 * self._effective_core_eps(a, b)) ** 2
+        gl_offset = 0.5 / math.sqrt(3.0)
+        k_trefftz = np.zeros((n_pan, n_pan), dtype=float)
+        inv_2pi = 1.0 / (2.0 * math.pi)
+        for xi in (0.5 - gl_offset, 0.5 + gl_offset):
+            q_e1 = a_e1 + xi * ds_e1
+            q_e2 = a_e2 + xi * ds_e2
+            d_b1 = q_e1[:, None] - b_e1[None, :]
+            d_b2 = q_e2[:, None] - b_e2[None, :]
+            r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
+            d_a1 = q_e1[:, None] - a_e1[None, :]
+            d_a2 = q_e2[:, None] - a_e2[None, :]
+            r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
+            k_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) * inv_2pi
+            k_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) * inv_2pi
+            k_trefftz += 0.5 * (k_e1 * ds_e2[:, None] - k_e2 * ds_e1[:, None])
+        flux_all = k_trefftz @ gamma_all  # (N, K)
+        trefftz_drag_all = -0.5 * self.rho * np.sum(gamma_all * flux_all, axis=0)  # (K,)
+
+        v_ind_all = np.einsum("ijk,ja->aik", wake_mat, gamma_all)  # (K, N, 3)
+        v_eff_all = v_inf_all[:, None, :] + v_ind_all
+        # Explicit 3-component cross products (K, N, 3)
+        l_b = l_vecs[None, :, :]
+        f_cross = np.stack((
+            v_eff_all[..., 1] * l_b[..., 2] - v_eff_all[..., 2] * l_b[..., 1],
+            v_eff_all[..., 2] * l_b[..., 0] - v_eff_all[..., 0] * l_b[..., 2],
+            v_eff_all[..., 0] * l_b[..., 1] - v_eff_all[..., 1] * l_b[..., 0],
+        ), axis=-1)
+        f_panels_all = (self.rho * gamma_all.T)[:, :, None] * f_cross
+        total_forces = np.sum(f_panels_all, axis=1)  # (K, 3)
+        r_b = r_arm[None, :, :]
+        m_panels_all = np.stack((
+            r_b[..., 1] * f_panels_all[..., 2] - r_b[..., 2] * f_panels_all[..., 1],
+            r_b[..., 2] * f_panels_all[..., 0] - r_b[..., 0] * f_panels_all[..., 2],
+            r_b[..., 0] * f_panels_all[..., 1] - r_b[..., 1] * f_panels_all[..., 0],
+        ), axis=-1)
+        total_moments = np.sum(m_panels_all, axis=1)  # (K, 3)
+
+        cls: List[float] = []
+        cdis: List[float] = []
+        cms: List[float] = []
+        rolls: List[float] = []
+        yaws: List[float] = []
+        qs = q_dyn * s_ref
+        qsb = qs * b_ref
+        qsc = qs * c_ref
+        for idx in range(k_alphas):
+            fx, fy = float(total_forces[idx, 0]), float(total_forces[idx, 1])
+            ca_i, sa_i = float(cos_a[idx]), float(sin_a[idx])
+            cl = (fx * sa_i + fy * ca_i) / qs
+            cdi_trefftz = float(trefftz_drag_all[idx]) / qs
+            if math.isfinite(cdi_trefftz) and cdi_trefftz > 0.0:
+                cdi = cdi_trefftz
+            else:
+                drag_raw = (-fx * ca_i + fy * sa_i) / qs
+                cdi = max(drag_raw, (cl * cl) / (math.pi * ar_eff), 0.0)
+            cls.append(float(cl))
+            cdis.append(float(cdi))
+            cms.append(float(total_moments[idx, 2]) / qsc)
+            rolls.append(float(total_moments[idx, 0]) / qsb)
+            yaws.append(float(total_moments[idx, 1]) / qsb)
+        return cls, cdis, cms, rolls, yaws
 
     @staticmethod
     def _vertical_wetted_area(faces: Sequence[object]) -> float:

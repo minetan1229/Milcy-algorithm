@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.stats import kendalltau, spearmanr
+from scipy.stats import kendalltau, mannwhitneyu, spearmanr
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
@@ -55,6 +55,8 @@ CSV_FIELDNAMES = (
     "flight_time_s",
     "lateral_deviation_m",
     "paper_gsm",
+    "launch_height_m",
+    "crash_or_roll_divergence",
     "notes",
 )
 
@@ -111,10 +113,10 @@ def _load_additional_elites(path: Path) -> Dict[str, ParametricOrigamiConfig]:
 def init_template(
     output_csv: Path,
     *,
-    trials_per_design: int = 5,
+    trials_per_design: int = 10,
     elites_json: Optional[Path] = None,
     speed_class: str = "low_6ms",
-    duration_s: float = 4.0,
+    duration_s: float = 6.0,
     include_stage4: bool = True,
 ) -> Dict[str, Any]:
     """Generate a CSV recording template pre-populated with HEAD simulation predictions."""
@@ -166,6 +168,8 @@ def init_template(
                         "flight_time_s": "",
                         "lateral_deviation_m": "",
                         "paper_gsm": f"{float(cfg.paper_gsm):.1f}",
+                        "launch_height_m": "1.50",
+                        "crash_or_roll_divergence": "",
                         "notes": "",
                     }
                 )
@@ -252,62 +256,49 @@ def _error_metrics(sim_vals: np.ndarray, meas_vals: np.ndarray) -> Dict[str, flo
     }
 
 
-def analyze_trials(
-    input_csv: Path,
+def _parse_flag(raw: str) -> Optional[bool]:
+    tok = raw.strip().lower()
+    if not tok:
+        return None
+    if tok in ("1", "true", "yes", "y", "crash", "roll"):
+        return True
+    if tok in ("0", "false", "no", "n", "ok", "none"):
+        return False
+    return None
+
+
+def _summarize_stratum(
+    by_group: Dict[str, List[Dict[str, Any]]],
     *,
-    output_json: Optional[Path] = None,
-    output_md: Optional[Path] = None,
-    bootstrap: int = 2000,
-    seed: int = 42,
+    bootstrap: int,
+    seed: int,
 ) -> Dict[str, Any]:
-    """Analyze recorded Sim-to-Real flight test CSV and emit JSON + Markdown reports."""
-    by_design: Dict[str, List[Dict[str, float]]] = {}
-    all_trial_sim: List[float] = []
-    all_trial_meas: List[float] = []
-
-    with input_csv.open("r", encoding="utf-8", newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            raw_meas = (row.get("measured_distance_m") or "").strip()
-            raw_sim = (row.get("sim_distance_m") or "").strip()
-            if not raw_meas or not raw_sim:
-                continue
-            did = (row.get("design_id") or "").strip()
-            if not did:
-                continue
-            sim_d = float(raw_sim)
-            meas_d = float(raw_meas)
-            ft_raw = (row.get("flight_time_s") or "").strip()
-            lat_raw = (row.get("lateral_deviation_m") or "").strip()
-            rec: Dict[str, float] = {
-                "sim_distance_m": sim_d,
-                "measured_distance_m": meas_d,
-            }
-            if ft_raw:
-                rec["flight_time_s"] = float(ft_raw)
-            if lat_raw:
-                rec["lateral_deviation_m"] = float(lat_raw)
-            by_design.setdefault(did, []).append(rec)
-            all_trial_sim.append(sim_d)
-            all_trial_meas.append(meas_d)
-
-    if len(by_design) < 2:
-        raise ValueError(
-            f"At least 2 designs with recorded measured_distance_m are required for rank correlation (found {len(by_design)})."
-        )
-
-    per_design: Dict[str, Dict[str, Any]] = {}
+    """Compute per-group stats, §4 glide/crash/composite/Mann-Whitney metrics, and agreement."""
+    per_group: Dict[str, Dict[str, Any]] = {}
     sim_means: List[float] = []
     meas_means: List[float] = []
     meas_medians: List[float] = []
+    comp_scores: List[float] = []
+    comp_medians: List[float] = []
+    all_trial_sim: List[float] = []
+    all_trial_meas: List[float] = []
+    elite_trials: List[float] = []
+    ref_trials: List[float] = []
 
-    for did in sorted(by_design.keys()):
-        recs = by_design[did]
-        s_arr = [r["sim_distance_m"] for r in recs]
-        m_arr = [r["measured_distance_m"] for r in recs]
+    for gkey in sorted(by_group.keys()):
+        recs = by_group[gkey]
+        s_arr = [float(r["sim_distance_m"]) for r in recs]
+        m_arr = [float(r["measured_distance_m"]) for r in recs]
+        h_arr = [max(float(r.get("launch_height_m", 1.5)), 1.0e-3) for r in recs]
+        gr_arr = [m / h for m, h in zip(m_arr, h_arr)]
         m_stats = _summarize_1d(m_arr)
+        gr_stats = _summarize_1d(gr_arr)
         s_mean = float(np.mean(s_arr))
+        did = str(recs[0]["design_id"])
+        sc = str(recs[0]["launch_speed_class"])
         entry: Dict[str, Any] = {
+            "design_id": did,
+            "launch_speed_class": sc,
             "n_trials": len(recs),
             "sim_distance_m": s_mean,
             "measured_mean_m": m_stats["mean"],
@@ -315,17 +306,37 @@ def analyze_trials(
             "measured_median_m": m_stats["median"],
             "measured_iqr_m": m_stats["iqr"],
             "bias_m": m_stats["mean"] - s_mean,
+            "effective_glide_ratio_mean": gr_stats["mean"],
+            "effective_glide_ratio_median": gr_stats["median"],
         }
-        ft_vals = [r["flight_time_s"] for r in recs if "flight_time_s" in r]
+        crash_flags = [bool(r["crash_or_roll_divergence"]) for r in recs if r.get("crash_or_roll_divergence") is not None]
+        if crash_flags:
+            c_cnt = sum(1 for f in crash_flags if f)
+            entry["crash_or_roll_divergence_count"] = c_cnt
+            entry["crash_or_roll_divergence_rate"] = float(c_cnt) / float(len(crash_flags))
+        comp_vals = [float(r["sim_composite_score"]) for r in recs if r.get("sim_composite_score") is not None]
+        if comp_vals:
+            c_mean = float(np.mean(comp_vals))
+            entry["sim_composite_score"] = c_mean
+            comp_scores.append(c_mean)
+            comp_medians.append(m_stats["median"])
+        ft_vals = [float(r["flight_time_s"]) for r in recs if "flight_time_s" in r]
         if ft_vals:
             entry["flight_time_mean_s"] = float(np.mean(ft_vals))
-        lat_vals = [r["lateral_deviation_m"] for r in recs if "lateral_deviation_m" in r]
+        lat_vals = [float(r["lateral_deviation_m"]) for r in recs if "lateral_deviation_m" in r]
         if lat_vals:
             entry["lateral_deviation_mean_m"] = float(np.mean(lat_vals))
-        per_design[did] = entry
+
+        per_group[gkey] = entry
         sim_means.append(s_mean)
         meas_means.append(m_stats["mean"])
         meas_medians.append(m_stats["median"])
+        all_trial_sim.extend(s_arr)
+        all_trial_meas.extend(m_arr)
+        if did.startswith("ref_"):
+            ref_trials.extend(m_arr)
+        else:
+            elite_trials.extend(m_arr)
 
     sim_vec = np.asarray(sim_means, dtype=float)
     meas_mean_vec = np.asarray(meas_means, dtype=float)
@@ -345,10 +356,132 @@ def analyze_trials(
     kt_tau = float(kt_res.statistic) if math.isfinite(float(kt_res.statistic)) else 0.0
     kt_p = float(kt_res.pvalue) if math.isfinite(float(kt_res.pvalue)) else 1.0
 
-    ba_design = _bland_altman(sim_vec, meas_mean_vec)
-    ba_trial = _bland_altman(trial_sim_vec, trial_meas_vec)
-    err_design = _error_metrics(sim_vec, meas_mean_vec)
-    err_trial = _error_metrics(trial_sim_vec, trial_meas_vec)
+    comp_corr: Optional[Dict[str, float]] = None
+    if len(comp_scores) >= 2:
+        c_vec = np.asarray(comp_scores, dtype=float)
+        cm_vec = np.asarray(comp_medians, dtype=float)
+        if not (np.all(c_vec == c_vec[0]) or np.all(cm_vec == cm_vec[0])):
+            cs_res = spearmanr(c_vec, cm_vec)
+            comp_corr = {
+                "rho": float(cs_res.statistic) if math.isfinite(float(cs_res.statistic)) else 0.0,
+                "p_value": float(cs_res.pvalue) if math.isfinite(float(cs_res.pvalue)) else 1.0,
+            }
+
+    elite_vs_ref: Optional[Dict[str, float]] = None
+    if len(elite_trials) >= 2 and len(ref_trials) >= 2:
+        mw_u, mw_p = mannwhitneyu(elite_trials, ref_trials, alternative="two-sided")
+        elite_vs_ref = {
+            "u_statistic": float(mw_u),
+            "p_value": float(mw_p),
+            "elite_n": float(len(elite_trials)),
+            "reference_n": float(len(ref_trials)),
+            "elite_median_m": float(np.median(elite_trials)),
+            "reference_median_m": float(np.median(ref_trials)),
+        }
+
+    agreement: Dict[str, Any] = {
+        "spearman": {
+            "rho": sp_rho,
+            "p_value": sp_p,
+            "ci_95_low": ci_lo,
+            "ci_95_high": ci_hi,
+            "valid_bootstrap_samples": valid_boot,
+            "median_rho": sp_med_rho,
+        },
+        "kendall_tau_b": {
+            "tau_b": kt_tau,
+            "p_value": kt_p,
+        },
+        "bland_altman_design": _bland_altman(sim_vec, meas_mean_vec),
+        "bland_altman_trial": _bland_altman(trial_sim_vec, trial_meas_vec),
+        "errors_design": _error_metrics(sim_vec, meas_mean_vec),
+        "errors_trial": _error_metrics(trial_sim_vec, trial_meas_vec),
+        "composite_score_spearman": comp_corr,
+        "elite_vs_reference_mannwhitney": elite_vs_ref,
+    }
+    return {
+        "per_design": per_group,
+        "total_trials": int(trial_meas_vec.size),
+        "agreement": agreement,
+    }
+
+
+def analyze_trials(
+    input_csv: Path,
+    *,
+    output_json: Optional[Path] = None,
+    output_md: Optional[Path] = None,
+    bootstrap: int = 2000,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """Analyze recorded Sim-to-Real flight test CSV stratified by (design_id, launch_speed_class)."""
+    by_stratum: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    unique_designs: set[str] = set()
+    speed_class_set: set[str] = set()
+
+    with input_csv.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            raw_meas = (row.get("measured_distance_m") or "").strip()
+            raw_sim = (row.get("sim_distance_m") or "").strip()
+            if not raw_meas or not raw_sim:
+                continue
+            did = (row.get("design_id") or "").strip()
+            if not did:
+                continue
+            sc = (row.get("launch_speed_class") or "").strip() or "default"
+            rec: Dict[str, Any] = {
+                "design_id": did,
+                "launch_speed_class": sc,
+                "sim_distance_m": float(raw_sim),
+                "measured_distance_m": float(raw_meas),
+                "launch_height_m": float((row.get("launch_height_m") or "").strip() or 1.5),
+            }
+            comp_raw = (row.get("sim_composite_score") or "").strip()
+            if comp_raw:
+                rec["sim_composite_score"] = float(comp_raw)
+            crash_flag = _parse_flag(row.get("crash_or_roll_divergence") or "")
+            if crash_flag is not None:
+                rec["crash_or_roll_divergence"] = crash_flag
+            ft_raw = (row.get("flight_time_s") or "").strip()
+            if ft_raw:
+                rec["flight_time_s"] = float(ft_raw)
+            lat_raw = (row.get("lateral_deviation_m") or "").strip()
+            if lat_raw:
+                rec["lateral_deviation_m"] = float(lat_raw)
+            by_stratum.setdefault((did, sc), []).append(rec)
+            unique_designs.add(did)
+            speed_class_set.add(sc)
+
+    if len(unique_designs) < 2:
+        raise ValueError(
+            f"At least 2 designs with recorded measured_distance_m are required for rank correlation (found {len(unique_designs)})."
+        )
+
+    speed_classes = sorted(speed_class_set)
+    by_speed_class: Dict[str, Dict[str, Any]] = {}
+    for sc in speed_classes:
+        sc_groups = {did: recs for (did, s), recs in by_stratum.items() if s == sc}
+        if len(sc_groups) >= 2:
+            by_speed_class[sc] = _summarize_stratum(sc_groups, bootstrap=bootstrap, seed=seed)
+
+    if len(speed_classes) == 1:
+        top_summary = by_speed_class[speed_classes[0]]
+    else:
+        strat_groups = {f"{did}@{sc}": recs for (did, sc), recs in by_stratum.items()}
+        top_summary = _summarize_stratum(strat_groups, bootstrap=bootstrap, seed=seed)
+
+    per_design = top_summary["per_design"]
+    agreement = top_summary["agreement"]
+    sp_rho = agreement["spearman"]["rho"]
+    sp_p = agreement["spearman"]["p_value"]
+    ci_lo = agreement["spearman"]["ci_95_low"]
+    ci_hi = agreement["spearman"]["ci_95_high"]
+    sp_med_rho = agreement["spearman"]["median_rho"]
+    kt_tau = agreement["kendall_tau_b"]["tau_b"]
+    kt_p = agreement["kendall_tau_b"]["p_value"]
+    ba_design = agreement["bland_altman_design"]
+    err_design = agreement["errors_design"]
 
     report: Dict[str, Any] = {
         "provenance": {
@@ -357,27 +490,13 @@ def analyze_trials(
             "bootstrap": int(bootstrap),
             "seed": int(seed),
         },
-        "design_count": len(per_design),
-        "total_trials": int(trial_meas_vec.size),
+        "design_count": len(unique_designs),
+        "stratum_count": len(per_design),
+        "speed_classes": speed_classes,
+        "total_trials": int(top_summary["total_trials"]),
         "per_design": per_design,
-        "agreement": {
-            "spearman": {
-                "rho": sp_rho,
-                "p_value": sp_p,
-                "ci_95_low": ci_lo,
-                "ci_95_high": ci_hi,
-                "valid_bootstrap_samples": valid_boot,
-                "median_rho": sp_med_rho,
-            },
-            "kendall_tau_b": {
-                "tau_b": kt_tau,
-                "p_value": kt_p,
-            },
-            "bland_altman_design": ba_design,
-            "bland_altman_trial": ba_trial,
-            "errors_design": err_design,
-            "errors_trial": err_trial,
-        },
+        "by_speed_class": by_speed_class,
+        "agreement": agreement,
     }
 
     if output_json is not None:
@@ -388,18 +507,19 @@ def analyze_trials(
         md_lines = [
             "# A4 Physical Sim-to-Real Flight Test Report",
             "",
-            f"- **Git Commit:** `{report['provenance']['git_commit'][:12]}` | **Designs:** `{report['design_count']}` | **Total Trials:** `{report['total_trials']}` | **Bootstrap:** `{bootstrap}` (seed `{seed}`)",
+            f"- **Git Commit:** `{report['provenance']['git_commit'][:12]}` | **Designs:** `{report['design_count']}` | **Speed Classes:** `{speed_classes}` | **Total Trials:** `{report['total_trials']}` | **Bootstrap:** `{bootstrap}` (seed `{seed}`)",
             "",
             "## Per-Design Summary",
             "",
-            "| Design ID | N | Sim Dist (m) | Meas Mean ± SD (m) | Meas Median (IQR) (m) | Bias (Meas - Sim) (m) |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+            "| Design / Stratum | N | Sim Dist (m) | Meas Mean ± SD (m) | Meas Median (IQR) (m) | Eff. Glide D/h0 | Bias (Meas - Sim) (m) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
         for did, st in per_design.items():
             md_lines.append(
                 f"| `{did}` | {st['n_trials']} | {st['sim_distance_m']:.3f} | "
                 f"{st['measured_mean_m']:.3f} ± {st['measured_std_m']:.3f} | "
                 f"{st['measured_median_m']:.3f} ({st['measured_iqr_m']:.3f}) | "
+                f"{st['effective_glide_ratio_mean']:.2f} | "
                 f"{st['bias_m']:+.3f} |"
             )
         md_lines.extend(
@@ -419,7 +539,6 @@ def analyze_trials(
 
     return report
 
-
 def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     parser = argparse.ArgumentParser(
         description="A4 physical Sim-to-Real flight test template generator & statistical analyzer."
@@ -428,7 +547,7 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
 
     p_init = sub.add_parser("init-template", help="Generate CSV recording template with HEAD simulation predictions.")
     p_init.add_argument("--output", type=str, required=True, help="Output CSV path.")
-    p_init.add_argument("--trials-per-design", type=int, default=5, help="Blank trial rows per design (default: 5).")
+    p_init.add_argument("--trials-per-design", type=int, default=10, help="Blank trial rows per design (default: 10).")
     p_init.add_argument("--elites-json", type=str, default=None, help="Optional JSON of additional elite designs.")
     p_init.add_argument(
         "--speed-class",
@@ -437,7 +556,7 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         default="low_6ms",
         help="Launch speed class for sim_distance_m column (default: low_6ms).",
     )
-    p_init.add_argument("--duration", type=float, default=4.0, help="Simulation duration [s] (default: 4.0).")
+    p_init.add_argument("--duration", type=float, default=6.0, help="Simulation duration [s] (default: 6.0).")
     p_init.add_argument("--skip-stage4", action="store_true", help="Skip Stage-4 robustness evaluation for fast template generation.")
 
     p_ana = sub.add_parser("analyze", help="Analyze recorded CSV trials and output JSON + Markdown report.")

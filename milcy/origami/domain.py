@@ -942,9 +942,14 @@ def _convex_overlap(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
         min_by, max_by = (py if py < min_by else min_by), (py if py > max_by else max_by)
     if max_ax < min_bx - 1e-9 or max_bx < min_ax - 1e-9 or max_ay < min_by - 1e-9 or max_by < min_ay - 1e-9:
         return False
+    return _convex_overlap_sat(a, b)
 
-    for poly in (a, b):
-        count = len(poly)
+
+def _convex_overlap_sat(a: Sequence[Vec2], b: Sequence[Vec2]) -> bool:
+    """SAT core for convex overlap after 2D AABB rejection (shared by _convex_overlap and assign_layers)."""
+    na, nb = len(a), len(b)
+    for poly, count in ((a, na), (b, nb)):
+        p0 = poly[-1]
         for i in range(count):
             p0 = poly[i]
             p1 = poly[(i + 1) % count]
@@ -1144,7 +1149,7 @@ def assign_layers(
                 ):
                     hit = False
                 else:
-                    hit = _convex_overlap(proj_a, projections[b])
+                    hit = _convex_overlap_sat(proj_a, projections[b])
                 overlaps[(a, b)] = hit
                 overlaps[(b, a)] = hit
         edges: Dict[int, List[int]] = {i: [] for i in members}

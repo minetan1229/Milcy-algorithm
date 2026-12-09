@@ -23,7 +23,7 @@ from milcy.interfaces import (
     FlightBenchmarkResult,
 )
 from milcy.origami.compiler import folded_nose_thickness_m, paper_thickness_m
-from milcy.origami.layout import compute_origami_layout_params
+from milcy.origami.layout import OrigamiLayoutParams, compute_origami_layout_params
 from milcy.origami.genome import fold_genome
 from milcy.aero.aeroelastic import elastica_cantilever_tip, orthotropic_spanwise_modulus
 
@@ -167,16 +167,16 @@ class DeterministicFlightBenchmark:
         speed_mps: float = 8.0,
         n_span: int = 10,
         n_chord: int = 5,
+        layout: Optional[OrigamiLayoutParams] = None,
     ) -> VLMPolar:
         """Compute (or reuse cached) VLMPolar directly from candidate's folded 3D origami faces."""
         geom = candidate.geometry
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
-
-        layout = compute_origami_layout_params(candidate.config)
+        layout_params = layout if layout is not None else compute_origami_layout_params(candidate.config)
         geom_key = (
-            layout,
+            layout_params,
             float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
@@ -222,13 +222,13 @@ class DeterministicFlightBenchmark:
             ref_span_m=geom.wingspan_m,
             speed_mps=speed_mps,
             elevon_deg=0.0,
-            dihedral_deg=float(layout.dihedral),
+            dihedral_deg=float(layout_params.dihedral),
             n_span=n_span,
             n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
-                fold_count=int(layout.fold_count),
+                fold_count=int(layout_params.fold_count),
             ),
         )
         setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
@@ -239,6 +239,7 @@ class DeterministicFlightBenchmark:
         candidate: AircraftCandidate,
         polar: VLMPolar,
         speed_mps: float = 10.0,
+        layout: Optional[OrigamiLayoutParams] = None,
     ) -> Tuple[float, float, float]:
         """Compute wingtip deflection ratio, effective dihedral shift [deg], and stiffness penalty.
 
@@ -258,7 +259,7 @@ class DeterministicFlightBenchmark:
         e_span = orthotropic_spanwise_modulus(e_md_pa=4.5e9, anisotropy_ratio=1.8, grain_angle_deg=grain_deg)
         if not (math.isfinite(t_m) and t_m > 0.0 and math.isfinite(e_span) and e_span > 0.0):
             return 1.0, 30.0, 0.0
-        layout = compute_origami_layout_params(candidate.config)
+        layout = layout if layout is not None else compute_origami_layout_params(candidate.config)
         fold_count = int(layout.fold_count)
         # Timoshenko plate bending factor 1 / (1 - nu_md * nu_cd) with nu_md=0.25, nu_cd=0.25/1.8
         timoshenko_factor = 1.0 / (1.0 - 0.25 * (0.25 / 1.8))
@@ -312,7 +313,8 @@ class DeterministicFlightBenchmark:
                 cand.benchmark = res_fail
                 results[idx] = res_fail
                 continue
-            polar = self.build_polar(cand, speed_mps=8.0)
+            layout_params = compute_origami_layout_params(cand.config)
+            polar = self.build_polar(cand, speed_mps=8.0, layout=layout_params)
             if not polar.valid:
                 res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
@@ -325,7 +327,7 @@ class DeterministicFlightBenchmark:
                 results[idx] = res_fail
                 continue
             tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
-                cand, polar, speed_mps=self.MID_SPEED_MPS
+                cand, polar, speed_mps=self.MID_SPEED_MPS, layout=layout_params
             )
             if not (
                 math.isfinite(tip_ratio)
@@ -544,9 +546,9 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_fail
-        layout = compute_origami_layout_params(candidate.config)
+        layout_params = compute_origami_layout_params(candidate.config)
         geom_key = (
-            layout,
+            layout_params,
             float(getattr(candidate.config, "paper_gsm", 80.0)),
             float(getattr(candidate.config.nose, "nose_ballast_g", 0.0)),
             float(getattr(candidate.config, "grain_angle_deg", 0.0)),
@@ -564,12 +566,12 @@ class DeterministicFlightBenchmark:
             ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
             ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
             speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
-            elevon_deg=0.0, dihedral_deg=float(layout.dihedral),
+            elevon_deg=0.0, dihedral_deg=float(layout_params.dihedral),
             n_span=n_span, n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
-                fold_count=int(layout.fold_count),
+                fold_count=int(layout_params.fold_count),
             ),
         )
         if not polar_low.valid or not polar_mid.valid:
@@ -585,7 +587,7 @@ class DeterministicFlightBenchmark:
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_degen
         tip_ratio, flex_dih_deg, stiff_factor = self.compute_aeroelastic_flex(
-            candidate, polar_mid, speed_mps=self.MID_SPEED_MPS
+            candidate, polar_mid, speed_mps=self.MID_SPEED_MPS, layout=layout_params
         )
         if not (
             math.isfinite(tip_ratio)

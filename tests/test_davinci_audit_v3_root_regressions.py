@@ -143,7 +143,8 @@ def test_v3_origami_slit_rejection_uv_clip_and_macro_a4_sync(tmp_path: Path) -> 
 
     macros6, _ = compile_macro_origami(cfg6)
     names6 = [m.name for m in macros6]
-    assert names6.index("nose_reinforce_fold") > names6.index("elevon_reflex_trim")
+    assert names6.index("nose_lock_fold") < names6.index("body_keel_fold") < names6.index("nose_reinforce_fold")
+    assert names6.index("body_keel_fold") < names6.index("nose_tuck_fold")
     assert names6.index("nose_tuck_fold") > names6.index("nose_reinforce_fold")
 
     # Fallback instructions must use valley fold on center line (consistent with stored_macros)

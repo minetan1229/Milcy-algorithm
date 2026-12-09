@@ -156,8 +156,9 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     taper = _clamp(float(nose_cfg.taper_ratio), 0.40, 0.85)
     fold_count = int(_clamp(float(nose_cfg.fold_count), 3, 6))
 
-    # Uncut A4 sheet constraint: bisector must hit top edge v=1.0 (requires v >= 1 - 105/297 = 0.6465)
-    eff_nose_v = _clamp(0.71 - 0.08 * nose_len - 0.04 * (taper - 0.65), 0.6465, 0.72)
+    # Uncut A4 sheet constraint: both bisectors must hit top edge v=1.0 (v >= 1 - (W/L)*min(u_c, 1-u_c))
+    min_eff_nose_v = max(0.6465, 1.0 - (SHEET_WIDTH_M / SHEET_LENGTH_M) * min(keel_offset_u, 1.0 - keel_offset_u) + 3.5e-5)
+    eff_nose_v = _clamp(0.71 - 0.08 * nose_len - 0.04 * (taper - 0.65), min_eff_nose_v, 0.72)
 
     crease_l = corner_crease(eff_nose_v, center_u=keel_offset_u, side="left")
     crease_r = corner_crease(eff_nose_v, center_u=keel_offset_u, side="right")
