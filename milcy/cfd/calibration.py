@@ -149,12 +149,15 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
 
 def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
     """Compute Spearman rank correlation coefficient without external dependencies."""
-    n = len(xs)
-    if n < 2:
-        return 1.0
+    ax = np.asarray(xs, dtype=float)
+    ay = np.asarray(ys, dtype=float)
+    if ax.shape != ay.shape or ax.ndim != 1 or ax.size < 2:
+        return float("nan")
+    if not (np.all(np.isfinite(ax)) and np.all(np.isfinite(ay))):
+        return float("nan")
+    n = int(ax.size)
 
-    def _ranks(vals: Sequence[float]) -> np.ndarray:
-        arr = np.asarray(vals, dtype=float)
+    def _ranks(arr: np.ndarray) -> np.ndarray:
         order = np.argsort(arr, kind="mergesort")
         ranks = np.empty(n, dtype=float)
         i = 0
@@ -167,8 +170,8 @@ def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
             i = j + 1
         return ranks
 
-    rx = _ranks(xs)
-    ry = _ranks(ys)
+    rx = _ranks(ax)
+    ry = _ranks(ay)
     rx = rx - np.mean(rx)
     ry = ry - np.mean(ry)
     denom = float(np.linalg.norm(rx) * np.linalg.norm(ry))
