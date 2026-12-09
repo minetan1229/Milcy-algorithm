@@ -220,41 +220,49 @@ def cluster_signed_depth(centroid: Vec3, lead_centroid: Vec3, ref_normal: Vec3) 
 def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
     """Compute exact area-weighted 3D centroid and area of a planar polygon.
 
-    Uses triangle fan from vertex 0, weighting each triangle's centroid by its area.
+    Uses Newell's method to obtain a consistent unit plane normal and signed
+    triangle-fan areas so results are invariant under cyclic vertex shifts even
+    for non-convex planar polygons.
     """
     n = len(poly)
     if n < 3:
         return (0.0, 0.0, 0.0), 0.0
-    p0 = poly[0]
-    p0x = float(p0[0])
-    p0y = float(p0[1])
-    p0z = float(p0[2])
+    pts = [(float(p[0]), float(p[1]), float(p[2])) for p in poly]
+    nx = ny = nz = 0.0
+    for i in range(n):
+        xi, yi, zi = pts[i]
+        xj, yj, zj = pts[(i + 1) % n]
+        nx += (yi - yj) * (zi + zj)
+        ny += (zi - zj) * (xi + xj)
+        nz += (xi - xj) * (yi + yj)
+    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if n_len <= 1.0e-15:
+        return (0.0, 0.0, 0.0), 0.0
+    unx, uny, unz = nx / n_len, ny / n_len, nz / n_len
+
+    p0x, p0y, p0z = pts[0]
     total_a = 0.0
-    mx = 0.0
-    my = 0.0
-    mz = 0.0
+    mx = my = mz = 0.0
     inv3 = 1.0 / 3.0
-    for k in range(1, len(poly) - 1):
-        p1 = poly[k]
-        p2 = poly[k + 1]
-        p1x, p1y, p1z = float(p1[0]), float(p1[1]), float(p1[2])
-        p2x, p2y, p2z = float(p2[0]), float(p2[1]), float(p2[2])
+    for k in range(1, n - 1):
+        p1x, p1y, p1z = pts[k]
+        p2x, p2y, p2z = pts[k + 1]
         e1x, e1y, e1z = p1x - p0x, p1y - p0y, p1z - p0z
         e2x, e2y, e2z = p2x - p0x, p2y - p0y, p2z - p0z
         cx = e1y * e2z - e1z * e2y
         cy = e1z * e2x - e1x * e2z
         cz = e1x * e2y - e1y * e2x
-        area = 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
-        if area > 1.0e-15:
-            total_a += area
-            w = area * inv3
+        signed_area = 0.5 * (cx * unx + cy * uny + cz * unz)
+        if abs(signed_area) > 1.0e-15:
+            total_a += signed_area
+            w = signed_area * inv3
             mx += w * (p0x + p1x + p2x)
             my += w * (p0y + p1y + p2y)
             mz += w * (p0z + p1z + p2z)
-    if total_a <= 1.0e-15:
+    if abs(total_a) <= 1.0e-15:
         return (0.0, 0.0, 0.0), 0.0
     inv_a = 1.0 / total_a
-    return (mx * inv_a, my * inv_a, mz * inv_a), total_a
+    return (mx * inv_a, my * inv_a, mz * inv_a), abs(total_a)
 
 
 def origami_to_frd_inertia(tensor_orig: Sequence[Sequence[float]]) -> Dict[str, float]:

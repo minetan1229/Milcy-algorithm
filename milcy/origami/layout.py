@@ -13,7 +13,10 @@ from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M, collar_crease, c
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, val))
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"Non-finite layout parameter value: {val!r}")
+    return max(lo, min(hi, fval))
 
 
 

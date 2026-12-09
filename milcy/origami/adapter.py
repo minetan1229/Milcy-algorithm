@@ -950,8 +950,31 @@ def validate_tier0(
         except Exception:
             reasons.append("Penetration re-validation failed during mesh evaluation")
 
+    for opt_name in ("aspect_ratio", "planform_aspect_ratio", "nose_tip_x_m"):
+        opt_val = getattr(geom, opt_name, None)
+        if opt_val is not None:
+            if isinstance(opt_val, (bool, np.bool_)):
+                reasons.append(f"Invalid {opt_name} value: {opt_val!r}")
+            else:
+                try:
+                    if not math.isfinite(float(opt_val)):
+                        reasons.append(f"Non-finite {opt_name} value: {opt_val!r}")
+                except (TypeError, ValueError):
+                    reasons.append(f"Invalid {opt_name} value: {opt_val!r}")
+    for vec_name in ("inertia_kg_m2", "inertia_products_kg_m2"):
+        vec_val = getattr(geom, vec_name, None)
+        if vec_val is not None:
+            try:
+                if any(isinstance(v, (bool, np.bool_)) or not math.isfinite(float(v)) for v in vec_val):
+                    reasons.append(f"Non-finite {vec_name} value: {vec_val!r}")
+            except (TypeError, ValueError):
+                reasons.append(f"Invalid {vec_name} value: {vec_val!r}")
+
     # Post-ballast CG must remain physically inside the A4 nose envelope
-    if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
+    cg_vals = getattr(geom, "cg_m", None)
+    if cg_vals is None or any(isinstance(v, (bool, np.bool_)) or not math.isfinite(float(v)) for v in cg_vals):
+        reasons.append(f"CG {cg_vals!r} is non-finite or invalid")
+    elif abs(float(geom.cg_m[0])) > 0.5 * 0.297:
         reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
 
     return (len(reasons) == 0), reasons

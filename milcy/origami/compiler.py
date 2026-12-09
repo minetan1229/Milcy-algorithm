@@ -47,6 +47,37 @@ def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
 
 
+def _clip_uv_segment(
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip a 2D UV segment to [0, 1]^2 while preserving its direction vector (Liang-Barsky)."""
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for pv, qv in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+        if abs(pv) <= 1.0e-15:
+            if qv < 0.0:
+                return _clip_uv_point(p0), _clip_uv_point(p1)
+        else:
+            rv = qv / pv
+            if pv < 0.0:
+                if rv > t1:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if rv > t0:
+                    t0 = rv
+            else:
+                if rv < t0:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if rv < t1:
+                    t1 = rv
+    return (
+        (max(0.0, min(1.0, x0 + t0 * dx)), max(0.0, min(1.0, y0 + t0 * dy))),
+        (max(0.0, min(1.0, x0 + t1 * dx)), max(0.0, min(1.0, y0 + t1 * dy))),
+    )
+
+
 def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
@@ -296,6 +327,7 @@ def validate_crease_pattern_physics(
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
     # (e.g. left-only corner/collar folds) do not cut unrelated opposite-side layers.
+    replay_error: Optional[str] = None
     try:
         from milcy.origami.kernel_25d import FoldedPolygon2D, Sequential2DOrigamiKernel, _matmul3, _matvec3, identity3, make_reflection_matrix
 
@@ -446,8 +478,9 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+    except Exception as exc:
+        replay_error = str(exc) or exc.__class__.__name__
+        reasons.append(f"2.5D replay failed during foldability audit: {replay_error}")
 
     vertex_merge_tol_m = 5.0e-4
 
@@ -522,8 +555,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (
@@ -583,7 +614,7 @@ def validate_crease_pattern_physics(
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
-    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
+    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0) and (replay_error is None)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
         thickness_limit_ok=thickness_ok,
@@ -855,8 +886,10 @@ class ParametricOrigamiCompiler:
             )
             c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
             b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
+            tk_p0, tk_p1 = _clip_uv_segment(
+                matvec3(m_crn, (b6[0], b6[1], 1.0))[:2],
+                matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2],
+            )
             m_crn_r = make_reflection_matrix(
                 p.crease_r[0],
                 (p.crease_r[1][0] - p.crease_r[0][0], p.crease_r[1][1] - p.crease_r[0][1]),
@@ -865,8 +898,10 @@ class ParametricOrigamiCompiler:
             )
             cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
             b6_r = (p.keel_offset_u + 0.02, b6[1])
-            tk_r1 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2])
-            tk_r0 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2])
+            tk_r1, tk_r0 = _clip_uv_segment(
+                matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2],
+                matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2],
+            )
             creases.extend([
                 Crease(
                     key="nose_tuck_l",

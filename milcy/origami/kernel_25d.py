@@ -501,6 +501,8 @@ def compile_macro_origami(
         g_crease = p.elevon_gusset_l_crease if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_crease
         g_angle = p.elevon_gusset_l_angle_deg if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_angle_deg
         g_up = p.elevon_gusset_l_up if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_up
+        g_grp = p.elevon_gusset_l_group if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_group
+        g_loc = "胴体キール後端ガセット折り" if g_grp in ("body_l", "body_r") else "ウィングレット後端ガセット折り"
         assert g_crease is not None
         macro_steps.append(
             MacroFoldStep(
@@ -511,7 +513,7 @@ def compile_macro_origami(
                 line_p1=g_crease[1],
                 angle_deg=g_angle,
                 mountain=g_up,
-                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
+                desc=f"{g_loc}（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
             )
         )
 

@@ -43,6 +43,7 @@ from milcy.interfaces import (
     ParametricOrigamiConfig,
 )
 from milcy.origami.adapter import OrigamiAdapter
+from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
 from tools._crease_style import (
     _build_dynamic_badge_map as _build_dynamic_badge_map,
     _resolve_step_crease_style as _resolve_step_crease_style,
@@ -98,6 +99,50 @@ def _clip_nose_crease_segment(
         q1 = (max(0.0, min(1.0, p0[0] + t_hi * dx_n)), max(v_min, min(v_max, p0[1] + t_hi * dy_n)))
         return q0, q1
     return p0, p1
+
+
+
+
+def _extract_unfolded_nose_uv_segments(
+    cand: Any,
+) -> Dict[str, List[Tuple[Tuple[float, float], Tuple[float, float]]]]:
+    """Inverse-map multi-stage nose creases (nose_lock, nose_reinforce, nose_tuck) to flat A4 UV."""
+    folded_cache = getattr(cand, "_folded_cache", None)
+    if not (isinstance(folded_cache, tuple) and len(folded_cache) == 2 and hasattr(folded_cache[1], "pattern")):
+        return {}
+    pattern = folded_cache[1].pattern
+    steps = getattr(getattr(cand, "raw_genome", None), "steps", ()) or ()
+    idx_to_label = {f"step{int(s.step_index):02d}": str(s.label) for s in steps}
+    out: Dict[str, List[Tuple[Tuple[float, float], Tuple[float, float]]]] = {}
+    seen: Dict[str, set[Tuple[float, float, float, float]]] = {}
+
+    for face in getattr(pattern, "faces", ()):
+        r = getattr(face, "rot", None)
+        t = getattr(face, "trans", None)
+        if r is None or t is None:
+            continue
+        for lk in getattr(face, "links", ()):
+            lbl = idx_to_label.get(str(getattr(lk, "key", "")), "")
+            if not any(tok in lbl for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
+                continue
+            pts_uv = []
+            for pt in (lk.a, lk.b):
+                dx, dy, dz = pt[0] - t[0], pt[1] - t[1], pt[2] - t[2]
+                lx = r[0][0] * dx + r[1][0] * dy + r[2][0] * dz
+                lz = r[0][2] * dx + r[1][2] * dy + r[2][2] * dz
+                u = max(0.0, min(1.0, lz / SHEET_WIDTH_M + 0.5))
+                v = max(0.0, min(1.0, lx / SHEET_LENGTH_M + 0.5))
+                pts_uv.append((u, v))
+            uv0, uv1 = pts_uv[0], pts_uv[1]
+            if math.hypot(uv1[0] - uv0[0], uv1[1] - uv0[1]) <= 1.0e-5:
+                continue
+            a, b = (uv0, uv1) if uv0 <= uv1 else (uv1, uv0)
+            sig = (round(a[0], 5), round(a[1], 5), round(b[0], 5), round(b[1], 5))
+            bucket = seen.setdefault(lbl, set())
+            if sig not in bucket:
+                bucket.add(sig)
+                out.setdefault(lbl, []).append((uv0, uv1))
+    return out
 
 
 def _clip_segment_below_collar(
@@ -349,22 +394,21 @@ def render_a4_printable_sheet(
 
     # Draw Creases with canonical mountain / valley styles, 1-to-1 Page 2 badges, and physical leading-edge clipping
     badge_map = _build_dynamic_badge_map(genome.steps)
+    nose_uv_map = _extract_unfolded_nose_uv_segments(cand)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
-        if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
-            p0, p1 = _clip_nose_crease_segment(
-                p0, p1, is_left=slabel.endswith("_l"), nose_length_ratio=float(cfg.nose.nose_length_ratio)
-            )
-        if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
-        elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
-        # Coordinate map: u in [0, 1], v in [0, 1] where v=1 is nose
-        x0, y0 = p0[0], p0[1]
-        x1, y1 = p1[0], p1[1]
+        is_nose_multi = any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock"))
+        if is_nose_multi:
+            segs_to_draw = nose_uv_map.get(str(step.label), [(p0, p1)])
+        else:
+            if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
+                p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
+            elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
+                p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
+            segs_to_draw = [(p0, p1)]
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
@@ -377,12 +421,14 @@ def render_a4_printable_sheet(
             ls = (0, (6, 4)) if is_mtn else (0, (3, 2, 1, 2))  # Dashed vs Dash-dot
             lw = 2.2 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.6
 
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+        for sp0, sp1 in segs_to_draw:
+            ax.plot([sp0[0], sp1[0]], [sp0[1], sp1[1]], color=color, linestyle=ls, linewidth=lw, zorder=3)
 
-        # Label badge
-        if badge_num:
-            mx = 0.5 * (x0 + x1)
-            my = 0.5 * (y0 + y1)
+        # Label badge on longest segment
+        if badge_num and segs_to_draw:
+            bp0, bp1 = max(segs_to_draw, key=lambda s: math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]))
+            mx = 0.5 * (bp0[0] + bp1[0])
+            my = 0.5 * (bp0[1] + bp1[1])
             off_x = 0.022 if mx < 0.5 else -0.022
             off_y = 0.015 if my > 0.5 else -0.015
 
@@ -520,21 +566,21 @@ def render_a4_max_fullsize_sheet(
 
     # Draw Crease Lines at exact 1:1 A4 scale with synced Page-2 badges, collar clipping, and green inboard elevons
     badge_map = _build_dynamic_badge_map(genome.steps)
+    nose_uv_map = _extract_unfolded_nose_uv_segments(cand)
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
     for step in genome.steps:
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
-        if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
-            p0, p1 = _clip_nose_crease_segment(
-                p0, p1, is_left=slabel.endswith("_l"), nose_length_ratio=float(cfg.nose.nose_length_ratio)
-            )
-        if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
-        elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
-            p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
-        x0, y0 = p0[0], p0[1]
-        x1, y1 = p1[0], p1[1]
+        is_nose_multi = any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock"))
+        if is_nose_multi:
+            segs_to_draw = nose_uv_map.get(str(step.label), [(p0, p1)])
+        else:
+            if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
+                p0, p1 = _clip_segment_below_collar(p0, p1, collar_l_pts)
+            elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
+                p0, p1 = _clip_segment_below_collar(p0, p1, collar_r_pts)
+            segs_to_draw = [(p0, p1)]
 
         is_mtn, badge_num, fold_name = _resolve_step_crease_style(step.label, step.mountain, cfg.wing, badge_map=badge_map)
         if "elevon" in slabel:
@@ -546,12 +592,14 @@ def render_a4_max_fullsize_sheet(
             ls = (0, (8, 5)) if is_mtn else (0, (4, 3, 1, 3))
             lw = 2.4 if "body" in step.label or "wing" in step.label or "corner" in step.label else 1.8
 
-        ax.plot([x0, x1], [y0, y1], color=color, linestyle=ls, linewidth=lw, zorder=3)
+        for sp0, sp1 in segs_to_draw:
+            ax.plot([sp0[0], sp1[0]], [sp0[1], sp1[1]], color=color, linestyle=ls, linewidth=lw, zorder=3)
 
-        # Label badges on folds
-        if badge_num:
-            mx = 0.5 * (x0 + x1)
-            my = 0.5 * (y0 + y1)
+        # Label badges on longest segment
+        if badge_num and segs_to_draw:
+            bp0, bp1 = max(segs_to_draw, key=lambda s: math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]))
+            mx = 0.5 * (bp0[0] + bp1[0])
+            my = 0.5 * (bp0[1] + bp1[1])
             off_x = 0.02 if mx < 0.5 else -0.02
             off_y = 0.012 if my > 0.5 else -0.012
 
