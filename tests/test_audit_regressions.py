@@ -834,3 +834,39 @@ def test_t01_paper_verification_doc_factual_parity() -> None:
     # 5. §5.4 discloses non-significance vs ablations and paper_benchmarks.json legacy AR range
     assert "統計的有意差" in sec54 and ("未達" in sec54 or "ない" in sec54)
     assert "[0.75, 1.85]" in sec54
+
+
+def test_t02_elastica_nan_and_high_load_guards() -> None:
+    """T-02: elastica_cantilever_tip must reject NaN, stay monotonic at high dead load, and respect hypot<L on follower buckling."""
+    import math
+    import pytest
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+
+    # 1. NaN inputs must raise ValueError in both dead-load and follower-load modes
+    for follower in (False, True):
+        with pytest.raises(ValueError):
+            elastica_cantilever_tip(0.1, float("nan"), 1.0e-3, follower_load=follower)
+        with pytest.raises(ValueError):
+            elastica_cantilever_tip(float("nan"), 1.0, 1.0e-3, follower_load=follower)
+        with pytest.raises(ValueError):
+            elastica_cantilever_tip(0.1, 1.0, float("nan"), follower_load=follower)
+
+    # 2. Dead load at high dimensionless load (lambda >= 180..1e5) must stay positive, monotonic, and inextensible
+    L, ei = 0.1, 1.0e-3
+    prev_y = 0.0
+    for lam in (10.0, 50.0, 100.0, 180.0, 200.0, 500.0, 2000.0, 100000.0):
+        w = lam * ei / (L ** 3)
+        z, y, th = elastica_cantilever_tip(L, w, ei, n_steps=80, follower_load=False)
+        assert math.isfinite(z) and math.isfinite(y) and math.isfinite(th)
+        assert z > 0.0 and y > 0.0 and 0.0 < th <= 0.5 * math.pi + 1.0e-9
+        assert math.hypot(z, y) <= L + 1.0e-12
+        assert y >= prev_y - 1.0e-9, f"Non-monotonic dead-load y at lambda={lam}: {y} < {prev_y}"
+        prev_y = y
+    assert prev_y > 0.99 * L
+
+    # 3. Follower load extreme/infinite fallback must satisfy buckling gate AND strict Cauchy-Schwarz (hypot < L when curled)
+    for w_ext in (1.0e6, float("inf")):
+        z_f, y_f, th_f = elastica_cantilever_tip(0.15, w_ext, 1.0e-7, n_steps=40, follower_load=True)
+        assert math.isfinite(z_f) and math.isfinite(y_f) and math.isfinite(th_f)
+        assert (z_f <= 0.0) or (abs(th_f) > 0.5 * math.pi)
+        assert math.hypot(z_f, y_f) < 0.15
