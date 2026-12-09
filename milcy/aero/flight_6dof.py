@@ -13,8 +13,14 @@ Supports both single-trajectory ``simulate(...)`` and vectorized / GPU-accelerat
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import math
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -180,6 +186,484 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
     )
 
 
+
+_C99_6DOF_SOURCE = r"""
+#include <math.h>
+#include <stddef.h>
+
+static const double MILCY_PI = 3.14159265358979323846;
+
+typedef struct {
+    double inv_m, s_ref, c_ref, b_ref;
+    double cl0, cl_a, cd0, ind_k, cm0, cm_a;
+    double cl_cap, neg_cl_cap, cl_pl_2, a_st, inv_st;
+    int cl_mx_nan;
+    double pkv, x_ac_pcm, cm_pl_c;
+    double ref_v, cd0_e;
+    double cl_p, cm_q, cm_ad, cn_r;
+    double cl_b, cn_b, cy_b, cl_r0, cn_y0;
+    double half_rho_s, half_b, half_c, rho, g;
+    double im00, im01, im02, im10, im11, im12, im20, im21, im22;
+    double ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22;
+} AeroParams;
+
+static inline void eval_deriv(
+    const AeroParams *ap,
+    double svx, double svy, double svz,
+    double sqw, double sqx, double sqy, double sqz,
+    double sp, double sq, double sr,
+    double wx, double wy, double wz, double rg,
+    double *out_k, double *out_ld, double *out_alpha, double *out_vx
+) {
+    double qn = sqrt(sqw * sqw + sqx * sqx + sqy * sqy + sqz * sqz);
+    double inv_qn = 1.0 / (qn < 1.0e-12 ? 1.0e-12 : qn);
+    double nw = sqw * inv_qn, nx = sqx * inv_qn, ny = sqy * inv_qn, nz = sqz * inv_qn;
+
+    double r00 = 1.0 - 2.0 * (ny * ny + nz * nz);
+    double r01 = 2.0 * (nx * ny - nw * nz);
+    double r02 = 2.0 * (nx * nz + nw * ny);
+    double r10 = 2.0 * (nx * ny + nw * nz);
+    double r11 = 1.0 - 2.0 * (nx * nx + nz * nz);
+    double r12 = 2.0 * (ny * nz - nw * nx);
+    double r20 = 2.0 * (nx * nz - nw * ny);
+    double r21 = 2.0 * (ny * nz + nw * nx);
+    double r22 = 1.0 - 2.0 * (nx * nx + ny * ny);
+
+    double vax = svx - wx, vay = svy - wy, vaz = svz - wz;
+    double vx = r00 * vax + r10 * vay + r20 * vaz;
+    double vy = r01 * vax + r11 * vay + r21 * vaz;
+    double vz = r02 * vax + r12 * vay + r22 * vaz;
+
+    double vxy2 = vx * vx + vy * vy;
+    double spd = sqrt(vxy2 + vz * vz);
+    int mov = (spd >= 0.15);
+    double s_spd = mov ? spd : 1.0;
+    double inv_s = 1.0 / s_spd;
+    double vx_s = (fabs(vx) > 1.0e-6 || fabs(vy) > 1.0e-6) ? vx : 1.0e-6;
+    double alpha = atan2(-vy, vx_s);
+    double b_arg = vz * inv_s;
+    double beta = asin(b_arg < -0.999 ? -0.999 : (b_arg > 0.999 ? 0.999 : b_arg));
+
+    double sa = sin(alpha), ca = cos(alpha);
+    double re_r = pow(ap->ref_v / (s_spd < 1.5 ? 1.5 : s_spd), ap->cd0_e);
+    double cd0_d = ap->cd0 * (re_r < 0.70 ? 0.70 : (re_r > 1.85 ? 1.85 : re_r));
+    double ts = (fabs(alpha) - ap->a_st) * ap->inv_st;
+
+    double cl, cd_t, cm_st;
+    if (!ap->cl_mx_nan && ts >= 1.0 && isfinite(alpha)) {
+        cl = ap->cl_pl_2 * sa * ca * fabs(ca);
+        cd_t = cd0_d + 2.0 * sa * sa;
+        cm_st = ap->cm_pl_c * sa;
+    } else {
+        double cl_lin = ap->cl0 + ap->cl_a * alpha;
+        double cl_lin_eff, cl_a_;
+        if (ap->cl_mx_nan) {
+            cl_lin_eff = NAN;
+            cl_a_ = NAN;
+        } else {
+            cl_lin_eff = (cl_lin < ap->neg_cl_cap) ? ap->neg_cl_cap : ((cl_lin > ap->cl_cap) ? ap->cl_cap : cl_lin);
+            double cl_sum = cl_lin_eff + ap->pkv * (sa * sa) * fabs(ca) * (alpha >= 0.0 ? 1.0 : -1.0);
+            cl_a_ = (cl_sum < ap->neg_cl_cap) ? ap->neg_cl_cap : ((cl_sum > ap->cl_cap) ? ap->cl_cap : cl_sum);
+        }
+        double cl_v = cl_a_ - cl_lin_eff;
+        double a_tan = (alpha < -1.2) ? -1.2 : ((alpha > 1.2) ? 1.2 : alpha);
+        double cd_v = (cl_v == 0.0) ? 0.0 : fabs(cl_v * tan(a_tan));
+        double cd_a_ = cd0_d + ap->ind_k * (cl_lin_eff * cl_lin_eff) + cd_v;
+        double cm_a_ = ap->cm0 + ap->cm_a * alpha + ap->x_ac_pcm * cl_v;
+        if (ts <= 0.0) {
+            cl = cl_a_; cd_t = cd_a_; cm_st = cm_a_;
+        } else {
+            double ws = ts * ts * (3.0 - 2.0 * ts);
+            double omw = 1.0 - ws;
+            cl = omw * cl_a_ + ws * (ap->cl_pl_2 * sa * ca * fabs(ca));
+            cd_t = omw * cd_a_ + ws * (cd0_d + 2.0 * sa * sa);
+            cm_st = omw * cm_a_ + ws * (ap->cm_pl_c * sa);
+        }
+    }
+    double cd = (cd_t < cd0_d) ? cd0_d : cd_t;
+    if (cd < 0.01) cd = 0.01;
+
+    double q_s = mov ? (ap->half_rho_s * spd * spd) : 0.0;
+    double vhx = vx * inv_s, vhy = vy * inv_s, vhz = vz * inv_s;
+    double vxy = sqrt(vxy2);
+    double lx, ly, sx, sy, sz, inv_sn;
+    if (vxy > 1.0e-6) {
+        double inv_vxy = 1.0 / vxy;
+        lx = -vy * inv_vxy;
+        ly = vx * inv_vxy;
+        sx = -vhz * ly;
+        sy = vhz * lx;
+        sz = vhx * ly - vhy * lx;
+        double sn = sqrt(sx * sx + sy * sy + sz * sz);
+        inv_sn = 1.0 / (sn < 1.0e-9 ? 1.0e-9 : sn);
+    } else {
+        lx = 0.0; ly = 1.0; sx = 0.0; sy = 0.0; sz = 0.0; inv_sn = 1.0;
+    }
+
+    double cy_s = ap->cy_b * beta * inv_sn;
+    double fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx);
+    double fby = q_s * (-cd * vhy + cl * ly + cy_s * sy);
+    double fbz = q_s * (-cd * vhz + cy_s * sz);
+
+    double p_hat = (sp + rg) * ap->half_b * inv_s;
+    double y_hat = sq * ap->half_b * inv_s;
+    double pt_hat = sr * ap->half_c * inv_s;
+
+    double ad_c = 0.0;
+    if (mov) {
+        double ad_r = (-vx * (fby * ap->inv_m - r11 * ap->g + sp * vz - sr * vx)
+                       + vy * (fbx * ap->inv_m - r10 * ap->g + sr * vy - sq * vz))
+                      / (vxy2 < 0.25 ? 0.25 : vxy2);
+        double ad_clamped = (ad_r < -25.0) ? -25.0 : ((ad_r > 25.0) ? 25.0 : ad_r);
+        ad_c = ad_clamped * ap->half_c * inv_s;
+    }
+
+    double hx = ap->im00 * sp + ap->im01 * sq + ap->im02 * sr;
+    double hy = ap->im10 * sp + ap->im11 * sq + ap->im12 * sr;
+    double hz = ap->im20 * sp + ap->im21 * sq + ap->im22 * sr;
+
+    double rx = q_s * ap->b_ref * (ap->cl_r0 + ap->cl_b * beta + ap->cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy);
+    double ry = q_s * ap->b_ref * (ap->cn_y0 + ap->cn_b * beta + ap->cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz);
+    double rz = q_s * ap->c_ref * (cm_st + ap->cm_q * pt_hat + ap->cm_ad * ad_c) - (sp * hy - sq * hx);
+
+    out_k[0] = svx;
+    out_k[1] = svy;
+    out_k[2] = svz;
+    out_k[3] = (r00 * fbx + r01 * fby + r02 * fbz) * ap->inv_m;
+    out_k[4] = (r10 * fbx + r11 * fby + r12 * fbz) * ap->inv_m - ap->g;
+    out_k[5] = (r20 * fbx + r21 * fby + r22 * fbz) * ap->inv_m;
+    out_k[6] = 0.5 * (-nx * sp - ny * sq - nz * sr);
+    out_k[7] = 0.5 * (nw * sp + ny * sr - nz * sq);
+    out_k[8] = 0.5 * (nw * sq - nx * sr + nz * sp);
+    out_k[9] = 0.5 * (nw * sr + nx * sq - ny * sp);
+    out_k[10] = ap->ii00 * rx + ap->ii01 * ry + ap->ii02 * rz;
+    out_k[11] = ap->ii10 * rx + ap->ii11 * ry + ap->ii12 * rz;
+    out_k[12] = ap->ii20 * rx + ap->ii21 * ry + ap->ii22 * rz;
+
+    *out_ld = cl / (cd < 1.0e-6 ? 1.0e-6 : cd);
+    *out_alpha = alpha;
+    *out_vx = vx;
+}
+
+void simulate_batch_c99(
+    int B, int steps, double dt, double rho, double g, int has_gust,
+    const double *masses, const double *s_ref, const double *c_ref, const double *b_ref,
+    const double *cl0, const double *cl_alpha, const double *cm0, const double *cm_alpha,
+    const double *cd0, const double *induced_k, const double *cl_max, const double *a_stall,
+    const double *cl_roll0, const double *cn_yaw0, const double *polhamus_kv, const double *polhamus_cm,
+    const double *cm_q, const double *cm_adot, const double *cl_p, const double *cn_r,
+    const double *ref_speed, const double *cd0_re_exp,
+    const double *cl_beta, const double *cn_beta, const double *cy_beta, const double *sm_norm,
+    const double *I_mat, const double *I_inv,
+    const double *y0, const double *winds, const double *gusts, const double *alts, const double *rolls,
+    const double *gs1_in, const double *gs2_in, const double *gst_in, const double *rg_in,
+    const double *noise_all,
+    double *out_flight_t, double *out_dist, double *out_max_alt, double *out_max_ld,
+    double *out_steady_frac, double *out_stab, double *out_max_roll, double *out_skim_frac,
+    int *out_flags
+) {
+    const double deg_per_rad = 180.0 / MILCY_PI;
+    const double d_c1 = sqrt(1.5);
+    const double d_c2 = (1.0 - sqrt(3.0)) / sqrt(2.0);
+    const double a_blend = 45.0 * (MILCY_PI / 180.0);
+
+    for (int i = 0; i < B; ++i) {
+        AeroParams ap;
+        double m_val = masses[i] > 1.0e-4 ? masses[i] : 1.0e-4;
+        ap.inv_m = 1.0 / m_val;
+        ap.s_ref = s_ref[i];
+        ap.c_ref = c_ref[i];
+        ap.b_ref = b_ref[i];
+        ap.cl0 = cl0[i];
+        ap.cl_a = cl_alpha[i];
+        ap.cd0 = cd0[i];
+        ap.ind_k = induced_k[i];
+        ap.cm0 = cm0[i];
+        ap.cm_a = cm_alpha[i];
+        double cl_mx = cl_max[i];
+        ap.cl_mx_nan = isnan(cl_mx) ? 1 : 0;
+        ap.cl_cap = ap.cl_mx_nan ? NAN : (cl_mx < 0.0 ? 0.0 : cl_mx);
+        ap.neg_cl_cap = -ap.cl_cap;
+        double cl_mx_pos = (cl_mx > 0.0) ? cl_mx : 0.0;
+        double scale_pl = cl_mx_pos * (0.85 / 0.769800358919501);
+        ap.cl_pl_2 = (scale_pl < 1.0 ? scale_pl : 1.0) * 2.0;
+        ap.a_st = a_stall[i];
+        double st_diff = a_blend - ap.a_st;
+        ap.inv_st = 1.0 / (st_diff > 1.0e-6 ? st_diff : 1.0e-6);
+        ap.pkv = polhamus_kv[i];
+        double x_ac = ap.cm_a / (ap.cl_a > 0.2 ? ap.cl_a : 0.2);
+        ap.x_ac_pcm = x_ac + polhamus_cm[i];
+        double sm_raw = -x_ac / 0.18;
+        double sm_p = (ap.cm_a >= 0.0) ? 0.0 : (sm_raw < 0.0 ? 0.0 : (sm_raw > 1.0 ? 1.0 : sm_raw));
+        ap.cm_pl_c = -0.35 * sm_p;
+        ap.ref_v = ref_speed[i] > 1.5 ? ref_speed[i] : 1.5;
+        ap.cd0_e = cd0_re_exp[i];
+        ap.cl_p = cl_p[i];
+        ap.cm_q = cm_q[i];
+        ap.cm_ad = cm_adot[i];
+        ap.cn_r = cn_r[i];
+        ap.cl_b = cl_beta[i];
+        ap.cn_b = cn_beta[i];
+        ap.cy_b = cy_beta[i];
+        ap.cl_r0 = cl_roll0[i];
+        ap.cn_y0 = cn_yaw0[i];
+        ap.half_rho_s = 0.5 * rho * ap.s_ref;
+        ap.half_b = 0.5 * ap.b_ref;
+        ap.half_c = 0.5 * ap.c_ref;
+        ap.rho = rho;
+        ap.g = g;
+
+        const double *Im = I_mat + i * 9;
+        const double *Ii = I_inv + i * 9;
+        ap.im00 = Im[0]; ap.im01 = Im[1]; ap.im02 = Im[2];
+        ap.im10 = Im[3]; ap.im11 = Im[4]; ap.im12 = Im[5];
+        ap.im20 = Im[6]; ap.im21 = Im[7]; ap.im22 = Im[8];
+        ap.ii00 = Ii[0]; ap.ii01 = Ii[1]; ap.ii02 = Ii[2];
+        ap.ii10 = Ii[3]; ap.ii11 = Ii[4]; ap.ii12 = Ii[5];
+        ap.ii20 = Ii[6]; ap.ii21 = Ii[7]; ap.ii22 = Ii[8];
+
+        double lp_c = 0.25 * rho * ap.s_ref * ap.b_ref * ap.b_ref * fabs(ap.cl_p) * fabs(ap.ii00);
+        double lq_c = 0.25 * rho * ap.s_ref * ap.c_ref * ap.c_ref * (fabs(ap.cm_q) + fabs(ap.cm_ad)) * fabs(ap.ii22);
+        double lr_c = 0.25 * rho * ap.s_ref * ap.b_ref * ap.b_ref * fabs(ap.cn_r) * fabs(ap.ii11);
+        double wp_c = ap.half_rho_s * ap.c_ref * fabs(ap.cm_a) * fabs(ap.ii22);
+        double wy_c = ap.half_rho_s * ap.b_ref * fabs(ap.cn_b) * fabs(ap.ii11);
+        double cl_a_abs = isnan(ap.cl_a) ? NAN : (fabs(ap.cl_a) > 2.0 ? fabs(ap.cl_a) : 2.0);
+        double lv_c = ap.half_rho_s * (cl_a_abs + ap.cd0 + 2.0) * ap.inv_m;
+
+        double chk = lp_c * 0.0 + lq_c * 0.0 + lr_c * 0.0 + lv_c * 0.0 + wp_c * 0.0 + wy_c * 0.0;
+        double stiff_k;
+        if (!isfinite(chk)) {
+            stiff_k = (isnan(lp_c) || isnan(lq_c) || isnan(lr_c) || isnan(lv_c) || isnan(wp_c) || isnan(wy_c)) ? NAN : INFINITY;
+        } else {
+            double swp = sqrt(wp_c), swy = sqrt(wy_c);
+            double m1 = lp_c > lq_c ? lp_c : lq_c;
+            double m2 = lr_c > lv_c ? lr_c : lv_c;
+            double m3 = swp > swy ? swp : swy;
+            double m12 = m1 > m2 ? m1 : m2;
+            stiff_k = (m12 > m3 ? m12 : m3) * dt;
+        }
+
+        const double *y0i = y0 + i * 13;
+        double px = y0i[0], py = y0i[1], pz = y0i[2];
+        double vwx = y0i[3], vwy = y0i[4], vwz = y0i[5];
+        double qw = y0i[6], qx = y0i[7], qy = y0i[8], qz = y0i[9];
+        double p = y0i[10], q = y0i[11], r = y0i[12];
+
+        double bwx = winds[i * 3 + 0], bwy = winds[i * 3 + 1], bwz = winds[i * 3 + 2];
+        double g_amp = gusts[i];
+        double gs1_y = gs1_in[i * 3 + 1], gs1_z = gs1_in[i * 3 + 2];
+        double gs2_y = gs2_in[i * 3 + 1], gs2_z = gs2_in[i * 3 + 2];
+        double gx = gst_in[i * 3 + 0], gy = gst_in[i * 3 + 1], gz = gst_in[i * 3 + 2];
+        double rg_s = rg_in[i];
+
+        double flight_t = 0.0;
+        double max_alt = alts[i];
+        double max_roll = fabs(rolls[i]);
+        long long steady_s = 0, skim_s = 0, tot_s = 0;
+        double steady_ld = 0.0;
+        int landed = 0, crashed = 0, diverged = 0;
+
+        for (int step_idx = 0; step_idx < steps; ++step_idx) {
+            double rg = 0.0;
+            if (has_gust) {
+                const double *ni = noise_all + ((size_t)step_idx * (size_t)B + (size_t)i) * 4;
+                double dvx_g = vwx - bwx, dvy_g = vwy - bwy, dvz_g = vwz - bwz;
+                double va_g = sqrt(dvx_g * dvx_g + dvy_g * dvy_g + dvz_g * dvz_g);
+                double va_gs = va_g < 1.5 ? 1.5 : va_g;
+                double t_u = 3.0 / va_gs;
+                double t_vw = 1.5 / va_gs;
+                double du = exp(-dt / (t_u < 4.0 * dt ? 4.0 * dt : t_u));
+                double dvw = exp(-dt / (t_vw < 4.0 * dt ? 4.0 * dt : t_vw));
+                double s_du = sqrt(1.0 - du * du < 0.0 ? 0.0 : 1.0 - du * du) * g_amp;
+                double s_dvw = sqrt(1.0 - dvw * dvw < 0.0 ? 0.0 : 1.0 - dvw * dvw) * g_amp;
+                gx = du * gx + s_du * ni[0];
+                gs1_y = dvw * gs1_y + s_dvw * ni[1];
+                gs1_z = dvw * gs1_z + s_dvw * ni[2];
+                rg_s = dvw * rg_s + s_dvw * ni[3];
+                gs2_y = dvw * gs2_y + (1.0 - dvw) * gs1_y;
+                gs2_z = dvw * gs2_z + (1.0 - dvw) * gs1_z;
+                rg = 0.25 * rg_s / 1.5;
+                gy = d_c1 * gs1_y + d_c2 * gs2_y;
+                gz = d_c1 * gs1_z + d_c2 * gs2_z;
+            }
+            double wx = bwx + gx, wy = bwy + gy, wz = bwz + gz;
+            double dvx_n = vwx - wx, dvy_n = vwy - wy, dvz_n = vwz - wz;
+            double va_n = sqrt(dvx_n * dvx_n + dvy_n * dvy_n + dvz_n * dvz_n);
+            double l_dt = stiff_k * va_n;
+            int n_sub;
+            if (l_dt <= 1.5) n_sub = 1;
+            else if (l_dt >= 192.0) n_sub = 128;
+            else if (isnan(l_dt)) n_sub = 2;
+            else {
+                int c_val = (int)ceil(l_dt / 1.5);
+                n_sub = c_val < 2 ? 2 : (c_val > 128 ? 128 : c_val);
+            }
+            double sdt = dt / (double)n_sub;
+            double h = 0.5 * sdt;
+            double c6 = dt / (6.0 * (double)n_sub);
+            double ld1 = 0.0, alpha1 = 0.0, vx1 = 0.0;
+            double px0 = px, pz0 = pz;
+
+            double k1[13], k2[13], k3[13], k4[13];
+            for (int sub_idx = 0; sub_idx < n_sub; ++sub_idx) {
+                double ld_tmp, al_tmp, vx_tmp;
+                eval_deriv(&ap, vwx, vwy, vwz, qw, qx, qy, qz, p, q, r, wx, wy, wz, rg, k1, &ld_tmp, &al_tmp, &vx_tmp);
+                if (sub_idx == 0) {
+                    ld1 = ld_tmp; alpha1 = al_tmp; vx1 = vx_tmp;
+                }
+                eval_deriv(&ap, vwx + h * k1[3], vwy + h * k1[4], vwz + h * k1[5],
+                           qw + h * k1[6], qx + h * k1[7], qy + h * k1[8], qz + h * k1[9],
+                           p + h * k1[10], q + h * k1[11], r + h * k1[12],
+                           wx, wy, wz, rg, k2, &ld_tmp, &al_tmp, &vx_tmp);
+                eval_deriv(&ap, vwx + h * k2[3], vwy + h * k2[4], vwz + h * k2[5],
+                           qw + h * k2[6], qx + h * k2[7], qy + h * k2[8], qz + h * k2[9],
+                           p + h * k2[10], q + h * k2[11], r + h * k2[12],
+                           wx, wy, wz, rg, k3, &ld_tmp, &al_tmp, &vx_tmp);
+                eval_deriv(&ap, vwx + sdt * k3[3], vwy + sdt * k3[4], vwz + sdt * k3[5],
+                           qw + sdt * k3[6], qx + sdt * k3[7], qy + sdt * k3[8], qz + sdt * k3[9],
+                           p + sdt * k3[10], q + sdt * k3[11], r + sdt * k3[12],
+                           wx, wy, wz, rg, k4, &ld_tmp, &al_tmp, &vx_tmp);
+
+                px += c6 * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]);
+                py += c6 * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1]);
+                pz += c6 * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2]);
+                vwx += c6 * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3]);
+                vwy += c6 * (k1[4] + 2.0 * k2[4] + 2.0 * k3[4] + k4[4]);
+                vwz += c6 * (k1[5] + 2.0 * k2[5] + 2.0 * k3[5] + k4[5]);
+                qw += c6 * (k1[6] + 2.0 * k2[6] + 2.0 * k3[6] + k4[6]);
+                qx += c6 * (k1[7] + 2.0 * k2[7] + 2.0 * k3[7] + k4[7]);
+                qy += c6 * (k1[8] + 2.0 * k2[8] + 2.0 * k3[8] + k4[8]);
+                qz += c6 * (k1[9] + 2.0 * k2[9] + 2.0 * k3[9] + k4[9]);
+                p += c6 * (k1[10] + 2.0 * k2[10] + 2.0 * k3[10] + k4[10]);
+                q += c6 * (k1[11] + 2.0 * k2[11] + 2.0 * k3[11] + k4[11]);
+                r += c6 * (k1[12] + 2.0 * k2[12] + 2.0 * k3[12] + k4[12]);
+
+                double qn2 = sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+                double inv_qn2 = 1.0 / (qn2 < 1.0e-12 ? 1.0e-12 : qn2);
+                qw *= inv_qn2; qx *= inv_qn2; qy *= inv_qn2; qz *= inv_qn2;
+            }
+
+            double vn = sqrt(vwx * vwx + vwy * vwy + vwz * vwz);
+            double wn = sqrt(p * p + q * q + r * r);
+            if (!(isfinite(px) && isfinite(py) && isfinite(pz)
+                  && isfinite(vwx) && isfinite(vwy) && isfinite(vwz)
+                  && isfinite(qw) && isfinite(qx) && isfinite(qy) && isfinite(qz)
+                  && isfinite(p) && isfinite(q) && isfinite(r))
+                || vn > 80.0 || wn > 90.0) {
+                diverged = 1;
+                px = px0;
+                pz = pz0;
+                break;
+            }
+
+            flight_t += dt;
+            tot_s += 1;
+            if (py > max_alt) max_alt = py;
+            double r10s = 2.0 * (qx * qy + qw * qz);
+            double r11s = 1.0 - 2.0 * (qx * qx + qz * qz);
+            double r12s = 2.0 * (qy * qz - qw * qx);
+            double r_deg = fabs(atan2(-r12s, r11s)) * deg_per_rad;
+            double r10_c = (r10s < -1.0) ? -1.0 : ((r10s > 1.0) ? 1.0 : r10s);
+            double p_deg = fabs(asin(r10_c)) * deg_per_rad;
+            if (r_deg > max_roll) max_roll = r_deg;
+            if (py < 0.15) skim_s += 1;
+            int is_st = (fabs(alpha1) * deg_per_rad < 15.0) && (r_deg < 35.0) && (p_deg < 35.0) && (vx1 > 1.0);
+            if (is_st) {
+                steady_s += 1;
+                double ld_c = (ld1 < 0.0) ? 0.0 : ((ld1 > 25.0) ? 25.0 : ld1);
+                steady_ld += ld_c;
+            }
+            if (py <= 0.0) {
+                int is_c = (vn > 20.0 || p_deg > 45.0 || r_deg > 85.0 || vwy < -4.0) ? 1 : 0;
+                crashed = is_c;
+                landed = is_c ? 0 : 1;
+                py = 0.0;
+                break;
+            }
+        }
+
+        double denom_tot = (double)(tot_s ? tot_s : 1);
+        double s_frac = (double)steady_s / denom_tot;
+        double skim_frac = (double)skim_s / denom_tot;
+        double roll_pen = 1.0 - max_roll / 90.0;
+        if (roll_pen < 0.0) roll_pen = 0.0;
+        double raw_stab = 0.5 * sm_norm[i] + 0.3 * s_frac + 0.2 * roll_pen;
+        double stab = isfinite(raw_stab) ? (raw_stab < 0.0 ? 0.0 : (raw_stab > 1.0 ? 1.0 : raw_stab)) : 0.0;
+
+        out_flight_t[i] = flight_t;
+        out_dist[i] = hypot(px, pz);
+        out_max_alt[i] = max_alt;
+        out_max_ld[i] = (steady_s > 0) ? (steady_ld / (double)steady_s) : 0.0;
+        out_steady_frac[i] = s_frac;
+        out_stab[i] = stab;
+        out_max_roll[i] = max_roll;
+        out_skim_frac[i] = skim_frac;
+        out_flags[i] = (landed ? 1 : 0) | (crashed ? 2 : 0) | (diverged ? 4 : 0);
+    }
+}
+"""
+
+_C99_LIB_CACHE: Optional[Any] = None
+_C99_LIB_TRIED: bool = False
+
+
+def _load_c99_6dof_lib() -> Optional[Any]:
+    """On-demand compile and load the C99 6DoF accelerator shared library."""
+    global _C99_LIB_CACHE, _C99_LIB_TRIED
+    if _C99_LIB_TRIED:
+        return _C99_LIB_CACHE
+    _C99_LIB_TRIED = True
+    try:
+        gcc = shutil.which("gcc")
+        if not gcc:
+            return None
+        cache_dir = Path.home() / ".cache" / "milcy"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(_C99_6DOF_SOURCE.encode("utf-8")).hexdigest()[:16]
+        so_path = cache_dir / f"flight6dof_{digest}.so"
+        if not so_path.exists():
+            c_path = cache_dir / f"flight6dof_{digest}.c"
+            tmp_so = cache_dir / f"flight6dof_{digest}.{os.getpid()}.tmp.so"
+            c_path.write_text(_C99_6DOF_SOURCE, encoding="utf-8")
+            proc = subprocess.run(
+                [gcc, "-O3", "-shared", "-fPIC", "-std=c99", str(c_path), "-lm", "-o", str(tmp_so)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode != 0 or not tmp_so.exists():
+                tmp_so.unlink(missing_ok=True)
+                return None
+            os.replace(tmp_so, so_path)
+        lib = ctypes.CDLL(str(so_path))
+        fn = lib.simulate_batch_c99
+        c_dp = ctypes.POINTER(ctypes.c_double)
+        c_ip = ctypes.POINTER(ctypes.c_int)
+        fn.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_dp, c_dp, c_dp, c_dp,
+            c_ip,
+        ]
+        fn.restype = None
+        _C99_LIB_CACHE = fn
+        return fn
+    except Exception:
+        return None
+
+
 class LightweightFlight6DoF:
     _SCALAR_FASTPATH_MAX_BATCH: int = 128
     """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
@@ -273,10 +757,14 @@ class LightweightFlight6DoF:
                 )
                 and float(p_i.cd0) >= 0.0
                 and float(p_i.induced_k) >= 0.0
+                and 0.0 < float(p_i.stall_alpha_deg) < 45.0
+                and float(getattr(p_i, "polhamus_kv", 0.0)) >= 0.0
+                and float(p_i.cy_beta) <= 0.0
                 and abs(float(p_i.static_margin_norm)) <= 5.0
                 and (p_i.cl_beta is None or math.isfinite(float(p_i.cl_beta)))
                 and (getattr(p_i, "cl_p", -0.50) is None or float(getattr(p_i, "cl_p", -0.50)) <= 0.0)
                 and (getattr(p_i, "cm_q", -0.95) is None or float(getattr(p_i, "cm_q", -0.95)) <= 0.0)
+                and (getattr(p_i, "cm_alpha_dot", -0.20) is None or float(getattr(p_i, "cm_alpha_dot", -0.20)) <= 0.0)
                 and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
                 and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
@@ -428,8 +916,23 @@ class LightweightFlight6DoF:
         else:
             noise_all = None
 
-        if not self.backend.is_gpu and B <= self._SCALAR_FASTPATH_MAX_BATCH:
-            return self._simulate_batch_cpu_scalar(B, steps, dt, polars, masses_kg, cl_beta_list, I_mat_np, I_inv_np, y0_np, winds, gusts, alts, rolls, sm_norm, self.backend.to_numpy(gust_s1), self.backend.to_numpy(gust_s2), self.backend.to_numpy(gust_state), self.backend.to_numpy(roll_gust_state), self.backend.to_numpy(noise_all) if noise_all is not None else None)
+        if not self.backend.is_gpu and self._SCALAR_FASTPATH_MAX_BATCH > 0:
+            if os.environ.get("MILCY_DISABLE_C99", "").strip() != "1":
+                c99_fn = _load_c99_6dof_lib()
+                if c99_fn is not None:
+                    return self._simulate_batch_c99(
+                        c99_fn, B, steps, dt,
+                        masses_kg, s_ref, c_ref, b_ref,
+                        cl0, cl_alpha, cm0, cm_alpha, cd0, induced_k, cl_max, a_stall,
+                        cl_roll0, cn_yaw0, polhamus_kv, polhamus_cm_arr,
+                        cm_q_arr, cm_adot_arr, cl_p_arr, cn_r_arr, ref_speed_arr, cd0_re_exp_arr,
+                        cl_beta, cn_beta, cy_beta, sm_norm,
+                        I_mat_np, I_inv_np, y0_np, winds, gusts, alts, rolls,
+                        gust_s1, gust_s2, gust_state, roll_gust_state, noise_all,
+                    )
+            py_cap = min(self._SCALAR_FASTPATH_MAX_BATCH, 64) if self._SCALAR_FASTPATH_MAX_BATCH == 128 else self._SCALAR_FASTPATH_MAX_BATCH
+            if B <= py_cap:
+                return self._simulate_batch_cpu_scalar(B, steps, dt, polars, masses_kg, cl_beta_list, I_mat_np, I_inv_np, y0_np, winds, gusts, alts, rolls, sm_norm, self.backend.to_numpy(gust_s1), self.backend.to_numpy(gust_s2), self.backend.to_numpy(gust_state), self.backend.to_numpy(roll_gust_state), self.backend.to_numpy(noise_all) if noise_all is not None else None)
         inv_stall_span, x_ac_rel, sm_post = 1.0 / xp.maximum(a_blend - a_stall, 1e-6), cm_alpha / xp.maximum(cl_alpha, 0.2), xp.where(cm_alpha < 0.0, xp.clip(-cm_alpha / xp.maximum(cl_alpha, 0.2) / 0.18, 0.0, 1.0), 0.0)
         def deriv_batch(state, wind_vec, roll_gust_rad_s):
             vel = state[:, 3:6]
@@ -540,7 +1043,7 @@ class LightweightFlight6DoF:
             sy_norm = xp.maximum(xp.sqrt(sy_x * sy_x + sy_y * sy_y + sy_z * sy_z), 1.0e-9)
             sy_x = xp.where(has_xy, sy_x / sy_norm, 0.0)
             sy_y = xp.where(has_xy, sy_y / sy_norm, 0.0)
-            sy_z = xp.where(has_xy, sy_z / sy_norm, 1.0)
+            sy_z = xp.where(has_xy, sy_z / sy_norm, 0.0)
 
             fbx = -drag_n * vhx + lift_n * lx + side_n * sy_x
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
@@ -620,6 +1123,10 @@ class LightweightFlight6DoF:
         orig_idx = np.arange(B, dtype=np.intp)
         compacted = False
 
+        max_wind_speed = max((math.hypot(float(w[0]), float(w[1]), float(w[2])) for w in winds), default=0.0)
+        max_gust_amp = max((float(g_v) for g_v in gusts), default=0.0)
+        v_air_upper = 80.0 + max_wind_speed + 6.0 * max_gust_amp
+        all_nsub_one = bool(float(self.backend.to_numpy(xp.max(lam_dt_coeff_arr))) * v_air_upper <= 1.5)
         sync_stride = 64 if self.backend.is_gpu else 1
         for step_idx in range(steps):
             if step_idx % sync_stride == 0 and not bool(xp.any(active)):
@@ -662,11 +1169,15 @@ class LightweightFlight6DoF:
             wind_now = base_wind + gust_state
 
             # Adaptive RK4 sub-stepping using precomputed rotational + translational stiffness coefficient
-            v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
-            lam_dt = xp.where(active, lam_dt_coeff_arr * v_air_now, 0.0)
-            n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
-            max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
-            sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
+            if all_nsub_one:
+                max_n_sub = 1
+                sub_dt_col = dt
+            else:
+                v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
+                lam_dt = xp.where(active, lam_dt_coeff_arr * v_air_now, 0.0)
+                n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
+                max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
+                sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
 
             y_cur = y
             k1, ld1, alpha1, vx1 = deriv_batch(y_cur, wind_now, roll_gust)
@@ -765,6 +1276,89 @@ class LightweightFlight6DoF:
                     status=st,
                 )
             )
+        return summaries
+
+    def _simulate_batch_c99(
+        self, c99_fn: Any, B: int, steps: int, dt: float,
+        masses_kg: Sequence[float], s_ref: np.ndarray, c_ref: np.ndarray, b_ref: np.ndarray,
+        cl0: np.ndarray, cl_alpha: np.ndarray, cm0: np.ndarray, cm_alpha: np.ndarray,
+        cd0: np.ndarray, induced_k: np.ndarray, cl_max: np.ndarray, a_stall: np.ndarray,
+        cl_roll0: np.ndarray, cn_yaw0: np.ndarray, polhamus_kv: np.ndarray, polhamus_cm_arr: np.ndarray,
+        cm_q_arr: np.ndarray, cm_adot_arr: np.ndarray, cl_p_arr: np.ndarray, cn_r_arr: np.ndarray,
+        ref_speed_arr: np.ndarray, cd0_re_exp_arr: np.ndarray,
+        cl_beta: np.ndarray, cn_beta: np.ndarray, cy_beta: np.ndarray, sm_norm: np.ndarray,
+        I_mat_np: np.ndarray, I_inv_np: np.ndarray, y0_np: np.ndarray,
+        winds: Sequence[Tuple[float, float, float]], gusts: Sequence[float], alts: Sequence[float], rolls: Sequence[float],
+        gs1_np: np.ndarray, gs2_np: np.ndarray, gst_np: np.ndarray, rg_np: np.ndarray, noise_np: Optional[np.ndarray],
+    ) -> List[FlightSummary]:
+        c_dp = ctypes.POINTER(ctypes.c_double)
+        c_ip = ctypes.POINTER(ctypes.c_int)
+
+        def _f64(arr: Any) -> np.ndarray:
+            return np.ascontiguousarray(arr, dtype=np.float64)
+
+        m_arr = _f64(masses_kg)
+        sr_arr, cr_arr, br_arr = _f64(s_ref), _f64(c_ref), _f64(b_ref)
+        cl0_a, cla_a, cm0_a, cma_a = _f64(cl0), _f64(cl_alpha), _f64(cm0), _f64(cm_alpha)
+        cd0_a, ik_a, clm_a, ast_a = _f64(cd0), _f64(induced_k), _f64(cl_max), _f64(a_stall)
+        clr_a, cny_a, pkv_a, pcm_a = _f64(cl_roll0), _f64(cn_yaw0), _f64(polhamus_kv), _f64(polhamus_cm_arr)
+        cmq_a, cmad_a, clp_a, cnr_a = _f64(cm_q_arr), _f64(cm_adot_arr), _f64(cl_p_arr), _f64(cn_r_arr)
+        rv_a, cd0e_a = _f64(ref_speed_arr), _f64(cd0_re_exp_arr)
+        clb_a, cnb_a, cyb_a, smn_a = _f64(cl_beta), _f64(cn_beta), _f64(cy_beta), _f64(sm_norm)
+        im_a, ii_a, y0_a = _f64(I_mat_np), _f64(I_inv_np), _f64(y0_np)
+        w_a, g_a, al_a, ro_a = _f64(winds), _f64(gusts), _f64(alts), _f64(rolls)
+        gs1_a, gs2_a, gst_a, rg_a = _f64(gs1_np), _f64(gs2_np), _f64(gst_np), _f64(rg_np)
+        has_gust = 1 if noise_np is not None else 0
+        ns_a = _f64(noise_np) if noise_np is not None else None
+
+        out_ft = np.empty(B, dtype=np.float64)
+        out_dist = np.empty(B, dtype=np.float64)
+        out_ma = np.empty(B, dtype=np.float64)
+        out_ld = np.empty(B, dtype=np.float64)
+        out_sf = np.empty(B, dtype=np.float64)
+        out_st = np.empty(B, dtype=np.float64)
+        out_mr = np.empty(B, dtype=np.float64)
+        out_sk = np.empty(B, dtype=np.float64)
+        out_fl = np.empty(B, dtype=np.int32)
+
+        c99_fn(
+            int(B), int(steps), float(dt), float(self.rho), float(self.g), int(has_gust),
+            m_arr.ctypes.data_as(c_dp), sr_arr.ctypes.data_as(c_dp), cr_arr.ctypes.data_as(c_dp), br_arr.ctypes.data_as(c_dp),
+            cl0_a.ctypes.data_as(c_dp), cla_a.ctypes.data_as(c_dp), cm0_a.ctypes.data_as(c_dp), cma_a.ctypes.data_as(c_dp),
+            cd0_a.ctypes.data_as(c_dp), ik_a.ctypes.data_as(c_dp), clm_a.ctypes.data_as(c_dp), ast_a.ctypes.data_as(c_dp),
+            clr_a.ctypes.data_as(c_dp), cny_a.ctypes.data_as(c_dp), pkv_a.ctypes.data_as(c_dp), pcm_a.ctypes.data_as(c_dp),
+            cmq_a.ctypes.data_as(c_dp), cmad_a.ctypes.data_as(c_dp), clp_a.ctypes.data_as(c_dp), cnr_a.ctypes.data_as(c_dp),
+            rv_a.ctypes.data_as(c_dp), cd0e_a.ctypes.data_as(c_dp),
+            clb_a.ctypes.data_as(c_dp), cnb_a.ctypes.data_as(c_dp), cyb_a.ctypes.data_as(c_dp), smn_a.ctypes.data_as(c_dp),
+            im_a.ctypes.data_as(c_dp), ii_a.ctypes.data_as(c_dp),
+            y0_a.ctypes.data_as(c_dp), w_a.ctypes.data_as(c_dp), g_a.ctypes.data_as(c_dp), al_a.ctypes.data_as(c_dp), ro_a.ctypes.data_as(c_dp),
+            gs1_a.ctypes.data_as(c_dp), gs2_a.ctypes.data_as(c_dp), gst_a.ctypes.data_as(c_dp), rg_a.ctypes.data_as(c_dp),
+            ns_a.ctypes.data_as(c_dp) if ns_a is not None else ctypes.cast(0, c_dp),
+            out_ft.ctypes.data_as(c_dp), out_dist.ctypes.data_as(c_dp), out_ma.ctypes.data_as(c_dp), out_ld.ctypes.data_as(c_dp),
+            out_sf.ctypes.data_as(c_dp), out_st.ctypes.data_as(c_dp), out_mr.ctypes.data_as(c_dp), out_sk.ctypes.data_as(c_dp),
+            out_fl.ctypes.data_as(c_ip),
+        )
+        summaries: List[FlightSummary] = []
+        for i in range(B):
+            fl = int(out_fl[i])
+            landed = bool(fl & 1)
+            crashed = bool(fl & 2)
+            diverged = bool(fl & 4)
+            st = "diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout"))
+            summaries.append(FlightSummary(
+                flight_time_s=float(out_ft[i]),
+                distance_m=float(out_dist[i]),
+                max_altitude_m=float(out_ma[i]),
+                max_ld_ratio=float(out_ld[i]),
+                steady_glide_fraction=float(out_sf[i]),
+                stability=float(out_st[i]),
+                max_abs_roll_deg=float(out_mr[i]),
+                ground_skim_fraction=float(out_sk[i]),
+                landed=landed,
+                crashed=crashed,
+                diverged=diverged,
+                status=st,
+            ))
         return summaries
 
     def _simulate_batch_cpu_scalar(self, B: int, steps: int, dt: float, polars: Sequence[VLMPolar], masses_kg: Sequence[float], cl_beta_list: Sequence[float], I_mat_np: np.ndarray, I_inv_np: np.ndarray, y0_np: np.ndarray, winds: Sequence[Tuple[float, float, float]], gusts: Sequence[float], alts: Sequence[float], rolls: Sequence[float], sm_norm: np.ndarray, gs1_np: np.ndarray, gs2_np: np.ndarray, gst_np: np.ndarray, rg_np: np.ndarray, noise_np: Optional[np.ndarray]) -> List[FlightSummary]:
@@ -874,7 +1468,7 @@ class LightweightFlight6DoF:
                     sn = sqrt(sx * sx + sy * sy + sz * sz)
                     inv_sn = 1.0 / (1e-9 if sn < 1e-9 else sn)
                 else:
-                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 1.0, 1.0
+                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 0.0, 1.0
                 cy_s = cy_b * beta * inv_sn
                 fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
                 fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)
