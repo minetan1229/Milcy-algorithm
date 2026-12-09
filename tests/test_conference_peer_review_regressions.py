@@ -495,3 +495,17 @@ def test_qa15_robustness_cg_shift_updates_cn_beta() -> None:
     expected_dcn = (0.004 / max(float(p_nom.ref_span_m), 0.05)) * float(p_nom.cy_beta)
     assert abs((p_aft.cn_beta - p_nom.cn_beta) - expected_dcn) < 1.0e-12
     assert abs((p_fwd.cn_beta - p_nom.cn_beta) + expected_dcn) < 1.0e-12
+
+
+def test_to03_folded_nose_thickness_uses_physical_16_layer_cap() -> None:
+    """TO-03 (Option A): folded_nose_thickness_m uses physical folded layer count capped at 16 layers."""
+    from milcy.origami.compiler import folded_nose_thickness_m, paper_thickness_m
+
+    t_sheet = paper_thickness_m(100.0)
+    t3 = folded_nose_thickness_m(100.0, fold_count=3)
+    t4 = folded_nose_thickness_m(100.0, fold_count=4)
+    t5 = folded_nose_thickness_m(100.0, fold_count=5)
+    t6 = folded_nose_thickness_m(100.0, fold_count=6)
+    assert t3 < t4 < t5
+    assert abs(t5 - 1.8 * t_sheet * 16.0) < 1.0e-9
+    assert t6 == t5
