@@ -285,8 +285,7 @@ def extract_vlm_panels_from_faces(
             tri = tris[idx]
             normal = norms[idx]
             z_tri_mean = float(z_means[idx])
-            is_gusset = "gusset" in face_groups[idx]
-            if not is_gusset and abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42:
+            if abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42:
                 side_key = "left" if z_tri_mean < 0.0 else "right"
                 if abs(normal[1]) < 1.0e-3:
                     target_z = -1.0 if side_key == "left" else 1.0
