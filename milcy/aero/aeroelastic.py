@@ -91,6 +91,12 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
+    if not (
+        math.isfinite(float(semispan_m))
+        and math.isfinite(float(uniform_line_load_npm))
+        and math.isfinite(float(ei_nm2))
+    ):
+        return float("nan"), float("nan"), float("nan")
     L = max(float(semispan_m), 1.0e-6)
     ei = max(float(ei_nm2), 1.0e-15)
     w = float(uniform_line_load_npm)
@@ -98,9 +104,11 @@ def elastica_cantilever_tip(
     if abs(w) < 1.0e-15:
         return L, 0.0, 0.0
 
-    ds = L / n
     sign_w = 1.0 if w >= 0.0 else -1.0
     w_abs = abs(w)
+    mu = w_abs * (L ** 3) / ei
+    n = min(4000, max(n, int(math.ceil(24.0 * (mu ** (1.0 / 3.0)))))) if mu > 25.0 else n
+    ds = L / n
 
     if follower_load:
         # Cosserat/elastica exact 1-pass backward IVP for normal follower load:
@@ -124,6 +132,8 @@ def elastica_cantilever_tip(
             N_val += (h / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0])
             Q_val += (h / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1])
             kap_val += (h / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2])
+            if not (math.isfinite(N_val) and math.isfinite(Q_val) and math.isfinite(kap_val)):
+                return float("nan"), float("nan"), float("nan")
             kappas[i] = kap_val
 
         theta = np.zeros(n + 1, dtype=np.float64)
@@ -155,6 +165,8 @@ def elastica_cantilever_tip(
             th += (h / 6.0) * (k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t)
             kap += (h / 6.0) * (k1_k + 2.0 * k2_k + 2.0 * k3_k + k4_k)
             thetas[i] = th
+            if th < -1.0e-6 and i > 0:
+                return -1.0 - abs(th), thetas
         return th, thetas
 
     lo_th, hi_th = 0.0, 0.5 * math.pi - 1.0e-9

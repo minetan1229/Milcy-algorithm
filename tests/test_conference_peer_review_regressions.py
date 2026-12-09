@@ -243,3 +243,29 @@ def test_qa07_landing_interpolation_eliminates_dt_quantization() -> None:
     )[0]
     assert abs(r_coarse.flight_time_s - r_vec.flight_time_s) < 1.0e-12
     assert abs(r_coarse.distance_m - r_vec.distance_m) < 1.0e-12
+
+
+def test_qa08_elastica_monotonic_dead_branch_follower_stability_and_nan_guard() -> None:
+    """QA-08: Elastica must return all-NaN on NaN input, stay on monotone dead-load branch at high mu, and handle high-mu follower load."""
+    import math
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+
+    # 1. NaN input must return (nan, nan, nan) symmetrically
+    z_nan, y_nan, th_nan = elastica_cantilever_tip(0.1, float("nan"), 1.0e-4)
+    assert math.isnan(z_nan) and math.isnan(y_nan) and math.isnan(th_nan)
+
+    # 2. Dead load at high mu=500, 1000 must stay on fundamental monotone branch (y_tip > 0.94, theta_tip monotonically approaching 90 deg)
+    z100, y100, th100 = elastica_cantilever_tip(1.0, 100.0, 1.0, follower_load=False)
+    z500, y500, th500 = elastica_cantilever_tip(1.0, 500.0, 1.0, follower_load=False)
+    z1000, y1000, th1000 = elastica_cantilever_tip(1.0, 1000.0, 1.0, follower_load=False)
+    assert y500 > y100 > 0.90, f"Dead load dropped off fundamental branch: y100={y100}, y500={y500}"
+    assert y1000 > y500, f"Dead load non-monotonic at mu=1000: y500={y500}, y1000={y1000}"
+    assert th100 < th500 < th1000 < 0.5 * math.pi
+    assert math.hypot(z1000, y1000) <= 1.0 + 1.0e-6
+
+    # 3. Follower load at high mu=500 must be converged (agree with n_steps=400 reference) and inextensible
+    zf_def, yf_def, thf_def = elastica_cantilever_tip(1.0, 500.0, 1.0, n_steps=80, follower_load=True)
+    zf_ref, yf_ref, thf_ref = elastica_cantilever_tip(1.0, 500.0, 1.0, n_steps=400, follower_load=True)
+    assert math.isfinite(zf_def) and math.isfinite(yf_def) and math.isfinite(thf_def)
+    assert abs(thf_def - thf_ref) < 1.0e-2, f"Follower load RK4 unconverged at mu=500: {thf_def} vs {thf_ref}"
+    assert math.hypot(zf_def, yf_def) <= 1.0 + 1.0e-6
