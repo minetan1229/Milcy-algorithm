@@ -6,6 +6,8 @@ import math
 from dataclasses import replace
 from typing import List, Optional
 
+import numpy as np
+
 from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
@@ -163,7 +165,8 @@ class RobustnessEvaluator:
             (-0.8, -0.2, -0.8),
         ]
         gusts = [0.8] * 5 + [0.0] * 5 + [0.3, 0.3, 0.2, 0.2, 0.6, 0.6]
-        seeds = [seed + i for i in range(16)]
+        seed_seq = np.random.SeedSequence(abs(int(seed)))
+        seeds = [int(child.generate_state(1, dtype=np.uint32)[0]) for child in seed_seq.spawn(16)]
 
         results = self.sim.simulate_batch(
             polars=polars,

@@ -826,3 +826,29 @@ def test_audit02_robustness_fail_closed_when_tier0_missing() -> None:
     rep = rob.evaluate(c)
     assert rep.overall_robustness_score == 0.0
     assert rep.details.get("error") == "tier0_invalid"
+
+
+def test_audit03_stage4_seeds_independent_across_consecutive_benchmark_seeds(
+    monkeypatch,
+) -> None:
+    """AUDIT-03 (SHA-01): Consecutive benchmark seeds 42..51 must yield independent non-overlapping Stage-4 RNG seeds."""
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=1.0, device="cpu")
+    rob = RobustnessEvaluator(benchmark=bench, duration_s=1.0)
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit03-seeds")
+    captured: list[list[int]] = []
+    orig = rob.sim.simulate_batch
+
+    def _spy(*args, **kwargs):
+        captured.append(list(kwargs["seeds"]))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(rob.sim, "simulate_batch", _spy)
+    for s in range(42, 52):
+        rob.evaluate(cand, seed=s)
+    # Re-evaluate seed=42 to verify determinism
+    rob.evaluate(cand, seed=42)
+    assert captured[0] == captured[-1], "Stage-4 seed derivation must be deterministic"
+
+    all_160 = [x for batch in captured[:10] for x in batch]
+    assert len(set(all_160)) == 160, f"Expected 160 unique Stage-4 seeds across 42..51, got {len(set(all_160))}"
