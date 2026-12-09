@@ -85,3 +85,36 @@ def test_qa03_vlm_negative_elevon_preserves_mirror_symmetry() -> None:
     )
     assert abs(polar.cl_roll0) < 1.0e-12, f"Mirror symmetry broken at el=-5deg: cl_roll0={polar.cl_roll0:.3e}"
     assert abs(polar.cn_yaw0) < 1.0e-12, f"Mirror symmetry broken at el=-5deg: cn_yaw0={polar.cn_yaw0:.3e}"
+
+
+def test_qa04_vlm_guards_zero_span_panel_zero_speed_and_empty_panels() -> None:
+    """[QA-04 / F-01, F-03] VLM solve_alpha must not produce NaN on zero-span panel or crash on speed=0 / empty panels."""
+    import math
+    import numpy as np
+    from milcy.aero.vlm import VLMPanel, VLMSolver
+
+    p_ok = VLMPanel(
+        bound_a=np.array([0.0, 0.0, -0.05]),
+        bound_b=np.array([0.0, 0.0, 0.05]),
+        collocation=np.array([-0.05, 0.0, 0.0]),
+        normal=np.array([0.0, 1.0, 0.0]),
+        area=0.01,
+        chord=0.1,
+    )
+    p_deg = VLMPanel(
+        bound_a=np.array([0.0, 0.0, 0.0]),
+        bound_b=np.array([0.0, 0.0, 0.0]),
+        collocation=np.array([-0.05, 0.0, 0.02]),
+        normal=np.array([0.0, 1.0, 0.0]),
+        area=0.0,
+        chord=0.1,
+    )
+    solver = VLMSolver(device="cpu")
+    res_deg = solver.solve_alpha([p_ok, p_deg], None, 5.0, 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    assert all(math.isfinite(v) for v in res_deg), f"Zero-span panel poisoned solve_alpha: {res_deg}"
+
+    res_v0 = solver.solve_alpha([p_ok], None, 5.0, 0.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    assert res_v0 == (0.0, 0.0, 0.0, 0.0, 0.0)
+
+    res_empty = solver.solve_alpha([], None, 5.0, 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    assert res_empty == (0.0, 0.0, 0.0, 0.0, 0.0)

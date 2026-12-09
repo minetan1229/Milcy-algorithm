@@ -674,7 +674,9 @@ class VLMSolver:
         n1 = xp.sqrt(xp.sum(r1 * r1, axis=-1, keepdims=True) + eps2)
         n2 = xp.sqrt(xp.sum(r2 * r2, axis=-1, keepdims=True) + eps2)
         dot_term = xp.sum(r0 * r1, axis=-1, keepdims=True) / n1 - xp.sum(r0 * r2, axis=-1, keepdims=True) / n2
-        v_bound = (dot_term / (4.0 * math.pi * cross_sq)) * cross
+        nonzero_bound = cross_sq > 0.0
+        safe_cross_sq = xp.where(nonzero_bound, cross_sq, 1.0)
+        v_bound = xp.where(nonzero_bound, (dot_term / (4.0 * math.pi * safe_cross_sq)) * cross, 0.0)
         if zero_diag and pts.shape[0] == a.shape[0]:
             eye_mask = xp.eye(pts.shape[0], dtype=bool)[:, :, None]
             v_bound = xp.where(eye_mask, 0.0, v_bound)
@@ -732,6 +734,13 @@ class VLMSolver:
         wake_mat: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, float, float, float]:
         """Solve panel circulations at a single alpha with body-axis (-X) trailing wake and mutual bound induction."""
+        if (
+            not panels
+            or not math.isfinite(float(speed_mps))
+            or float(speed_mps) <= 0.0
+            or not math.isfinite(float(alpha_deg))
+        ):
+            return 0.0, 0.0, 0.0, 0.0, 0.0
         alpha = math.radians(float(alpha_deg))
         wake_dir = (-1.0, 0.0, 0.0)
         v_inf = np.array([-speed_mps * math.cos(alpha), speed_mps * math.sin(alpha), 0.0], dtype=float)
