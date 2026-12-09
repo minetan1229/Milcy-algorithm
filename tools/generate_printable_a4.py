@@ -108,7 +108,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
         keel_mm = round(keel_depth_ratio * 210.0 * 0.5, 1)
 
     if stored_macros:
-        badge_map = {1: "①", 2: "②", 3: "③", 4: "④", 5: "⑤", 6: "⑥", 7: "⑦", 8: "⑧", 9: "⑨", 10: "⑩"}
+        badge_map = {1: "①", 2: "②", 3: "③", 4: "④", 5: "⑤", 6: "⑥", 7: "⑦", 8: "⑧", 9: "⑨", 10: "⑩", 11: "⑪"}
         instructions = []
         for m in stored_macros:
             s_idx = m.get("step_index", 1)

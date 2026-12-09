@@ -242,3 +242,28 @@ def test_t09_real_openfoam_calibration_report_21pts_regression() -> None:
     assert metrics["cm_rmse"] < 0.005
     assert metrics["cd_rmse"] < 0.005
     assert metrics["cl_rmse"] < 0.015
+
+
+def test_t08b_fc56_nose_folds_precede_wing_folds_and_step11_badge() -> None:
+    from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+    from tools.generate_printable_a4 import build_folding_instructions
+
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=6),
+        wing=ParametricWingSpec(has_winglet=True),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="t08b-fc6")
+    macro_names = [m["name"] for m in cand.metadata["macro_steps"]]
+    keel_idx = macro_names.index("body_keel_fold")
+    rf_idx = macro_names.index("nose_reinforce_fold")
+    tk_idx = macro_names.index("nose_tuck_fold")
+    wing_idx = macro_names.index("wing_folds")
+    assert keel_idx < wing_idx < rf_idx < tk_idx
+
+    instructions = build_folding_instructions(cand.to_dict())
+    steps = [inst["step"] for inst in instructions]
+    assert "(11)" not in steps
+    if len(instructions) >= 11:
+        assert "⑪" in steps
