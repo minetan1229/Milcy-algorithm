@@ -60,3 +60,28 @@ def test_qa02_spearman_rejects_nan_and_calibration_filters_nonfinite_points() ->
     prof2, met2 = fit_parsimonious_cfd_calibration(pts, _run_cv=False)
     assert math.isfinite(prof1.polhamus_kv) and math.isfinite(met1["cl_rmse"]) and met1["count"] == 2.0
     assert math.isfinite(prof2.polhamus_kv) and math.isfinite(met2["cl_rmse"]) and met2["count"] == 2.0
+
+
+def test_qa03_vlm_negative_elevon_preserves_mirror_symmetry() -> None:
+    """[QA-03 / QA-E-P2] Symmetric negative elevon must preserve machine-precision mirror symmetry in VLM."""
+    from milcy.aero.vlm import VLMSolver
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+
+    cfg = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(elevon_left_deg=-5.0, elevon_right_deg=-5.0, has_winglet=True)
+    )
+    cand = OrigamiAdapter().compile_candidate(cfg, candidate_id="sym-neg-el", include_macro=False)
+    geom = cand.geometry
+    folded = cand._folded_cache[1]
+    polar = VLMSolver(device="cpu").evaluate_mesh(
+        folded.faces,
+        geom.cg_m,
+        geom.planform_area_m2 or geom.wing_area_m2,
+        geom.chord_m,
+        geom.wingspan_m,
+        8.0,
+        dihedral_deg=cfg.wing.dihedral_deg,
+    )
+    assert abs(polar.cl_roll0) < 1.0e-12, f"Mirror symmetry broken at el=-5deg: cl_roll0={polar.cl_roll0:.3e}"
+    assert abs(polar.cn_yaw0) < 1.0e-12, f"Mirror symmetry broken at el=-5deg: cn_yaw0={polar.cn_yaw0:.3e}"

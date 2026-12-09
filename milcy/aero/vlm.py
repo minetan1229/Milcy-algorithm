@@ -93,12 +93,17 @@ def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[fl
 
 
 def _triangulate_faces(
-    faces: Sequence[object], skip_winglet: bool = False
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    faces: Sequence[object],
+    skip_winglet: bool = False,
+    return_meta: bool = False,
+):
     """Batch fan-triangulate faces into (tris[T,3,3], n_vec[T,3], n_mag[T]) without 1D np.cross."""
     tri_list: List[Tuple[Sequence[float], Sequence[float], Sequence[float]]] = []
-    for f in faces:
-        if skip_winglet and str(getattr(f, "group", "")).startswith("winglet"):
+    face_ids: List[int] = []
+    face_groups: List[str] = []
+    for fid, f in enumerate(faces):
+        grp = str(getattr(f, "group", ""))
+        if skip_winglet and grp.startswith("winglet"):
             continue
         poly = getattr(f, "poly3d", None)
         if not poly or len(poly) < 3 or len(poly[0]) != 3:
@@ -106,8 +111,11 @@ def _triangulate_faces(
         v0 = poly[0]
         for k in range(1, len(poly) - 1):
             tri_list.append((v0, poly[k], poly[k + 1]))
+            face_ids.append(fid)
+            face_groups.append(grp)
     if not tri_list:
-        return np.empty((0, 3, 3), dtype=float), np.empty((0, 3), dtype=float), np.empty((0,), dtype=float)
+        empty = (np.empty((0, 3, 3), dtype=float), np.empty((0, 3), dtype=float), np.empty((0,), dtype=float))
+        return (*empty, np.empty((0,), dtype=int), []) if return_meta else empty
     tris = np.asarray(tri_list, dtype=float)
     e1 = tris[:, 1, :] - tris[:, 0, :]
     e2 = tris[:, 2, :] - tris[:, 0, :]
@@ -116,6 +124,8 @@ def _triangulate_faces(
     n_vec[:, 1] = e1[:, 2] * e2[:, 0] - e1[:, 0] * e2[:, 2]
     n_vec[:, 2] = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
     n_mag = np.sqrt(n_vec[:, 0] ** 2 + n_vec[:, 1] ** 2 + n_vec[:, 2] ** 2)
+    if return_meta:
+        return tris, n_vec, n_mag, np.asarray(face_ids, dtype=int), face_groups
     return tris, n_vec, n_mag
 
 
@@ -259,9 +269,14 @@ def extract_vlm_panels_from_faces(
     all_x: List[float] = []
     all_z: List[float] = []
 
-    tris, n_vecs, n_mags = _triangulate_faces(faces)
+    tris, n_vecs, n_mags, face_ids, face_groups = _triangulate_faces(faces, return_meta=True)
     if len(tris) > 0:
-        valid_m = 0.5 * n_mags >= min_panel_area
+        tri_areas = 0.5 * n_mags
+        face_area_map: dict[int, float] = {}
+        for fid_i, area_i in zip(face_ids.tolist(), tri_areas.tolist()):
+            face_area_map[fid_i] = face_area_map.get(fid_i, 0.0) + area_i
+        face_areas = np.array([face_area_map[fid_i] for fid_i in face_ids.tolist()], dtype=float)
+        valid_m = (face_areas >= min_panel_area) & (tri_areas >= 1.0e-12)
         norms = n_vecs / np.where(valid_m, n_mags, 1.0)[:, None]
         flip = norms[:, 1] < 0.0
         norms[flip] = -norms[flip]
@@ -270,7 +285,8 @@ def extract_vlm_panels_from_faces(
             tri = tris[idx]
             normal = norms[idx]
             z_tri_mean = float(z_means[idx])
-            if abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42:
+            is_gusset = "gusset" in face_groups[idx]
+            if not is_gusset and abs(z_tri_mean) > 0.015 and abs(float(normal[2])) > 0.42:
                 side_key = "left" if z_tri_mean < 0.0 else "right"
                 if abs(normal[1]) < 1.0e-3:
                     target_z = -1.0 if side_key == "left" else 1.0
