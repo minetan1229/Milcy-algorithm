@@ -1,6 +1,6 @@
 {
   "version": "1.4-openfoam-pure-a4-4param-map",
-  "source": "openfoam_pure_a4_parsimonious_map_fit",
+  "source": "openfoam_parsimonious_map_fit",
   "low_ar_cl_alpha_blend": 0.0,
   "polhamus_kv": 1.2535956661194458,
   "cd0_form_offset": 0.013894006851842024,

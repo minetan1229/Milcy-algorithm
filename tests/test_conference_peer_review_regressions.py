@@ -607,6 +607,7 @@ def test_to01_pure_a4_openfoam_recalibration_and_negative_x_ac_shift() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     prof = load_calibration_profile()
     assert prof.version == "1.4-openfoam-pure-a4-4param-map"
+    assert prof.source == "openfoam_parsimonious_map_fit"
     assert prof.low_ar_cl_alpha_blend == 0.0
     assert prof.x_ac_shift_c < 0.0
 
