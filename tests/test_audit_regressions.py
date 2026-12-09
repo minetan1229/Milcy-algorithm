@@ -986,3 +986,37 @@ def test_audit08_nelder_mead_applies_symmetrization_gain_monotonically() -> None
     assert res.optimized_score >= res.initial_score
     assert res.optimized_score > 0.99
     assert cand.config.wing.elevon_left_deg == cand.config.wing.elevon_right_deg
+
+
+def test_audit09_mcts_breaks_ucb1_ties_randomly_with_seed() -> None:
+    """AUDIT-09 (SHA-02): MCTS must break UCB1 ties randomly using self.rng while staying deterministic per seed."""
+    from milcy.origami.mcts import MCTSOrigamiGenerator, _config_key
+
+    adapter = OrigamiAdapter()
+    second_picks = []
+    for s in range(42, 52):
+        gen = MCTSOrigamiGenerator(adapter=adapter, seed=s)
+        visited = []
+        orig_eval = gen.evaluate_leaf_geometry
+
+        def _spy(cfg, _orig=orig_eval, _vis=visited):
+            _vis.append(_config_key(cfg))
+            return _orig(cfg)
+
+        gen.evaluate_leaf_geometry = _spy  # type: ignore[method-assign]
+        gen.search_valid_candidates(iterations=3, top_k=2)
+        second_picks.append(visited[1])
+
+    assert len(set(second_picks)) >= 4, (
+        f"Expected randomized UCB1 tie-breaking on iteration 2 across 10 seeds, got only {len(set(second_picks))} distinct picks"
+    )
+    # Same seed must remain bit-exact deterministic
+    out42_a = tuple(
+        _config_key(c.config)
+        for c in MCTSOrigamiGenerator(adapter=adapter, seed=42).search_valid_candidates(iterations=4, top_k=2)
+    )
+    out42_b = tuple(
+        _config_key(c.config)
+        for c in MCTSOrigamiGenerator(adapter=adapter, seed=42).search_valid_candidates(iterations=4, top_k=2)
+    )
+    assert out42_a == out42_b

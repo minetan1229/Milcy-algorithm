@@ -178,7 +178,13 @@ class MCTSOrigamiGenerator:
         for _ in range(iterations):
             curr = root
             while curr.children:
-                curr = max(curr.children, key=lambda c: c.ucb1)
+                ucb_vals = [c.ucb1 for c in curr.children]
+                max_ucb = max(ucb_vals)
+                if math.isinf(max_ucb):
+                    tied = [c for c, v in zip(curr.children, ucb_vals) if math.isinf(v)]
+                else:
+                    tied = [c for c, v in zip(curr.children, ucb_vals) if abs(v - max_ucb) <= 1.0e-12]
+                curr = self.rng.choice(tied)
 
             if curr.visits > 0 or curr == root:
                 self._expand_node(curr, visited_keys)
