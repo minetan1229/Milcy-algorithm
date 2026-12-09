@@ -28,3 +28,35 @@ def test_qa01_stl_export_separates_axis_aligned_coplanar_faces(tmp_path: Path) -
     )
     # Two separated layers of thickness 0.8 mm must yield 4 distinct y planes, not 2 overlapping planes.
     assert len(ys) == 4, f"Coplanar faces overlapped without separation: unique y (mm) = {ys}"
+
+
+def test_qa02_spearman_rejects_nan_and_calibration_filters_nonfinite_points() -> None:
+    """[QA-02 / F-02] _spearman_rank_corr must not fabricate rho=1.0 on NaN and fitters must handle NaN points."""
+    import dataclasses
+    import math
+    from milcy.cfd.calibration import (
+        CFDCalibrationPoint,
+        _spearman_rank_corr,
+        fit_calibration_from_cfd_dataset,
+        fit_parsimonious_cfd_calibration,
+    )
+
+    rho_nan = _spearman_rank_corr([1.0, 2.0, float("nan")], [1.0, 2.0, 3.0])
+    assert math.isnan(rho_nan), f"Expected NaN for NaN-contaminated Spearman input, got {rho_nan}"
+
+    pt = CFDCalibrationPoint(
+        candidate_id="c1", ar=1.0, speed_mps=8.0, alpha_deg=6.0,
+        vlm_cl=0.20, vlm_cd=0.03, vlm_cm=-0.01,
+        cfd_cl=0.22, cfd_cd=0.035, cfd_cm=-0.012,
+        reynolds=30000.0, layer_count=4, nose_thickness_m=0.001, ref_chord_m=0.1,
+        vlm_cd0=0.015, vlm_cdi=0.015,
+    )
+    pts = [
+        pt,
+        dataclasses.replace(pt, candidate_id="c2", alpha_deg=8.0, vlm_cl=0.28, cfd_cl=0.30, cfd_cd=0.045),
+        dataclasses.replace(pt, candidate_id="c_bad", cfd_cl=float("nan")),
+    ]
+    prof1, met1 = fit_calibration_from_cfd_dataset(pts, _run_cv=False)
+    prof2, met2 = fit_parsimonious_cfd_calibration(pts, _run_cv=False)
+    assert math.isfinite(prof1.polhamus_kv) and math.isfinite(met1["cl_rmse"]) and met1["count"] == 2.0
+    assert math.isfinite(prof2.polhamus_kv) and math.isfinite(met2["cl_rmse"]) and met2["count"] == 2.0

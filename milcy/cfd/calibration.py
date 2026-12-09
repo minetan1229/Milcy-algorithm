@@ -147,11 +147,35 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
     return float(pred_cl), float(pred_cd), float(pred_cm)
 
 
+def _filter_finite_points(points: Sequence[CFDCalibrationPoint]) -> List[CFDCalibrationPoint]:
+    """Drop CFD calibration points containing non-finite inputs or targets."""
+    valid: List[CFDCalibrationPoint] = []
+    for pt in points:
+        req_vals = (
+            pt.ar, pt.speed_mps, pt.alpha_deg,
+            pt.vlm_cl, pt.vlm_cd, pt.vlm_cm,
+            pt.cfd_cl, pt.cfd_cd, pt.cfd_cm,
+        )
+        opt_vals = (
+            pt.reynolds, pt.nose_thickness_m, pt.ref_chord_m,
+            pt.vlm_cd0, pt.vlm_cdi, pt.vlm_x_ac_rel,
+        )
+        if all(math.isfinite(float(v)) for v in req_vals) and all(
+            v is None or math.isfinite(float(v)) for v in opt_vals
+        ):
+            valid.append(pt)
+    return valid
+
+
 def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
     """Compute Spearman rank correlation coefficient without external dependencies."""
     n = len(xs)
     if n < 2:
         return 1.0
+    ax = np.asarray(xs, dtype=float)
+    ay = np.asarray(ys, dtype=float)
+    if not (np.all(np.isfinite(ax)) and np.all(np.isfinite(ay))):
+        return float("nan")
 
     def _ranks(vals: Sequence[float]) -> np.ndarray:
         arr = np.asarray(vals, dtype=float)
@@ -182,6 +206,7 @@ def evaluate_calibration_holdout(
     profile: CFDCalibrationProfile,
 ) -> Dict[str, float]:
     """Evaluate calibrated VLM accuracy and ranking fidelity against CFD reference points."""
+    points = _filter_finite_points(points)
     if not points:
         return {
             "count": 0.0,
@@ -228,6 +253,7 @@ def fit_calibration_from_cfd_dataset(
     from scipy.optimize import least_squares
 
     init_prof = base or CFDCalibrationProfile()
+    points = _filter_finite_points(points)
     if not points:
         return init_prof, evaluate_calibration_holdout(points, init_prof)
 
@@ -382,6 +408,7 @@ def fit_parsimonious_cfd_calibration(
         cm0_bias=0.0,
         x_ac_shift_c=-0.02,
     )
+    points = _filter_finite_points(points)
     param_names = [k for k in active_params if k in _PARAM_BOUNDS_AND_PRIORS]
     if not points or not param_names:
         return init_prof, evaluate_calibration_holdout(points, init_prof)
