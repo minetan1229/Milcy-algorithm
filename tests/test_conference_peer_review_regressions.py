@@ -269,3 +269,26 @@ def test_qa08_elastica_monotonic_dead_branch_follower_stability_and_nan_guard() 
     assert math.isfinite(zf_def) and math.isfinite(yf_def) and math.isfinite(thf_def)
     assert abs(thf_def - thf_ref) < 1.0e-2, f"Follower load RK4 unconverged at mu=500: {thf_def} vs {thf_ref}"
     assert math.hypot(zf_def, yf_def) <= 1.0 + 1.0e-6
+
+
+def test_qa09_area_weighted_centroid_3d_handles_nonconvex_polygon() -> None:
+    """QA-09: area_weighted_centroid_3d must use signed fan areas for non-convex planar 3D polygons."""
+    from milcy.origami.geometry_utils import area_weighted_centroid_3d
+
+    # L-shape in the xz-plane (y=0.5): 2x2 square minus top-right 1x1 square
+    # Exact area = 3.0, exact centroid = (5/6, 0.5, 5/6)
+    l_shape = [
+        (0.0, 0.5, 0.0),
+        (2.0, 0.5, 0.0),
+        (2.0, 0.5, 1.0),
+        (1.0, 0.5, 1.0),
+        (1.0, 0.5, 2.0),
+        (0.0, 0.5, 2.0),
+    ]
+    # Rotate vertex order so fan apex (2, 0.5, 1) creates a negative-area reflex triangle
+    l_rot = l_shape[2:] + l_shape[:2]
+    centroid, area = area_weighted_centroid_3d(l_rot)
+    assert abs(area - 3.0) < 1.0e-12, f"Expected area 3.0, got {area}"
+    assert abs(centroid[0] - 5.0 / 6.0) < 1.0e-12
+    assert abs(centroid[1] - 0.5) < 1.0e-12
+    assert abs(centroid[2] - 5.0 / 6.0) < 1.0e-12

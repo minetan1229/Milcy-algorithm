@@ -203,11 +203,11 @@ def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
     p0x = float(p0[0])
     p0y = float(p0[1])
     p0z = float(p0[2])
-    total_a = 0.0
-    mx = 0.0
-    my = 0.0
-    mz = 0.0
-    inv3 = 1.0 / 3.0
+    # First accumulate signed vector area sum to obtain canonical plane normal
+    nx = 0.0
+    ny = 0.0
+    nz = 0.0
+    tris = []
     for k in range(1, len(poly) - 1):
         p1 = poly[k]
         p2 = poly[k + 1]
@@ -218,13 +218,25 @@ def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
         cx = e1y * e2z - e1z * e2y
         cy = e1z * e2x - e1x * e2z
         cz = e1x * e2y - e1y * e2x
-        area = 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
-        if area > 1.0e-15:
-            total_a += area
-            w = area * inv3
-            mx += w * (p0x + p1x + p2x)
-            my += w * (p0y + p1y + p2y)
-            mz += w * (p0z + p1z + p2z)
+        nx += cx
+        ny += cy
+        nz += cz
+        tris.append((cx, cy, cz, p1x, p1y, p1z, p2x, p2y, p2z))
+    n_mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if n_mag <= 2.0e-15 or not math.isfinite(n_mag):
+        return (0.0, 0.0, 0.0), 0.0
+    ux, uy, uz = nx / n_mag, ny / n_mag, nz / n_mag
+    total_a = 0.5 * n_mag
+    mx = 0.0
+    my = 0.0
+    mz = 0.0
+    inv3 = 1.0 / 3.0
+    for cx, cy, cz, p1x, p1y, p1z, p2x, p2y, p2z in tris:
+        signed_area = 0.5 * (cx * ux + cy * uy + cz * uz)
+        w = signed_area * inv3
+        mx += w * (p0x + p1x + p2x)
+        my += w * (p0y + p1y + p2y)
+        mz += w * (p0z + p1z + p2z)
     if total_a <= 1.0e-15:
         return (0.0, 0.0, 0.0), 0.0
     inv_a = 1.0 / total_a
