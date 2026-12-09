@@ -333,7 +333,7 @@ def planform_area_silhouette(faces: Sequence[Any]) -> float:
         return _planform_area_grid(faces)
 
 
-def _planform_area_grid(faces: Sequence[Any], grid_size: int = 400) -> float:
+def _planform_area_grid(faces: Sequence[Any], grid_size: int = 600) -> float:
     """Vectorized NumPy grid-based silhouette area approximation (fallback without shapely)."""
     if not faces:
         return 1.0e-9
