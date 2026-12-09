@@ -921,3 +921,33 @@ def test_audit06_dead_load_elastica_monotonic_fundamental_branch_and_nan_guard()
     # Extreme load (L=0.1, w=100, ei=1e-6 -> beta=1e5): must never return negative y_tip under positive load
     z_e, y_e, th_e = elastica_cantilever_tip(0.1, 100.0, 1.0e-6, n_steps=80, follower_load=False)
     assert math.isnan(y_e) or y_e > 0.0
+
+
+def test_audit07_near_vertical_winglet_straddling_ny_threshold_not_dropped() -> None:
+    """AUDIT-07 (EIN-02): Adjacent near-vertical winglet triangles straddling |ny|=1e-3 must not cancel and vanish."""
+    from types import SimpleNamespace
+    from milcy.aero.vlm import extract_vlm_panels_from_faces
+
+    wing = SimpleNamespace(
+        poly3d=[(0.05, 0.0, -0.1), (-0.05, 0.0, -0.1), (-0.05, 0.0, 0.1), (0.05, 0.0, 0.1)],
+        group="wing",
+    )
+    wl_r1 = SimpleNamespace(
+        poly3d=[(0.05, 0.0, 0.1), (0.0, 0.0, 0.1), (0.0, 0.04, 0.1 + 0.04 * 0.0007), (0.05, 0.04, 0.1 + 0.04 * 0.0007)],
+        group="winglet_right",
+    )
+    wl_r2 = SimpleNamespace(
+        poly3d=[(0.0, 0.0, 0.1), (-0.05, 0.0, 0.1), (-0.05, 0.04, 0.1 + 0.04 * 0.0035), (0.0, 0.04, 0.1 + 0.04 * 0.0035)],
+        group="winglet_right",
+    )
+    wl_l1 = SimpleNamespace(
+        poly3d=[(0.05, 0.0, -0.1), (0.0, 0.0, -0.1), (0.0, 0.04, -0.1 - 0.04 * 0.0007), (0.05, 0.04, -0.1 - 0.04 * 0.0007)],
+        group="winglet_left",
+    )
+    wl_l2 = SimpleNamespace(
+        poly3d=[(0.0, 0.0, -0.1), (-0.05, 0.0, -0.1), (-0.05, 0.04, -0.1 - 0.04 * 0.0035), (0.0, 0.04, -0.1 - 0.04 * 0.0035)],
+        group="winglet_left",
+    )
+    panels = extract_vlm_panels_from_faces([wing, wl_r1, wl_r2, wl_l1, wl_l2], n_span=8, n_chord=4)
+    wl_panels = [p for p in panels if abs(p.normal[2]) > 0.4]
+    assert len(wl_panels) >= 4, f"Expected winglet panels to survive near-vertical normal straddle, got {len(wl_panels)}"

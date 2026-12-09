@@ -489,6 +489,8 @@ def extract_vlm_panels_from_faces(
         w_pts = np.vstack([t for t, _ in wtris])
         w_norms = np.stack([n for _, n in wtris], axis=0)
         w_areas = np.array([0.5 * float(np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0]))) for t, _ in wtris], dtype=float)
+        ref_norm = w_norms[int(np.argmax(w_areas))]
+        w_norms = np.where((w_norms @ ref_norm)[:, None] < 0.0, -w_norms, w_norms)
         n_mean = np.sum(w_norms * w_areas[:, None], axis=0)
         n_mag = float(np.linalg.norm(n_mean))
         if n_mag < 1.0e-9:
