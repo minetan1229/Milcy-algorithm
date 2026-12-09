@@ -375,7 +375,7 @@ def compile_macro_origami(
                 line_p1=(min(1.0, p.keel_offset_u + 0.04), p.tip_v),
                 angle_deg=180.0,
                 mountain=True,
-                desc="先端ロック折り（機首先端を折り返し剛性向上と重心前方化）",
+                desc="先端ロック折り（機首先端を後方へ折り返し剛性向上と先端保護）",
             )
         )
 
@@ -496,18 +496,31 @@ def compile_macro_origami(
             )
         )
 
-    if p.elevon_gusset_l_crease is not None:
+    if p.elevon_gusset_l_crease is not None or p.elevon_gusset_r_crease is not None:
+        has_both = p.elevon_gusset_l_crease is not None and p.elevon_gusset_r_crease is not None
+        g_crease = p.elevon_gusset_l_crease if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_crease
+        g_angle = p.elevon_gusset_l_angle_deg if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_angle_deg
+        g_up = p.elevon_gusset_l_up if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_up
+        assert g_crease is not None
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="elevon_gusset_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=p.elevon_gusset_l_crease[0],
-                line_p1=p.elevon_gusset_l_crease[1],
-                angle_deg=p.elevon_gusset_l_angle_deg,
-                mountain=p.elevon_gusset_l_up,
-                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{p.elevon_gusset_l_angle_deg:.1f}°）",
+                fold_type="bilateral_symmetric" if has_both else "asymmetric",
+                line_p0=g_crease[0],
+                line_p1=g_crease[1],
+                angle_deg=g_angle,
+                mountain=g_up,
+                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
             )
         )
+
+    # Align macro order with 3D compiler: place fc=5,6 (nose_reinforce, nose_tuck) before wing_folds
+    fc56 = [m for m in macro_steps if m.name in ("nose_reinforce_fold", "nose_tuck_fold")]
+    if fc56:
+        rest = [m for m in macro_steps if m.name not in ("nose_reinforce_fold", "nose_tuck_fold")]
+        w_idx = next((i for i, m in enumerate(rest) if m.name == "wing_folds"), len(rest))
+        from dataclasses import replace as _replace
+        macro_steps = [_replace(m, step_index=i) for i, m in enumerate(rest[:w_idx] + fc56 + rest[w_idx:], start=1)]
 
     return macro_steps, fold_steps

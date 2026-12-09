@@ -681,8 +681,8 @@ def parse_openfoam_force_coeffs(
         raise FileNotFoundError(f"OpenFOAM coefficient.dat not found: {path}")
 
     rows: List[Tuple[float, float, float, float, float]] = []
+    nonfinite_rows = 0
     col_map: Dict[str, int] = {}
-    has_nonfinite = False
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line:
@@ -700,7 +700,7 @@ def parse_openfoam_force_coeffs(
         except ValueError:
             continue
         if not all(math.isfinite(x) for x in vals):
-            has_nonfinite = True
+            nonfinite_rows += 1
             continue
         if col_map and "cd" in col_map and "cl" in col_map:
             cd_i = col_map["cd"]
@@ -740,7 +740,7 @@ def parse_openfoam_force_coeffs(
     converged = (
         1.0
         if (
-            not has_nonfinite
+            nonfinite_rows == 0
             and len(tail) >= 3
             and cd_mean > 0.0
             and abs(cl_mean) <= 5.0

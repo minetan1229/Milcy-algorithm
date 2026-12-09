@@ -149,12 +149,15 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
 
 def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
     """Compute Spearman rank correlation coefficient without external dependencies."""
-    n = len(xs)
-    if n < 2:
-        return 1.0
+    ax = np.asarray(xs, dtype=float)
+    ay = np.asarray(ys, dtype=float)
+    if ax.shape != ay.shape or ax.ndim != 1 or ax.size < 2:
+        return float("nan")
+    if not (np.all(np.isfinite(ax)) and np.all(np.isfinite(ay))):
+        return float("nan")
+    n = int(ax.size)
 
-    def _ranks(vals: Sequence[float]) -> np.ndarray:
-        arr = np.asarray(vals, dtype=float)
+    def _ranks(arr: np.ndarray) -> np.ndarray:
         order = np.argsort(arr, kind="mergesort")
         ranks = np.empty(n, dtype=float)
         i = 0
@@ -167,8 +170,8 @@ def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
             i = j + 1
         return ranks
 
-    rx = _ranks(xs)
-    ry = _ranks(ys)
+    rx = _ranks(ax)
+    ry = _ranks(ay)
     rx = rx - np.mean(rx)
     ry = ry - np.mean(ry)
     denom = float(np.linalg.norm(rx) * np.linalg.norm(ry))
@@ -303,11 +306,11 @@ def evaluate_calibration_kfold(
     base: Optional[CFDCalibrationProfile] = None,
     active_params: Optional[Sequence[str]] = None,
     reg_weight: float = 0.01,
-    k_folds: int = 5,
+    k_folds: Optional[int] = None,
     parsimonious: bool = True,
 ) -> Dict[str, float]:
-    """Compute out-of-sample K-fold cross-validation metrics to prevent training-error optimism."""
-    if isinstance(k_folds, bool) or int(k_folds) < 2:
+    """Compute out-of-sample K-fold cross-validation metrics (default: leave-one-airframe-out group CV)."""
+    if k_folds is not None and (isinstance(k_folds, bool) or int(k_folds) < 2):
         raise ValueError(f"k_folds must be an integer >= 2, got {k_folds!r}")
     _validate_calibration_points(points)
     n = len(points)
@@ -315,7 +318,10 @@ def evaluate_calibration_kfold(
         raise ValueError(f"At least 2 calibration points are required for K-fold CV, got {n}")
     unique_cids = sorted({pt.candidate_id for pt in points})
     use_group_cv = len(unique_cids) >= 2
-    folds = min(int(k_folds), len(unique_cids)) if use_group_cv else min(int(k_folds), n)
+    if k_folds is None:
+        folds = len(unique_cids) if use_group_cv else max(2, min(5, n))
+    else:
+        folds = min(int(k_folds), len(unique_cids)) if use_group_cv else min(int(k_folds), n)
     cid_to_fold = {cid: idx % folds for idx, cid in enumerate(unique_cids)}
     cl_errs: List[float] = []
     cd_errs: List[float] = []
@@ -348,6 +354,7 @@ def evaluate_calibration_kfold(
     if not cl_errs:
         raise ValueError("K-fold cross-validation produced 0 valid evaluation predictions")
     return {
+        "cv_folds": float(folds),
         "cv_cl_rmse": float(np.sqrt(np.mean(np.square(cl_errs)))),
         "cv_cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
         "cv_cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),

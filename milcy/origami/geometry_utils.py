@@ -45,21 +45,33 @@ def validate_flat_foldable_vertex(
         errors.append("assignments length must match sector_angles_rad")
         return False, errors
 
-    total_angle = sum(sector_angles_rad)
-    if abs(total_angle - 2.0 * math.pi) > tol_rad:
+    if not (math.isfinite(float(tol_rad)) and float(tol_rad) >= 0.0):
+        errors.append(f"invalid tolerance tol_rad={tol_rad}")
+        return False, errors
+
+    angles = [float(a) for a in sector_angles_rad]
+    if any(not math.isfinite(a) or a <= 0.0 for a in angles):
+        errors.append("all sector angles must be finite and strictly positive")
+        return False, errors
+
+    total_angle = sum(angles)
+    if not (abs(total_angle - 2.0 * math.pi) <= tol_rad):
         errors.append(f"non-developable vertex: sum(theta)={math.degrees(total_angle):.2f} deg != 360")
 
     # Kawasaki: sum of alternating angles = π (180 degrees)
     # For flat-foldable vertex with even number of creases:
     # sum(theta_0, theta_2, ...) = sum(theta_1, theta_3, ...) = π
-    even_sum = sum(sector_angles_rad[i] for i in range(0, n, 2))
-    odd_sum = sum(sector_angles_rad[i] for i in range(1, n, 2))
-    if abs(even_sum - math.pi) > tol_rad or abs(odd_sum - math.pi) > tol_rad:
+    even_sum = sum(angles[i] for i in range(0, n, 2))
+    odd_sum = sum(angles[i] for i in range(1, n, 2))
+    if not (abs(even_sum - math.pi) <= tol_rad and abs(odd_sum - math.pi) <= tol_rad):
         errors.append(f"Kawasaki violation: even sum={math.degrees(even_sum):.2f}, odd sum={math.degrees(odd_sum):.2f}, expected 180 each")
 
-    mv_diff = abs(sum(1 if a > 0 else -1 for a in assignments))
-    if mv_diff != 2:
-        errors.append(f"Maekawa violation: |M - V|={mv_diff} != 2")
+    if any(isinstance(a, bool) or not math.isfinite(float(a)) or float(a) == 0.0 for a in assignments):
+        errors.append("Maekawa violation: all fold assignments must be finite and non-zero (+1/-1)")
+    else:
+        mv_diff = abs(sum(1 if float(a) > 0.0 else -1 for a in assignments))
+        if mv_diff != 2:
+            errors.append(f"Maekawa violation: |M - V|={mv_diff} != 2")
 
     return len(errors) == 0, errors
 
@@ -274,24 +286,48 @@ def origami_to_frd_inertia(tensor_orig: Sequence[Sequence[float]]) -> Dict[str, 
 def planform_area_silhouette(faces: Sequence[Any]) -> float:
     """Compute true silhouette (projected) planform area by union of XZ projections.
 
-    Uses shapely if available for exact polygon union, otherwise falls back to
-    a grid-based approximation. This avoids double-counting overlapping layers.
+    Uses shapely if available for exact polygon union with scale-adaptive precision
+    snapping (preventing GEOS floating-point topology drops on overlapping origami
+    layers), otherwise falls back to a grid-based approximation.
     """
     if HAS_SHAPELY:
+        import shapely
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
+
         polys = []
+        min_x = float("inf")
+        max_x = float("-inf")
+        min_z = float("inf")
+        max_z = float("-inf")
         for face in faces:
             if len(face.poly3d) < 3:
                 continue
             # Project to XZ plane
-            coords = [(p[0], p[2]) for p in face.poly3d]
+            coords = [(float(p[0]), float(p[2])) for p in face.poly3d]
             poly = Polygon(coords)
-            if poly.is_valid and poly.area > 1.0e-12:
-                polys.append(poly)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if poly.is_empty or poly.area <= 1.0e-12:
+                continue
+            polys.append(poly)
+            bx0, bz0, bx1, bz1 = poly.bounds
+            if bx0 < min_x:
+                min_x = bx0
+            if bx1 > max_x:
+                max_x = bx1
+            if bz0 < min_z:
+                min_z = bz0
+            if bz1 > max_z:
+                max_z = bz1
         if not polys:
             return 1.0e-9
-        union = unary_union(polys)
+        char_len = math.hypot(max_x - min_x, max_z - min_z)
+        grid_snap = max(char_len * 1.0e-6, 1.0e-9)
+        if hasattr(shapely, "union_all"):
+            union = shapely.union_all(polys, grid_size=grid_snap)
+        else:
+            union = unary_union(polys)
         return max(float(union.area), 1.0e-9)
     else:
         return _planform_area_grid(faces)

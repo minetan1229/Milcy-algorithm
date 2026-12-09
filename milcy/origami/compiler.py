@@ -66,8 +66,10 @@ def folded_nose_thickness_m(
 ) -> float:
     """Estimate physical folded nose/keel stack thickness [m] including paper springback."""
     n_folds = max(1, min(6, int(fold_count)))
+    # fc <= 4 halves the stack (2..16 plies); fc=5,6 add local collar/tuck folds (capped at 20 plies)
+    n_layers = (1 << n_folds) if n_folds <= 4 else 20
     t_sheet = paper_thickness_m(float(paper_gsm))
-    t_stack = float(springback_factor) * t_sheet * float(1 << n_folds)
+    t_stack = float(springback_factor) * t_sheet * float(n_layers)
     return max(float(min_thickness_m), min(float(max_thickness_m), t_stack))
 
 
@@ -102,15 +104,23 @@ def check_vertex_kawasaki_maekawa(
     n = len(sector_angles_deg)
     if n < 4 or n % 2 != 0 or len(fold_senses) != n:
         return False, False, 180.0
-    total_angle = sum(float(a) for a in sector_angles_deg)
-    if abs(total_angle - 360.0) > angle_tol_deg * 2.0:
+    if not (math.isfinite(float(angle_tol_deg)) and float(angle_tol_deg) >= 0.0):
+        return False, False, 180.0
+    angles = [float(a) for a in sector_angles_deg]
+    if any(not math.isfinite(a) or a <= 0.0 for a in angles):
+        return False, False, 180.0
+    total_angle = sum(angles)
+    if not (abs(total_angle - 360.0) <= angle_tol_deg * 2.0):
         return False, False, abs(total_angle - 360.0)
-    even_sum = sum(float(sector_angles_deg[i]) for i in range(0, n, 2))
-    odd_sum = sum(float(sector_angles_deg[i]) for i in range(1, n, 2))
+    even_sum = sum(angles[i] for i in range(0, n, 2))
+    odd_sum = sum(angles[i] for i in range(1, n, 2))
     kawasaki_err = max(abs(even_sum - 180.0), abs(odd_sum - 180.0))
-    kawasaki_ok = kawasaki_err <= angle_tol_deg
-    mv_diff = abs(sum(1 if s > 0 else -1 for s in fold_senses))
-    maekawa_ok = mv_diff == 2
+    kawasaki_ok = math.isfinite(kawasaki_err) and (kawasaki_err <= angle_tol_deg)
+    if any(isinstance(s, bool) or not math.isfinite(float(s)) or float(s) == 0.0 for s in fold_senses):
+        maekawa_ok = False
+    else:
+        mv_diff = abs(sum(1 if float(s) > 0.0 else -1 for s in fold_senses))
+        maekawa_ok = mv_diff == 2
     return kawasaki_ok, maekawa_ok, kawasaki_err
 
 
@@ -763,7 +773,7 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=p.elevon_gusset_l_up,
                     level=0,
-                    groups=("winglet_l",),
+                    groups=(p.elevon_gusset_l_group,),
                     set_group="elevon_gusset_l",
                 )
             )
@@ -777,14 +787,14 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=p.elevon_gusset_r_up,
                     level=0,
-                    groups=("winglet_r",),
+                    groups=(p.elevon_gusset_r_group,),
                     set_group="elevon_gusset_r",
                 )
             )
 
         if p.fold_count >= 5:
             # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
+            # Applied before wing_folds (after nose_lock / body_keel_fold) so only the inner keel pocket tail folds strictly FORWARD (+X)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_col = make_reflection_matrix(
@@ -834,7 +844,7 @@ class ParametricOrigamiCompiler:
 
         if p.fold_count >= 6:
             # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
+            # Applied before wing_folds (after nose_lock / body_keel_fold) so only the inner keel corner-flap tail folds strictly FORWARD (+X)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_crn = make_reflection_matrix(

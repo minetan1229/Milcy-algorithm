@@ -36,11 +36,15 @@ def _solve_4valent_winglet_gusset_left(
     wing_u: float,
     winglet_angle_deg: float,
     elevon_deg: float,
+    *,
+    on_keel: bool = False,
+    u_limit: float = 0.0,
 ) -> Tuple[Tuple[float, float], Tuple[float, float], float, bool]:
-    """Closed-form 4-valent rigid-origami gusset crease e4 on winglet_l at V=(v_u, v_v).
+    """Closed-form 4-valent rigid-origami gusset crease e4 at V=(v_u, v_v).
 
     Solves R(e1, phi1) @ R(e4, phi4) @ e1 = R(e2, phi2) @ e1 in flat-sheet coordinates
-    so the trailing winglet-elevon shared seam along e3 = -e1 closes with 0.000000 mm gap.
+    so the trailing shared seam along e3 = -e1 closes with 0.000000 mm gap.
+    When on_keel=True (elevon_deg < 0), anchors the vertex on body_l so the upward winglet stays undeformed.
     """
     dx2 = (0.0 - v_v) * SHEET_LENGTH_M
     dz2 = (wing_u - v_u) * SHEET_WIDTH_M
@@ -49,14 +53,14 @@ def _solve_4valent_winglet_gusset_left(
     e1 = np.array([1.0, 0.0, 0.0], dtype=float)
 
     phi1 = math.radians(winglet_angle_deg)
-    phi2 = -math.radians(elevon_deg)
+    phi2 = math.radians(elevon_deg) if on_keel else -math.radians(elevon_deg)
     r_wl = _rodrigues_3d(e1, phi1)
     r_el = _rodrigues_3d(e2, phi2)
 
     v_img = (r_wl.T @ r_el) @ e1
     w = v_img - e1
     th4 = math.atan2(-float(w[0]), float(w[2]))
-    if math.sin(th4) > 0.0:
+    if (math.sin(th4) < 0.0) if on_keel else (math.sin(th4) > 0.0):
         th4 += math.pi
     e4 = np.array([math.cos(th4), 0.0, math.sin(th4)], dtype=float)
 
@@ -67,19 +71,22 @@ def _solve_4valent_winglet_gusset_left(
         float(np.dot(u_ref, v_ref)),
     )
 
-    # Clip ray V + s * e4 (s > 0, du < 0) to the first sheet boundary hit (u=0 or v=0 or v=1)
     du_ds = float(e4[2]) / SHEET_WIDTH_M
     dv_ds = float(e4[0]) / SHEET_LENGTH_M
     s_cands = []
-    if du_ds < -1.0e-12:
+    if on_keel and du_ds > 1.0e-12:
+        s_cands.append((u_limit - v_u) / du_ds)
+    elif not on_keel and du_ds < -1.0e-12:
         s_cands.append((0.0 - v_u) / du_ds)
     if dv_ds < -1.0e-12:
         s_cands.append((0.0 - v_v) / dv_ds)
-    elif dv_ds > 1.0e-12:
+    elif not on_keel and dv_ds > 1.0e-12:
         s_cands.append((1.0 - v_v) / dv_ds)
     s_hit = min((s for s in s_cands if s > 1.0e-12), default=0.1)
-    u_hit = _clamp(v_u + s_hit * du_ds, 0.0, v_u)
+    u_hit = _clamp(v_u + s_hit * du_ds, v_u, u_limit) if on_keel else _clamp(v_u + s_hit * du_ds, 0.0, v_u)
     v_hit = _clamp(v_v + s_hit * dv_ds, 0.0, 1.0)
+    if on_keel:
+        return (v_u, v_v), (u_hit, v_hit), math.degrees(abs(phi4)), (phi4 < 0.0)
     return (u_hit, v_hit), (v_u, v_v), math.degrees(abs(phi4)), (phi4 >= 0.0)
 
 
@@ -126,6 +133,8 @@ class OrigamiLayoutParams:
     elevon_gusset_r_crease: Optional[Tuple[Tuple[float, float], Tuple[float, float]]]
     elevon_gusset_r_angle_deg: float
     elevon_gusset_r_up: bool
+    elevon_gusset_l_group: str = "winglet_l"
+    elevon_gusset_r_group: str = "winglet_r"
 
 
 def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLayoutParams:
@@ -192,28 +201,50 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
     elevon_gusset_l_crease: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
     elevon_gusset_l_angle_deg = 0.0
     elevon_gusset_l_up = True
+    elevon_gusset_l_group = "winglet_l"
     elevon_gusset_r_crease: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
     elevon_gusset_r_angle_deg = 0.0
     elevon_gusset_r_up = True
+    elevon_gusset_r_group = "winglet_r"
 
     if has_winglet_eff:
-        elevon_l_crease: Tuple[Tuple[float, float], Tuple[float, float]] = ((winglet_u, elevon_v), (wing_u, 0.0))
-        elevon_r_crease: Tuple[Tuple[float, float], Tuple[float, float]] = ((wing_r_nose, 0.0), (1.0 - winglet_u, elevon_v))
-        if abs(elevon_left) > 1.0e-6:
+        if elevon_left < -1.0e-6:
+            elevon_l_crease = ((winglet_u, 0.0), (wing_u, elevon_v))
             gl0, gl1, gl_ang, gl_up = _solve_4valent_winglet_gusset_left(
-                winglet_u, elevon_v, wing_u, winglet_angle, elevon_left
+                wing_u, elevon_v, winglet_u, wing_angle, elevon_left, on_keel=True, u_limit=keel_offset_u
             )
             elevon_gusset_l_crease = (gl0, gl1)
             elevon_gusset_l_angle_deg = gl_ang
             elevon_gusset_l_up = gl_up
-        if abs(elevon_right) > 1.0e-6:
+            elevon_gusset_l_group = "body_l"
+        else:
+            elevon_l_crease = ((winglet_u, elevon_v), (wing_u, 0.0))
+            if elevon_left > 1.0e-6:
+                gl0, gl1, gl_ang, gl_up = _solve_4valent_winglet_gusset_left(
+                    winglet_u, elevon_v, wing_u, winglet_angle, elevon_left
+                )
+                elevon_gusset_l_crease = (gl0, gl1)
+                elevon_gusset_l_angle_deg = gl_ang
+                elevon_gusset_l_up = gl_up
+        if elevon_right < -1.0e-6:
+            elevon_r_crease = ((wing_r_nose, elevon_v), (1.0 - winglet_u, 0.0))
             gr0, gr1, gr_ang, gr_up = _solve_4valent_winglet_gusset_left(
-                winglet_u, elevon_v, 1.0 - wing_r_nose, winglet_angle, elevon_right
+                1.0 - wing_r_nose, elevon_v, winglet_u, wing_angle, elevon_right, on_keel=True, u_limit=1.0 - keel_offset_u
             )
-            # Mirror across u = 0.5 with p0 -> p1 going outboard so side=-1 stays trailing edge
             elevon_gusset_r_crease = ((1.0 - gr1[0], gr1[1]), (1.0 - gr0[0], gr0[1]))
             elevon_gusset_r_angle_deg = gr_ang
             elevon_gusset_r_up = gr_up
+            elevon_gusset_r_group = "body_r"
+        else:
+            elevon_r_crease = ((wing_r_nose, 0.0), (1.0 - winglet_u, elevon_v))
+            if elevon_right > 1.0e-6:
+                gr0, gr1, gr_ang, gr_up = _solve_4valent_winglet_gusset_left(
+                    winglet_u, elevon_v, 1.0 - wing_r_nose, winglet_angle, elevon_right
+                )
+                # Mirror across u = 0.5 with p0 -> p1 going outboard so side=-1 stays trailing edge
+                elevon_gusset_r_crease = ((1.0 - gr1[0], gr1[1]), (1.0 - gr0[0], gr0[1]))
+                elevon_gusset_r_angle_deg = gr_ang
+                elevon_gusset_r_up = gr_up
     else:
         elevon_l_crease = ((0.0, elevon_v), (wing_u, 0.0))
         elevon_r_crease = ((wing_r_nose, 0.0), (1.0, elevon_v))
@@ -258,6 +289,8 @@ def compute_origami_layout_params(config: ParametricOrigamiConfig) -> OrigamiLay
         elevon_gusset_r_crease=elevon_gusset_r_crease,
         elevon_gusset_r_angle_deg=elevon_gusset_r_angle_deg,
         elevon_gusset_r_up=elevon_gusset_r_up,
+        elevon_gusset_l_group=elevon_gusset_l_group,
+        elevon_gusset_r_group=elevon_gusset_r_group,
     )
 
 

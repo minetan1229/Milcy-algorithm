@@ -81,7 +81,7 @@ class EvaluationMetric:
             or self.distance_m <= 0.0
             or self.speed_mps <= 0.0
             or self.max_altitude_m < 0.0
-            or self.launch_altitude_m < 0.0
+            or self.launch_altitude_m <= 0.0
         ):
             return 0.0
         if self.max_altitude_m > (float(self.launch_altitude_m) + (float(self.speed_mps) ** 2) / (2.0 * 9.80665) + 0.5):

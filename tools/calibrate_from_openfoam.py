@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
@@ -71,6 +71,24 @@ CALIBRATION_AR_DOMAIN_META: Dict[str, Any] = {
 }
 
 
+def build_ar_domain_meta(measured_ars: Sequence[float]) -> Dict[str, Any]:
+    """Build ar_domain metadata with uncovered_low_ar_range derived dynamically from measured ARs."""
+    reachable_lo = float(CALIBRATION_AR_DOMAIN_META["portrait_a4_reachable_ar_range"][0])
+    if measured_ars:
+        min_ar = round(min(float(a) for a in measured_ars), 3)
+        max_ar = round(max(float(a) for a in measured_ars), 3)
+        measured_range: List[float] = [min_ar, max_ar]
+        uncovered_low: List[float] = [reachable_lo, min_ar] if min_ar > reachable_lo else []
+    else:
+        measured_range = []
+        uncovered_low = list(CALIBRATION_AR_DOMAIN_META["portrait_a4_reachable_ar_range"])
+    return {
+        **CALIBRATION_AR_DOMAIN_META,
+        "uncovered_low_ar_range": uncovered_low,
+        "measured_suite_ar_range": measured_range,
+    }
+
+
 def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
     """Capture reproducibility provenance metadata (git commit, runtime versions, UTC timestamp, CLI)."""
     try:
@@ -92,11 +110,10 @@ def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
 
 
 def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, List[Tuple[float, float]]]]:
-    """Return 5-airframe x 3-point (15-case) CFD calibration suite (measured AR in [0.995, 1.181]).
+    """Return 7-airframe x 3-point (21-case) CFD calibration suite (measured AR in [0.703, 1.181]).
 
-    Uncut portrait A4 reachable AR is [0.632, 1.210]; the current 5-airframe suite
-    covers the upper band [0.995, 1.181] while leaving low-AR darts [0.63, 0.99] uncovered.
-    Next OpenFOAM recalibration should target AR in [0.65, 1.21].
+    Covers both the 5 legacy baseline airframes and the 2 Tier-0-valid low-AR darts
+    (cal_low_ar_dart_070, cal_low_ar_dart_080) under pure A4 80 g/m^2, 0 g ballast.
     """
     return [
         (
@@ -142,6 +159,42 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
                 nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.60, nose_length_ratio=0.34, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.10),
                 wing=ParametricWingSpec(wingspan_ratio=0.70, dihedral_deg=3.0, elevon_left_deg=1.5, elevon_right_deg=1.5),
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
+        (
+            # Low-AR dart 1: measured AR ~ 0.703 (in [0.65, 0.75])
+            "cal_low_ar_dart_070",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.45,
+                    dihedral_deg=2.5,
+                    elevon_left_deg=1.5,
+                    elevon_right_deg=1.5,
+                    has_winglet=True,
+                    winglet_angle_deg=75.0,
+                ),
+                paper_gsm=80.0,
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
+        (
+            # Low-AR dart 2: measured AR ~ 0.796 (in [0.76, 0.88])
+            "cal_low_ar_dart_080",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.45,
+                    dihedral_deg=2.5,
+                    elevon_left_deg=1.5,
+                    elevon_right_deg=1.5,
+                    has_winglet=True,
+                    winglet_angle_deg=75.0,
+                ),
+                paper_gsm=80.0,
             ),
             [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
         ),
@@ -399,10 +452,7 @@ def run_openfoam_calibration(
         save_calibration_profile(fitted_profile, DEFAULT_CALIBRATION_PATH)
 
     measured_ars = [float(c["ar"]) for c in case_logs]
-    ar_domain_meta = {
-        **CALIBRATION_AR_DOMAIN_META,
-        "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
-    }
+    ar_domain_meta = build_ar_domain_meta(measured_ars)
     report = {
         "provenance": _build_provenance(),
         "ar_domain": ar_domain_meta,
@@ -556,10 +606,7 @@ def refit_from_openfoam_report(
         save_calibration_profile(fitted_profile, DEFAULT_CALIBRATION_PATH)
 
     measured_ars = [float(c["ar"]) for c in case_logs]
-    ar_domain_meta = {
-        **CALIBRATION_AR_DOMAIN_META,
-        "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
-    }
+    ar_domain_meta = build_ar_domain_meta(measured_ars)
     report = {
         "provenance": _build_provenance(),
         "ar_domain": ar_domain_meta,
