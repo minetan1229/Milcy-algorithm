@@ -59,8 +59,8 @@ class NelderMeadTrimOptimizer:
         adapter: Optional[OrigamiAdapter] = None,
         benchmark: Optional[DeterministicFlightBenchmark] = None,
         max_iter: int = 20,
-        elevon_bounds: Tuple[float, float] = (-5.0, 10.0),
-        dihedral_bounds: Tuple[float, float] = (0.0, 10.0),
+        elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
+        dihedral_bounds: Tuple[float, float] = (0.0, 8.0),
         max_restarts: int = 2,
         cost_tol: float = 1.0e-4,
         param_tol: float = 5.0e-2,
@@ -156,7 +156,7 @@ class NelderMeadTrimOptimizer:
         )
         # Returned coordinates are already projected onto the feasible box, so store pure
         # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
-        cost = -score + barrier_penalty
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -228,7 +228,7 @@ class NelderMeadTrimOptimizer:
                 else:
                     bench = cand.benchmark
                     sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
-                    simplex_out.append((-sc + bpen, pt_v, cand))
+                    simplex_out.append((-sc, pt_v, cand))
             return simplex_out
         c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
         c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
@@ -237,6 +237,24 @@ class NelderMeadTrimOptimizer:
 
     def optimize_trim(self, candidate: AircraftCandidate) -> TrimResult:
         """Optimize candidate's elevon and dihedral angles via bounded Nelder-Mead."""
+        in_wing = candidate.config.wing
+        if (
+            candidate.metadata.get("tier0_valid") is False
+            or candidate.geometry is None
+            or not all(
+                math.isfinite(float(v))
+                for v in (in_wing.elevon_left_deg, in_wing.elevon_right_deg, in_wing.dihedral_deg)
+            )
+        ):
+            return TrimResult(
+                candidate_id=candidate.candidate_id,
+                optimal_elevon_deg=float(in_wing.elevon_left_deg),
+                optimal_dihedral_deg=float(in_wing.dihedral_deg),
+                initial_score=0.0,
+                optimized_score=0.0,
+                iterations=0,
+                converged=False,
+            )
         e0 = _clamp(
             0.5 * (candidate.config.wing.elevon_left_deg + candidate.config.wing.elevon_right_deg),
             self.elevon_bounds[0],
@@ -277,7 +295,7 @@ class NelderMeadTrimOptimizer:
         )
         simplex_best_score = float(p0_cand.benchmark.composite_score) if (p0_valid and p0_cand.benchmark is not None) else 0.0
         if same_fidelity:
-            initial_score = max(orig_score, simplex_best_score)
+            initial_score = max(orig_score, simplex_best_score) if orig_matches_p0 else orig_score
         elif orig_matches_p0:
             initial_score = simplex_best_score
         else:
