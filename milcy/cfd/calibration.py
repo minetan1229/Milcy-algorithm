@@ -202,7 +202,25 @@ def evaluate_calibration_holdout(
     cfd_lds: List[float] = []
     sign_ok = 0
 
-    for pt in points:
+    finite_points = [
+        pt for pt in points
+        if all(
+            not isinstance(getattr(pt, f), bool) and math.isfinite(float(getattr(pt, f)))
+            for f in _REQUIRED_FINITE_POINT_FIELDS
+        )
+    ]
+    if not finite_points:
+        nan = float("nan")
+        return {
+            "count": 0.0,
+            "cl_rmse": nan,
+            "cd_rmse": nan,
+            "cm_rmse": nan,
+            "ld_spearman_rho": nan,
+            "cm_sign_agreement": nan,
+        }
+
+    for pt in finite_points:
         pcl, pcd, pcm = _predict_point(pt, profile)
         cl_errs.append(pcl - pt.cfd_cl)
         cd_errs.append(pcd - pt.cfd_cd)
@@ -213,12 +231,12 @@ def evaluate_calibration_holdout(
             sign_ok += 1
 
     return {
-        "count": float(len(points)),
+        "count": float(len(finite_points)),
         "cl_rmse": float(np.sqrt(np.mean(np.square(cl_errs)))),
         "cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
         "cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),
         "ld_spearman_rho": _spearman_rank_corr(pred_lds, cfd_lds),
-        "cm_sign_agreement": float(sign_ok) / float(len(points)),
+        "cm_sign_agreement": float(sign_ok) / float(len(finite_points)),
     }
 
 
@@ -231,6 +249,7 @@ def fit_calibration_from_cfd_dataset(
     from scipy.optimize import least_squares
 
     init_prof = base or CFDCalibrationProfile()
+    _validate_calibration_points(points)
     if not points:
         return init_prof, evaluate_calibration_holdout(points, init_prof)
 
@@ -406,7 +425,10 @@ def fit_parsimonious_cfd_calibration(
         x_ac_shift_c=-0.02,
     )
     _validate_calibration_points(points)
-    param_names = [k for k in active_params if k in _PARAM_BOUNDS_AND_PRIORS]
+    unknown_params = [k for k in active_params if k not in _PARAM_BOUNDS_AND_PRIORS]
+    if unknown_params:
+        raise ValueError(f"Unknown active_params: {unknown_params}")
+    param_names = list(active_params)
     if not points or not param_names:
         return init_prof, evaluate_calibration_holdout(points, init_prof)
 
