@@ -156,6 +156,7 @@ class MCTSOrigamiGenerator:
             ("wing_less_dihedral", replace(base, wing=replace(base.wing, dihedral_deg=max(0.0, base.wing.dihedral_deg - 1.5)))),
         ]
 
+        self.rng.shuffle(raw_variations)
         for desc, cfg in raw_variations:
             key = _config_key(cfg)
             if visited_keys is not None:
@@ -174,10 +175,15 @@ class MCTSOrigamiGenerator:
         root = MCTSNode(config=root_cfg)
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
         best_candidates: List[Tuple[float, AircraftCandidate]] = []
+        eval_cache: dict[Tuple[Any, ...], float] = {}
 
         for _ in range(iterations):
             curr = root
             while curr.children:
+                unvisited = [c for c in curr.children if c.visits == 0]
+                if unvisited:
+                    curr = self.rng.choice(unvisited)
+                    break
                 curr = max(curr.children, key=lambda c: c.ucb1)
 
             if curr.visits > 0 or curr == root:
@@ -185,12 +191,16 @@ class MCTSOrigamiGenerator:
                 if curr.children:
                     curr = self.rng.choice(curr.children)
 
-            # 3. Simulation / Geometric Rollout
-            score, cand = self.evaluate_leaf_geometry(curr.config)
-            value = score.total_value
-
-            if score.tier0_passed and cand is not None:
-                best_candidates.append((value, cand))
+            # 3. Simulation / Geometric Rollout (avoid re-evaluating dead-end leaves)
+            curr_key = _config_key(curr.config)
+            if curr_key in eval_cache:
+                value = eval_cache[curr_key]
+            else:
+                score, cand = self.evaluate_leaf_geometry(curr.config)
+                value = score.total_value
+                eval_cache[curr_key] = value
+                if score.tier0_passed and cand is not None:
+                    best_candidates.append((value, cand))
 
             p: Optional[MCTSNode] = curr
             while p is not None:

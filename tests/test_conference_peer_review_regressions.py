@@ -328,3 +328,30 @@ def test_qa10_nelder_mead_applies_p0_improvement_and_guards_analytical_trim() ->
     assert res.optimized_score >= res.initial_score
     assert res.optimized_score > 0.01
     assert abs(cand.config.wing.elevon_left_deg - res.optimal_elevon_deg) < 1.0e-6
+
+
+def test_qa11a_mcts_seed_diversity_and_no_deadend_reeval() -> None:
+    """QA-11a: MCTS must randomize unvisited child order by seed and avoid re-evaluating dead-end leaves."""
+    from milcy.origami.mcts import MCTSOrigamiGenerator
+
+    m1 = MCTSOrigamiGenerator(seed=1)
+    m2 = MCTSOrigamiGenerator(seed=999)
+    # Run 6 iterations (fewer than 12 root children): different seeds must explore different child subsets
+    c1 = m1.search_valid_candidates(iterations=6, top_k=6)
+    c2 = m2.search_valid_candidates(iterations=6, top_k=6)
+    keys1 = {(c.config.nose.fold_count, c.config.nose.taper_ratio, c.config.wing.wingspan_ratio, c.config.wing.dihedral_deg) for c in c1}
+    keys2 = {(c.config.nose.fold_count, c.config.nose.taper_ratio, c.config.wing.wingspan_ratio, c.config.wing.dihedral_deg) for c in c2}
+    assert len(keys1 & keys2) < len(keys1) - 1, f"MCTS unvisited children were chosen deterministically: {keys1 & keys2}"
+
+    # Dead-end leaf must not re-evaluate evaluate_leaf_geometry for already-evaluated configs
+    m3 = MCTSOrigamiGenerator(seed=7)
+    seen_cfgs = []
+    orig_eval = m3.evaluate_leaf_geometry
+
+    def spy_eval(cfg):
+        seen_cfgs.append((cfg.nose, cfg.keel, cfg.wing))
+        return orig_eval(cfg)
+
+    m3.evaluate_leaf_geometry = spy_eval  # type: ignore[method-assign]
+    m3.search_valid_candidates(iterations=20, top_k=5)
+    assert len(seen_cfgs) == len(set(seen_cfgs)), "MCTS re-evaluated the same leaf configuration"
