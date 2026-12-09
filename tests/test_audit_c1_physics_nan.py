@@ -179,3 +179,44 @@ def test_t02_robustness_fail_closed_when_tier0_valid_missing() -> None:
     rep = RobustnessEvaluator(device="cpu").evaluate(cand)
     assert rep.overall_robustness_score == 0.0
     assert rep.details.get("error") == "tier0_invalid"
+
+
+# ---------------------------------------------------------------------------
+# T-03: benchmark.py evaluate_batch multi-speed VLM SSOT parity
+# ---------------------------------------------------------------------------
+def test_t03_evaluate_batch_matches_vlm_multi_speed_cd0_ssot() -> None:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.origami.compiler import folded_nose_thickness_m
+    from milcy.origami.genome import fold_genome
+    from milcy.origami.layout import compute_origami_layout_params
+
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig()
+    cand = adapter.compile_candidate(cfg, candidate_id="t03_ssot")
+    assert cand.geometry is not None
+    bench = DeterministicFlightBenchmark(device="cpu", duration_s=1.0)
+    res = bench.evaluate(cand)
+    assert res.valid
+
+    layout = compute_origami_layout_params(cfg)
+    folded = fold_genome(cand.raw_genome, paper_gsm=cfg.paper_gsm)
+    geom = cand.geometry
+    p_low, p_mid = bench.vlm.evaluate_mesh_multi_speed(
+        faces=folded.faces,
+        cg_m=geom.cg_m,
+        ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
+        ref_chord_m=geom.chord_m,
+        ref_span_m=geom.wingspan_m,
+        speeds=(bench.LOW_SPEED_MPS, bench.MID_SPEED_MPS),
+        elevon_deg=0.0,
+        dihedral_deg=float(layout.dihedral),
+        n_span=10,
+        n_chord=5,
+        layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+        nose_thickness_m=folded_nose_thickness_m(paper_gsm=float(cfg.paper_gsm), fold_count=int(layout.fold_count)),
+    )
+    meta = cand.metadata["vlm_polar"]
+    assert math.isclose(meta["cd0_low"], p_low.cd0, rel_tol=1e-12, abs_tol=1e-12)
+    assert math.isclose(meta["cd0_mid"], p_mid.cd0, rel_tol=1e-12, abs_tol=1e-12)

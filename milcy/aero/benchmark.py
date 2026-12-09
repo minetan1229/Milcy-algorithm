@@ -168,20 +168,20 @@ class DeterministicFlightBenchmark:
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
 
-    def build_polar(
+    def _build_polars_multi_speed(
         self,
         candidate: AircraftCandidate,
-        speed_mps: float = 8.0,
+        speeds: Sequence[float],
         n_span: int = 10,
         n_chord: int = 5,
         layout: Optional[OrigamiLayoutParams] = None,
-    ) -> VLMPolar:
-        """Compute (or reuse cached) VLMPolar directly from candidate's folded 3D origami faces."""
+    ) -> List[VLMPolar]:
         geom = candidate.geometry
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
 
         layout_params = layout if layout is not None else compute_origami_layout_params(candidate.config)
+        speeds_key = tuple(float(s) for s in speeds)
         geom_key = (
             layout_params,
             float(getattr(candidate.config, "paper_gsm", 80.0)),
@@ -190,7 +190,7 @@ class DeterministicFlightBenchmark:
         )
         cache_key = (
             geom_key,
-            float(speed_mps),
+            speeds_key,
             int(n_span),
             int(n_chord),
             self.vlm.calibration,
@@ -204,7 +204,8 @@ class DeterministicFlightBenchmark:
             float(geom.wingspan_m),
             int(getattr(geom, "keel_layers", 4) or 4),
         )
-        cached = getattr(candidate, "_vlm_polar_cache", None)
+        cache_attr = "_vlm_polar_cache"
+        cached = getattr(candidate, cache_attr, None)
         if cached is not None and cached[0] == cache_key:
             return cached[1]
 
@@ -221,14 +222,12 @@ class DeterministicFlightBenchmark:
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
             setattr(candidate, "_folded_cache", (geom_key, folded))
 
-        polar = self.vlm.evaluate_mesh(
+        eval_kw = dict(
             faces=folded.faces,
             cg_m=geom.cg_m,
             ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
             ref_chord_m=geom.chord_m,
             ref_span_m=geom.wingspan_m,
-            speed_mps=speed_mps,
-            elevon_deg=0.0,
             dihedral_deg=float(layout_params.dihedral),
             n_span=n_span,
             n_chord=n_chord,
@@ -238,8 +237,30 @@ class DeterministicFlightBenchmark:
                 fold_count=int(layout_params.fold_count),
             ),
         )
-        setattr(candidate, "_vlm_polar_cache", (cache_key, polar))
-        return polar
+        polars = (
+            [self.vlm.evaluate_mesh(speed_mps=speeds_key[0], elevon_deg=0.0, **eval_kw)]
+            if len(speeds_key) == 1
+            else self.vlm.evaluate_mesh_multi_speed(speeds=speeds_key, elevon_deg=0.0, **eval_kw)
+        )
+        setattr(candidate, cache_attr, (cache_key, polars))
+        return polars
+
+    def build_polar(
+        self,
+        candidate: AircraftCandidate,
+        speed_mps: float = 8.0,
+        n_span: int = 10,
+        n_chord: int = 5,
+        layout: Optional[OrigamiLayoutParams] = None,
+    ) -> VLMPolar:
+        """Compute (or reuse cached) VLMPolar directly from candidate's folded 3D origami faces."""
+        return self._build_polars_multi_speed(
+            candidate=candidate,
+            speeds=(speed_mps,),
+            n_span=n_span,
+            n_chord=n_chord,
+            layout=layout,
+        )[0]
 
     @staticmethod
     def compute_aeroelastic_flex(
@@ -321,8 +342,10 @@ class DeterministicFlightBenchmark:
                 results[idx] = res_fail
                 continue
             layout_params = compute_origami_layout_params(cand.config)
-            polar = self.build_polar(cand, speed_mps=8.0, layout=layout_params)
-            if not polar.valid:
+            polar_low, polar = self._build_polars_multi_speed(
+                cand, speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS), layout=layout_params
+            )
+            if not polar_low.valid or not polar.valid:
                 res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),
                     mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="degenerate_mesh"),
@@ -363,11 +386,9 @@ class DeterministicFlightBenchmark:
                 cand.benchmark = res_fail
                 results[idx] = res_fail
                 continue
-            # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
-            re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
+            # Exact speed-specific viscous Re polars from VLM SSOT (6 m/s vs 10 m/s)
+            cd0_low_re = float(polar_low.cd0)
+            cd0_mid_re = float(polar.cd0)
             cl_beta_flex = (
                 max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
                 if polar.cl_beta is not None
