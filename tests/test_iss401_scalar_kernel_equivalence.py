@@ -55,7 +55,8 @@ def test_iss401_post_stall_short_circuit_preserves_cl_max_nan_and_negative_parit
     s_nan = sim_sc.simulate(p_nan, mass_kg=mass, launch_speed_mps=8.0, launch_pitch_deg=50.0, duration_s=0.5)
     v_nan = sim_vec.simulate(p_nan, mass_kg=mass, launch_speed_mps=8.0, launch_pitch_deg=50.0, duration_s=0.5)
     assert s_nan.diverged and v_nan.diverged
-    assert s_nan.status == v_nan.status == "diverged"
+    assert s_nan.status == v_nan.status == "invalid_input"
+    assert s_nan.stability == v_nan.stability == 0.0
 
     p_neg = replace(polar, cl_max=-0.5)
     s_neg = sim_sc.simulate(p_neg, mass_kg=mass, launch_speed_mps=8.0, duration_s=2.0)
