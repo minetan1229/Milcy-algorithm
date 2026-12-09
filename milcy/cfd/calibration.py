@@ -290,16 +290,19 @@ def evaluate_calibration_kfold(
     base: Optional[CFDCalibrationProfile] = None,
     active_params: Optional[Sequence[str]] = None,
     reg_weight: float = 0.01,
-    k_folds: int = 5,
+    k_folds: Optional[int] = None,
     parsimonious: bool = True,
 ) -> Dict[str, float]:
-    """Compute out-of-sample K-fold cross-validation metrics to prevent training-error optimism."""
+    """Compute out-of-sample K-fold (or Leave-One-Airframe-Out when k_folds=None) CV metrics."""
     n = len(points)
     if n < 2:
-        return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
+        return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0, "cv_folds_used": 0.0}
     unique_cids = sorted({pt.candidate_id for pt in points})
     use_group_cv = len(unique_cids) >= 2
-    folds = min(int(k_folds), len(unique_cids)) if use_group_cv else max(2, min(int(k_folds), n))
+    if k_folds is None:
+        folds = len(unique_cids) if use_group_cv else max(2, min(5, n))
+    else:
+        folds = min(int(k_folds), len(unique_cids)) if use_group_cv else max(2, min(int(k_folds), n))
     cid_to_fold = {cid: idx % folds for idx, cid in enumerate(unique_cids)}
     cl_errs: List[float] = []
     cd_errs: List[float] = []
@@ -336,6 +339,7 @@ def evaluate_calibration_kfold(
         "cv_cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
         "cv_cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),
         "cv_ld_spearman_rho": _spearman_rank_corr(pred_lds, cfd_lds),
+        "cv_folds_used": float(folds),
     }
 
 

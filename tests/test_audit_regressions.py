@@ -854,3 +854,36 @@ def test_t01_sim_to_real_design_level_mwu_speed_confound_and_guards(tmp_path: Pa
     assert dmw["reference_design_n"] == 4
     assert dmw["p_value"] < 0.05
     assert "cliffs_delta" in dmw
+
+
+def test_t02_calibration_loao_cv_and_7airframe_suite() -> None:
+    """T-02: Default group CV must use all unique airframes (7-fold for 7 airframes) and default suite must include 7 airframes (21 cases)."""
+    from milcy.cfd.calibration import CFDCalibrationPoint, evaluate_calibration_kfold
+    from tools.calibrate_from_openfoam import _default_calibration_suite
+
+    suite = _default_calibration_suite()
+    cids = [item[0] for item in suite]
+    assert len(suite) == 7
+    assert "cal_low_ar_dart_070" in cids
+    assert "cal_low_ar_dart_080" in cids
+    assert sum(len(item[2]) for item in suite) == 21
+
+    # 7 distinct airframes x 2 points = 14 points -> default k_folds=None must run 7-fold LOAO CV
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id=f"airframe_{i}",
+            speed_mps=8.0,
+            alpha_deg=4.0 + 4.0 * j,
+            vlm_cl=0.10 * (j + 1),
+            vlm_cd=0.015 * (j + 1),
+            vlm_cm=-0.005 * (j + 1),
+            cfd_cl=0.12 * (j + 1),
+            cfd_cd=0.028 * (j + 1),
+            cfd_cm=-0.006 * (j + 1),
+            ar=0.70 + 0.08 * i,
+        )
+        for i in range(7)
+        for j in range(2)
+    ]
+    cv = evaluate_calibration_kfold(pts, parsimonious=True)
+    assert cv.get("cv_folds_used") == 7.0

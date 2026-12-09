@@ -145,6 +145,32 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
             ),
             [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
         ),
+        (
+            "cal_low_ar_dart_070",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.45, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5,
+                    has_winglet=True, winglet_angle_deg=75.0,
+                ),
+                paper_gsm=80.0,
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
+        (
+            "cal_low_ar_dart_080",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.45, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5,
+                    has_winglet=True, winglet_angle_deg=75.0,
+                ),
+                paper_gsm=80.0,
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
     ]
 
 
