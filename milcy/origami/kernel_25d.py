@@ -420,24 +420,20 @@ def compile_macro_origami(
             )
         )
 
-    if abs(p.elevon_left - p.elevon_right) > 0.25:
-        el_desc = (
-            f"後縁斜めリフレックス折り（無切断・左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
-        )
-    else:
-        el_desc = f"後縁斜めリフレックス折り（無切断・主翼後縁を斜め折り線で {elevon:.1f}° 反らせる）"
-    macro_steps.append(
-        MacroFoldStep(
-            step_index=len(macro_steps) + 1,
-            name="elevon_reflex_trim",
-            fold_type="bilateral_symmetric",
-            line_p0=p.elevon_l_crease[0],
-            line_p1=p.elevon_l_crease[1],
-            angle_deg=abs(elevon),
-            mountain=(elevon >= 0.0),
-            desc=el_desc,
-        )
+    elevon_sym = abs(p.elevon_left - p.elevon_right) <= 1.0e-9 and (p.elevon_left >= 0.0) == (p.elevon_right >= 0.0)
+    el_specs = (
+        [("elevon_reflex_trim", "bilateral_symmetric", p.elevon_l_crease, elevon, f"後縁斜めリフレックス折り（無切断・主翼後縁を斜め折り線で {elevon:.1f}° 反らせる）")]
+        if elevon_sym
+        else [
+            ("elevon_reflex_trim_l", "asymmetric", p.elevon_l_crease, p.elevon_left, f"後縁斜めリフレックス折り（無切断・左 {p.elevon_left:+.1f}° 非対称トリム）"),
+            ("elevon_reflex_trim_r", "asymmetric", p.elevon_r_crease, p.elevon_right, f"後縁斜めリフレックス折り（無切断・右 {p.elevon_right:+.1f}° 非対称トリム）"),
+        ]
     )
+    for el_name, el_ft, el_cr, el_ang, el_desc in el_specs:
+        macro_steps.append(MacroFoldStep(
+            step_index=len(macro_steps) + 1, name=el_name, fold_type=el_ft,
+            line_p0=el_cr[0], line_p1=el_cr[1], angle_deg=abs(el_ang), mountain=(el_ang >= 0.0), desc=el_desc,
+        ))
 
 
     # Exact Single Source of Truth: compile 3D fold steps so fc=5,6 macros share exact geometry & fold order
@@ -498,22 +494,23 @@ def compile_macro_origami(
 
     if p.elevon_gusset_l_crease is not None or p.elevon_gusset_r_crease is not None:
         has_both = p.elevon_gusset_l_crease is not None and p.elevon_gusset_r_crease is not None
-        g_crease = p.elevon_gusset_l_crease if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_crease
-        g_angle = p.elevon_gusset_l_angle_deg if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_angle_deg
-        g_up = p.elevon_gusset_l_up if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_up
-        assert g_crease is not None
-        macro_steps.append(
-            MacroFoldStep(
-                step_index=len(macro_steps) + 1,
-                name="elevon_gusset_fold",
-                fold_type="bilateral_symmetric" if has_both else "asymmetric",
-                line_p0=g_crease[0],
-                line_p1=g_crease[1],
-                angle_deg=g_angle,
-                mountain=g_up,
-                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
-            )
+        use_l = p.elevon_gusset_l_crease is not None
+        g_specs = (
+            [("elevon_gusset_fold_l", "asymmetric", p.elevon_gusset_l_crease, p.elevon_gusset_l_angle_deg, p.elevon_gusset_l_up, "左 "),
+             ("elevon_gusset_fold_r", "asymmetric", p.elevon_gusset_r_crease, p.elevon_gusset_r_angle_deg, p.elevon_gusset_r_up, "右 ")]
+            if (has_both and not elevon_sym)
+            else [("elevon_gusset_fold", "bilateral_symmetric" if has_both else "asymmetric",
+                   p.elevon_gusset_l_crease if use_l else p.elevon_gusset_r_crease,
+                   p.elevon_gusset_l_angle_deg if use_l else p.elevon_gusset_r_angle_deg,
+                   p.elevon_gusset_l_up if use_l else p.elevon_gusset_r_up, "")]
         )
+        for g_name, g_ft, g_crease, g_angle, g_up, side_jp in g_specs:
+            assert g_crease is not None
+            macro_steps.append(MacroFoldStep(
+                step_index=len(macro_steps) + 1, name=g_name, fold_type=g_ft,
+                line_p0=g_crease[0], line_p1=g_crease[1], angle_deg=g_angle, mountain=g_up,
+                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{side_jp}{g_angle:.1f}°）",
+            ))
 
     # Align macro order with 3D compiler: place fc=5,6 (nose_reinforce, nose_tuck) before wing_folds
     fc56 = [m for m in macro_steps if m.name in ("nose_reinforce_fold", "nose_tuck_fold")]
