@@ -130,3 +130,21 @@ def test_iss402_cv_disclosure_and_uncovered_low_ar_consistency() -> None:
     assert f"5-fold Group CV: `{after['cv_cd_rmse']:.4f}`" in doc
     assert f"5-fold Group CV: `{after['cv_cm_rmse']:.4f}`" in doc
     assert f"5-fold Group CV: `{after['cv_ld_spearman_rho']:.3f}`" in doc
+
+
+def test_iss407_readme_and_stl_export_honest_disclosure_and_links() -> None:
+    """ISS-407 (+ user decision 1,a): README and stl_export docstrings must not claim watertight single-manifold STL and must link verification docs/tools."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "水密薄肉 STL" not in readme
+    assert "薄肉重畳閉角柱 STL（非単一多様体）" in readme
+    for ref in (
+        "docs/PAPER_VERIFICATION_AND_LIMITATIONS.md",
+        "tools/run_paper_benchmarks.py",
+        "tools/run_openfoam_vv_suite.py",
+        "tools/analyze_sim_to_real.py",
+    ):
+        assert ref in readme, f"Missing verification reference {ref} in README.md"
+
+    stl_src = (REPO_ROOT / "milcy" / "cfd" / "stl_export.py").read_text(encoding="utf-8")
+    assert "watertight" not in stl_src.lower()
+    assert "non-single-manifold" in stl_src

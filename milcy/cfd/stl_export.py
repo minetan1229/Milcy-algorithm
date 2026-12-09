@@ -1,4 +1,4 @@
-"""Watertight thin-shell 3D STL exporter for folded Milcy origami meshes.
+"""Overlapping thin-shell closed-prism 3D STL exporter (non-single-manifold) for folded Milcy origami meshes.
 
 Coordinate convention (matching milcy.origami.domain / milcy.aero.vlm):
   - +X : forward (nose direction)
@@ -36,7 +36,7 @@ def _polygon_to_shell_triangles(
     poly3d: Sequence[Sequence[float]],
     thickness_m: float,
 ) -> List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Extrude a planar 3D polygon into a closed watertight thin-shell prism."""
+    """Extrude a planar 3D polygon into an individual closed thin-shell prism (non-CSG)."""
     pts = np.asarray(poly3d, dtype=float)
     if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < 3:
         return []
@@ -119,7 +119,7 @@ def export_faces_to_stl(
     solid_name: str = "milcy_origami",
     nose_thickness_m: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Export FoldedFace sequence to an ASCII watertight thin-shell STL file with coplanar layer separation."""
+    """Export FoldedFace sequence to an ASCII overlapping thin-shell closed-prism STL (non-single-manifold) with coplanar layer separation."""
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
     # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,
