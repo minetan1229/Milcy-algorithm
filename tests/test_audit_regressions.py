@@ -870,3 +870,62 @@ def test_t02_elastica_nan_and_high_load_guards() -> None:
         assert math.isfinite(z_f) and math.isfinite(y_f) and math.isfinite(th_f)
         assert (z_f <= 0.0) or (abs(th_f) > 0.5 * math.pi)
         assert math.hypot(z_f, y_f) < 0.15
+
+
+def test_t03_flight_6dof_rejects_negative_drag_and_invalid_static_margin() -> None:
+    """T-03: 6DoF scalar and batch paths must reject negative drag, non-finite/extreme static_margin_norm, and non-finite aero params."""
+    from dataclasses import replace
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.aero.vlm import VLMPolar
+
+    sim = LightweightFlight6DoF(device="cpu")
+    base = VLMPolar(
+        cl0=0.1,
+        cl_alpha=2.5,
+        cm0=0.02,
+        cm_alpha=-0.3,
+        cd0=0.04,
+        induced_k=0.15,
+        cl_max=0.9,
+        stall_alpha_deg=15.0,
+        panel_count=32,
+        ref_area_m2=0.02,
+        ref_chord_m=0.15,
+        ref_span_m=0.16,
+        static_margin_norm=0.4,
+    )
+
+    # Sanity check: valid polar lands cleanly
+    ok_res = sim.simulate(base, mass_kg=0.005, launch_speed_mps=8.0)
+    assert ok_res.status != "invalid_input" and not ok_res.diverged
+
+    invalid_polars = [
+        replace(base, static_margin_norm=float("nan")),
+        replace(base, static_margin_norm=float("inf")),
+        replace(base, static_margin_norm=1.0e6),
+        replace(base, static_margin_norm=-1.0e6),
+        replace(base, cd0=-0.05),
+        replace(base, induced_k=-0.1),
+        replace(base, cd0=-0.05, induced_k=-0.1),
+        replace(base, cl_max=float("nan")),
+        replace(base, dihedral_deg=float("nan")),
+        replace(base, cl_beta=float("inf")),
+        replace(base, cm_q=float("nan")),
+        replace(base, cl_p=float("nan")),
+        replace(base, cn_r=float("nan")),
+        replace(base, polhamus_kv=float("nan")),
+    ]
+
+    # Scalar path (B=1)
+    for bad in invalid_polars:
+        r = sim.simulate(bad, mass_kg=0.005, launch_speed_mps=8.0)
+        assert r.status == "invalid_input", f"Expected invalid_input for {bad}, got {r}"
+        assert r.diverged and r.crashed and not r.landed and r.stability == 0.0 and r.distance_m == 0.0
+
+    # Mixed batch path (B=66 -> vectorized path with valid + invalid entries)
+    batch_polars = [base] * 52 + invalid_polars
+    batch_res = sim.simulate_batch(batch_polars, [0.005] * len(batch_polars), [8.0] * len(batch_polars))
+    assert batch_res[0].status != "invalid_input"
+    for r in batch_res[52:]:
+        assert r.status == "invalid_input"
+        assert r.diverged and r.crashed and not r.landed and r.stability == 0.0 and r.distance_m == 0.0
