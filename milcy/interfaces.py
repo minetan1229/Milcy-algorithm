@@ -71,6 +71,7 @@ class EvaluationMetric:
             and math.isfinite(self.ground_skim_fraction)
             and math.isfinite(self.speed_mps)
             and math.isfinite(self.launch_altitude_m)
+            and math.isfinite(self.max_altitude_m)
         ):
             return 0.0
         if self.flight_time_s <= 0.0 or self.max_ld_ratio <= 0.0 or self.distance_m <= 0.0 or self.speed_mps <= 0.0:

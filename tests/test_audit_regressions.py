@@ -871,3 +871,29 @@ def test_audit04_genome_from_dict_rejects_nonfinite_and_zero_length_crease() -> 
 
     with pytest.raises(ValueError, match="non-zero"):
         genome_from_dict({"key": "k", "label": "l", "steps": [{**step0, "crease_line": [[0.5, 0.5], [0.5, 0.5]]}]})
+
+
+def test_audit05_nonfinite_altitude_and_polar_rejected_in_score_and_zoom_gate() -> None:
+    """AUDIT-05 (SHA-06/FEY-07): NaN max_altitude_m or polar fields must be rejected, not awarded 1.0."""
+    from milcy.aero.benchmark import stall_and_zoom_factor
+    from milcy.interfaces import EvaluationMetric
+
+    em = EvaluationMetric(
+        speed_mps=6.0,
+        flight_time_s=3.0,
+        max_ld_ratio=8.0,
+        steady_glide_fraction=0.9,
+        stability=0.8,
+        distance_m=15.0,
+        max_altitude_m=float("nan"),
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+    )
+    assert em.deterministic_score == 0.0
+
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="audit05-zoom")
+    pol = DeterministicFlightBenchmark(duration_s=2.0, device="cpu").build_polar(cand)
+    assert stall_and_zoom_factor(pol, float("nan"), 1.5) == 0.05
+    assert stall_and_zoom_factor(pol, 1.5, float("nan")) == 0.05
