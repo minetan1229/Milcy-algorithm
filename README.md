@@ -35,15 +35,19 @@ python -m milcy.cli --iterations 20 --seed 42 --no-surrogate --no-mcts --no-trim
 | :--- | :--- |
 | `tools/view_milcy_elite.py` | 探索結果 JSON から Three.js 3D ビューア＆折り紙展開図 HTML を生成 |
 | `tools/generate_printable_a4.py` | エリート機体 JSON から印刷用 A4 展開図・折り手順マニュアルを生成 |
-| `tools/export_origami_stl.py` | 機体 JSON から水密薄肉 STL および OpenFOAM ケースを出力 |
+| `tools/export_origami_stl.py` | 機体 JSON から薄肉重畳閉角柱 STL（非単一多様体）および OpenFOAM ケースを出力 |
 | `tools/calibrate_from_openfoam.py` | OpenFOAM 3D 粘性 CFD 結果を用いた VLM 校正（`config/cfd_calibration.json`）を実行 |
 | `tools/verify_elites_with_cfd.py` | 上位エリート機体の OpenFOAM スポット監査を実行 |
+| `tools/run_paper_benchmarks.py` | 多シード比較・アブレーション実験（`docs/data/paper_benchmarks.json` / `.md`）を実行 |
+| `tools/run_openfoam_vv_suite.py` | OpenFOAM 格子収束（ASME V&V 20 GCI）・$y^+$・非定常 PIMPLE・低 AR 検証スイートを実行 |
+| `tools/analyze_sim_to_real.py` | A4 実機 Sim-to-Real 飛行試験テンプレート生成および層別統計解析を実行 |
 
 ## ドキュメント
 
 - [アーキテクチャ & 物理忠実・高効率ロードマップ](docs/ARCHITECTURE_AND_ROADMAP.md)
 - [milcy プロジェクト実践ガイド](docs/MILCY_PROJECT_GUIDE.md)
 - [高校生でもわかる！AI紙飛行機研究所「milcy」完全入門](docs/MILCY_FOR_HIGH_SCHOOL.md)
+- [学術論文向け検証・妥当性確認・限界開示ガイド](docs/PAPER_VERIFICATION_AND_LIMITATIONS.md)
 - [エージェント運用規約・ガードレール](AGENTS.md)
 
 ## GPU・バッチ高速化
