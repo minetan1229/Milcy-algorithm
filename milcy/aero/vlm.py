@@ -125,28 +125,29 @@ def _estimate_lateral_derivatives_full(
     ref_area_m2: float,
     ref_span_m: float,
     dihedral_deg: float = 0.0,
+    _pretriangulated: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Tuple[float, float, float, float]:
     """Derive (cn_beta, cy_beta, cl_beta) from vertical keel and winglet 3D surfaces.
 
     Coordinate frame: +X forward, +Y up, +Z right.
-    Partitions vertical-projected triangles into left (z < -1cm), center keel (|z| <= 1cm),
-    and right (z > 1cm) zones, deduplicating stacked paper layers via X-Y silhouette cells
+    Partitions vertical-projected triangles into left (z - cg_z < -1cm), center keel (|z - cg_z| <= 1cm),
+    and right (z - cg_z > 1cm) zones, deduplicating stacked paper layers via X-Y silhouette cells
     while preserving both left and right winglets.
     """
     s_ref = max(float(ref_area_m2), 1.0e-4)
     b_ref = max(float(ref_span_m), 1.0e-3)
-    cg_x, cg_y = float(cg_m[0]), float(cg_m[1])
+    cg_x, cg_y, cg_z = float(cg_m[0]), float(cg_m[1]), float(cg_m[2])
 
     zones: dict[str, List[Tuple[np.ndarray, float]]] = {"left": [], "center": [], "right": []}
-    tris, n_vecs, n_mags = _triangulate_faces(faces)
+    tris, n_vecs, n_mags = _pretriangulated if _pretriangulated is not None else _triangulate_faces(faces)
     if len(tris) > 0:
         valid_m = 0.5 * n_mags >= 1.0e-6
         nz_abs = np.where(valid_m, np.abs(n_vecs[:, 2]) / np.where(valid_m, n_mags, 1.0), 0.0)
         w_verts = np.clip((nz_abs - 0.55) / 0.25, 0.0, 1.0)
         z_means = np.mean(tris[:, :, 2], axis=1)
         for idx in np.flatnonzero(valid_m & (w_verts > 1.0e-6)):
-            zm = float(z_means[idx])
-            key = "left" if zm < -0.01 else ("right" if zm > 0.01 else "center")
+            dz_m = float(z_means[idx]) - cg_z
+            key = "left" if dz_m < -0.01 else ("right" if dz_m > 0.01 else "center")
             zones[key].append((tris[idx], float(w_verts[idx])))
 
     sv_total = 0.0
@@ -158,10 +159,10 @@ def _estimate_lateral_derivatives_full(
     for zone_name, zone_tris in zones.items():
         if not zone_tris:
             continue
-        xs = [float(p[0]) for t, _ in zone_tris for p in t]
-        ys = [float(p[1]) for t, _ in zone_tris for p in t]
-        x_lo, x_hi = min(xs), max(xs)
-        y_lo, y_hi = min(ys), max(ys)
+        t_arr = np.stack([t for t, _ in zone_tris], axis=0)
+        w_arr = np.asarray([wv for _, wv in zone_tris], dtype=float)
+        x_lo, x_hi = float(np.min(t_arr[:, :, 0])), float(np.max(t_arr[:, :, 0]))
+        y_lo, y_hi = float(np.min(t_arr[:, :, 1])), float(np.max(t_arr[:, :, 1]))
         if (x_hi - x_lo) < 1.0e-4 or (y_hi - y_lo) < 1.0e-4:
             continue
 
@@ -173,21 +174,20 @@ def _estimate_lateral_derivatives_full(
         px_grid, py_grid = np.meshgrid(gx, gy)
         px_flat = px_grid.ravel()
         py_flat = py_grid.ravel()
-        weight_grid = np.zeros(px_flat.shape, dtype=float)
 
-        for tri, w_vert in zone_tris:
-            x0, y0 = float(tri[0, 0]), float(tri[0, 1])
-            x1, y1 = float(tri[1, 0]), float(tri[1, 1])
-            x2, y2 = float(tri[2, 0]), float(tri[2, 1])
-            det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
-            if abs(det) < 1.0e-12:
-                continue
-            u = ((y1 - y2) * (px_flat - x2) + (x2 - x1) * (py_flat - y2)) / det
-            v = ((y2 - y0) * (px_flat - x2) + (x0 - x2) * (py_flat - y2)) / det
-            w = 1.0 - u - v
-            hit = (u >= -1.0e-6) & (v >= -1.0e-6) & (w >= -1.0e-6)
-            if np.any(hit):
-                weight_grid[hit] = np.maximum(weight_grid[hit], w_vert)
+        px_col = px_flat[:, None]
+        py_col = py_flat[:, None]
+        x0, y0 = t_arr[:, 0, 0][None, :], t_arr[:, 0, 1][None, :]
+        x1, y1 = t_arr[:, 1, 0][None, :], t_arr[:, 1, 1][None, :]
+        x2, y2 = t_arr[:, 2, 0][None, :], t_arr[:, 2, 1][None, :]
+        det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+        ok_det = np.abs(det) >= 1.0e-12
+        sdet = np.where(ok_det, det, 1.0)
+        u = ((y1 - y2) * (px_col - x2) + (x2 - x1) * (py_col - y2)) / sdet
+        v = ((y2 - y0) * (px_col - x2) + (x0 - x2) * (py_col - y2)) / sdet
+        w = 1.0 - u - v
+        hits = ok_det & (u >= -1.0e-6) & (v >= -1.0e-6) & (w >= -1.0e-6)
+        weight_grid = np.max(np.where(hits, w_arr[None, :], 0.0), axis=1)
 
         covered = weight_grid > 1.0e-6
         n_cov = int(np.count_nonzero(covered))
@@ -252,6 +252,7 @@ def extract_vlm_panels_from_faces(
     n_chord: int = 4,
     min_panel_area: float = 1.0e-5,
     elevon_chord_fraction: float = 0.20,
+    _pretriangulated: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> List[VLMPanel]:
     """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice."""
     lifting_tris: List[Tuple[np.ndarray, np.ndarray]] = []
@@ -259,7 +260,7 @@ def extract_vlm_panels_from_faces(
     all_x: List[float] = []
     all_z: List[float] = []
 
-    tris, n_vecs, n_mags = _triangulate_faces(faces)
+    tris, n_vecs, n_mags = _pretriangulated if _pretriangulated is not None else _triangulate_faces(faces)
     if len(tris) > 0:
         valid_m = 0.5 * n_mags >= min_panel_area
         norms = n_vecs / np.where(valid_m, n_mags, 1.0)[:, None]
@@ -271,8 +272,10 @@ def extract_vlm_panels_from_faces(
         area_all = 0.5 * n_mags
         is_steep_tip = np.zeros(len(tris), dtype=bool)
         cos_steep_thresh = math.cos(math.radians(25.0))
-        abs_z_all = np.abs(z_means)
-        for side_mask in (valid_m & (z_means < 0.0), valid_m & (z_means >= 0.0)):
+        z_mid_all = 0.5 * (float(np.min(z_means[valid_m])) + float(np.max(z_means[valid_m]))) if np.any(valid_m) else 0.0
+        z_rel = z_means - z_mid_all
+        abs_z_all = np.abs(z_rel)
+        for side_mask in (valid_m & (z_rel < 0.0), valid_m & (z_rel >= 0.0)):
             if not np.any(side_mask):
                 continue
             z_max_s = float(np.max(abs_z_all[side_mask]))
@@ -288,9 +291,9 @@ def extract_vlm_panels_from_faces(
         for idx in np.flatnonzero(valid_m):
             tri = tris[idx]
             normal = norms[idx]
-            z_tri_mean = float(z_means[idx])
+            z_rel_tri = float(z_rel[idx])
             if bool(is_steep_tip[idx]):
-                side_key = "left" if z_tri_mean < 0.0 else "right"
+                side_key = "left" if z_rel_tri < 0.0 else "right"
                 if abs(normal[1]) < 1.0e-3:
                     target_z = -1.0 if side_key == "left" else 1.0
                     if normal[2] * target_z < 0.0:
@@ -372,6 +375,7 @@ def extract_vlm_panels_from_faces(
         return out
 
     z_span = z_max - z_min
+    z_mid_lift = 0.5 * (z_min + z_max)
     z_edge_probes = z_edges.copy()
     z_edge_probes[0] = z_min + 1.0e-3 * z_span
     z_edge_probes[-1] = z_max - 1.0e-3 * z_span
@@ -386,7 +390,7 @@ def extract_vlm_panels_from_faces(
         dz_j = float(z_edges[j + 1] - z_edges[j])
         zm_j = float(z_mids[j])
         mc = mid_chords[j]
-        if mc is None or (mc[0] - mc[1]) < 8.0e-3 or abs(zm_j) < 0.25 * dz_j:
+        if mc is None or (mc[0] - mc[1]) < 8.0e-3 or abs(zm_j - z_mid_lift) < 0.25 * dz_j:
             eps_z = max(1.0e-3 * z_span, 0.10 * dz_j)
             alt_indices.append(j)
             alt_zs.extend((zm_j - eps_z, zm_j + eps_z))
@@ -627,23 +631,34 @@ class VLMSolver:
         a: np.ndarray,
         b: np.ndarray,
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
+        core_eps_val: Optional[float] = None,
     ):
         """On-device vectorized (M, N, 3) trailing-vortex induced velocity tensor."""
         xp = self.backend.xp
         P = xp.asarray(pts, dtype=xp.float64)[:, None, :]  # (M, 1, 3)
         A = xp.asarray(a, dtype=xp.float64)[None, :, :]    # (1, N, 3)
         B = xp.asarray(b, dtype=xp.float64)[None, :, :]    # (1, N, 3)
-        w_arr = np.asarray(wake_dir, dtype=float)
-        w_norm = max(float(np.linalg.norm(w_arr)), 1.0e-12)
-        wake = xp.asarray(w_arr / w_norm, dtype=xp.float64)[None, None, :]
-        eps = self._effective_core_eps(a, b)
+        eps = core_eps_val if core_eps_val is not None else self._effective_core_eps(a, b)
         eps2 = eps * eps
+        is_neg_x = wake_dir == (-1.0, 0.0, 0.0)
+        if not is_neg_x:
+            w_arr = np.asarray(wake_dir, dtype=float)
+            w_norm = max(float(np.linalg.norm(w_arr)), 1.0e-12)
+            wake = xp.asarray(w_arr / w_norm, dtype=xp.float64)[None, None, :]
 
         def _semi_inf(origin):
             r = P - origin
             r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
-            cross = xp.cross(wake, r)
-            dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
+            if is_neg_x:
+                cross = xp.stack((xp.zeros_like(r[..., 0]), r[..., 2], -r[..., 1]), axis=-1)
+                dot_wr = -r[..., :1]
+            else:
+                cross = xp.stack((
+                    wake[..., 1] * r[..., 2] - wake[..., 2] * r[..., 1],
+                    wake[..., 2] * r[..., 0] - wake[..., 0] * r[..., 2],
+                    wake[..., 0] * r[..., 1] - wake[..., 1] * r[..., 0],
+                ), axis=-1)
+                dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
             denom = r_norm * (r_norm - dot_wr) + eps2
             return cross / (4.0 * math.pi * denom)
 
@@ -655,23 +670,35 @@ class VLMSolver:
         a: np.ndarray,
         b: np.ndarray,
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
+        core_eps_val: Optional[float] = None,
     ) -> np.ndarray:
         """Vectorized (M, N, 3) trailing-vortex induced velocity tensor on active backend."""
-        return self.backend.to_numpy(self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir))
+        return self.backend.to_numpy(self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir, core_eps_val=core_eps_val))
 
-    def _bound_vortex_tensor_xp(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False):
+    def _bound_vortex_tensor_xp(
+        self,
+        pts: np.ndarray,
+        a: np.ndarray,
+        b: np.ndarray,
+        zero_diag: bool = False,
+        core_eps_val: Optional[float] = None,
+    ):
         """On-device vectorized (M, N, 3) finite bound-vortex induced velocity tensor."""
         xp = self.backend.xp
         P = xp.asarray(pts, dtype=xp.float64)[:, None, :]
         A = xp.asarray(a, dtype=xp.float64)[None, :, :]
         B = xp.asarray(b, dtype=xp.float64)[None, :, :]
-        eps = self._effective_core_eps(a, b)
+        eps = core_eps_val if core_eps_val is not None else self._effective_core_eps(a, b)
         eps2 = eps * eps
 
         r1 = P - A
         r2 = P - B
         r0 = B - A
-        cross = xp.cross(r1, r2)
+        cross = xp.stack((
+            r1[..., 1] * r2[..., 2] - r1[..., 2] * r2[..., 1],
+            r1[..., 2] * r2[..., 0] - r1[..., 0] * r2[..., 2],
+            r1[..., 0] * r2[..., 1] - r1[..., 1] * r2[..., 0],
+        ), axis=-1)
         r0_sq = xp.sum(r0 * r0, axis=-1, keepdims=True)
         cross_sq = xp.sum(cross * cross, axis=-1, keepdims=True) + eps2 * r0_sq
         n1 = xp.sqrt(xp.sum(r1 * r1, axis=-1, keepdims=True) + eps2)
@@ -683,14 +710,22 @@ class VLMSolver:
             v_bound = xp.where(eye_mask, 0.0, v_bound)
         return v_bound
 
-    def _bound_vortex_tensor(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False) -> np.ndarray:
+    def _bound_vortex_tensor(
+        self,
+        pts: np.ndarray,
+        a: np.ndarray,
+        b: np.ndarray,
+        zero_diag: bool = False,
+        core_eps_val: Optional[float] = None,
+    ) -> np.ndarray:
         """Vectorized (M, N, 3) finite bound-vortex induced velocity tensor (Biot-Savart)."""
-        return self.backend.to_numpy(self._bound_vortex_tensor_xp(pts, a, b, zero_diag=zero_diag))
+        return self.backend.to_numpy(self._bound_vortex_tensor_xp(pts, a, b, zero_diag=zero_diag, core_eps_val=core_eps_val))
 
     def _build_aic(
         self,
         panels: Sequence[VLMPanel],
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
+        core_eps_val: Optional[float] = None,
     ) -> np.ndarray:
         """Vectorized Aerodynamic Influence Coefficient matrix A_ij = V_ind(j -> i) . n_i (zero Host<->Device round-trips)."""
         xp = self.backend.xp
@@ -699,9 +734,10 @@ class VLMSolver:
         norms = np.stack([p.normal for p in panels], axis=0)
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
+        eps_val = core_eps_val if core_eps_val is not None else self._effective_core_eps(a, b)
 
-        v_bound = self._bound_vortex_tensor_xp(pts, a, b, zero_diag=False)
-        v_wake = self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir)
+        v_bound = self._bound_vortex_tensor_xp(pts, a, b, zero_diag=False, core_eps_val=eps_val)
+        v_wake = self._trailing_wake_tensor_xp(pts, a, b, wake_dir=wake_dir, core_eps_val=eps_val)
         N_vec = xp.asarray(norms, dtype=xp.float64)[:, None, :]
         aic = xp.sum((v_bound + v_wake) * N_vec, axis=-1)
         diag_scale = xp.maximum(xp.mean(xp.abs(xp.diag(aic))), 1.0e-12)
@@ -712,14 +748,16 @@ class VLMSolver:
         self,
         panels: Sequence[VLMPanel],
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
+        core_eps_val: Optional[float] = None,
     ) -> np.ndarray:
         """Vectorized (N, N, 3) trailing + mutual bound-vortex velocity influence at bound midpoints."""
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
         mids = 0.5 * (a + b)
+        eps_val = core_eps_val if core_eps_val is not None else self._effective_core_eps(a, b)
         return (
-            self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
-            + self._bound_vortex_tensor(mids, a, b, zero_diag=True)
+            self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir, core_eps_val=eps_val)
+            + self._bound_vortex_tensor(mids, a, b, zero_diag=True, core_eps_val=eps_val)
         )
 
     def solve_alpha(
@@ -938,15 +976,19 @@ class VLMSolver:
         return cls, cdis, cms, rolls, yaws
 
     @staticmethod
-    def _vertical_wetted_area(faces: Sequence[object]) -> float:
+    def _vertical_wetted_area(
+        faces: Sequence[object],
+        cg_z: float = 0.0,
+        _pretriangulated: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+    ) -> float:
         """Deduplicated vertical keel/non-lifting surface projected area per span zone (SSOT with CFD calibration)."""
         vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
-        _tris, _ns, _mags = _triangulate_faces(faces, skip_winglet=True)
+        _tris, _ns, _mags = _pretriangulated if _pretriangulated is not None else _triangulate_faces(faces, skip_winglet=True)
         if len(_tris) > 0:
             _ok_m = _mags > 1.0e-10
             _ny = np.where(_ok_m, np.abs(_ns[:, 1]) / np.where(_ok_m, _mags, 1.0), 1.0)
             _zcs = np.mean(_tris[:, :, 2], axis=1)
-            for _idx in np.flatnonzero(_ok_m & (_ny < 0.25) & (np.abs(_zcs) <= 0.015)):
+            for _idx in np.flatnonzero(_ok_m & (_ny < 0.25) & (np.abs(_zcs - float(cg_z)) <= 0.015)):
                 vert_zones["center"].append(_tris[_idx])
         vert_wetted = 0.0
         for _ztris in vert_zones.values():
@@ -1046,8 +1088,9 @@ class VLMSolver:
         ):
             return _make_invalid_polars(0)
 
+        pretri_all = _triangulate_faces(faces, skip_winglet=False)
         panels = extract_vlm_panels_from_faces(
-            faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord
+            faces, elevon_deg=elevon_deg, n_span=n_span, n_chord=n_chord, _pretriangulated=pretri_all
         )
         s_ref = max(float(ref_area_m2), 1e-4)
         c_ref = max(float(ref_chord_m), 1e-3)
@@ -1055,7 +1098,7 @@ class VLMSolver:
         ar = (b_ref * b_ref) / s_ref
 
         cal = self.calibration
-        vert_wetted = self._vertical_wetted_area(faces)
+        vert_wetted = self._vertical_wetted_area(faces, cg_z=float(cg_m[2]))
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         cd0_thick = 0.20 * max(0.0, (float(nose_thickness_m) - 0.0020) / c_ref)
 
@@ -1079,8 +1122,11 @@ class VLMSolver:
                 for spd in speeds
             ]
 
-        aic = self._build_aic(panels)
-        wake_mat = self._build_wake_matrix(panels)
+        a_pts = np.stack([p.bound_a for p in panels], axis=0)
+        b_pts = np.stack([p.bound_b for p in panels], axis=0)
+        core_eps_val = self._effective_core_eps(a_pts, b_pts)
+        aic = self._build_aic(panels, core_eps_val=core_eps_val)
+        wake_mat = self._build_wake_matrix(panels, core_eps_val=core_eps_val)
         alphas_deg = [-2.0, 2.0, 6.0, 10.0]
         alphas_rad_list = [math.radians(a) for a in alphas_deg]
         speed_ref = float(speeds[0])
@@ -1092,8 +1138,6 @@ class VLMSolver:
         except np.linalg.LinAlgError:
             gammas, *_ = np.linalg.lstsq(aic, rhs_4, rcond=None)
 
-        a_pts = np.stack([p.bound_a for p in panels], axis=0)
-        b_pts = np.stack([p.bound_b for p in panels], axis=0)
         l_vecs = b_pts - a_pts
         mids = 0.5 * (a_pts + b_pts)
         arms = mids - np.asarray(cg_m, dtype=float)[None, :]
@@ -1103,7 +1147,7 @@ class VLMSolver:
         # Precompute alpha-independent Trefftz-plane influence matrix T (N x N) once
         a_e1, a_e2, b_e1, b_e2 = a_pts[:, 1], a_pts[:, 2], b_pts[:, 1], b_pts[:, 2]
         ds_e1, ds_e2 = b_e1 - a_e1, b_e2 - a_e2
-        eps_t2 = (0.25 * self._effective_core_eps(a_pts, b_pts)) ** 2
+        eps_t2 = (0.25 * core_eps_val) ** 2
         gl_offset = 0.5 / math.sqrt(3.0)
         t_mat = np.zeros((len(panels), len(panels)), dtype=float)
         for xi in (0.5 - gl_offset, 0.5 + gl_offset):
@@ -1122,9 +1166,19 @@ class VLMSolver:
         v_ind_4 = np.einsum("ijk,jm->mik", wake_mat, gammas)
         for m_idx, alpha in enumerate(alphas_rad_list):
             v_eff = v_infs[m_idx][None, :] + v_ind_4[m_idx]
-            f_panels = (self.rho * gammas[:, m_idx])[:, None] * np.cross(v_eff, l_vecs)
+            rg = (self.rho * gammas[:, m_idx])[:, None]
+            f_panels = rg * np.stack((
+                v_eff[:, 1] * l_vecs[:, 2] - v_eff[:, 2] * l_vecs[:, 1],
+                v_eff[:, 2] * l_vecs[:, 0] - v_eff[:, 0] * l_vecs[:, 2],
+                v_eff[:, 0] * l_vecs[:, 1] - v_eff[:, 1] * l_vecs[:, 0],
+            ), axis=-1)
             total_force = np.sum(f_panels, axis=0)
-            total_moment = np.sum(np.cross(arms, f_panels), axis=0)
+            m_panels = np.stack((
+                arms[:, 1] * f_panels[:, 2] - arms[:, 2] * f_panels[:, 1],
+                arms[:, 2] * f_panels[:, 0] - arms[:, 0] * f_panels[:, 2],
+                arms[:, 0] * f_panels[:, 1] - arms[:, 1] * f_panels[:, 0],
+            ), axis=-1)
+            total_moment = np.sum(m_panels, axis=0)
             lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
             drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
             cl = float(np.dot(total_force, lift_dir)) / (q_dyn * s_ref)
@@ -1144,19 +1198,32 @@ class VLMSolver:
         ar_safe = max(ar, 0.2)
         cl_scale = low_ar_cl_scale(ar_safe, cal.low_ar_cl_alpha_blend)
 
-        cl_alpha = float(np.clip(cl_slope * cl_scale, 0.3, 2.0 * math.pi))
+        raw_cl_alpha = float(cl_slope * cl_scale)
+        if not math.isfinite(raw_cl_alpha) or raw_cl_alpha <= 0.0:
+            return _make_invalid_polars(len(panels))
+        cl_alpha = float(np.clip(raw_cl_alpha, 0.3, 2.0 * math.pi))
         cl0_cal = float(cl0) * cl_scale + float(cal.cl0_bias)
         cm_alpha = float(np.clip(cm_slope * cl_scale + cal.x_ac_shift_c * cl_alpha, -3.0, 1.0))
         cm0_cal = float(cm0) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * cl0_cal
 
-        # Preserve VLM inviscid span efficiency e_vlm from Trefftz-plane drag, scaled by viscous e_cap
-        cl_raw_sq = np.array([c * c for c in cls], dtype=float)
-        denom_raw = float(np.dot(cl_raw_sq, cl_raw_sq))
-        if denom_raw > 1e-8:
-            k_inviscid = float(np.dot(cl_raw_sq, cdis) / denom_raw)
+        # Preserve VLM inviscid span efficiency e_vlm from Trefftz-plane drag curvature k_2 (with origin fallback)
+        k_inviscid: Optional[float] = None
+        cls_arr = np.asarray(cls, dtype=float)
+        cdis_arr = np.asarray(cdis, dtype=float)
+        if len(cls) >= 3 and float(np.ptp(cls_arr)) > 0.05:
+            k2 = float(np.polyfit(cls_arr, cdis_arr, 2)[0])
+            if math.isfinite(k2) and k2 > 1.0e-6:
+                k_inviscid = k2
+        if k_inviscid is not None:
             e_vlm = float(np.clip(1.0 / max(math.pi * ar_safe * k_inviscid, 1.0e-6), 0.35, 1.25))
         else:
-            e_vlm = 0.85
+            cl_raw_sq = cls_arr * cls_arr
+            denom_raw = float(np.dot(cl_raw_sq, cl_raw_sq))
+            if denom_raw > 1e-8:
+                k_origin = float(np.dot(cl_raw_sq, cdis_arr) / denom_raw)
+                e_vlm = float(np.clip(1.0 / max(math.pi * ar_safe * k_origin, 1.0e-6), 0.35, 1.25))
+            else:
+                e_vlm = 0.85
         induced_k = induced_k_effective(ar_safe, cal.oswald_efficiency_cap, e_vlm)
 
         sm = -cm_alpha / max(cl_alpha, 0.2)
@@ -1168,7 +1235,8 @@ class VLMSolver:
         cl_vortex_stall = polhamus_kv * (math.sin(a_stall_rad) ** 2) * abs(math.cos(a_stall_rad))
         cl_max = float(np.clip(cl0_cal + cl_alpha * a_stall_rad + cl_vortex_stall, 0.55, 1.65))
         cn_beta, cy_beta, cl_beta, cn_r_phys = _estimate_lateral_derivatives_full(
-            faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg
+            faces=faces, cg_m=cg_m, ref_area_m2=s_ref, ref_span_m=b_ref, dihedral_deg=dihedral_deg,
+            _pretriangulated=pretri_all,
         )
         # Geometry-scaled dynamic damping derivatives (normal-projected strip theory)
         cg_x_val = float(cg_m[0])
