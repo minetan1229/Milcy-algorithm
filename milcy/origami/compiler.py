@@ -66,8 +66,10 @@ def folded_nose_thickness_m(
 ) -> float:
     """Estimate physical folded nose/keel stack thickness [m] including paper springback."""
     n_folds = max(1, min(6, int(fold_count)))
+    # fc <= 4 halves the stack (2..16 plies); fc=5,6 add local collar/tuck folds (capped at 20 plies)
+    n_layers = (1 << n_folds) if n_folds <= 4 else 20
     t_sheet = paper_thickness_m(float(paper_gsm))
-    t_stack = float(springback_factor) * t_sheet * float(1 << n_folds)
+    t_stack = float(springback_factor) * t_sheet * float(n_layers)
     return max(float(min_thickness_m), min(float(max_thickness_m), t_stack))
 
 
