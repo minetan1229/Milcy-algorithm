@@ -84,27 +84,29 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             continue
         if g not in present_groups:
             present_groups.append(g)
-    # Order badges 1-to-1 with Page 2 macro manual sequence (nose_reinforce/nose_tuck follow elevon)
+    # Order badges 1-to-1 with Page 2 macro manual sequence (matches 3D compiler: fc=5,6 precede wing)
     canonical_order = (
         "body",
         "corner",
         "collar",
         "nose_lock",
+        "nose_reinforce",
+        "nose_tuck",
         "wing",
         "winglet",
         "elevon",
-        "nose_reinforce",
-        "nose_tuck",
     )
     ordered_groups = [g for g in canonical_order if g in present_groups] + [
         g for g in present_groups if g not in canonical_order
     ]
-    # Page 2 inserts "胴体キール折り (half-fold along center line)" right before "wing"
+    # Page 2 inserts "胴体キール折り (half-fold along center line)" right before post-keel folds
     idx = 0
+    keel_reserved = False
     mapping: Dict[str, str] = {}
     for g in ordered_groups:
-        if g == "wing":
+        if not keel_reserved and g in ("nose_reinforce", "nose_tuck", "wing"):
             idx += 1  # reserve badge for Step "胴体キール折り (半分に山折り)"
+            keel_reserved = True
         mapping[g] = badges[idx] if idx < len(badges) else f"({idx + 1})"
         idx += 1
     return mapping

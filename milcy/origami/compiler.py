@@ -794,7 +794,7 @@ class ParametricOrigamiCompiler:
 
         if p.fold_count >= 5:
             # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
+            # Applied before wing_folds (after nose_lock / body_keel_fold) so only the inner keel pocket tail folds strictly FORWARD (+X)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_col = make_reflection_matrix(
@@ -844,7 +844,7 @@ class ParametricOrigamiCompiler:
 
         if p.fold_count >= 6:
             # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
+            # Applied before wing_folds (after nose_lock / body_keel_fold) so only the inner keel corner-flap tail folds strictly FORWARD (+X)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_crn = make_reflection_matrix(
