@@ -42,6 +42,18 @@ def generate_openfoam_case(
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
         raise ValueError(f"Unsupported OpenFOAM solver '{solver}'. Use 'simpleFoam' or 'pimpleFoam'.")
+    for _name, _val in (("speed_mps", speed_mps), ("ref_area_m2", ref_area_m2), ("ref_chord_m", ref_chord_m), ("nu_m2_s", nu_m2_s)):
+        if isinstance(_val, bool) or not (math.isfinite(float(_val)) and float(_val) > 0.0):
+            raise ValueError(f"Invalid {_name}={_val!r}: must be finite and > 0")
+    for _name, _val in (("alpha_deg", alpha_deg), ("beta_deg", beta_deg)):
+        if isinstance(_val, bool) or not math.isfinite(float(_val)):
+            raise ValueError(f"Invalid {_name}={_val!r}: must be finite")
+    if len(cg_m) != 3 or any(isinstance(c, bool) or not math.isfinite(float(c)) for c in cg_m):
+        raise ValueError(f"Invalid cg_m={cg_m!r}: must be 3 finite floats")
+    if end_time is not None and (isinstance(end_time, bool) or not (math.isfinite(float(end_time)) and float(end_time) > 0.0)):
+        raise ValueError(f"Invalid end_time={end_time!r}: must be finite and > 0")
+    if n_surface_layers is not None and (isinstance(n_surface_layers, bool) or not isinstance(n_surface_layers, int) or n_surface_layers < 0):
+        raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
 
     src_stl = Path(stl_path)
     if not src_stl.exists():
@@ -670,6 +682,7 @@ def parse_openfoam_force_coeffs(
 
     rows: List[Tuple[float, float, float, float, float]] = []
     col_map: Dict[str, int] = {}
+    has_nonfinite = False
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line:
@@ -687,6 +700,7 @@ def parse_openfoam_force_coeffs(
         except ValueError:
             continue
         if not all(math.isfinite(x) for x in vals):
+            has_nonfinite = True
             continue
         if col_map and "cd" in col_map and "cl" in col_map:
             cd_i = col_map["cd"]
@@ -722,7 +736,20 @@ def parse_openfoam_force_coeffs(
     cm_pitch_mean = sum(r[2] for r in tail) * inv
     cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
-    converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
+    cm_pitch_std = math.sqrt(sum((r[2] - cm_pitch_mean) ** 2 for r in tail) * inv)
+    converged = (
+        1.0
+        if (
+            not has_nonfinite
+            and len(tail) >= 3
+            and cd_mean > 0.0
+            and abs(cl_mean) <= 5.0
+            and cd_std < 0.015
+            and cl_std < 0.03
+            and cm_pitch_std < 0.02
+        )
+        else 0.0
+    )
     roll_sign = -1.0 if body_frame_signs else 1.0
     lat_scale = (
         float(ref_chord_m) / max(float(ref_span_m), 1.0e-6)

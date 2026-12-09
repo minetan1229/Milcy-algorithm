@@ -972,3 +972,88 @@ def test_t04_calibration_kfold_and_finite_point_guards() -> None:
     # 4. Normal finite points with k_folds >= 2 remain valid
     cv = evaluate_calibration_kfold(pts, k_folds=2)
     assert cv["cv_cl_rmse"] >= 0.0 and cv["cv_cd_rmse"] >= 0.0
+
+
+def test_t05_openfoam_case_input_validation_and_convergence_gate(tmp_path: Path) -> None:
+    """T-05: generate_openfoam_case must reject invalid inputs; parse_openfoam_force_coeffs must reject NaN, zero/neg Cd, extreme Cl, and oscillating Cm."""
+    import pytest
+    from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
+
+    stl_path = tmp_path / "dummy.stl"
+    stl_path.write_text(
+        "solid dummy\n  facet normal 0 1 0\n    outer loop\n"
+        "      vertex 0 0 0\n      vertex 0.1 0 0\n      vertex 0 0 0.1\n"
+        "    endloop\n  endfacet\nendsolid dummy\n",
+        encoding="utf-8",
+    )
+
+    # 1. Invalid inputs to generate_openfoam_case must raise ValueError
+    invalid_cases = [
+        dict(speed_mps=-5.0),
+        dict(speed_mps=0.0),
+        dict(speed_mps=float("nan")),
+        dict(ref_area_m2=0.0),
+        dict(ref_chord_m=-0.1),
+        dict(alpha_deg=float("nan")),
+        dict(nu_m2_s=0.0),
+    ]
+    for idx, kw in enumerate(invalid_cases):
+        with pytest.raises(ValueError):
+            generate_openfoam_case(stl_path=stl_path, case_dir=tmp_path / f"bad_{idx}", **kw)
+
+    # 2. Unconverged / unphysical forceCoeffs files must produce converged == 0.0
+    bad_dats = {
+        "neg_cd_osc_cm": (
+            "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+            "100 -0.5 0.0 12.5 0.0 9.999 0.0\n"
+            "101 -0.5 0.0 12.5 0.0 -9.999 0.0\n"
+            "102 -0.5 0.0 12.5 0.0 9.999 0.0\n"
+            "103 -0.5 0.0 12.5 0.0 -9.999 0.0\n"
+        ),
+        "osc_cm_only": (
+            "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+            "100 0.03 0.0 0.15 0.0 0.5 0.0\n"
+            "101 0.03 0.0 0.15 0.0 -0.5 0.0\n"
+            "102 0.03 0.0 0.15 0.0 0.5 0.0\n"
+            "103 0.03 0.0 0.15 0.0 -0.5 0.0\n"
+        ),
+        "extreme_cl": (
+            "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+            "100 0.03 0.0 6.0 0.0 -0.01 0.0\n"
+            "101 0.03 0.0 6.0 0.0 -0.01 0.0\n"
+            "102 0.03 0.0 6.0 0.0 -0.01 0.0\n"
+            "103 0.03 0.0 6.0 0.0 -0.01 0.0\n"
+        ),
+        "nan_row": (
+            "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+            "100 nan 0.0 0.10 0.0 -0.01 0.0\n"
+            "101 0.03 0.0 0.10 0.0 -0.01 0.0\n"
+            "102 0.03 0.0 0.10 0.0 -0.01 0.0\n"
+            "103 0.03 0.0 0.10 0.0 -0.01 0.0\n"
+        ),
+        "all_zero": (
+            "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+            "100 0.0 0.0 0.0 0.0 0.0 0.0\n"
+            "101 0.0 0.0 0.0 0.0 0.0 0.0\n"
+            "102 0.0 0.0 0.0 0.0 0.0 0.0\n"
+            "103 0.0 0.0 0.0 0.0 0.0 0.0\n"
+        ),
+    }
+    for name, body in bad_dats.items():
+        p = tmp_path / f"{name}.dat"
+        p.write_text(body, encoding="utf-8")
+        res = parse_openfoam_force_coeffs(p, tail_fraction=1.0)
+        assert res["converged"] == 0.0, f"Expected converged=0.0 for {name}, got {res}"
+
+    # 3. Clean converged data still passes
+    good_p = tmp_path / "good.dat"
+    good_p.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.031 0.0 0.150 0.0 -0.010 0.0\n"
+        "101 0.031 0.0 0.151 0.0 -0.010 0.0\n"
+        "102 0.031 0.0 0.150 0.0 -0.011 0.0\n"
+        "103 0.031 0.0 0.151 0.0 -0.010 0.0\n",
+        encoding="utf-8",
+    )
+    res_good = parse_openfoam_force_coeffs(good_p, tail_fraction=1.0)
+    assert res_good["converged"] == 1.0
