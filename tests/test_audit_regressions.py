@@ -1104,3 +1104,34 @@ def test_t06_deterministic_score_guards_and_anchor() -> None:
     # 4. Non-normal statuses rejected
     for bad_status in ("rejected", "degenerate_mesh", "aeroelastic_buckled", "unknown_error"):
         assert EvaluationMetric(**{**base_kw, "status": bad_status}).deterministic_score == 0.0
+
+
+def test_t07_validate_tier0_rejects_non_finite_all_config_fields() -> None:
+    """T-07: validate_tier0 must reject NaN/Inf across all ParametricOrigamiConfig fields including deprecated/tuple fields."""
+    import json
+    from milcy.interfaces import ParametricKeelSpec, ParametricNoseSpec
+    from milcy.search.grid import MAPElitesGridArchive
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+
+    # Sanity check: default config remains valid and strictly JSON-compliant
+    c_ok = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="t07-ok")
+    assert c_ok.metadata.get("tier0_valid") is True
+    json.dumps(c_ok.to_dict(), allow_nan=False)
+
+    bad_cases = [
+        ("lock_fold_nan", ParametricOrigamiConfig(keel=ParametricKeelSpec(has_lock_fold=True, lock_fold_angle_deg=float("nan")))),
+        ("lock_fold_inf", ParametricOrigamiConfig(keel=ParametricKeelSpec(has_lock_fold=True, lock_fold_angle_deg=float("inf")))),
+        ("keel_layers_nan", ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_layers=float("nan")))),
+        ("keel_layers_ninf", ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_layers=float("-inf")))),
+        ("fold_angles_nan", ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_angles_deg=(float("nan"), 180.0)))),
+        ("fold_angles_inf", ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_angles_deg=(180.0, float("inf"))))),
+    ]
+    for label, cfg in bad_cases:
+        arc = MAPElitesGridArchive()
+        cand = adapter.compile_candidate(cfg, candidate_id=f"t07-{label}")
+        assert cand.metadata.get("tier0_valid") is False, f"{label} should fail Tier 0"
+        cand.benchmark = bench.evaluate(cand)
+        assert cand.benchmark.valid is False, f"{label} should fail benchmark"
+        assert arc.add_candidate(cand) is False, f"{label} must not enter archive"

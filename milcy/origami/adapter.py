@@ -8,6 +8,7 @@ Navigation Guide:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import uuid
 import numpy as np
@@ -712,6 +713,34 @@ def validate_tier0(
                 reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
             elif fname == "nose.fold_count" and fnum != int(fnum):
                 reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
+
+        checked_names = {fname for fname, _ in cfg_fields}
+
+        def _check_config_finite(obj: Any, prefix: str = "") -> None:
+            if obj is None or isinstance(obj, (bool, np.bool_, str, bytes)):
+                return
+            if isinstance(obj, (int, float, np.integer, np.floating)):
+                if prefix not in checked_names and not math.isfinite(float(obj)):
+                    reasons.append(f"Non-finite config parameter {prefix}: {obj!r}")
+                return
+            if isinstance(obj, (tuple, list)):
+                for idx, item in enumerate(obj):
+                    _check_config_finite(item, f"{prefix}[{idx}]")
+                return
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    _check_config_finite(v, f"{prefix}.{k}" if prefix else str(k))
+                return
+            if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+                for f in dataclasses.fields(obj):
+                    _check_config_finite(getattr(obj, f.name), f"{prefix}.{f.name}" if prefix else f.name)
+                return
+            if hasattr(obj, "__dict__"):
+                for k, v in vars(obj).items():
+                    if not str(k).startswith("_"):
+                        _check_config_finite(v, f"{prefix}.{k}" if prefix else str(k))
+
+        _check_config_finite(cfg)
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
