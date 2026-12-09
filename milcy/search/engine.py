@@ -81,9 +81,8 @@ class MAPElitesEngine:
         prev_score = prev_local.benchmark.composite_score if (prev_local and prev_local.benchmark) else -1.0
         if bench.composite_score > prev_score + self.archive.min_improvement_eps:
             self._islands[island_idx][b_idx] = candidate
-            self._island_curiosity[island_idx][b_idx] = min(
-                5.0, self._island_curiosity[island_idx].get(b_idx, 0.0) + 1.0
-            )
+            if prev_local is None:
+                self._island_curiosity[island_idx].setdefault(b_idx, 1.0)
 
     def _select_parent_curiosity(
         self, island_idx: int
@@ -94,16 +93,22 @@ class MAPElitesEngine:
             if not self.archive.cells:
                 return None, None
             keys = list(self.archive.cells.keys())
+            if len(keys) > 1 and self.rng.random() < 0.20:
+                chosen_key = self.rng.choice(keys)
+                return chosen_key, self.archive.cells[chosen_key][1]
             weights = [
-                math.exp(max(-5.0, min(5.0, self.archive.curiosity.get(k, 0.0)))) for k in keys
+                math.exp(max(-5.0, min(5.0, self.archive.curiosity.get(k, 0.0))) / 2.5) for k in keys
             ]
             chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
             return chosen_key, self.archive.cells[chosen_key][1]
 
         keys = list(pool.keys())
+        if len(keys) > 1 and self.rng.random() < 0.20:
+            chosen_key = self.rng.choice(keys)
+            return chosen_key, pool[chosen_key]
         local_cur = self._island_curiosity[island_idx]
         weights = [
-            math.exp(max(-5.0, min(5.0, local_cur.get(k, 0.0)))) for k in keys
+            math.exp(max(-5.0, min(5.0, local_cur.get(k, 0.0))) / 2.5) for k in keys
         ]
         chosen_key = self.rng.choices(keys, weights=weights, k=1)[0]
         return chosen_key, pool[chosen_key]
@@ -133,13 +138,17 @@ class MAPElitesEngine:
                 existing.benchmark.composite_score if (existing and existing.benchmark) else -1.0
             )
             cand_score = cand.benchmark.composite_score if cand.benchmark else 0.0
-            if cand_score > existing_score:
+            if cand_score > existing_score + self.archive.min_improvement_eps:
                 self._islands[target_idx][b_idx] = cand
+                self._island_curiosity[target_idx][b_idx] = max(
+                    1.0, self._island_curiosity[target_idx].get(b_idx, 0.0)
+                )
 
     def bootstrap_population(self, count: int = 5, mcts_iterations: int = 30) -> None:
         """Seed the archive and islands using high-quality MCTS skeletons."""
         mcts = MCTSOrigamiGenerator(adapter=self.adapter, seed=self.rng.randint(1, 100000))
         seeds = mcts.search_valid_candidates(iterations=mcts_iterations, top_k=count)
+        valid_seeds: List[Tuple[int, AircraftCandidate]] = []
         for idx, raw_seed in enumerate(seeds):
             # Recompile with deterministic ID and full macro_steps for reproducibility & A4 export
             candidate = self.adapter.compile_candidate(
@@ -149,12 +158,22 @@ class MAPElitesEngine:
             )
             valid, _ = validate_tier0(candidate)
             if valid:
-                self.benchmark.evaluate_candidate(candidate)
+                valid_seeds.append((idx, candidate))
+            else:
+                self.surrogate.observe(raw_seed.config, 0.0, feasible=False)
+        if valid_seeds:
+            seed_cands = [c for _, c in valid_seeds]
+            if hasattr(self.benchmark, "evaluate_batch"):
+                self.benchmark.evaluate_batch(seed_cands)
+            else:
+                for c in seed_cands:
+                    self.benchmark.evaluate_candidate(c)
+            for idx, candidate in valid_seeds:
                 bench_ok = bool(candidate.benchmark and candidate.benchmark.valid)
-                obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
+                obs_score = candidate.benchmark.composite_score if (candidate.benchmark is not None and candidate.benchmark.valid) else 0.0
                 self.surrogate.observe(candidate.config, obs_score, feasible=bench_ok)
                 self.archive.add_candidate(candidate)
-                if candidate.descriptor is not None and candidate.benchmark is not None and candidate.benchmark.valid:
+                if candidate.descriptor is not None and bench_ok:
                     self._update_island(idx % self.num_islands, candidate)
 
         # Ensure at least one statically stable nose-ballasted seed enters the initial archive
@@ -304,6 +323,7 @@ class MAPElitesEngine:
             float(mutation_rate) if mutation_rate is not None else self.mutation_rate
         )
         stagnation_steps = 0
+        batch_idx = 0
         while done < iterations:
             step_n = min(bsize, iterations - done)
             if not self.archive.cells:
@@ -343,7 +363,7 @@ class MAPElitesEngine:
                 active_islands = sorted(by_island.keys())
                 quotas = {isl: 0 for isl in active_islands}
                 for q_i in range(ucb_k):
-                    isl = active_islands[q_i % len(active_islands)]
+                    isl = active_islands[(batch_idx + q_i) % len(active_islands)]
                     quotas[isl] += 1
                 top_idxs: List[int] = []
                 for isl in active_islands:
@@ -394,7 +414,8 @@ class MAPElitesEngine:
                     self._update_island(island_idx, c)
                     if improved:
                         batch_improved = True
-            stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
+            stagnation_steps = 0 if batch_improved else (stagnation_steps + max(1, len(batch_items)))
+            batch_idx += 1
 
             prev_bucket = done // self.migration_interval
             done += step_n

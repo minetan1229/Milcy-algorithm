@@ -9,6 +9,7 @@ Physics guardrail:
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -73,7 +74,12 @@ class RBFSurrogateModel:
         self._feas_xs: List[np.ndarray] = []
         self._feas_ys: List[float] = []
         self._dirty: bool = False
+        self._feas_dirty: bool = False
         self._X_fit: np.ndarray = np.empty((0, 14), dtype=np.float64)
+        self._X_feas_fit: np.ndarray = np.empty((0, 14), dtype=np.float64)
+        self._y_feas_fit: np.ndarray = np.empty((0,), dtype=np.float64)
+        self._active_mask: np.ndarray = np.ones((14,), dtype=bool)
+        self._eff_length_scale: float = self.length_scale
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
         self._alpha: np.ndarray = np.empty((0,), dtype=np.float64)
         self._y_mean: float = 0.0
@@ -97,6 +103,7 @@ class RBFSurrogateModel:
         if len(self._feas_ys) > self.max_samples:
             self._feas_xs = self._feas_xs[-self.max_samples :]
             self._feas_ys = self._feas_ys[-self.max_samples :]
+        self._feas_dirty = True
         if not feasible or not np.isfinite(score):
             return
         self._xs.append(feat)
@@ -117,27 +124,57 @@ class RBFSurrogateModel:
             self._ys = [self._ys[i] for i in keep_idxs]
         self._dirty = True
 
-    def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    def _kernel(
+        self,
+        a: np.ndarray,
+        b: np.ndarray,
+        length_scale: Optional[float] = None,
+    ) -> np.ndarray:
+        ls = self._eff_length_scale if length_scale is None else max(float(length_scale), 1.0e-3)
         aa = np.sum(a * a, axis=1, keepdims=True)
         bb = aa.T if (a is b) else np.sum(b * b, axis=1, keepdims=True).T
         sq_dist = np.maximum(aa + bb - 2.0 * (a @ b.T), 0.0)
         if a is b:
             np.fill_diagonal(sq_dist, 0.0)
-        return np.exp(-0.5 * sq_dist / (self.length_scale * self.length_scale))
+        return np.exp(-0.5 * sq_dist / (ls * ls))
+
+    @staticmethod
+    def _compute_active_mask_and_ls(X: np.ndarray, default_ls: float) -> Tuple[np.ndarray, float]:
+        if X.shape[0] < 4:
+            return np.ones((X.shape[1],), dtype=bool), default_ls
+        col_std = np.std(X, axis=0)
+        mask = col_std > 1.0e-8
+        if not np.any(mask):
+            return np.ones((X.shape[1],), dtype=bool), default_ls
+        X_act = X[:, mask]
+        aa = np.sum(X_act * X_act, axis=1, keepdims=True)
+        sq_dist = np.maximum(aa + aa.T - 2.0 * (X_act @ X_act.T), 0.0)
+        triu = sq_dist[np.triu_indices(X_act.shape[0], k=1)]
+        pos = triu[triu > 1.0e-9]
+        if pos.size == 0:
+            return mask, default_ls
+        med_sq = float(np.median(pos))
+        eff_ls = max(0.25, min(2.0, math.sqrt(0.5 * med_sq)))
+        return mask, eff_ls
 
     def _fit_if_needed(self) -> bool:
         if not self.is_ready:
             return False
         if not self._dirty and self._L.shape[0] == len(self._ys):
             return True
-        X = np.stack(self._xs, axis=0)
+        X_full = np.stack(self._xs, axis=0)
         y = np.asarray(self._ys, dtype=np.float64)
         self._y_mean = float(np.mean(y))
         y_std = float(np.std(y))
         self._y_std = y_std if y_std > 1.0e-6 else 1.0
         y_norm = (y - self._y_mean) / self._y_std
 
-        K = self._kernel(X, X)
+        mask, eff_ls = self._compute_active_mask_and_ls(X_full, self.length_scale)
+        self._active_mask = mask
+        self._eff_length_scale = eff_ls
+        X = X_full[:, mask]
+
+        K = self._kernel(X, X, length_scale=eff_ls)
         K[np.diag_indices_from(K)] += self.noise_var
         try:
             L = np.linalg.cholesky(K)
@@ -167,8 +204,8 @@ class RBFSurrogateModel:
 
         Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
         finite_mask = np.all(np.isfinite(Xq), axis=1)
-        Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
-        K_star = self._kernel(Xq_safe, self._X_fit)  # (n, N)
+        Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)[:, self._active_mask]
+        K_star = self._kernel(Xq_safe, self._X_fit, length_scale=self._eff_length_scale)  # (n, N)
         mu_norm = K_star @ self._alpha
         v = solve_triangular(self._L, K_star.T, lower=True, check_finite=False)  # (N, n)
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
@@ -192,9 +229,14 @@ class RBFSurrogateModel:
         Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
         finite_mask = np.all(np.isfinite(Xq), axis=1)
         Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
-        Xf = np.stack(self._feas_xs, axis=0)
-        yf = np.asarray(self._feas_ys, dtype=np.float64)
-        W = self._kernel(Xq_safe, Xf)  # (n, M)
+        if self._feas_dirty or self._X_feas_fit.shape[0] != len(self._feas_ys):
+            self._X_feas_fit = np.stack(self._feas_xs, axis=0)
+            self._y_feas_fit = np.asarray(self._feas_ys, dtype=np.float64)
+            self._feas_dirty = False
+        Xf_full = self._X_feas_fit
+        yf = self._y_feas_fit
+        mask, eff_ls = self._compute_active_mask_and_ls(Xf_full, self.length_scale)
+        W = self._kernel(Xq_safe[:, mask], Xf_full[:, mask], length_scale=eff_ls)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
         alpha0, beta0 = 0.4, 0.2

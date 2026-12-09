@@ -37,6 +37,22 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
     )
 
 
+def _normalized_param_vec(cfg: ParametricOrigamiConfig) -> Tuple[float, ...]:
+    """Normalized parameter vector for diversity-aware top_k selection."""
+    elev_mean = 0.5 * (float(cfg.wing.elevon_left_deg) + float(cfg.wing.elevon_right_deg))
+    return (
+        (float(cfg.nose.fold_count) - 3.0) / 2.0,
+        (float(cfg.nose.taper_ratio) - 0.45) / 0.40,
+        (float(cfg.nose.nose_length_ratio) - 0.22) / 0.20,
+        (float(cfg.keel.keel_depth_ratio) - 0.06) / 0.08,
+        (float(cfg.wing.wingspan_ratio) - 0.55) / 0.33,
+        float(cfg.wing.dihedral_deg) / 8.0,
+        (elev_mean + 4.0) / 12.0,
+        (float(cfg.wing.winglet_angle_deg) - 15.0) / 65.0,
+        1.0 if cfg.wing.has_winglet else 0.0,
+    )
+
+
 @dataclass
 class MCTSNode:
     """A node in the origami fold parameter search tree with UCB1-Tuned stats."""
@@ -134,33 +150,51 @@ class MCTSOrigamiGenerator:
             rejection_reasons=(),
         ), candidate
 
-    def _expand_node(self, node: MCTSNode, visited_keys: Optional[Set[Tuple[Any, ...]]] = None) -> None:
-        """Expand node with bidirectional symmetric actions preserving all fields."""
+    def _expand_node(
+        self,
+        node: MCTSNode,
+        visited_keys: Optional[Set[Tuple[Any, ...]]] = None,
+        max_new: Optional[int] = 5,
+    ) -> None:
+        """Expand node with progressive widening over bidirectional symmetric actions."""
         base = node.config
+        elev_sym = 0.5 * (float(base.wing.elevon_left_deg) + float(base.wing.elevon_right_deg))
 
         raw_variations: List[Tuple[str, ParametricOrigamiConfig]] = [
-            # Phase 1 Nose variations
+            # Phase 1 Nose variations (nose_length_ratio aligned to mutation.py [0.22, 0.42])
             ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(5, base.nose.fold_count + 1)))),
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
-            ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
+            ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.42, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
             # Phase 2 Keel variations
             ("keel_deeper", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02)))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),
-            # Phase 3 Wing variations
+            # Phase 3 Wing, elevon & winglet variations
             ("wing_higher_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=min(0.88, base.wing.wingspan_ratio + 0.06)))),
             ("wing_lower_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=max(0.55, base.wing.wingspan_ratio - 0.06)))),
             ("wing_more_dihedral", replace(base, wing=replace(base.wing, dihedral_deg=min(8.0, base.wing.dihedral_deg + 1.5)))),
             ("wing_less_dihedral", replace(base, wing=replace(base.wing, dihedral_deg=max(0.0, base.wing.dihedral_deg - 1.5)))),
+            ("wing_elevon_up", replace(base, wing=replace(base.wing, elevon_left_deg=min(8.0, elev_sym + 1.5), elevon_right_deg=min(8.0, elev_sym + 1.5)))),
+            ("wing_elevon_down", replace(base, wing=replace(base.wing, elevon_left_deg=max(-4.0, elev_sym - 1.5), elevon_right_deg=max(-4.0, elev_sym - 1.5)))),
+            ("winglet_steeper", replace(base, wing=replace(base.wing, winglet_angle_deg=min(80.0, base.wing.winglet_angle_deg + 12.0)))),
+            ("winglet_flatter", replace(base, wing=replace(base.wing, winglet_angle_deg=max(15.0, base.wing.winglet_angle_deg - 12.0)))),
         ]
 
+        candidates_new: List[Tuple[str, ParametricOrigamiConfig, Tuple[Any, ...]]] = []
         for desc, cfg in raw_variations:
             key = _config_key(cfg)
+            if visited_keys is not None and key in visited_keys:
+                continue
+            candidates_new.append((desc, cfg, key))
+
+        if max_new is not None and len(candidates_new) > max_new:
+            self.rng.shuffle(candidates_new)
+            candidates_new = candidates_new[: max(1, int(max_new))]
+
+        for desc, cfg, key in candidates_new:
             if visited_keys is not None:
-                if key in visited_keys:
-                    continue
                 visited_keys.add(key)
             node.children.append(MCTSNode(config=cfg, parent=node, action_desc=desc))
 
@@ -169,7 +203,7 @@ class MCTSOrigamiGenerator:
         iterations: int = 50,
         top_k: int = 5,
     ) -> List[AircraftCandidate]:
-        """Run UCB1-Tuned MCTS search and return diverse Tier-0 compliant candidates."""
+        """Run UCB1-Tuned MCTS search with progressive widening and return diverse Tier-0 candidates."""
         root_cfg = ParametricOrigamiConfig()
         root = MCTSNode(config=root_cfg)
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
@@ -178,12 +212,24 @@ class MCTSOrigamiGenerator:
         for _ in range(iterations):
             curr = root
             while curr.children:
+                unvisited = [c for c in curr.children if c.visits == 0]
+                if unvisited:
+                    curr = self.rng.choice(unvisited)
+                    break
+                widen_cap = 5 + int(math.sqrt(max(curr.visits, 0)))
+                if len(curr.children) < widen_cap and self.rng.random() < 0.30:
+                    before_n = len(curr.children)
+                    self._expand_node(curr, visited_keys, max_new=1)
+                    if len(curr.children) > before_n:
+                        curr = curr.children[-1]
+                        break
                 curr = max(curr.children, key=lambda c: c.ucb1)
-
-            if curr.visits > 0 or curr == root:
-                self._expand_node(curr, visited_keys)
-                if curr.children:
-                    curr = self.rng.choice(curr.children)
+            else:
+                if curr.visits > 0 or curr == root:
+                    before_n = len(curr.children)
+                    self._expand_node(curr, visited_keys, max_new=5)
+                    if len(curr.children) > before_n:
+                        curr = self.rng.choice(curr.children[before_n:])
 
             # 3. Simulation / Geometric Rollout
             score, cand = self.evaluate_leaf_geometry(curr.config)
@@ -200,15 +246,36 @@ class MCTSOrigamiGenerator:
                 p = p.parent
 
         best_candidates.sort(key=lambda item: item[0], reverse=True)
-        unique_results: List[AircraftCandidate] = []
+        unique_pool: List[Tuple[float, AircraftCandidate, Tuple[float, ...]]] = []
         seen_keys: Set[Tuple[Any, ...]] = set()
-        for _, cand in best_candidates:
+        for val, cand in best_candidates:
             key = _config_key(cand.config)
             if key not in seen_keys:
                 seen_keys.add(key)
-                unique_results.append(cand)
-            if len(unique_results) >= top_k:
-                break
+                unique_pool.append((val, cand, _normalized_param_vec(cand.config)))
+
+        unique_results: List[AircraftCandidate] = []
+        if unique_pool:
+            selected_vecs: List[Tuple[float, ...]] = [unique_pool[0][2]]
+            unique_results.append(unique_pool[0][1])
+            remaining = unique_pool[1:]
+            max_val = max(unique_pool[0][0], 1.0e-6)
+            while remaining and len(unique_results) < top_k:
+                best_idx = 0
+                best_obj = -1.0
+                for idx, (val, _, vec) in enumerate(remaining):
+                    min_dist = min(
+                        math.sqrt(sum((a - b) ** 2 for a, b in zip(vec, sv)))
+                        for sv in selected_vecs
+                    )
+                    # Blend normalized geometric quality with farthest-point diversity
+                    obj = 0.35 * (val / max_val) + 0.65 * min(1.0, min_dist / 0.8)
+                    if obj > best_obj:
+                        best_obj = obj
+                        best_idx = idx
+                _, chosen_cand, chosen_vec = remaining.pop(best_idx)
+                unique_results.append(chosen_cand)
+                selected_vecs.append(chosen_vec)
 
         if not unique_results:
             fallback = self.adapter.compile_candidate(ParametricOrigamiConfig())
