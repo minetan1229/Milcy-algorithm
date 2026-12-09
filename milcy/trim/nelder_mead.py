@@ -143,7 +143,7 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
-            return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
+            return (1.0 + barrier_penalty, (float(elevon), float(dihedral)), cand)
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
         else:
@@ -154,10 +154,10 @@ class NelderMeadTrimOptimizer:
             if (bench.valid and math.isfinite(bench.composite_score))
             else 0.0
         )
-        # Returned coordinates are already projected onto the feasible box, so store pure
-        # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
+        # Preserve unprojected coordinates alongside penalized cost so simplex vertices outside
+        # the box remain distinct from boundary points and do not collapse onto a 1D boundary face.
         cost = -score + barrier_penalty
-        return cost, (clamped_e, clamped_d), cand
+        return cost, (float(elevon), float(dihedral)), cand
 
     def _build_simplex(
         self,

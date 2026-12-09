@@ -252,8 +252,9 @@ class MAPElitesEngine:
                 continue
 
             self.benchmark.evaluate_candidate(candidate)
-            obs_score = candidate.benchmark.composite_score if (candidate.benchmark and candidate.benchmark.valid) else 0.0
-            self.surrogate.observe(candidate.config, obs_score)
+            is_valid = bool(candidate.benchmark is not None and candidate.benchmark.valid)
+            obs_score = candidate.benchmark.composite_score if (candidate.benchmark is not None and candidate.benchmark.valid) else 0.0
+            self.surrogate.observe(candidate.config, obs_score, feasible=is_valid)
             improved = self.archive.add_candidate(candidate)
             self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
 
@@ -382,8 +383,9 @@ class MAPElitesEngine:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
                 for island_idx, parent_bin, c in batch_items:
-                    obs_score = c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0
-                    self.surrogate.observe(c.config, obs_score)
+                    is_valid = bool(c.benchmark is not None and c.benchmark.valid)
+                    obs_score = c.benchmark.composite_score if (c.benchmark is not None and c.benchmark.valid) else 0.0
+                    self.surrogate.observe(c.config, obs_score, feasible=is_valid)
                     improved = self.archive.add_candidate(c)
                     self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
                     self._update_island(island_idx, c)

@@ -938,3 +938,44 @@ def test_t04_paper_benchmarks_uniform_random_archive_ssot_and_holm_effects() -> 
     assert abs(adj[0] - 0.03) < 1e-12
     assert abs(adj[2] - 0.06) < 1e-12
     assert abs(adj[1] - 0.06) < 1e-12
+
+
+def test_t05_surrogate_6dof_failure_feasibility_and_nelder_mead_unprojected_coords() -> None:
+    """T-05: 6DoF failure must register feasible=False in surrogate, and Nelder-Mead must keep unprojected coords for penalized out-of-box points."""
+    from milcy.interfaces import FlightBenchmarkResult, EvaluationMetric, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    class _Fail6DoFBenchmark:
+        def evaluate_candidate(self, cand):
+            bad = EvaluationMetric(speed_mps=6.0, distance_m=0.0, flight_time_s=0.1, max_ld_ratio=1.0, steady_glide_fraction=0.0, stability=0.0, max_altitude_m=1.5, landed=False, crashed=True, diverged=False, status="crashed")
+            cand.benchmark = FlightBenchmarkResult(low_speed=bad, mid_speed=bad, composite_score=0.0, valid=False)
+            return cand.benchmark
+
+    arch = MAPElitesGridArchive()
+    engine = MAPElitesEngine(archive=arch, adapter=OrigamiAdapter(), benchmark=_Fail6DoFBenchmark(), seed=42, use_surrogate=True)
+    # Seed archive with one dummy valid elite so run_iterations mutates and evaluates
+    base = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="seed-0")
+    ok_m = EvaluationMetric(speed_mps=6.0, distance_m=8.0, flight_time_s=2.0, max_ld_ratio=5.0, steady_glide_fraction=0.8, stability=0.9, max_altitude_m=1.5, landed=True, crashed=False, diverged=False, status="landed")
+    base.benchmark = FlightBenchmarkResult(low_speed=ok_m, mid_speed=ok_m, composite_score=0.5, valid=True)
+    arch.add_candidate(base)
+    engine.run_iterations(3)
+    # Every failed 6DoF evaluation must be observed with feasible=False (label 0.0)
+    assert len(engine.surrogate._feas_ys) > 0
+    assert any(v == 0.0 for v in engine.surrogate._feas_ys)
+
+    # Nelder-Mead: out-of-bounds point must return unprojected coordinate matching its penalized cost
+    opt = NelderMeadTrimOptimizer(
+        adapter=OrigamiAdapter(),
+        benchmark=_Fail6DoFBenchmark(),
+        elevon_bounds=(-4.0, 8.0),
+        dihedral_bounds=(0.0, 8.0),
+        high_fidelity=False,
+    )
+    cost_oob, pt_oob, _ = opt._evaluate_point(10.0, 2.0, base)
+    cost_bnd, pt_bnd, _ = opt._evaluate_point(8.0, 2.0, base)
+    assert pt_oob == (10.0, 2.0)
+    assert pt_bnd == (8.0, 2.0)
+    assert cost_oob > cost_bnd
