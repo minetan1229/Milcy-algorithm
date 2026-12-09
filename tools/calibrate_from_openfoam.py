@@ -148,6 +148,52 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
     ]
 
 
+def _low_ar_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, List[Tuple[float, float]]]]:
+    """Return 2 low-AR portrait-A4 airframes matching the 21-case OpenFOAM calibration suite."""
+    sweeps = [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)]
+    return [
+        (
+            "cal_low_ar_dart_070",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.45,
+                    dihedral_deg=2.5,
+                    elevon_left_deg=1.5,
+                    elevon_right_deg=1.5,
+                    has_winglet=True,
+                    winglet_angle_deg=75.0,
+                ),
+                paper_gsm=80.0,
+            ),
+            list(sweeps),
+        ),
+        (
+            "cal_low_ar_dart_080",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.45,
+                    dihedral_deg=2.5,
+                    elevon_left_deg=1.5,
+                    elevon_right_deg=1.5,
+                    has_winglet=True,
+                    winglet_angle_deg=75.0,
+                ),
+                paper_gsm=80.0,
+            ),
+            list(sweeps),
+        ),
+    ]
+
+
+def _full_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, List[Tuple[float, float]]]]:
+    """Return full 7-airframe x 3-point (21-case) calibration suite."""
+    return list(_default_calibration_suite()) + _low_ar_calibration_suite()
+
+
 def compute_raw_vlm_x_ac_rel(
     raw_vlm: VLMSolver,
     panels: List[VLMPanel],
@@ -243,7 +289,7 @@ def run_openfoam_calibration(
     case_logs: List[Dict[str, Any]] = []
     skipped_unconverged: List[Dict[str, Any]] = []
 
-    for cid, cfg, sweeps in _default_calibration_suite():
+    for cid, cfg, sweeps in _full_calibration_suite():
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
         geom = cand.geometry
         if geom is None:
@@ -429,6 +475,7 @@ def refit_from_openfoam_report(
     report_path: Path,
     output_report_path: Optional[Path] = None,
     write_config: bool = True,
+    allow_geometry_mismatch: bool = False,
 ) -> Dict[str, Any]:
     """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths using current HEAD VLM."""
     existing = json.loads(report_path.read_text(encoding="utf-8"))
@@ -456,7 +503,7 @@ def refit_from_openfoam_report(
     points: List[CFDCalibrationPoint] = []
     case_logs: List[Dict[str, Any]] = []
 
-    for cid, cfg, sweeps in _default_calibration_suite():
+    for cid, cfg, sweeps in _full_calibration_suite():
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
         geom = cand.geometry
         if geom is None:
@@ -480,6 +527,17 @@ def refit_from_openfoam_report(
             rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
             if rec is None:
                 raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
+            if not allow_geometry_mismatch:
+                rec_ar = rec.get("ar")
+                rec_xac = rec.get("vlm_x_ac_rel")
+                if (rec_ar is not None and abs(ar - float(rec_ar)) > 0.03) or (
+                    rec_xac is not None and abs(vlm_x_ac_rel - float(rec_xac)) > 0.02
+                ):
+                    raise ValueError(
+                        f"Geometry mismatch for {cid} ({speed_mps}m/s, {alpha_deg}deg): "
+                        f"HEAD (AR={ar:.3f}, x_ac={vlm_x_ac_rel:.4f}) vs report (AR={rec_ar}, x_ac={rec_xac}). "
+                        "Refusing to pair legacy CFD truths with changed geometry."
+                    )
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
             )
