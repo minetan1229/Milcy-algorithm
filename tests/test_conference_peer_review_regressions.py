@@ -565,3 +565,34 @@ def test_to09_search_domain_excludes_invalid_wingspan_corner() -> None:
     corner_cand = adapter.compile_candidate(hi_cfg, candidate_id="to09-corner")
     ok, reasons = validate_tier0(corner_cand)
     assert ok, f"New domain corner (ws=0.86, nl=0.22) failed Tier-0: {reasons}"
+
+
+def test_qa16_paper_benchmarks_uniform_random_holm_cliffs_and_6dof_accounting(tmp_path) -> None:
+    """QA-16: Paper benchmarks must sample random_search uniformly and emit Holm-Bonferroni, Cliff's delta, and 6DoF flight counts."""
+    import random
+    from tools.run_paper_benchmarks import _cliffs_delta, _holm_bonferroni, _sample_uniform_config, run_paper_benchmarks
+
+    rng = random.Random(123)
+    samples = [_sample_uniform_config(rng) for _ in range(40)]
+    spans = [c.wing.wingspan_ratio for c in samples]
+    assert min(spans) < 0.62 and max(spans) > 0.80 and max(spans) <= 0.86
+
+    assert abs(_cliffs_delta([3.0, 4.0], [1.0, 2.0]) - 1.0) < 1.0e-12
+    adj = _holm_bonferroni({"a": 0.01, "b": 0.04, "c": 0.20})
+    assert abs(adj["a"] - 0.03) < 1.0e-12 and abs(adj["b"] - 0.08) < 1.0e-12
+
+    rep = run_paper_benchmarks(
+        seeds=(42, 43),
+        iterations=2,
+        bootstrap_count=2,
+        mcts_iterations=2,
+        batch_size=2,
+        duration_s=1.0,
+        variants=("full_milcy", "no_perturbation", "random_search"),
+        output_dir=tmp_path,
+    )
+    for v in ("full_milcy", "no_perturbation", "random_search"):
+        assert rep["summary"][v]["total_6dof_flights"]["mean"] > 0.0
+    for v in ("no_perturbation", "random_search"):
+        sv = rep["summary"][v]
+        assert "holm_p_vs_full_best" in sv and "cliffs_delta_vs_full_best" in sv

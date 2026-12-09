@@ -42,7 +42,6 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import mutate_parametric_config
 
 
 def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
@@ -137,20 +136,66 @@ def _evaluate_top_robustness(
     return float(rep.overall_robustness_score)
 
 
+def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
+    """Sample uniformly across the legal parametric origami search domain."""
+    elevon = rng.uniform(-4.0, 8.0)
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=rng.choice((3, 4, 5)),
+            taper_ratio=rng.uniform(0.45, 0.85),
+            nose_length_ratio=rng.uniform(0.22, 0.42),
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.06, 0.14)),
+        wing=ParametricWingSpec(
+            wingspan_ratio=rng.uniform(0.55, 0.86),
+            dihedral_deg=rng.uniform(0.0, 8.0),
+            elevon_left_deg=elevon,
+            elevon_right_deg=elevon,
+            has_winglet=rng.choice((False, True)),
+            winglet_angle_deg=rng.uniform(20.0, 75.0),
+        ),
+        paper_gsm=80.0,
+    )
+
+
+def _cliffs_delta(x: Sequence[float], y: Sequence[float]) -> float:
+    """Non-parametric Cliff's delta effect size in [-1, 1] (positive => x > y)."""
+    if not x or not y:
+        return 0.0
+    gt = sum(1 for a in x for b in y if a > b)
+    lt = sum(1 for a in x for b in y if a < b)
+    return float(gt - lt) / float(len(x) * len(y))
+
+
+def _holm_bonferroni(p_map: Dict[str, float]) -> Dict[str, float]:
+    """Step-down Holm-Bonferroni FWER-adjusted p-values."""
+    m = len(p_map)
+    if m == 0:
+        return {}
+    ordered = sorted(p_map.items(), key=lambda kv: kv[1])
+    adjusted: Dict[str, float] = {}
+    running_max = 0.0
+    for rank, (key, pval) in enumerate(ordered):
+        adj = min(1.0, float(pval) * float(m - rank))
+        running_max = max(running_max, adj)
+        adjusted[key] = running_max
+    return adjusted
+
+
 def _run_random_search(
     iterations: int,
     seed: int,
     eval_benchmark: DeterministicFlightBenchmark,
     robustness_eval: RobustnessEvaluator,
 ) -> Dict[str, float]:
-    """Random-search baseline under identical archive and explicit evaluation counting."""
+    """Uniform random-search baseline under identical archive and explicit 6DoF evaluation counting."""
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
-    base = ParametricOrigamiConfig()
     eval_count = 0
     for idx in range(iterations):
-        cfg = mutate_parametric_config(base, mutation_rate=0.85, rng=rng)
+        cfg = _sample_uniform_config(rng)
         cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
         ok, _ = validate_tier0(cand)
         if not ok:
@@ -163,12 +208,15 @@ def _run_random_search(
     best_score = float(best.benchmark.composite_score) if (best and best.benchmark and best.benchmark.valid) else 0.0
     qd_score = float(sum(e.benchmark.composite_score for e in elites if e.benchmark and e.benchmark.valid))
     top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
+    flights_per_eval = 5 if eval_benchmark.perturbation_weight > 0.0 else 3
+    rob_flights = 17 if best is not None else 0
     return {
         "best_score": best_score,
         "qd_score": qd_score,
         "coverage": float(archive.coverage()),
         "elites": float(len(elites)),
         "total_evaluations": float(eval_count),
+        "total_6dof_flights": float(eval_count * flights_per_eval + rob_flights),
         "top_robustness_score": top_rob,
     }
 
@@ -227,12 +275,16 @@ def _run_variant(
         default=None,
     )
     top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
+    train_flights_per_eval = 5 if train_pert > 0.0 else 3
+    re_eval_flights = len(elites) * 5 if (train_pert != eval_benchmark.perturbation_weight and elites) else 0
+    rob_flights = 17 if best is not None else 0
     return {
         "best_score": max(scores) if scores else 0.0,
         "qd_score": float(sum(scores)),
         "coverage": float(archive.coverage()),
         "elites": float(len(elites)),
         "total_evaluations": float(train_bench.eval_count),
+        "total_6dof_flights": float(train_bench.eval_count * train_flights_per_eval + re_eval_flights + rob_flights),
         "top_robustness_score": top_rob,
     }
 
@@ -303,18 +355,23 @@ def run_paper_benchmarks(
     ref_best = [r["best_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_qd = [r["qd_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_rob = [r["top_robustness_score"] for r in per_variant_runs.get("full_milcy", [])]
+    raw_p_best: Dict[str, float] = {}
+    raw_p_qd: Dict[str, float] = {}
+    raw_p_rob: Dict[str, float] = {}
     for v, runs in per_variant_runs.items():
         bests = [r["best_score"] for r in runs]
         qds = [r["qd_score"] for r in runs]
         covs = [r["coverage"] for r in runs]
         robs = [r["top_robustness_score"] for r in runs]
         evals = [r["total_evaluations"] for r in runs]
+        flights = [r.get("total_6dof_flights", 0.0) for r in runs]
         entry: Dict[str, Any] = {
             "best_score": _summarize_values(bests),
             "qd_score": _summarize_values(qds),
             "coverage": _summarize_values(covs),
             "top_robustness_score": _summarize_values(robs),
             "total_evaluations": _summarize_values(evals),
+            "total_6dof_flights": _summarize_values(flights),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
             _, p_best = mannwhitneyu(ref_best, bests, alternative="two-sided")
@@ -323,7 +380,19 @@ def run_paper_benchmarks(
             entry["mannwhitney_p_vs_full_best"] = float(p_best)
             entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
             entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
+            entry["cliffs_delta_vs_full_best"] = _cliffs_delta(ref_best, bests)
+            entry["cliffs_delta_vs_full_qd"] = _cliffs_delta(ref_qd, qds)
+            entry["cliffs_delta_vs_full_robustness"] = _cliffs_delta(ref_rob, robs)
+            raw_p_best[v] = float(p_best)
+            raw_p_qd[v] = float(p_qd)
+            raw_p_rob[v] = float(p_rob)
         summary[v] = entry
+    for v, p_adj in _holm_bonferroni(raw_p_best).items():
+        summary[v]["holm_p_vs_full_best"] = p_adj
+    for v, p_adj in _holm_bonferroni(raw_p_qd).items():
+        summary[v]["holm_p_vs_full_qd"] = p_adj
+    for v, p_adj in _holm_bonferroni(raw_p_rob).items():
+        summary[v]["holm_p_vs_full_robustness"] = p_adj
 
     ref_archive = _make_archive()
     cal_prof = load_calibration_profile()
