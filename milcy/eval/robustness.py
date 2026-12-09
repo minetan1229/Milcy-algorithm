@@ -129,8 +129,23 @@ class RobustnessEvaluator:
         sm_fwd = -cm_a_fwd / max(float(polar.cl_alpha), 0.2)
         sm_aft_norm = float(max(0.0, min(1.0, sm_aft / 0.30))) if sm_aft > 0.0 else 0.0
         sm_fwd_norm = float(max(0.0, min(1.0, sm_fwd / 0.30))) if sm_fwd > 0.0 else 0.0
-        polar_cg_aft = replace(polar, cm_alpha=cm_a_aft, cm0=polar.cm0 + d_cm0, static_margin_norm=sm_aft_norm)
-        polar_cg_fwd = replace(polar, cm_alpha=cm_a_fwd, cm0=polar.cm0 - d_cm0, static_margin_norm=sm_fwd_norm)
+        b_ref_safe = max(float(polar.ref_span_m), 0.05)
+        # First-order yaw-stiffness shift from CG movement: aft CG (dx<0) reduces Cn_beta (cy_beta < 0)
+        d_cn_beta = (dx_cg_m / b_ref_safe) * float(polar.cy_beta)
+        polar_cg_aft = replace(
+            polar,
+            cm_alpha=cm_a_aft,
+            cm0=polar.cm0 + d_cm0,
+            cn_beta=float(polar.cn_beta) + d_cn_beta,
+            static_margin_norm=sm_aft_norm,
+        )
+        polar_cg_fwd = replace(
+            polar,
+            cm_alpha=cm_a_fwd,
+            cm0=polar.cm0 - d_cm0,
+            cn_beta=float(polar.cn_beta) - d_cn_beta,
+            static_margin_norm=sm_fwd_norm,
+        )
 
         # Batch layout (16 flights):
         # [0..4]=Dryden(5, incl. vertical draft), [5..8]=LaunchJitter(4, incl. speed/pitch spread),

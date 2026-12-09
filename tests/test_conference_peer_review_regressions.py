@@ -467,3 +467,31 @@ def test_qa14_openfoam_case_rejects_invalid_physical_inputs(tmp_path) -> None:
     ):
         with pytest.raises(ValueError):
             generate_openfoam_case(stl, tmp_path / "case", **bad_kwargs)
+
+
+def test_qa15_robustness_cg_shift_updates_cn_beta() -> None:
+    """QA-15: Stage 4 CG-shift perturbations (+/-4mm) must include first-order cn_beta shift."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.eval.robustness import RobustnessEvaluator
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=1.0, device="cpu")
+    ev = RobustnessEvaluator(benchmark=bench, n_span=10, n_chord=5)
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="qa15-cg")
+
+    captured = []
+    orig_batch = bench.sim.simulate_batch
+
+    def spy_batch(polars, *args, **kwargs):
+        captured.extend(polars)
+        return orig_batch(polars, *args, **kwargs)
+
+    bench.sim.simulate_batch = spy_batch  # type: ignore[method-assign]
+    ev.evaluate(cand, seed=42)
+    assert len(captured) == 16
+    p_nom, p_aft, p_fwd = captured[0], captured[12], captured[13]
+    expected_dcn = (0.004 / max(float(p_nom.ref_span_m), 0.05)) * float(p_nom.cy_beta)
+    assert abs((p_aft.cn_beta - p_nom.cn_beta) - expected_dcn) < 1.0e-12
+    assert abs((p_fwd.cn_beta - p_nom.cn_beta) + expected_dcn) < 1.0e-12
