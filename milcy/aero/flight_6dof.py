@@ -669,20 +669,21 @@ class LightweightFlight6DoF:
             r10_s = 2.0 * (qx_s * qy_s + qw_s * qz_s)
             r11_s = 1.0 - 2.0 * (qx_s * qx_s + qz_s * qz_s)
             r12_s = 2.0 * (qy_s * qz_s - qw_s * qx_s)
-            roll_rad = xp.arctan2(-r12_s, r11_s)
+            # Wing-span bank angle arcsin(-r12) is singularity-free across pitch=+/-90 deg loops
+            roll_rad = xp.arcsin(xp.clip(-r12_s, -1.0, 1.0))
             pitch_rad = xp.arcsin(xp.clip(r10_s, -1.0, 1.0))
 
             roll_deg = xp.abs(roll_rad) * deg_per_rad
             max_roll = xp.where(still_ok, xp.maximum(max_roll, roll_deg), max_roll)
 
             pitch_deg = xp.abs(pitch_rad) * deg_per_rad
-            is_steady = still_ok & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (pitch_deg < 35.0) & (vx1 > 1.0)
+            is_steady = still_ok & (r11_s > 0.0) & (xp.abs(alpha1) * deg_per_rad < 15.0) & (roll_deg < 35.0) & (pitch_deg < 35.0) & (vx1 > 1.0)
             steady_steps = xp.where(is_steady, steady_steps + 1, steady_steps)
             steady_ld_sum = xp.where(is_steady, steady_ld_sum + xp.clip(ld1, 0.0, 25.0), steady_ld_sum)
             skim_steps = xp.where(still_ok & (alt < 0.15), skim_steps + 1, skim_steps)
 
             hit_ground = still_ok & (alt <= 0.0)
-            is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (roll_deg > 85.0) | (y[:, 4] < -4.0))
+            is_crash = hit_ground & ((v_norm > 20.0) | (pitch_deg > 45.0) | (roll_deg > 85.0) | (r11_s < 0.0) | (y[:, 4] < -4.0))
             is_land = hit_ground & (~is_crash)
             crashed = crashed | is_crash
             landed = landed | is_land
@@ -925,10 +926,10 @@ class LightweightFlight6DoF:
                     diverged, px, pz = True, px0, pz0
                     break
                 flight_t, tot_s, max_alt, r10s, r11s, r12s = flight_t + dt, tot_s + 1, (py if py > max_alt else max_alt), 2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx)
-                r_deg, p_deg = fabs(atan2(-r12s, r11s)) * deg_per_rad, fabs(asin(-1.0 if r10s < -1.0 else (1.0 if r10s > 1.0 else r10s))) * deg_per_rad
-                max_roll, skim_s, steady_s, steady_ld = (r_deg if r_deg > max_roll else max_roll), skim_s + (1 if py < 0.15 else 0), steady_s + (1 if (is_st := fabs(alpha1) * deg_per_rad < 15.0 and r_deg < 35.0 and p_deg < 35.0 and vx1 > 1.0) else 0), steady_ld + ((0.0 if ld1 < 0.0 else (25.0 if ld1 > 25.0 else ld1)) if is_st else 0.0)
+                r_deg, p_deg = fabs(asin(-1.0 if -r12s < -1.0 else (1.0 if -r12s > 1.0 else -r12s))) * deg_per_rad, fabs(asin(-1.0 if r10s < -1.0 else (1.0 if r10s > 1.0 else r10s))) * deg_per_rad
+                max_roll, skim_s, steady_s, steady_ld = (r_deg if r_deg > max_roll else max_roll), skim_s + (1 if py < 0.15 else 0), steady_s + (1 if (is_st := r11s > 0.0 and fabs(alpha1) * deg_per_rad < 15.0 and r_deg < 35.0 and p_deg < 35.0 and vx1 > 1.0) else 0), steady_ld + ((0.0 if ld1 < 0.0 else (25.0 if ld1 > 25.0 else ld1)) if is_st else 0.0)
                 if py <= 0.0:
-                    crashed, landed, py = (vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), not (vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), 0.0
+                    crashed, landed, py = (vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or r11s < 0.0 or vwy < -4.0), not (vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or r11s < 0.0 or vwy < -4.0), 0.0
                     break
             summaries.append(FlightSummary(flight_time_s=flight_t, distance_m=math.hypot(px, pz), max_altitude_m=max_alt, max_ld_ratio=(steady_ld / steady_s if steady_s > 0 else 0.0), steady_glide_fraction=steady_s / float(tot_s or 1), stability=max(0.0, min(1.0, 0.5 * float(sm_norm[i]) + 0.3 * (steady_s / float(tot_s or 1)) + 0.2 * max(0.0, 1.0 - max_roll / 90.0))), max_abs_roll_deg=max_roll, ground_skim_fraction=skim_s / float(tot_s or 1), landed=landed, crashed=crashed, diverged=diverged, status=("diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout")))))
         return summaries

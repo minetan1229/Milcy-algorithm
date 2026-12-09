@@ -118,3 +118,46 @@ def test_qa04_vlm_guards_zero_span_panel_zero_speed_and_empty_panels() -> None:
 
     res_empty = solver.solve_alpha([], None, 5.0, 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
     assert res_empty == (0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def test_qa05_planar_pitch_loop_has_no_gimbal_roll_flip() -> None:
+    """QA-05: Purely planar symmetric pitch-up/loop must not trigger 180-deg gimbal roll flip."""
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.aero.vlm import VLMPolar
+
+    polar = VLMPolar(
+        cl0=0.1,
+        cl_alpha=4.5,
+        cm0=0.15,
+        cm_alpha=-0.3,
+        cd0=0.03,
+        induced_k=0.1,
+        cl_max=1.2,
+        stall_alpha_deg=15.0,
+        panel_count=16,
+        ref_area_m2=0.02,
+        ref_chord_m=0.1,
+        ref_span_m=0.2,
+        static_margin_norm=0.07,
+        dihedral_deg=5.0,
+        elevon_deg=0.0,
+    )
+    sim = LightweightFlight6DoF()
+    # Scalar fastpath (B=1)
+    r_scalar = sim.simulate(polar, mass_kg=0.005, launch_speed_mps=12.0, launch_pitch_deg=85.0)
+    assert r_scalar.max_abs_roll_deg < 1.0e-6, f"Gimbal flip in scalar path: {r_scalar.max_abs_roll_deg}"
+
+    # Vector path (B=65 > _SCALAR_FASTPATH_MAX_BATCH)
+    n_vec = 65
+    r_vec = sim.simulate_batch(
+        polars=[polar] * n_vec,
+        masses_kg=[0.005] * n_vec,
+        launch_speeds_mps=[12.0] * n_vec,
+        launch_pitches_deg=[85.0] * n_vec,
+    )[0]
+    assert r_vec.max_abs_roll_deg < 1.0e-6, f"Gimbal flip in vector path: {r_vec.max_abs_roll_deg}"
+    assert abs(r_scalar.max_abs_roll_deg - r_vec.max_abs_roll_deg) < 1.0e-9
+
+    # Real inverted landing (launch_roll_deg=180) must still crash
+    r_inv = sim.simulate(polar, mass_kg=0.005, launch_speed_mps=4.0, launch_pitch_deg=-10.0, launch_roll_deg=180.0, launch_altitude_m=0.3)
+    assert r_inv.crashed is True
