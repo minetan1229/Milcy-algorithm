@@ -118,3 +118,59 @@ def test_t11_benchmark_ssot_uniform_random_no_mcts_and_effect_sizes(monkeypatch,
             assert 0.0 <= a12 <= 1.0
             assert abs(delta - (2.0 * a12 - 1.0)) < 1.0e-12
             assert p_raw <= p_holm + 1.0e-12 and 0.0 <= p_holm <= 1.0
+
+
+def test_t12_calibration_low_ar_suite_drift_warning_and_field_test_stats(tmp_path: Path) -> None:
+    """T-12: calibration suite includes low-AR 2 airframes + drift warning; field-test kit adds launch_speed_mps, median Spearman, and Mann-Whitney U."""
+    import csv
+    import math
+    import warnings
+    from tools.calibrate_from_openfoam import _default_calibration_suite, refit_from_openfoam_report
+    from tools.prepare_field_test_kit import CSV_COLUMNS, analyze_field_test_results, prepare_field_test_kit
+
+    # 1. _default_calibration_suite includes cal_low_ar_dart_070 and cal_low_ar_dart_080 (7 airframes, 21 cases)
+    suite = _default_calibration_suite()
+    cids = [cid for cid, _, _ in suite]
+    assert len(suite) == 7
+    assert "cal_low_ar_dart_070" in cids
+    assert "cal_low_ar_dart_080" in cids
+
+    # 2. refit_from_openfoam_report detects generation drift (|vlm_cl_new - vlm_cl_old| > 0.01) and warns
+    src_report = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"
+    out_report = tmp_path / "refit_out.json"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rep = refit_from_openfoam_report(src_report, output_report_path=out_report, write_config=False)
+    assert "generation_drift_warnings" in rep
+    assert len(rep["generation_drift_warnings"]) >= 1
+    assert any("drift" in str(w.message).lower() for w in caught)
+
+    # 3. prepare_field_test_kit CSV_COLUMNS includes optional launch_speed_mps & analyze computes median Spearman + Mann-Whitney U
+    assert "launch_speed_mps" in CSV_COLUMNS
+    kit_dir = tmp_path / "kit_t12"
+    manifest = prepare_field_test_kit(
+        output_dir=kit_dir,
+        iterations=0,
+        seed=42,
+        duration_s=2.0,
+        throws_per_plane=4,
+        render_sheets=False,
+    )
+    filled_csv = kit_dir / "filled_t12.csv"
+    with filled_csv.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(list(CSV_COLUMNS))
+        for p in manifest["planes"]:
+            is_ref = str(p["plane_id"]).startswith("ref_")
+            d_obs = (5.0 if is_ref else 12.0) + float(p["pred_distance_m"]) * 0.1
+            t_obs = float(p["pred_flight_time_s"])
+            for idx in range(1, 5):
+                writer.writerow([p["plane_id"], idx, "1.5", "0.0", f"{d_obs:.4f}", f"{t_obs:.4f}", "0", "ok", "8.0"])
+
+    res = analyze_field_test_results(filled_csv, kit_dir / "manifest.json")
+    assert res["spearman_distance_median_rho"] is not None
+    assert math.isfinite(res["spearman_distance_median_rho"])
+    assert res["elite_vs_ref_mannwhitney_u"] is not None
+    assert res["elite_vs_ref_mannwhitney_pvalue"] is not None
+    assert res["elite_vs_ref_mannwhitney_pvalue"] < 0.05
+    assert "Mann-Whitney" in res["markdown"]

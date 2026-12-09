@@ -57,6 +57,7 @@ CSV_COLUMNS: Tuple[str, ...] = (
     "flight_time_s",
     "crashed",
     "notes",
+    "launch_speed_mps",
 )
 
 
@@ -233,7 +234,7 @@ def prepare_field_test_kit(
         writer.writerow(list(CSV_COLUMNS))
         for entry in manifest_entries:
             for throw_idx in range(1, throws_per_plane + 1):
-                writer.writerow([entry["plane_id"], throw_idx, "1.50", "0.0", "", "", "0", ""])
+                writer.writerow([entry["plane_id"], throw_idx, "1.50", "0.0", "", "", "0", "", ""])
 
     # Write FIELD_TEST_PROTOCOL.md
     protocol_lines = [
@@ -303,7 +304,7 @@ def analyze_field_test_results(
     manifest_path: Path,
 ) -> Dict[str, Any]:
     """Analyze filled field-test CSV against manifest predictions (Spearman rho, MAE, RMSE)."""
-    from scipy.stats import spearmanr
+    from scipy.stats import mannwhitneyu, spearmanr
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     planes_by_id: Dict[str, Dict[str, Any]] = {str(p["plane_id"]): p for p in manifest.get("planes", [])}
@@ -331,6 +332,9 @@ def analyze_field_test_results(
 
     per_plane: List[Dict[str, Any]] = []
     obs_dist_means: List[float] = []
+    obs_dist_medians: List[float] = []
+    elite_dists: List[float] = []
+    ref_dists: List[float] = []
     pred_dist_vals: List[float] = []
     pred_score_vals: List[float] = []
     obs_time_means: List[float] = []
@@ -360,11 +364,14 @@ def analyze_field_test_results(
         times = np.asarray([r[1] for r in rows], dtype=float)
         crashes = np.asarray([r[2] for r in rows], dtype=float)
         d_mean = float(np.mean(dists))
+        d_med = float(np.median(dists))
         d_std = float(np.std(dists, ddof=1)) if n_valid > 1 else 0.0
         t_mean = float(np.mean(times))
         t_std = float(np.std(times, ddof=1)) if n_valid > 1 else 0.0
 
         obs_dist_means.append(d_mean)
+        obs_dist_medians.append(d_med)
+        (ref_dists if str(pid).startswith("ref_") else elite_dists).extend(dists.tolist())
         pred_dist_vals.append(float(meta["pred_distance_m"]))
         pred_score_vals.append(float(meta["pred_composite_score"]))
         obs_time_means.append(t_mean)
@@ -375,6 +382,7 @@ def analyze_field_test_results(
                 "plane_id": pid,
                 "n_throws": n_valid,
                 "obs_distance_mean_m": d_mean,
+                "obs_distance_median_m": d_med,
                 "obs_distance_std_m": d_std,
                 "obs_flight_time_mean_s": t_mean,
                 "obs_flight_time_std_s": t_std,
@@ -395,6 +403,13 @@ def analyze_field_test_results(
 
     rho_dist, p_dist = _safe_spearman(obs_dist_means, pred_dist_vals)
     rho_score, p_score = _safe_spearman(obs_dist_means, pred_score_vals)
+    rho_dist_med, p_dist_med = _safe_spearman(obs_dist_medians, pred_dist_vals)
+    rho_score_med, p_score_med = _safe_spearman(obs_dist_medians, pred_score_vals)
+    if len(elite_dists) >= 2 and len(ref_dists) >= 2:
+        mw_res = mannwhitneyu(elite_dists, ref_dists, alternative="two-sided")
+        mw_u, mw_p = float(mw_res.statistic), float(mw_res.pvalue)
+    else:
+        mw_u, mw_p = None, None
 
     if obs_dist_means:
         d_err = np.asarray(obs_dist_means) - np.asarray(pred_dist_vals)
@@ -439,6 +454,8 @@ def analyze_field_test_results(
             "## Aggregate Sim-to-Real Metrics",
             f"- **Spearman $\\rho$ (Observed Dist vs. Predicted Dist)**: `{rho_d_s}`",
             f"- **Spearman $\\rho$ (Observed Dist vs. Sim Composite Score)**: `{rho_s_s}`",
+            f"- **Spearman $\\rho$ (Observed Median Dist vs. Predicted Dist)**: `{f'{rho_dist_med:.4f} (p={p_dist_med:.4f})' if (rho_dist_med is not None and p_dist_med is not None) else 'N/A'}`",
+            f"- **Elite vs. Reference Mann-Whitney U**: `{f'U={mw_u:.1f} (p={mw_p:.4f})' if (mw_u is not None and mw_p is not None) else 'N/A'}`",
             f"- **Distance MAE / RMSE**: `{dist_mae:.3f} m` / `{dist_rmse:.3f} m`" if math.isfinite(dist_mae) else "- **Distance MAE / RMSE**: `N/A`",
             f"- **Flight Time MAE / RMSE**: `{time_mae:.3f} s` / `{time_rmse:.3f} s`" if math.isfinite(time_mae) else "- **Flight Time MAE / RMSE**: `N/A`",
         ]
@@ -453,6 +470,12 @@ def analyze_field_test_results(
         "spearman_distance_pvalue": p_dist,
         "spearman_score_rho": rho_score,
         "spearman_score_pvalue": p_score,
+        "spearman_distance_median_rho": rho_dist_med,
+        "spearman_distance_median_pvalue": p_dist_med,
+        "spearman_score_median_rho": rho_score_med,
+        "spearman_score_median_pvalue": p_score_med,
+        "elite_vs_ref_mannwhitney_u": mw_u,
+        "elite_vs_ref_mannwhitney_pvalue": mw_p,
         "distance_mae_m": dist_mae if math.isfinite(dist_mae) else None,
         "distance_rmse_m": dist_rmse if math.isfinite(dist_rmse) else None,
         "flight_time_mae_s": time_mae if math.isfinite(time_mae) else None,

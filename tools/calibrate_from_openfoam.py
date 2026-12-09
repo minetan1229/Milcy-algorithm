@@ -19,6 +19,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -142,6 +143,26 @@ def _default_calibration_suite() -> List[Tuple[str, ParametricOrigamiConfig, Lis
                 nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.60, nose_length_ratio=0.34, nose_ballast_g=0.0),
                 keel=ParametricKeelSpec(keel_depth_ratio=0.10),
                 wing=ParametricWingSpec(wingspan_ratio=0.70, dihedral_deg=3.0, elevon_left_deg=1.5, elevon_right_deg=1.5),
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
+        (
+            "cal_low_ar_dart_070",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(wingspan_ratio=0.45, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=True, winglet_angle_deg=75.0),
+                paper_gsm=80.0,
+            ),
+            [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
+        ),
+        (
+            "cal_low_ar_dart_080",
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.52, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+                wing=ParametricWingSpec(wingspan_ratio=0.45, dihedral_deg=2.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=True, winglet_angle_deg=75.0),
+                paper_gsm=80.0,
             ),
             [(6.0, 4.0), (8.0, 8.0), (10.0, 4.0)],
         ),
@@ -455,6 +476,7 @@ def refit_from_openfoam_report(
     raw_vlm = VLMSolver(device="cpu", calibration=raw_cal)
     points: List[CFDCalibrationPoint] = []
     case_logs: List[Dict[str, Any]] = []
+    drift_warnings: List[Dict[str, Any]] = []
 
     for cid, cfg, sweeps in _default_calibration_suite():
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
@@ -485,6 +507,12 @@ def refit_from_openfoam_report(
             )
             re_val = speed_mps * c_ref / raw_vlm.nu
             v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            old_vlm_cl = rec.get("vlm_cl")
+            old_vlm_cm = rec.get("vlm_cm")
+            if old_vlm_cl is not None and (abs(v_cl - float(old_vlm_cl)) > 0.01 or (old_vlm_cm is not None and abs(v_cm - float(old_vlm_cm)) > 0.005)):
+                drift_entry = {"candidate_id": cid, "speed_mps": speed_mps, "alpha_deg": alpha_deg, "delta_vlm_cl": round(v_cl - float(old_vlm_cl), 6), "delta_vlm_cm": round(v_cm - float(old_vlm_cm), 6) if old_vlm_cm is not None else None}
+                drift_warnings.append(drift_entry)
+                warnings.warn(f"CFD/VLM generation drift on {cid} (U={speed_mps}, alpha={alpha_deg}): delta_vlm_cl={drift_entry['delta_vlm_cl']:+.4f}", RuntimeWarning, stacklevel=2)
             cfd = {
                 "cl": float(rec["cfd_cl"]),
                 "cd": float(rec["cfd_cd"]),
@@ -570,6 +598,7 @@ def refit_from_openfoam_report(
         "end_time": end_time,
         "turbulence_model": turbulence_model,
         "refit_mode": "offline_refit_from_openfoam_truths",
+        "generation_drift_warnings": drift_warnings,
         "cases": case_logs,
         "before_raw_vlm": before_metrics,
         "after_cfd_fitted": after_metrics,
