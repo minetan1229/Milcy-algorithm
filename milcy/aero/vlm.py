@@ -245,6 +245,13 @@ def estimate_lateral_derivatives_from_faces(
     return cn_beta, cy_beta, cl_beta
 
 
+def _validate_lattice_counts(n_span: int, n_chord: int) -> Tuple[int, int]:
+    for name, val in (("n_span", n_span), ("n_chord", n_chord)):
+        if isinstance(val, bool) or not isinstance(val, (int, np.integer)) or int(val) < 1:
+            raise ValueError(f"{name} must be an integer >= 1, got {val!r}")
+    return int(n_span), int(n_chord)
+
+
 def extract_vlm_panels_from_faces(
     faces: Sequence[object],
     elevon_deg: float = 0.0,
@@ -254,6 +261,7 @@ def extract_vlm_panels_from_faces(
     elevon_chord_fraction: float = 0.20,
 ) -> List[VLMPanel]:
     """Sample folded 3D origami faces onto a structured spanwise-chordwise VLM lattice."""
+    n_span, n_chord = _validate_lattice_counts(n_span, n_chord)
     lifting_tris: List[Tuple[np.ndarray, np.ndarray]] = []
     winglet_tris: dict[str, List[Tuple[np.ndarray, np.ndarray]]] = {"left": [], "right": []}
     all_x: List[float] = []
@@ -1014,6 +1022,7 @@ class VLMSolver:
         nose_thickness_m: float = 0.0,
     ) -> List[VLMPolar]:
         """Solve inviscid VLM once (batched 4-alpha LU + Trefftz matrix) and derive exact speed-specific polars."""
+        n_span, n_chord = _validate_lattice_counts(n_span, n_chord)
         def _make_invalid_polars(n_panels: int = 0) -> List[VLMPolar]:
             s_safe = float(ref_area_m2) if (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0) else 1e-4
             c_safe = float(ref_chord_m) if (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0) else 1e-3

@@ -204,3 +204,51 @@ def test_t02_calm_air_energy_bound_anti_cheat(override: dict, expected_valid: bo
     assert res.valid is expected_valid
     if not expected_valid:
         assert res.composite_score == 0.0
+
+
+# =============================================================================
+# T-03: vlm.py positive integer lattice count guards (n_span, n_chord)
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "n_span,n_chord",
+    [
+        (0, 4),
+        (-1, 4),
+        (4, 0),
+        (4, -2),
+        (True, 4),
+        (4, False),
+        (2.5, 4),
+        (4, 1.5),
+    ],
+)
+def test_t03_vlm_rejects_invalid_lattice_counts(n_span, n_chord) -> None:
+    from milcy.aero.vlm import VLMSolver, extract_vlm_panels_from_faces
+
+    with pytest.raises(ValueError):
+        extract_vlm_panels_from_faces([], n_span=n_span, n_chord=n_chord)
+
+    solver = VLMSolver(device="cpu")
+    with pytest.raises(ValueError):
+        solver.evaluate_mesh(
+            faces=[],
+            cg_m=(0.0, 0.0, 0.0),
+            ref_area_m2=0.02,
+            ref_chord_m=0.1,
+            ref_span_m=0.2,
+            n_span=n_span,
+            n_chord=n_chord,
+        )
+    with pytest.raises(ValueError):
+        solver.evaluate_mesh_multi_speed(
+            faces=[],
+            cg_m=(0.0, 0.0, 0.0),
+            ref_area_m2=0.02,
+            ref_chord_m=0.1,
+            ref_span_m=0.2,
+            speeds=(6.0, 10.0),
+            n_span=n_span,
+            n_chord=n_chord,
+        )
