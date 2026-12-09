@@ -48,11 +48,14 @@ def orthotropic_spanwise_modulus(
         and math.isfinite(grain_angle_deg)
         and math.isfinite(nu_md_cd)
         and e_md_pa > 0.0
+        and anisotropy_ratio > 0.0
     ):
         return float("nan")
-    e_cd = e_md_pa / max(anisotropy_ratio, 1.0)
+    e_cd = e_md_pa / anisotropy_ratio
     # Poisson's ratio in the transverse direction
     nu_cd_md = nu_md_cd * (e_cd / e_md_pa)
+    if nu_md_cd * nu_cd_md >= 1.0:
+        return float("nan")
     # In-plane shear modulus approximation (Campbell)
     g_12 = math.sqrt(e_md_pa * e_cd) / (2.0 * (1.0 + math.sqrt(max(nu_md_cd * nu_cd_md, 0.0))))
 
@@ -60,7 +63,9 @@ def orthotropic_spanwise_modulus(
     phi = math.radians(grain_angle_deg + 90.0)
     c, s = math.cos(phi), math.sin(phi)
     inv_e = (c**4) / e_md_pa + (1.0 / g_12 - 2.0 * nu_md_cd / e_md_pa) * (s**2) * (c**2) + (s**4) / e_cd
-    return 1.0 / max(inv_e, 1.0e-30)
+    if not (math.isfinite(inv_e) and inv_e > 0.0):
+        return float("nan")
+    return 1.0 / inv_e
 
 
 # ---------------------------------------------------------------------------
@@ -91,9 +96,13 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
-    L = max(float(semispan_m), 1.0e-6)
-    ei = max(float(ei_nm2), 1.0e-15)
+    raw_l = float(semispan_m)
+    raw_ei = float(ei_nm2)
     w = float(uniform_line_load_npm)
+    if not (math.isfinite(raw_l) and raw_l > 0.0 and math.isfinite(raw_ei) and raw_ei > 0.0 and not math.isnan(w)):
+        return float("nan"), float("nan"), float("nan")
+    L = max(raw_l, 1.0e-6)
+    ei = max(raw_ei, 1.0e-15)
     n = max(8, int(n_steps))
     if abs(w) < 1.0e-15:
         return L, 0.0, 0.0
@@ -149,6 +158,8 @@ def elastica_cantilever_tip(
                 return 0.0, sign_w * L, sign_w * math.pi
             n_cur = min(max_n_steps, n_cur * 2)
 
+    if not math.isfinite(w_abs):
+        return float('nan'), float('nan'), float('nan')
     # Dead vertical load: exact 1D shooting from free tip s=L (kappa=0, theta=theta_tip) to s=0 (theta(0)=0)
     def _shoot_dead(th_tip: float) -> Tuple[float, np.ndarray]:
         h = -ds
