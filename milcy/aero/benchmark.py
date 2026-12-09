@@ -54,6 +54,11 @@ def stall_and_zoom_factor(
     launch_alt_m: float = 1.5,
 ) -> float:
     """Penalize pitch-up zoom-climb stall on level throws and narrow trim-to-stall margins."""
+    if not all(
+        math.isfinite(float(v))
+        for v in (low_max_alt_m, mid_max_alt_m, launch_alt_m, polar.cm0, polar.cm_alpha, polar.stall_alpha_deg)
+    ):
+        return 0.05
     # Level-throw zoom-climb penalty (climbing >0.35m at 6 m/s or >0.55m at 10 m/s induces phugoid stall)
     zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
     zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
@@ -85,6 +90,8 @@ def static_pitch_stability_factor(
     """
     cma = float(cm_alpha)
     if not math.isfinite(cma):
+        return 0.02
+    if cl_alpha is not None and not math.isfinite(float(cl_alpha)):
         return 0.02
     if cma >= 0.0:
         if cl_alpha is None:

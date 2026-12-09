@@ -99,3 +99,22 @@ def test_t01a_interfaces_non_finite_max_altitude_and_behavior_descriptor() -> No
     geom_nan_area = replace(geom, wing_area_m2=float("nan"))
     bd_nan_area = geom_nan_area.compute_behavior_descriptor(stability=0.5)
     assert not bd_nan_area.is_finite()
+
+
+# ---------------------------------------------------------------------------
+# T-01b: benchmark.py NaN guards in stall_and_zoom_factor & static_pitch_stability_factor
+# ---------------------------------------------------------------------------
+def test_t01b_benchmark_nan_guards() -> None:
+    from milcy.aero.benchmark import stall_and_zoom_factor, static_pitch_stability_factor
+
+    pol_ok = _base_polar()
+    assert stall_and_zoom_factor(_base_polar(cm0=float("nan")), 1.5, 1.5) == 0.05
+    assert stall_and_zoom_factor(_base_polar(cm_alpha=float("nan")), 1.5, 1.5) == 0.05
+    assert stall_and_zoom_factor(_base_polar(stall_alpha_deg=float("nan")), 1.5, 1.5) == 0.05
+    assert stall_and_zoom_factor(pol_ok, float("nan"), 1.5) == 0.05
+    assert stall_and_zoom_factor(pol_ok, 1.5, float("inf")) == 0.05
+    assert stall_and_zoom_factor(pol_ok, 1.5, 1.5, launch_alt_m=float("nan")) == 0.05
+
+    assert static_pitch_stability_factor(-0.3, cl_alpha=float("nan")) == 0.02
+    assert static_pitch_stability_factor(-0.3, cl_alpha=float("inf")) == 0.02
+    assert static_pitch_stability_factor(float("nan"), cl_alpha=3.0) == 0.02
