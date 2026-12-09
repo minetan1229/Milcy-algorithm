@@ -712,6 +712,16 @@ def validate_tier0(
                 reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
             elif fname == "nose.fold_count" and fnum != int(fnum):
                 reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
+        if wing_cfg is not None and bool(getattr(wing_cfg, "has_winglet", False)):
+            try:
+                el_l = float(getattr(wing_cfg, "elevon_left_deg", 0.0))
+                el_r = float(getattr(wing_cfg, "elevon_right_deg", 0.0))
+                if (math.isfinite(el_l) and el_l < -1.0e-6) or (math.isfinite(el_r) and el_r < -1.0e-6):
+                    reasons.append(
+                        f"Upward winglet with negative elevon ({el_l:.2f}°, {el_r:.2f}°) violates 4-valent rigid foldability"
+                    )
+            except (TypeError, ValueError):
+                pass
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"

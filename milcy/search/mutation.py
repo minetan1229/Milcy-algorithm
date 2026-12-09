@@ -29,9 +29,9 @@ def mutate_parametric_config(
     nose = parent.nose
     new_fold_count = nose.fold_count
     if r.random() < mutation_rate:
-        # +/- 1 fold step within [3, 5] (fold_count >= 6 violates Gallivan limit on 100gsm A4)
+        # +/- 1 fold step within [3, 6] (80gsm A4 Gallivan-compliant SSOT)
         delta = r.choice([-1, 1])
-        new_fold_count = int(_clamp(nose.fold_count + delta, 3.0, 5.0))
+        new_fold_count = int(_clamp(nose.fold_count + delta, 3.0, 6.0))
 
     new_taper = nose.taper_ratio
     if r.random() < mutation_rate:
@@ -39,7 +39,7 @@ def mutate_parametric_config(
 
     new_nose_len = nose.nose_length_ratio
     if r.random() < mutation_rate:
-        new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.42)
+        new_nose_len = _clamp(nose.nose_length_ratio + r.gauss(0.0, 0.06), 0.22, 0.55)
 
     mutated_nose = ParametricNoseSpec(
         fold_count=new_fold_count,
@@ -73,21 +73,22 @@ def mutate_parametric_config(
     if r.random() < mutation_rate:
         new_dihedral = _clamp(wing.dihedral_deg + r.gauss(0.0, 1.0), 0.0, 8.0)
 
-    new_elevon_l = wing.elevon_left_deg
-    new_elevon_r = wing.elevon_right_deg
-    if r.random() < mutation_rate:
-        delta_e = r.gauss(0.0, 1.2)
-        new_elevon_l = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
-        # Keep symmetric by default with occasional slight trim
-        new_elevon_r = new_elevon_l if (r.random() > 0.15) else _clamp(
-            wing.elevon_right_deg + delta_e + r.gauss(0.0, 0.3), -4.0, 8.0
-        )
-
     new_winglet = wing.winglet_angle_deg
     if r.random() < mutation_rate:
         new_winglet = _clamp(wing.winglet_angle_deg + r.gauss(0.0, 5.0), 15.0, 80.0)
 
     new_has_winglet = (not wing.has_winglet) if (r.random() < 0.15 * mutation_rate) else wing.has_winglet
+    elev_min = 0.0 if new_has_winglet else -4.0
+
+    new_elevon_l = _clamp(wing.elevon_left_deg, elev_min, 8.0)
+    new_elevon_r = _clamp(wing.elevon_right_deg, elev_min, 8.0)
+    if r.random() < mutation_rate:
+        delta_e = r.gauss(0.0, 1.2)
+        new_elevon_l = _clamp(wing.elevon_left_deg + delta_e, elev_min, 8.0)
+        # Keep symmetric by default with occasional slight trim
+        new_elevon_r = new_elevon_l if (r.random() > 0.15) else _clamp(
+            wing.elevon_right_deg + delta_e + r.gauss(0.0, 0.3), elev_min, 8.0
+        )
     mutated_wing = ParametricWingSpec(
         wingspan_ratio=new_span,
         dihedral_deg=new_dihedral,
@@ -106,9 +107,9 @@ def mutate_parametric_config(
     )
     if child == parent:
         delta_e = r.choice([-0.8, 0.8])
-        forced_e = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
+        forced_e = _clamp(wing.elevon_left_deg + delta_e, elev_min, 8.0)
         if abs(forced_e - wing.elevon_left_deg) < 1.0e-9:
-            forced_e = _clamp(wing.elevon_left_deg - delta_e, -4.0, 8.0)
+            forced_e = _clamp(wing.elevon_left_deg - delta_e, elev_min, 8.0)
         child = ParametricOrigamiConfig(
             nose=mutated_nose,
             keel=mutated_keel,
@@ -139,7 +140,7 @@ def crossover_parametric_config(
     nose = ParametricNoseSpec(
         fold_count=na.fold_count if r.random() < 0.5 else nb.fold_count,
         taper_ratio=_clamp(w * na.taper_ratio + (1.0 - w) * nb.taper_ratio, 0.45, 0.85),
-        nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.42),
+        nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.55),
         nose_ballast_g=0.0,
         fold_angles_deg=na.fold_angles_deg,
     )
@@ -154,15 +155,17 @@ def crossover_parametric_config(
     )
 
     wa, wb = parent_a.wing, parent_b.wing
-    elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, -4.0, 8.0)
-    elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, -4.0, 8.0)
+    cross_has_winglet = wa.has_winglet if r.random() < 0.5 else wb.has_winglet
+    elev_min = 0.0 if cross_has_winglet else -4.0
+    elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, elev_min, 8.0)
+    elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, elev_min, 8.0)
     wing = ParametricWingSpec(
         wingspan_ratio=_clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.88),
         dihedral_deg=_clamp(w * wa.dihedral_deg + (1.0 - w) * wb.dihedral_deg, 0.0, 8.0),
         elevon_left_deg=elev_l,
         elevon_right_deg=elev_r,
         winglet_angle_deg=_clamp(w * wa.winglet_angle_deg + (1.0 - w) * wb.winglet_angle_deg, 15.0, 80.0),
-        has_winglet=wa.has_winglet if r.random() < 0.5 else wb.has_winglet,
+        has_winglet=cross_has_winglet,
     )
 
     return ParametricOrigamiConfig(
