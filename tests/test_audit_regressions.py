@@ -1135,3 +1135,51 @@ def test_t07_validate_tier0_rejects_non_finite_all_config_fields() -> None:
         cand.benchmark = bench.evaluate(cand)
         assert cand.benchmark.valid is False, f"{label} should fail benchmark"
         assert arc.add_candidate(cand) is False, f"{label} must not enter archive"
+
+
+def test_t08_stl_export_thickness_symmetry_and_coplanar_overlap(tmp_path: Path) -> None:
+    """T-08: STL export must reject invalid thickness, preserve Z-mirror symmetry, and cluster only positive-area coplanar overlaps."""
+    import pytest
+    from milcy.cfd.stl_export import export_candidate_to_stl, export_faces_to_stl
+
+    # 1. Invalid thickness_m (<= 0, NaN, Inf) must raise ValueError
+    sq = SimpleNamespace(poly3d=[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, 0.1), (0.0, 0.0, 0.1)], group="wing_r")
+    cand = OrigamiAdapter().compile_candidate(
+        ParametricOrigamiConfig(
+            wing=ParametricWingSpec(dihedral_deg=5.0, elevon_left_deg=2.0, elevon_right_deg=2.0, has_winglet=True, winglet_angle_deg=60.0)
+        ),
+        candidate_id="t08-sym",
+    )
+    for bad_t in (0.0, -0.001, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            export_faces_to_stl([sq], tmp_path / "bad_faces.stl", thickness_m=bad_t)
+        with pytest.raises(ValueError):
+            export_candidate_to_stl(cand, tmp_path / "bad_cand", thickness_m=bad_t)
+
+    # 2. Symmetric aircraft STL vertices must be Z-mirror symmetric (< 0.1 mm)
+    stl_path, _ = export_candidate_to_stl(cand, tmp_path / "sym_out", thickness_m=0.0008)
+    verts = [
+        [float(x) for x in line.split()[1:4]]
+        for line in stl_path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("vertex ")
+    ]
+    V = np.unique(np.round(np.asarray(verts, dtype=float), 7), axis=0)
+    Vm = V.copy()
+    Vm[:, 2] *= -1.0
+    max_mirror_err = float(np.max(np.min(np.linalg.norm(V[:, None, :] - Vm[None, :, :], axis=2), axis=1)))
+    assert max_mirror_err < 1.0e-4, f"Z-mirror asymmetry {max_mirror_err*1e3:.4f} mm >= 0.1 mm"
+
+    # 3a. Axis-aligned coplanar overlapping faces must be separated (4 distinct Y planes)
+    f_outer = SimpleNamespace(poly3d=[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, 0.1), (0.0, 0.0, 0.1)], group="wing_r")
+    f_inner = SimpleNamespace(poly3d=[(0.02, 0.0, 0.02), (0.08, 0.0, 0.02), (0.08, 0.0, 0.08), (0.02, 0.0, 0.08)], group="flap_extra")
+    p_ov = tmp_path / "coplanar_overlap.stl"
+    export_faces_to_stl([f_outer, f_inner], p_ov, thickness_m=0.001)
+    ys_ov = sorted({round(float(l.split()[2]), 6) for l in p_ov.read_text(encoding="utf-8").splitlines() if l.strip().startswith("vertex ")})
+    assert len(ys_ov) == 4, f"Expected 4 separated Y planes for coplanar overlap, got {ys_ov}"
+
+    # 3b. Edge-adjacent non-overlapping coplanar faces must NOT be merged/shifted apart (2 Y planes)
+    f_left = SimpleNamespace(poly3d=[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, -0.1), (0.0, 0.0, -0.1)], group="wing_l")
+    p_adj = tmp_path / "coplanar_adjacent.stl"
+    export_faces_to_stl([f_outer, f_left], p_adj, thickness_m=0.001)
+    ys_adj = sorted({round(float(l.split()[2]), 6) for l in p_adj.read_text(encoding="utf-8").splitlines() if l.strip().startswith("vertex ")})
+    assert ys_adj == [-0.0005, 0.0005], f"Edge-adjacent wings were erroneously shifted: {ys_adj}"
