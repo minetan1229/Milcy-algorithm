@@ -809,3 +809,20 @@ def test_audit01_nan_static_stability_rejected_in_bd_and_grid() -> None:
     c2.descriptor = BehaviorDescriptor(0.18, float("nan"), 1.2)
     arc2 = MAPElitesGridArchive(use_planform_bd=False)
     assert arc2.add_candidate(c2) is False
+
+
+def test_audit02_robustness_fail_closed_when_tier0_missing() -> None:
+    """AUDIT-02 (FEY-02): RobustnessEvaluator must fail closed when tier0_valid is absent."""
+    from milcy.interfaces import ParametricNoseSpec
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    rob = RobustnessEvaluator(benchmark=bench)
+    c = adapter.compile_candidate(
+        ParametricOrigamiConfig(paper_gsm=95.0, nose=ParametricNoseSpec(nose_ballast_g=0.8)),
+        candidate_id="audit02-ballast-bypass",
+    )
+    c.metadata.pop("tier0_valid", None)
+    rep = rob.evaluate(c)
+    assert rep.overall_robustness_score == 0.0
+    assert rep.details.get("error") == "tier0_invalid"
