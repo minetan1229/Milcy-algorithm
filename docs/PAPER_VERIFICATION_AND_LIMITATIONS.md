@@ -55,9 +55,9 @@ python tools/run_paper_benchmarks.py \
 
 | 格子 | セル数 | 壁面平均 $y^+$ | 壁面最大 $y^+$ | $C_L$ | $C_D$ | $C_m$ | 状態 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `grid_coarse_asme` `(36×24×24, L4-5, 8層)` | 63,450 | 21.00 | 47.60 | 0.19779 | 0.03334 | -0.01746 | 収束 (`converged=1.0`) |
-| `grid_medium_asme` `(50×34×34, L5-6, 12層)` | 377,878 | 4.49 | 28.69 | 0.16180 | 0.03328 | -0.00263 | 収束 (`converged=1.0`) |
-| `grid_yplus_refined` `(48×32×32, L6-7, 14層)` | 1,155,538 | 4.27 | 39.13 | 0.16234 | 0.03213 | -0.00419 | 収束（実行可能な最大解像度, 1227.7 s） |
+| `grid_coarse_asme` `(36×24×24, L4-5, 8層)` | 63,450 | 21.00 | 47.60 | 0.19779 | 0.03334 | -0.01746 | 収束 (`converged=1.0`; `checkMesh mesh_ok=false`, `max_skewness=3.46`) |
+| `grid_medium_asme` `(50×34×34, L5-6, 12層)` | 377,878 | 4.49 | 28.69 | 0.16180 | 0.03328 | -0.00263 | 収束 (`converged=1.0`; `checkMesh mesh_ok=false`, `max_skewness=11.07`) |
+| `grid_yplus_refined` `(48×32×32, L6-7, 14層)` | 1,155,538 | 4.27 | 39.13 | 0.16234 | 0.03213 | -0.00419 | 収束（実行可能な最大解像度, 1227.7 s; `checkMesh mesh_ok=false`, `max_skewness=19.07`） |
 | `grid_fine_asme` `(68×46×46, L6-7, 14層)` | 1,515,216 | - | - | - | - | - | 失敗（負体積セル 2 個により `SIGFPE`） |
 
 - **ASME V&V 20-2009 GCI 評価（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）**:
@@ -78,7 +78,7 @@ python tools/run_paper_benchmarks.py \
 
 #### 5.1.1 ISS-M03 Phase B: 別ランの $\alpha=12^\circ$ 3 格子検証・非定常比較 (`docs/data/cfd_vv_phase_b_report.json`)
 
-代表機体 `cal_balanced_ballast12`（$U=8\text{ m/s}$、`kOmegaSSTLM`、OpenFOAM-v2512）。この報告は前節に記載した既存3格子GCI（Fine 1,528,654セル）および0.20 s PIMPLE比較（320,268セル）とは異なる実行条件の独立ランです。レポートの provenance にある生成元コミットは `f14fe5c` で、最新リモート変更後に再実行した結果ではありません。
+代表機体 `cal_balanced_ballast12`（$U=8\text{ m/s}$、`kOmegaSSTLM`、OpenFOAM-v2512）。この報告は前節に記載した既存3格子GCI（Fine採用 `grid_yplus_refined` 1,155,538セル / 失敗 `grid_fine_asme` 1,515,216セル）および0.20 s PIMPLE比較（334,063セル）とは異なる実行条件の独立ランです。レポートの provenance にある生成元コミットは `f14fe5c` で、最新リモート変更後に再実行した結果ではありません。
 
 | 格子 | 解像度 | セル数 | $y^+_{avg}/y^+_{max}$ | $C_L$ | $C_D$ | $C_{m,pitch}$ | `checkMesh` |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -91,6 +91,7 @@ python tools/run_paper_benchmarks.py \
 - 同じMedium格子の `simpleFoam` は $(C_L,C_D,C_{m,pitch})=(0.351284,0.086920,-0.031314)$、`pimpleFoam` は $(0.352472,0.087122,-0.031703)$ でした。PIMPLEは要求0.5 sに対し0.500063 s、最大 $Co=5$、1,611サンプル、8 MPI ranks。これは短時間の近接比較にとどまり、長時間・統計的非定常検証ではありません。Medium格子も `checkMesh mesh_ok=false`（2件失敗）です。
 
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
+- **注記**: 本厚み感度解析は旧仕様ジオメトリでの記録であり、§5.1 の新ジオメトリ（$C_L = 0.16180$）とは条件が異なるため直接混在比較しないこと。
 - `0.4 mm`: $C_D = 0.02952, C_L = 0.13953, C_m = -0.00401$
 - `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.00171$）
 - `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +36.9% 過大評価）
@@ -98,12 +99,13 @@ python tools/run_paper_benchmarks.py \
 ### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 既存 5 機体 15 ケース（各ケースの同一ジオメトリ VLM 値を保持）に低アスペクト比 Tier-0 適合 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施（`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・7-fold 機体グループ CV）:
-  - $C_L$ RMSE: `0.0185` → **`0.0125`**（7-fold CV: `0.0126`）
-  - $C_D$ RMSE: `0.0174` → **`0.0039`**（7-fold CV: `0.0044`）
-  - $C_m$ RMSE: `0.0040` → **`0.0042`**（7-fold CV: `0.0044`）
-  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（7-fold CV: `0.871`）
+- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV, `milcy/cfd/calibration.py` 既定 `k_folds=5`）:
+  - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
+  - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
+  - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）
+  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（5-fold CV: `0.871`）
   - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
+- **$C_m$ 校正の未識別性と統計的限界**: 真の 7-fold LOOCV では $C_m$ RMSE が `0.00400` → `0.00454` へ悪化し（Wilcoxon $p = 0.375$、$\text{SNR} = -0.13 < 1.0$）、$L/D$ Spearman $\Delta\rho$ の 95% CI も `[-0.0499, +0.2335]` と 0 を跨ぐため、$C_m$ 校正および順位改善の統計的有意性は未達である。
 - **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
   - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
 - **アスペクト比カバレッジと外挿範囲**: 低 AR 2 機体の追加により校正データの実測 AR 範囲は `[0.995, 1.181]` から **`[0.703, 1.181]`** へと拡張され、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーした（統一 SSOT 後の MAP-Elites 探索範囲は `[0.62, 1.25]` であり、旧探索範囲 `[0.75, 1.85]` の高 AR 側 `[1.21, 1.85]` で生じていた外挿リスクを大幅に低減している）。
@@ -125,6 +127,7 @@ python tools/run_paper_benchmarks.py \
   - `ref_balanced_glider`: Composite `0.6174`（Low `8.80 m` / Mid `14.73 m`, Stage 4 Robustness `0.3654`）
   - `ref_wide_glider`: Composite `0.5993`（Low `8.73 m` / Mid `14.83 m`, Stage 4 Robustness `0.3014`）
 - `full_milcy` は `random_search` に対して Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
+- **アブレーション統計的有意差の限界と探索範囲注記**: 一方、`no_surrogate`（$p=0.1041$）・`no_perturbation`（$p=0.6776$）・`no_mcts`（$p=0.5708$）に対してはいずれの指標も統計的有意差が未達であり（点推定では `no_mcts`・`no_perturbation` が上回る）、また `paper_benchmarks.json` は旧探索 AR 範囲 `[0.75, 1.85]` を含む設定で生成された参照データである。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。

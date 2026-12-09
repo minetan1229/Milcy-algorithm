@@ -783,3 +783,54 @@ def test_assign_layers_reports_cycle_and_tier0_rejects_cyclic_stack() -> None:
     ok, reasons = validate_tier0(cand)
     assert ok is False
     assert any("invalid" in r.lower() for r in reasons)
+
+
+def test_t01_paper_verification_doc_factual_parity() -> None:
+    """T-01: PAPER_VERIFICATION_AND_LIMITATIONS.md must match JSON facts and disclose CV/ablation/checkMesh limits."""
+    import json
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    doc = (repo_root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
+    vv = json.loads((repo_root / "docs" / "data" / "cfd_vv_report.json").read_text(encoding="utf-8"))
+
+    # Extract sections for targeted assertions
+    s51_start = doc.index("### 5.1 ")
+    s511_start = doc.index("#### 5.1.1 ")
+    s52_start = doc.index("### 5.2 ")
+    s53_start = doc.index("### 5.3 ")
+    s54_start = doc.index("### 5.4 ")
+    s55_start = doc.index("### 5.5 ")
+
+    sec51 = doc[s51_start:s511_start]
+    sec511 = doc[s511_start:s52_start]
+    sec52 = doc[s52_start:s53_start]
+    sec53 = doc[s53_start:s54_start]
+    sec54 = doc[s54_start:s55_start]
+
+    # 1. §5.1 discloses checkMesh mesh_ok=false for all 3 ASME GCI grids (incl. max_skewness 11.07 / 19.07)
+    for key in ("grid_coarse_asme", "grid_medium_asme", "grid_yplus_refined"):
+        assert vv["cases"][key]["checkMesh"]["mesh_ok"] is False
+    assert "mesh_ok=false" in sec51.lower() or "mesh_ok = false" in sec51.lower()
+    assert "11.07" in sec51
+    assert "19.07" in sec51
+
+    # 2. §5.1.1 matches §5.1 actual cell counts (no stale 1,528,654 or 320,268)
+    assert "1,528,654" not in sec511
+    assert "320,268" not in sec511
+    assert f"{vv['cases']['grid_yplus_refined']['cells']:,}" in sec511
+    assert f"{vv['cases']['a12_pimple_unsteady']['cells']:,}" in sec511
+
+    # 3. §5.2 discloses legacy geometry provenance to avoid confusion with §5.1
+    assert "旧仕様" in sec52
+
+    # 4. §5.3 accurately states 5-fold group CV (matching milcy/cfd/calibration.py k_folds=5) and Cm limits
+    assert "7-fold 機体グループ CV" not in sec53
+    assert "（7-fold CV:" not in sec53
+    assert "5-fold" in sec53
+    assert "0.00454" in sec53
+    assert "未識別" in sec53 or "統計的有意" in sec53
+
+    # 5. §5.4 discloses non-significance vs ablations and paper_benchmarks.json legacy AR range
+    assert "統計的有意差" in sec54 and ("未達" in sec54 or "ない" in sec54)
+    assert "[0.75, 1.85]" in sec54
