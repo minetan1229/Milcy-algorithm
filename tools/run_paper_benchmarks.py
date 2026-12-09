@@ -42,7 +42,6 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import mutate_parametric_config
 
 
 def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
@@ -109,7 +108,7 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
 
 
 def _make_archive() -> MAPElitesGridArchive:
-    return MAPElitesGridArchive()
+    return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
 
 
 def _get_git_commit() -> str:
@@ -155,20 +154,45 @@ def _evaluate_top_robustness(
     return float(rep.overall_robustness_score)
 
 
+def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
+    """Sample uniformly across the full Tier-0-aligned parametric design space."""
+    has_wl = bool(rng.random() < 0.5)
+    elev_lo = 0.0 if has_wl else -4.0
+    elev_l = rng.uniform(elev_lo, 8.0)
+    elev_r = elev_l if (rng.random() > 0.15) else rng.uniform(elev_lo, 8.0)
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=rng.randint(3, 6),
+            taper_ratio=rng.uniform(0.45, 0.85),
+            nose_length_ratio=rng.uniform(0.22, 0.55),
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.06, 0.14)),
+        wing=ParametricWingSpec(
+            wingspan_ratio=rng.uniform(0.55, 0.88),
+            dihedral_deg=rng.uniform(0.0, 8.0),
+            elevon_left_deg=elev_l,
+            elevon_right_deg=elev_r,
+            winglet_angle_deg=rng.uniform(15.0, 80.0),
+            has_winglet=has_wl,
+        ),
+        paper_gsm=80.0,
+    )
+
+
 def _run_random_search(
     iterations: int,
     seed: int,
     eval_benchmark: DeterministicFlightBenchmark,
     robustness_eval: RobustnessEvaluator,
 ) -> Dict[str, float]:
-    """Random-search baseline under identical archive and explicit evaluation counting."""
+    """Uniform random-search baseline under identical archive and explicit evaluation counting."""
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
-    base = ParametricOrigamiConfig()
     eval_count = 0
     for idx in range(iterations):
-        cfg = mutate_parametric_config(base, mutation_rate=0.85, rng=rng)
+        cfg = _sample_uniform_config(rng)
         cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
         ok, _ = validate_tier0(cand)
         if not ok:
@@ -177,6 +201,7 @@ def _run_random_search(
         eval_count += 1
         archive.add_candidate(cand)
     elites = archive.get_elites()
+    valid_elites = [e for e in elites if e.benchmark and e.benchmark.valid]
     best = archive.get_global_best()
     best_score = float(best.benchmark.composite_score) if (best and best.benchmark and best.benchmark.valid) else 0.0
     qd_score = float(sum(e.benchmark.composite_score for e in elites if e.benchmark and e.benchmark.valid))
@@ -184,8 +209,8 @@ def _run_random_search(
     return {
         "best_score": best_score,
         "qd_score": qd_score,
-        "coverage": float(archive.coverage()),
-        "elites": float(len(elites)),
+        "coverage": float(len(valid_elites)) / float(max(1, int(np.prod(archive.bins)))),
+        "elites": float(len(valid_elites)),
         "total_evaluations": float(eval_count),
         "top_robustness_score": top_rob,
     }
@@ -227,7 +252,24 @@ def _run_variant(
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=eff_mcts)
+    if variant == "no_mcts":
+        rng_boot = random.Random(seed + 10007)
+        boot_added = 0
+        for b_idx in range(max(1, bootstrap_count) * 10):
+            if boot_added >= max(1, bootstrap_count):
+                break
+            cfg_b = _sample_uniform_config(rng_boot)
+            cand_b = engine.adapter.compile_candidate(cfg_b, candidate_id=f"nomcts-boot-{seed}-{b_idx:03d}")
+            ok_b, _ = validate_tier0(cand_b)
+            if not ok_b:
+                continue
+            train_bench.evaluate_candidate(cand_b)
+            archive.add_candidate(cand_b)
+            boot_added += 1
+        if boot_added == 0:
+            engine.bootstrap_population(count=1, mcts_iterations=0)
+    else:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=eff_mcts)
     if batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
@@ -248,8 +290,8 @@ def _run_variant(
     return {
         "best_score": max(scores) if scores else 0.0,
         "qd_score": float(sum(scores)),
-        "coverage": float(archive.coverage()),
-        "elites": float(len(elites)),
+        "coverage": float(len(valid_elites)) / float(max(1, int(np.prod(archive.bins)))),
+        "elites": float(len(valid_elites)),
         "total_evaluations": float(train_bench.eval_count),
         "top_robustness_score": top_rob,
     }
@@ -335,13 +377,27 @@ def run_paper_benchmarks(
             "total_evaluations": _summarize_values(evals),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
-            _, p_best = mannwhitneyu(ref_best, bests, alternative="two-sided")
-            _, p_qd = mannwhitneyu(ref_qd, qds, alternative="two-sided")
-            _, p_rob = mannwhitneyu(ref_rob, robs, alternative="two-sided")
-            entry["mannwhitney_p_vs_full_best"] = float(p_best)
-            entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
-            entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
+            for m_key, ref_vals, cur_vals in (("best", ref_best, bests), ("qd", ref_qd, qds), ("robustness", ref_rob, robs)):
+                u_stat, p_val = mannwhitneyu(ref_vals, cur_vals, alternative="two-sided")
+                n_prod = float(len(ref_vals) * len(cur_vals))
+                delta = float((2.0 * float(u_stat) / n_prod) - 1.0) if n_prod > 0 else 0.0
+                entry[f"mannwhitney_p_vs_full_{m_key}"] = float(p_val)
+                entry[f"cliffs_delta_vs_full_{m_key}"] = delta
+                entry[f"a12_vs_full_{m_key}"] = 0.5 * (delta + 1.0)
         summary[v] = entry
+
+    raw_p_items = [
+        (v, m_key, summary[v][f"mannwhitney_p_vs_full_{m_key}"])
+        for v in variants if v != "full_milcy" and "mannwhitney_p_vs_full_best" in summary[v]
+        for m_key in ("best", "qd", "robustness")
+    ]
+    raw_p_items.sort(key=lambda item: item[2])
+    m_tests = len(raw_p_items)
+    running_max = 0.0
+    for rank_idx, (v_name, m_key, p_raw) in enumerate(raw_p_items):
+        adj = min(1.0, float(p_raw) * float(m_tests - rank_idx))
+        running_max = max(running_max, adj)
+        summary[v_name][f"holm_p_vs_full_{m_key}"] = running_max
 
     ref_archive = _make_archive()
     cal_prof = load_calibration_profile()
