@@ -399,3 +399,25 @@ def test_qa12_deterministic_score_allowlist_and_stall_zoom_nan_guard() -> None:
     )
     f_nan = stall_and_zoom_factor(polar, float("nan"), 1.6, launch_alt_m=1.5)
     assert f_nan <= 0.05 + 1.0e-12, f"NaN bypassed stall_and_zoom_factor: got {f_nan}"
+
+
+def test_qa13a_right_only_elevon_emits_gusset_macro_step() -> None:
+    """QA-13a: Right-only non-zero elevon must still emit the elevon_gusset_fold macro step."""
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(
+            elevon_left_deg=0.0,
+            elevon_right_deg=4.0,
+            has_winglet=True,
+            winglet_angle_deg=45.0,
+        ),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="qa13a-right-elevon")
+    macro_names = [
+        (s.name if hasattr(s, "name") else s.get("name"))
+        for s in cand.metadata.get("macro_steps", [])
+    ]
+    assert "elevon_gusset_fold" in macro_names, f"Missing elevon_gusset_fold in macro_steps: {macro_names}"

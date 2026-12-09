@@ -494,17 +494,27 @@ def compile_macro_origami(
             )
         )
 
-    if p.elevon_gusset_l_crease is not None:
+    if p.elevon_gusset_l_crease is not None or p.elevon_gusset_r_crease is not None:
+        use_l = p.elevon_gusset_l_crease is not None
+        g_crease = p.elevon_gusset_l_crease if use_l else p.elevon_gusset_r_crease
+        assert g_crease is not None
+        g_angle = p.elevon_gusset_l_angle_deg if use_l else p.elevon_gusset_r_angle_deg
+        g_up = p.elevon_gusset_l_up if use_l else p.elevon_gusset_r_up
+        g_type = (
+            "bilateral_symmetric"
+            if (p.elevon_gusset_l_crease is not None and p.elevon_gusset_r_crease is not None)
+            else ("left_only" if use_l else "right_only")
+        )
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="elevon_gusset_fold",
-                fold_type="bilateral_symmetric",
-                line_p0=p.elevon_gusset_l_crease[0],
-                line_p1=p.elevon_gusset_l_crease[1],
-                angle_deg=p.elevon_gusset_l_angle_deg,
-                mountain=p.elevon_gusset_l_up,
-                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{p.elevon_gusset_l_angle_deg:.1f}°）",
+                fold_type=g_type,
+                line_p0=g_crease[0],
+                line_p1=g_crease[1],
+                angle_deg=g_angle,
+                mountain=g_up,
+                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
             )
         )
 
