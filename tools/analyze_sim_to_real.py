@@ -81,14 +81,17 @@ def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
 
 
 def _config_from_dict(raw: Dict[str, Any]) -> ParametricOrigamiConfig:
-    nose = raw.get("nose", {})
+    nose = dict(raw.get("nose", {})) if isinstance(raw.get("nose"), dict) else {}
+    if isinstance(nose.get("fold_angles_deg"), list):
+        nose["fold_angles_deg"] = tuple(float(x) for x in nose["fold_angles_deg"])
     keel = raw.get("keel", {})
     wing = raw.get("wing", {})
     return ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose) if isinstance(nose, dict) else ParametricNoseSpec(),
+        nose=ParametricNoseSpec(**nose),
         keel=ParametricKeelSpec(**keel) if isinstance(keel, dict) else ParametricKeelSpec(),
         wing=ParametricWingSpec(**wing) if isinstance(wing, dict) else ParametricWingSpec(),
-        paper_gsm=float(raw.get("paper_gsm", 100.0)),
+        paper_gsm=float(raw.get("paper_gsm", 80.0)),
+        grain_angle_deg=float(raw.get("grain_angle_deg", 0.0)),
     )
 
 
@@ -398,6 +401,7 @@ def _summarize_stratum(
         "errors_trial": _error_metrics(trial_sim_vec, trial_meas_vec),
         "composite_score_spearman": comp_corr,
         "elite_vs_reference_mannwhitney": elite_vs_ref,
+        "elite_vs_reference_design_mannwhitney": None,
     }
     return {
         "per_design": per_group,
@@ -470,6 +474,25 @@ def analyze_trials(
     else:
         strat_groups = {f"{did}@{sc}": recs for (did, sc), recs in by_stratum.items()}
         top_summary = _summarize_stratum(strat_groups, bootstrap=bootstrap, seed=seed)
+        valid_scs = [sc for sc in speed_classes if sc in by_speed_class]
+        if valid_scs:
+            ag_t = top_summary["agreement"]
+            ag_t["spearman"]["stratified_within_speed_class"] = True
+            ag_t["spearman"]["rho"] = float(np.mean([by_speed_class[sc]["agreement"]["spearman"]["rho"] for sc in valid_scs]))
+            ag_t["spearman"]["median_rho"] = float(np.mean([by_speed_class[sc]["agreement"]["spearman"]["median_rho"] for sc in valid_scs]))
+            ag_t["spearman"]["ci_95_low"] = float(min(by_speed_class[sc]["agreement"]["spearman"]["ci_95_low"] for sc in valid_scs))
+            ag_t["spearman"]["ci_95_high"] = float(max(by_speed_class[sc]["agreement"]["spearman"]["ci_95_high"] for sc in valid_scs))
+            ag_t["kendall_tau_b"]["tau_b"] = float(np.mean([by_speed_class[sc]["agreement"]["kendall_tau_b"]["tau_b"] for sc in valid_scs]))
+
+    # Design-level Mann-Whitney U (1 median per unique design_id to avoid pseudoreplication)
+    ref_d_meds = [float(np.median([r["measured_distance_m"] for (d, _), recs in by_stratum.items() if d == did for r in recs])) for did in sorted(unique_designs) if did.startswith("ref_")]
+    elite_d_meds = [float(np.median([r["measured_distance_m"] for (d, _), recs in by_stratum.items() if d == did for r in recs])) for did in sorted(unique_designs) if not did.startswith("ref_")]
+    if len(elite_d_meds) >= 2 and len(ref_d_meds) >= 2:
+        dmw_u, dmw_p = mannwhitneyu(elite_d_meds, ref_d_meds, alternative="two-sided")
+        top_summary["agreement"]["elite_vs_reference_design_mannwhitney"] = {
+            "u_statistic": float(dmw_u), "p_value": float(dmw_p), "elite_n": float(len(elite_d_meds)), "reference_n": float(len(ref_d_meds)),
+            "elite_median_m": float(np.median(elite_d_meds)), "reference_median_m": float(np.median(ref_d_meds)),
+        }
 
     per_design = top_summary["per_design"]
     agreement = top_summary["agreement"]
