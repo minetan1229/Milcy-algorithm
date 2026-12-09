@@ -345,7 +345,7 @@ def run_paper_benchmarks(
     from scipy.stats import mannwhitneyu
 
     eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
-    robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=0.002, device="cpu")
+    robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=0.002, device="cpu", n_span=12, n_chord=6)
     adapter = OrigamiAdapter()
 
     ref_results: Dict[str, Dict[str, float]] = {}
@@ -462,9 +462,11 @@ def run_paper_benchmarks(
                 "| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) "
                 "| QD Score (mean +/- std; med / IQR) | Coverage (mean) "
                 "| Stage 4 Robustness (mean +/- std; med / IQR) "
-                "| p-val vs full (Best / QD / Rob) |"
+                "| p-val vs full (Best / QD / Rob) "
+                "| Holm p-val vs full (Best / QD / Rob) "
+                "| Cliff's d vs full (Best / QD / Rob) |"
             ),
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
         for v in variants:
             sv = summary[v]
@@ -474,8 +476,20 @@ def run_paper_benchmarks(
                     f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
                     f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
                 )
+                holm_str = (
+                    f"{sv.get('holm_adjusted_p_vs_full_best', sv['mannwhitney_p_vs_full_best']):.4f} / "
+                    f"{sv.get('holm_adjusted_p_vs_full_qd', sv['mannwhitney_p_vs_full_qd']):.4f} / "
+                    f"{sv.get('holm_adjusted_p_vs_full_robustness', sv['mannwhitney_p_vs_full_robustness']):.4f}"
+                )
+                cd_str = (
+                    f"{sv.get('cliffs_delta_vs_full_best', 0.0):+.3f} / "
+                    f"{sv.get('cliffs_delta_vs_full_qd', 0.0):+.3f} / "
+                    f"{sv.get('cliffs_delta_vs_full_robustness', 0.0):+.3f}"
+                )
             else:
                 p_str = "-"
+                holm_str = "-"
+                cd_str = "-"
             bs = sv["best_score"]
             qd = sv["qd_score"]
             rb = sv["top_robustness_score"]
@@ -485,7 +499,7 @@ def run_paper_benchmarks(
                 f"| {qd['mean']:.3f} +/- {qd['std']:.3f} ({qd['median']:.3f} / {qd['iqr']:.3f}) "
                 f"| {sv['coverage']['mean']:.3f} "
                 f"| {rb['mean']:.3f} +/- {rb['std']:.3f} ({rb['median']:.3f} / {rb['iqr']:.3f}) "
-                f"| {p_str} |"
+                f"| {p_str} | {holm_str} | {cd_str} |"
             )
 
         md_lines.extend(

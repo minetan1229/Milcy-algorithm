@@ -137,7 +137,7 @@ def init_template(
         designs.update(_load_additional_elites(elites_json))
 
     bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
-    rob_eval = RobustnessEvaluator(benchmark=bench, duration_s=duration_s, dt=0.002, device="cpu")
+    rob_eval = RobustnessEvaluator(benchmark=bench, duration_s=duration_s, dt=0.002, device="cpu", n_span=12, n_chord=6)
     adapter = OrigamiAdapter()
 
     speed_classes = ("low_6ms", "mid_10ms") if speed_class == "both" else (speed_class,)
@@ -216,6 +216,8 @@ def _bootstrap_spearman_ci(
     seed: int = 42,
 ) -> Tuple[float, float, int]:
     """Deterministic percentile 95% CI for Spearman rho via paired resampling."""
+    if x.size != y.size or not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
+        return float("nan"), float("nan"), 0
     n = int(x.size)
     if n < 2:
         return 0.0, 0.0, 0
@@ -239,6 +241,8 @@ def _bootstrap_spearman_ci(
 
 def _bland_altman(sim_vals: np.ndarray, meas_vals: np.ndarray) -> Dict[str, float]:
     """Compute Bland-Altman systematic bias (measured - sim) and 95% limits of agreement."""
+    if sim_vals.size == 0 or meas_vals.size == 0:
+        return {"mean_diff_m": 0.0, "std_diff_m": 0.0, "loa_low_m": 0.0, "loa_high_m": 0.0}
     diffs = meas_vals - sim_vals
     mean_diff = float(np.mean(diffs))
     std_diff = float(np.std(diffs, ddof=1)) if diffs.size > 1 else 0.0
@@ -251,6 +255,8 @@ def _bland_altman(sim_vals: np.ndarray, meas_vals: np.ndarray) -> Dict[str, floa
 
 
 def _error_metrics(sim_vals: np.ndarray, meas_vals: np.ndarray) -> Dict[str, float]:
+    if sim_vals.size == 0 or meas_vals.size == 0:
+        return {"mae_m": 0.0, "rmse_m": 0.0, "mape_pct": 0.0}
     errs = meas_vals - sim_vals
     mae = float(np.mean(np.abs(errs)))
     rmse = float(np.sqrt(np.mean(errs * errs)))

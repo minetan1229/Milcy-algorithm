@@ -68,7 +68,7 @@ def _select_five_field_test_candidates(
     """Compile 3 pure 80gsm reference designs + 2 lightweight MAP-Elites elites."""
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
-    rob = RobustnessEvaluator(benchmark=bench, duration_s=duration_s, dt=0.002, device="cpu")
+    rob = RobustnessEvaluator(benchmark=bench, duration_s=duration_s, dt=0.002, device="cpu", n_span=12, n_chord=6)
 
     selected: List[Tuple[str, AircraftCandidate]] = []
     seen_cfgs: set[str] = set()

@@ -71,3 +71,63 @@ def test_t10_evaluate_calibration_holdout_handles_nonfinite_cleanly() -> None:
     assert math.isfinite(res_mixed["cl_rmse"])
     assert math.isfinite(res_mixed["cd_rmse"])
     assert math.isfinite(res_mixed["cm_rmse"])
+
+
+# ---------------------------------------------------------------------------
+# T-11: Stage 4 12x6 VLM grid alignment, Holm/Cliff's-d MD, & NaN CI guard
+# ---------------------------------------------------------------------------
+def test_t11_tools_pass_12x6_vlm_grid_to_robustness_evaluator() -> None:
+    for rel_path in (
+        "tools/run_paper_benchmarks.py",
+        "tools/analyze_sim_to_real.py",
+        "tools/prepare_field_test_kit.py",
+    ):
+        src = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "RobustnessEvaluator"
+        ]
+        assert calls, f"Expected RobustnessEvaluator call in {rel_path}"
+        for call in calls:
+            kws = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+            assert "n_span" in kws and isinstance(kws["n_span"], ast.Constant) and kws["n_span"].value == 12, rel_path
+            assert "n_chord" in kws and isinstance(kws["n_chord"], ast.Constant) and kws["n_chord"].value == 6, rel_path
+
+
+def test_t11_paper_benchmarks_md_includes_holm_and_cliffs_delta(tmp_path: Path) -> None:
+    from tools.run_paper_benchmarks import run_paper_benchmarks
+
+    run_paper_benchmarks(
+        seeds=(42, 43),
+        iterations=2,
+        bootstrap_count=1,
+        mcts_iterations=2,
+        batch_size=2,
+        duration_s=1.5,
+        variants=("full_milcy", "random_search"),
+        output_dir=tmp_path,
+    )
+    md_text = (tmp_path / "paper_benchmarks.md").read_text(encoding="utf-8")
+    assert "Holm" in md_text
+    assert "Cliff" in md_text
+
+
+def test_t11_sim_to_real_nan_bootstrap_and_empty_stats_guards() -> None:
+    import numpy as np
+    import tools.analyze_sim_to_real as s2r
+
+    lo, hi, n_ok = s2r._bootstrap_spearman_ci(
+        np.array([1.0, float("nan"), 3.0, 4.0]),
+        np.array([1.0, 2.0, 3.0, 4.0]),
+    )
+    assert math.isnan(lo) and math.isnan(hi) and n_ok == 0
+
+    ba_empty = s2r._bland_altman(np.array([]), np.array([]))
+    assert all(math.isfinite(v) for v in ba_empty.values())
+
+    err_empty = s2r._error_metrics(np.array([]), np.array([]))
+    assert all(math.isfinite(v) for v in err_empty.values())
