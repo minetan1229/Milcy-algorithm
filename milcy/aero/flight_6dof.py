@@ -108,26 +108,19 @@ def _safe_symmetric_inertia_inv(
     ixx: float, iyy: float, izz: float, ixy: float, ixz: float, iyz: float
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return strictly positive-definite 3x3 inertia matrix I and its inverse I^{-1}."""
-    mat = np.array(
-        [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]],
-        dtype=np.float64,
-    )
-    # Guarantee positive-definiteness if extreme/malformed off-diagonals are passed
-    eigvals = np.linalg.eigvalsh(mat)
-    if float(np.min(eigvals)) <= 1.0e-9:
-        # Attenuate off-diagonals while preserving diagonal inertia
-        scale = 0.5
-        while scale > 1.0e-3:
-            trial = np.array(
-                [[ixx, ixy * scale, ixz * scale], [ixy * scale, iyy, iyz * scale], [ixz * scale, iyz * scale, izz]],
-                dtype=np.float64,
-            )
-            if float(np.min(np.linalg.eigvalsh(trial))) > 1.0e-9:
-                mat = trial
-                break
-            scale *= 0.5
-        else:
-            mat = np.diag([ixx, iyy, izz]).astype(np.float64)
+    vals = (float(ixx), float(iyy), float(izz), float(ixy), float(ixz), float(iyz))
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError(f"Non-finite inertia tensor component: {vals!r}")
+    xx, yy, zz, xy, xz, yz = vals
+    minor2 = xx * yy - xy * xy
+    det = xx * (yy * zz - yz * yz) - xy * (xy * zz - yz * xz) + xz * (xy * yz - yy * xz)
+    if not (xx > 0.0 and yy > 0.0 and zz > 0.0 and minor2 > 0.0 and det > 0.0):
+        raise ValueError(
+            f"Inertia tensor is not strictly positive definite (xx={xx}, minor2={minor2}, det={det})"
+        )
+    mat = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]], dtype=np.float64)
+    if float(np.min(np.linalg.eigvalsh(mat))) <= 0.0:
+        raise ValueError("Inertia tensor failed numerical positive-definiteness check")
     return mat, np.linalg.inv(mat)
 
 
@@ -185,6 +178,10 @@ class LightweightFlight6DoF:
     """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
+        if isinstance(rho, (bool, np.bool_)) or not (math.isfinite(float(rho)) and float(rho) > 0.0):
+            raise ValueError(f"Invalid rho={rho!r}: must be finite non-bool and > 0")
+        if isinstance(gravity, (bool, np.bool_)) or not (math.isfinite(float(gravity)) and float(gravity) > 0.0):
+            raise ValueError(f"Invalid gravity={gravity!r}: must be finite non-bool and > 0")
         self.rho = float(rho)
         self.g = float(gravity)
         self.backend: ComputeBackend = resolve_backend(device)
@@ -215,6 +212,16 @@ class LightweightFlight6DoF:
             raise ValueError(f"Invalid dt={dt!r}: must be finite non-bool and > 0")
         if isinstance(duration_s, (bool, np.bool_)) or not (math.isfinite(float(duration_s)) and float(duration_s) > 0.0):
             raise ValueError(f"Invalid duration_s={duration_s!r}: must be finite non-bool and > 0")
+
+        for _name, _seq in (
+            ("masses_kg", masses_kg), ("launch_speeds_mps", launch_speeds_mps),
+            ("launch_pitches_deg", launch_pitches_deg), ("launch_rolls_deg", launch_rolls_deg),
+            ("launch_yaws_deg", launch_yaws_deg), ("launch_altitudes_m", launch_altitudes_m),
+            ("winds_mps", winds_mps), ("gust_intensities", gust_intensities), ("seeds", seeds),
+            ("inertias_kg_m2", inertias_kg_m2), ("inertia_products_kg_m2", inertia_products_kg_m2),
+        ):
+            if _seq is not None and len(_seq) != B:
+                raise ValueError(f"Mismatched batch length for {_name}: expected {B}, got {len(_seq)}")
 
         pitches_in = launch_pitches_deg if launch_pitches_deg is not None else [0.0] * B
         rolls_in = launch_rolls_deg if launch_rolls_deg is not None else [0.0] * B
