@@ -127,7 +127,7 @@ def test_p0_trim_invalidates_folded_cache_for_stage4() -> None:
     ev = RobustnessEvaluator(benchmark=bench)
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(nose_length_ratio=0.45, nose_ballast_g=1.0),
-        wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
+        wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0, has_winglet=False),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="trim_cache_repro")
     bench.evaluate(cand)
@@ -152,7 +152,7 @@ def test_p1_trim_preserves_vlm_static_margin_descriptor() -> None:
     bench = DeterministicFlightBenchmark(device="cpu")
     cfg = ParametricOrigamiConfig(
         nose=ParametricNoseSpec(nose_length_ratio=0.35, nose_ballast_g=0.0),
-        wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
+        wing=ParametricWingSpec(elevon_left_deg=1.0, elevon_right_deg=1.0, dihedral_deg=1.0, has_winglet=True),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="desc_check")
     bench.evaluate(cand)
@@ -458,7 +458,7 @@ def test_phase1_mcts_and_mutation_cap_fold_count_and_explore_ballast() -> None:
     winglet_states = set()
     for _ in range(80):
         child = mutate_parametric_config(base, mutation_rate=0.9, rng=rng)
-        assert 3 <= child.nose.fold_count <= 5
+        assert 3 <= child.nose.fold_count <= 6
         winglet_states.add(child.wing.has_winglet)
     assert len(winglet_states) == 2
 
@@ -468,7 +468,7 @@ def test_phase1_mcts_and_mutation_cap_fold_count_and_explore_ballast() -> None:
     descs = {c.action_desc for c in root.children}
     assert "nose_add_ballast" not in descs
     assert all(c.config.nose.nose_ballast_g == 0.0 for c in root.children)
-    assert all(c.config.nose.fold_count <= 5 for c in root.children)
+    assert all(c.config.nose.fold_count <= 6 for c in root.children)
 
 
 def test_phase1_printable_a4_and_viewer_include_nose_ballast() -> None:

@@ -17,7 +17,7 @@ def test_iss303_crashed_candidates_marked_invalid_in_stage2_and_hf() -> None:
             "both_crash",
             ParametricOrigamiConfig(
                 nose=ParametricNoseSpec(fold_count=5, nose_ballast_g=0.0),
-                wing=ParametricWingSpec(wingspan_ratio=0.52, elevon_left_deg=-4.0, elevon_right_deg=-4.0),
+                wing=ParametricWingSpec(wingspan_ratio=0.52, elevon_left_deg=-4.0, elevon_right_deg=-4.0, has_winglet=False),
                 paper_gsm=80.0,
             ),
         ),
@@ -25,7 +25,7 @@ def test_iss303_crashed_candidates_marked_invalid_in_stage2_and_hf() -> None:
             "low_crash_mid_ok",
             ParametricOrigamiConfig(
                 nose=ParametricNoseSpec(fold_count=5, nose_ballast_g=0.0),
-                wing=ParametricWingSpec(wingspan_ratio=0.52, dihedral_deg=-1.5, elevon_left_deg=-2.0, elevon_right_deg=3.5),
+                wing=ParametricWingSpec(wingspan_ratio=0.52, dihedral_deg=-1.5, elevon_left_deg=-2.0, elevon_right_deg=3.5, has_winglet=False),
                 paper_gsm=80.0,
             ),
         ),

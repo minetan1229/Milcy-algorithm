@@ -23,7 +23,7 @@ def test_iss104_uncut_diagonal_elevon_zero_slit_gap_across_full_range() -> None:
         cfg = replace(
             base,
             nose=replace(base.nose, fold_count=4),
-            wing=ParametricWingSpec(elevon_left_deg=el, elevon_right_deg=el, has_winglet=True),
+            wing=ParametricWingSpec(elevon_left_deg=el, elevon_right_deg=el, has_winglet=(el >= 0.0)),
         )
         cand = adapter.compile_candidate(cfg, candidate_id=f"el-{el}", include_macro=False)
         ok, reasons = validate_tier0(cand)

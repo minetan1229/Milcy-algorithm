@@ -42,7 +42,7 @@ def test_asymmetric_midpoint_optimum_not_discarded() -> None:
 
     bench = _PeakAtMidpointBench(device="cpu")
     opt = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=5, elevon_bounds=(-4.0, 8.0), dihedral_bounds=(0.0, 8.0))
-    cand = adapter.compile_candidate(ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=4.5, elevon_right_deg=-1.5)))
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=4.5, elevon_right_deg=-1.5, has_winglet=False)))
     cand.benchmark = bench.evaluate_candidate(cand)
     res = opt.optimize_trim(cand)
     assert res.optimized_score >= res.initial_score

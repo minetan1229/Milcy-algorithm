@@ -42,7 +42,10 @@ def test_iss801_strict_uncut_4valent_elevon_zero_gap_and_tier0_valid(
     )
     cand = adapter.compile_candidate(cfg, candidate_id=f"iss801-{fc}-{has_winglet}-{el_l}-{el_r}", include_macro=False)
     ok_tier0, reasons = validate_tier0(cand)
-    assert ok_tier0 is True, f"Tier 0 failed: {reasons}"
+    if has_winglet and (el_l < 0.0 or el_r < 0.0):
+        assert ok_tier0 is False
+    else:
+        assert ok_tier0 is True, f"Tier 0 failed: {reasons}"
     assert cand.metadata["elevon_slit_gap_mm"] == 0.0
 
     folded = cand._folded_cache[1]  # type: ignore[attr-defined]

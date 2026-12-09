@@ -246,10 +246,12 @@ class NelderMeadTrimOptimizer:
                 for v in (in_wing.elevon_left_deg, in_wing.elevon_right_deg, in_wing.dihedral_deg)
             )
         ):
+            e_raw = float(in_wing.elevon_left_deg)
+            d_raw = float(in_wing.dihedral_deg)
             return TrimResult(
                 candidate_id=candidate.candidate_id,
-                optimal_elevon_deg=float(in_wing.elevon_left_deg),
-                optimal_dihedral_deg=float(in_wing.dihedral_deg),
+                optimal_elevon_deg=e_raw if math.isfinite(e_raw) else 0.0,
+                optimal_dihedral_deg=d_raw if math.isfinite(d_raw) else 0.0,
                 initial_score=0.0,
                 optimized_score=0.0,
                 iterations=0,

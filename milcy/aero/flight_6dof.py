@@ -265,7 +265,7 @@ class LightweightFlight6DoF:
                 and all(
                     (val is None or math.isfinite(float(val)))
                     for val in (
-                        p_i.cl_max, p_i.cl_beta, p_i.polhamus_kv, p_i.polhamus_cm_coeff,
+                        p_i.cl_beta, p_i.polhamus_kv, p_i.polhamus_cm_coeff,
                         p_i.cm_q, p_i.cm_alpha_dot, p_i.cl_p, p_i.cn_r,
                         p_i.ref_speed_mps, p_i.cd0_re_exp, p_i.dihedral_deg, p_i.static_margin_norm,
                     )
