@@ -15,13 +15,17 @@
 3. **評価ステージ分離とサロゲート利用**
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（対称 $\Delta C_{m0}=\pm 0.005$・重み $w=0.25$ のパレート最適 CVaR/Minimax ゲート、`TO-004`）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
    - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
+4. **VLM 12×6 固定格子・世界固定乱流・ウィングレット端板の未モデル化（Known Modeling Bounds）**
+   - **VLM 離散化崖 (`SHA-02b`)**: Stage 4 を含む規定 VLM 格子は `12×6` に統一されていますが、5 格子スイープ（`8×4`〜`20×10`）では `12×6` 単独の二値崖（`high_pitch_recovery`）や $C_{m_\alpha}$ 振動が残存し、完全な格子独立解ではありません。
+   - **世界固定ガスト場 (`EIN-05`)**: Stage 4 の Dryden 乱流（`milcy/eval/robustness.py`）は `+X` 射出を前提とした世界座標軸固定ガスト場であり、大偏角や反転飛行時に機体速度ベクトルへ追従しません。
+   - **非平面ウィングレット端板 (`EIN-06`)**: 主翼の空力弾性エラスティカは垂直ウィングレットの端板剛性・空力干渉を含みません。
 
 ## 2. CFD 数値検証（Verification）チェックリスト
 
 OpenFOAM 校正（`tools/calibrate_from_openfoam.py`）およびエリート機体スポット監査（`tools/verify_elites_with_cfd.py`）を論文へ掲載する際は、以下を記録・添付してください。
 
 - **SSOT パリティ**: `tools/calibrate_from_openfoam.py` は各機体の `vlm_x_ac_rel`（$\mathrm{d}C_m/\mathrm{d}C_L$）を算出し、`CFDCalibrationPoint` へ渡すことで 6DoF と同一の `cm_vortex` 腕長を使用します。
-- **収束ゲート**: `parse_openfoam_force_coeffs` の `converged == 1.0`（末尾 25% 区間の標準偏差 $\sigma_{C_D} < 0.015$, $\sigma_{C_L} < 0.03$）を満たすケースのみ校正に採用します。
+- **収束ゲート**: `parse_openfoam_force_coeffs` の `converged == 1.0`（末尾 25% 区間の相対標準偏差 $\sigma_{C_D}/\max(|C_D|, 0.01) < 0.02$、$\sigma_{C_m} < 0.01$、$\sigma_{C_L} < 0.03$、および前後半ドリフト $< 0.02$）を満たすケースのみ校正に採用します。
 - **薄肉 STL と厚み感度**: 既定 STL 厚みは `0.0008 m`（`0.8 mm`）。論文では `0.4 mm / 0.8 mm / 2.0 mm` 等の厚み感度解析を付録へ記載してください。
 - **格子収束性（GCI）と $y^+$**: `kOmegaSSTLM` 遷移モデル使用時は `checkMesh` 品質・壁面 $y^+ \lesssim 1$・粗/中/密 3 格子の GCI、および高迎え角（$\alpha \ge 12^\circ$）での `simpleFoam` vs `pimpleFoam` 比較を提示してください。
 - **パラメータ識別性**: `fit_parsimonious_cfd_calibration` が返す `active_bound_count == 0` であること、および全機体グループ交差検証（`cv_cl_rmse`, `cv_cd_rmse`, `cv_cm_rmse`, `cv_ld_spearman_rho`）を報告してください。
@@ -35,7 +39,7 @@ python tools/run_paper_benchmarks.py \
   --output-dir docs/data
 ```
 
-`full_milcy` / `no_surrogate` / `no_perturbation` / `no_mcts` / `random_search` および定番手設計ベースライン 3 機体の平均・標準偏差・中央値・IQR・Mann-Whitney U 検定結果が `paper_benchmarks.json` および `paper_benchmarks.md` へ出力されます。
+`full_milcy` / `no_surrogate` / `no_perturbation` / `no_mcts` / `random_search` および定番手設計ベースライン 3 機体の平均・標準偏差・中央値・IQR・Mann-Whitney U 検定・Holm-Bonferroni 多重比較補正・効果量（Cliff's $\delta$ / $\hat{A}_{12}$）が `paper_benchmarks.json` および `paper_benchmarks.md` へ出力されます。
 
 ## 4. A4 実機 Sim-to-Real 検証プロトコル
 
@@ -78,7 +82,7 @@ python tools/run_paper_benchmarks.py \
 
 #### 5.1.1 ISS-M03 Phase B: 別ランの $\alpha=12^\circ$ 3 格子検証・非定常比較 (`docs/data/cfd_vv_phase_b_report.json`)
 
-代表機体 `cal_balanced_ballast12`（$U=8\text{ m/s}$、`kOmegaSSTLM`、OpenFOAM-v2512）。この報告は前節に記載した既存3格子GCI（Fine 1,528,654セル）および0.20 s PIMPLE比較（320,268セル）とは異なる実行条件の独立ランです。レポートの provenance にある生成元コミットは `f14fe5c` で、最新リモート変更後に再実行した結果ではありません。
+代表機体 `cal_balanced_ballast12`（$U=8\text{ m/s}$、`kOmegaSSTLM`、OpenFOAM-v2512）。この報告は前節に記載した既存3格子GCI（`grid_yplus_refined` 1,155,538 セル、`grid_fine_asme` 1,515,216 セルは負体積セルにより `SIGFPE` 失敗）および 0.20 s PIMPLE 比較（334,063 セル）とは異なる実行条件の独立ランです。レポートの provenance にある生成元コミットは `f14fe5c` で、最新リモート変更後に再実行した結果ではありません。
 
 | 格子 | 解像度 | セル数 | $y^+_{avg}/y^+_{max}$ | $C_L$ | $C_D$ | $C_{m,pitch}$ | `checkMesh` |
 | :--- | :---: | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -102,7 +106,7 @@ python tools/run_paper_benchmarks.py \
   - $C_L$ RMSE: `0.0185` → **`0.0125`**（7-fold CV: `0.0126`）
   - $C_D$ RMSE: `0.0174` → **`0.0039`**（7-fold CV: `0.0044`）
   - $C_m$ RMSE: `0.0040` → **`0.0042`**（7-fold CV: `0.0044`）
-  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（7-fold CV: `0.871`）
+  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（真の 7-fold leave-one-airframe-out CV: `0.8597`）
   - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
 - **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
   - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
@@ -110,21 +114,21 @@ python tools/run_paper_benchmarks.py \
 - 同定パラメータ: `polhamus_kv = 1.1696`、`cd0_form_offset = 0.0113`、`oswald_efficiency_cap = 0.5861`、`x_ac_shift_c = +0.0061`。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）および純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
+21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`、commit `badee80`）および統一 SSOT グリッド `[0.62, 1.25]`・真の一様ランダム探索・`no_mcts` 評価回数パリティ適用後（5 シード `42–46`・150 反復・`duration_s = 6.0`）の実測結果:
 
-| Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Mann-Whitney $p$ vs `full_milcy` (Best / QD / Rob) |
+| Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Raw $p$ / Holm $p$ / Cliff's $\delta$ (Best) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 149.0 | **0.817 ± 0.039** (0.801 / 0.061) | 4.590 ± 0.674 (4.769 / 0.898) | 0.031 | 0.596 ± 0.123 (0.544 / 0.229) | - |
-| `no_surrogate` | 149.1 | 0.782 ± 0.032 (0.791 / 0.045) | 4.645 ± 0.897 (4.768 / 0.855) | 0.034 | 0.592 ± 0.128 (0.594 / 0.200) | 0.1041 / 0.9097 / 1.0000 |
-| `no_perturbation` | 146.7 | 0.825 ± 0.081 (0.795 / 0.028) | 4.905 ± 1.574 (4.565 / 1.700) | 0.033 | 0.576 ± 0.108 (0.577 / 0.202) | 0.6776 / 1.0000 / 0.4727 |
-| `no_mcts` | 148.4 | 0.831 ± 0.051 (0.808 / 0.089) | 4.945 ± 0.950 (5.050 / 1.200) | 0.034 | 0.658 ± 0.089 (0.676 / 0.087) | 0.5708 / 0.4727 / 0.5205 |
-| `random_search` | 147.5 | 0.738 ± 0.034 (0.732 / 0.052) | 3.727 ± 0.304 (3.717 / 0.267) | 0.028 | 0.513 ± 0.125 (0.481 / 0.084) | **0.0010** / **0.0036** / 0.1620 |
+| `full_milcy` | 153.0 | 0.802 ± 0.016 (0.806 / 0.013) | **4.666 ± 0.896** (4.601 / 0.565) | 0.034 | 0.462 ± 0.061 (0.420 / 0.092) | - |
+| `no_surrogate` | 153.0 | 0.804 ± 0.035 (0.817 / 0.048) | 4.404 ± 0.491 (4.431 / 0.347) | 0.031 | 0.436 ± 0.126 (0.463 / 0.154) | 0.6905 / 1.0000 / -0.200 |
+| `no_perturbation` | 153.0 | 0.808 ± 0.033 (0.819 / 0.062) | 4.564 ± 0.381 (4.606 / 0.610) | 0.033 | 0.442 ± 0.104 (0.432 / 0.141) | 0.8413 / 1.0000 / -0.120 |
+| `no_mcts` | 153.6 | **0.817 ± 0.075** (0.813 / 0.047) | 4.053 ± 1.021 (4.388 / 1.260) | 0.033 | 0.592 ± 0.070 (0.603 / 0.052) | 0.6905 / 1.0000 / -0.200 |
+| `random_search` | 151.4 | 0.726 ± 0.048 (0.694 / 0.071) | 4.386 ± 0.881 (4.074 / 1.039) | **0.069** | **0.702 ± 0.045** (0.721 / 0.014) | 0.0159 / 0.1746 / +0.920 |
 
-- **手設計参照ベースライン（Tier-0 適合, 80g/m²・無バラスト・無切断）**:
-  - `ref_classic_dart`: Composite `0.2507`（Low `5.08 m` / Mid `8.73 m`, Stage 4 Robustness `0.2288`）
-  - `ref_balanced_glider`: Composite `0.6174`（Low `8.80 m` / Mid `14.73 m`, Stage 4 Robustness `0.3654`）
-  - `ref_wide_glider`: Composite `0.5993`（Low `8.73 m` / Mid `14.83 m`, Stage 4 Robustness `0.3014`）
-- `full_milcy` は `random_search` に対して Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
+- **手設計参照ベースライン（Tier-0 適合, 80g/m²・無バラスト・無切断・`T-08` 実層数反映後）**:
+  - `ref_classic_dart`: Composite `0.2502`（Low `5.08 m` / Mid `8.71 m`, Stage 4 Robustness `0.4746`）
+  - `ref_balanced_glider`: Composite `0.6287`（Low `9.10 m` / Mid `14.78 m`, Stage 4 Robustness `0.2889`）
+  - `ref_wide_glider`: Composite `0.6420`（Low `9.24 m` / Mid `15.62 m`, Stage 4 Robustness `0.2372`）
+- **統計的誠実開示**: `full_milcy` は一様 `random_search` に対し Best Score で大きな効果量（Cliff's $\delta = +0.920$, $\hat{A}_{12} = 0.96$, raw $p = 0.0159$）を示し手設計最良機 `ref_wide_glider`（`0.6420`）を大きく上回るものの、5 シード（12 検定）の Holm-Bonferroni 補正後はいずれの比較も統計的有意水準（$p_{\text{Holm}} < 0.05$）に達していません（$p_{\text{Holm}} \ge 0.0952$）。特に 3 つの構成要素アブレーション（`no_surrogate`, `no_perturbation`, `no_mcts`）間では有意差がなく（$p_{\text{Holm}} \ge 0.3175$）、`no_mcts` は Stage 4 ロバスト性で `full_milcy` を上回り、一様 `random_search` はアーカイブ被覆率（`0.069` vs `0.034`）と最良機ロバスト性で上回るため、20–30 シードへの大規模拡張検証（`#81`）が必要です。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
@@ -142,3 +146,4 @@ python tools/run_paper_benchmarks.py \
 - **解像度・$y^+$ に関する誠実な制約開示（VM-Constrained Mesh Caveat）**:
   - 本スポット検証は VM 計算資源制約（2 コア / 6.6 GiB RAM / 3.9 GiB `/tmp`）下で `block_res = (32, 22, 22)`・`surf_levels = (4, 5)`・`n_layers = 6`（約 5.1 万〜5.2 万セル）の粗〜中解像度メッシュにより実行している。
   - 壁面 $y^+$ は平均 `23.3–24.7`・最大 `48.3–49.7` であり、`kOmegaSSTLM` 遷移モデルの厳密な壁面解像要件（$y^+ \lesssim 1$）を大きく超過している（特に $\alpha = 4^\circ$ での CFD $C_D$ 低下と VLM $C_D$ との乖離には粗格子・高 $y^+$ による摩擦抗力過小評価が寄与し得る）。したがって本データは精密な壁面解像ベンチマークではなく、新 80g/m²・無切断 4-Valent 機体に対する方向性・静安定符号の実機スポット検証として位置付ける（精密な $y^+ \lesssim 1$ / GCI / `pimpleFoam` 検証には `tools/run_openfoam_vv_suite.py` を多コア計算機上で実行すること）。
+  - **`checkMesh` 不合格および絶対 $C_m$ 検証未成立の開示 (`PRA-06`)**: 本スポット検証の全 4 ケースは `mesh_ok = False`（薄肉エッジ近傍の歪み・凹セル）であり、`ref_balanced_glider` では CFD $C_m = -0.0076 / -0.0099$ に対し VLM $C_m = +0.0015 / +0.0011$ と**全点符号反転**（系統バイアス $\Delta C_m \approx +0.010$）が生じています。したがって、$\Delta C_m / \Delta \alpha$ の勾配符号は一致するものの、**絶対ピッチングモーメント $C_m$ の数値検証は未成立（`VERIFY-EXTERNAL`）**です。
