@@ -763,7 +763,7 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=p.elevon_gusset_l_up,
                     level=0,
-                    groups=("winglet_l",),
+                    groups=(p.elevon_gusset_l_group,),
                     set_group="elevon_gusset_l",
                 )
             )
@@ -777,7 +777,7 @@ class ParametricOrigamiCompiler:
                     side=-1,
                     up=p.elevon_gusset_r_up,
                     level=0,
-                    groups=("winglet_r",),
+                    groups=(p.elevon_gusset_r_group,),
                     set_group="elevon_gusset_r",
                 )
             )
