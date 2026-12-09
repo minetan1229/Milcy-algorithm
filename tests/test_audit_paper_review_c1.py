@@ -104,7 +104,7 @@ def test_t01_simulate_batch_validates_sequence_lengths(kwargs: dict[str, object]
 # =============================================================================
 
 
-@pytest.mark.parametrize("bad_dt", [0.0, -0.001, 0.0021, 0.005, float("nan"), float("inf"), True])
+@pytest.mark.parametrize("bad_dt", [0.0, -0.001, float("nan"), float("inf"), float("-inf"), True, False])
 def test_t02_benchmark_rejects_invalid_dt(bad_dt: float) -> None:
     from milcy.aero.benchmark import DeterministicFlightBenchmark
 

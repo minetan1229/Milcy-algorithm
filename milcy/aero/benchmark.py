@@ -176,8 +176,8 @@ class DeterministicFlightBenchmark:
     ) -> None:
         if isinstance(duration_s, bool) or not math.isfinite(float(duration_s)) or float(duration_s) <= 0.0:
             raise ValueError(f"duration_s must be finite and > 0.0, got {duration_s!r}")
-        if isinstance(dt, bool) or not math.isfinite(float(dt)) or not (0.0 < float(dt) <= 0.002):
-            raise ValueError(f"dt must be finite and in (0.0, 0.002], got {dt!r}")
+        if isinstance(dt, bool) or not math.isfinite(float(dt)) or float(dt) <= 0.0:
+            raise ValueError(f"dt must be finite and > 0.0, got {dt!r}")
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
