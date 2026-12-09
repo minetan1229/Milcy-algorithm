@@ -108,6 +108,12 @@ def _safe_symmetric_inertia_inv(
     ixx: float, iyy: float, izz: float, ixy: float, ixz: float, iyz: float
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return strictly positive-definite 3x3 inertia matrix I and its inverse I^{-1}."""
+    ixx = float(ixx) if math.isfinite(float(ixx)) and float(ixx) > 1.0e-7 else 1.0e-7
+    iyy = float(iyy) if math.isfinite(float(iyy)) and float(iyy) > 1.0e-7 else 1.0e-7
+    izz = float(izz) if math.isfinite(float(izz)) and float(izz) > 1.0e-7 else 1.0e-7
+    ixy = float(ixy) if math.isfinite(float(ixy)) else 0.0
+    ixz = float(ixz) if math.isfinite(float(ixz)) else 0.0
+    iyz = float(iyz) if math.isfinite(float(iyz)) else 0.0
     mat = np.array(
         [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]],
         dtype=np.float64,
@@ -251,6 +257,8 @@ class LightweightFlight6DoF:
                         p_i.cl_roll0, p_i.cn_yaw0, p_i.cn_beta, p_i.cy_beta,
                     )
                 )
+                and float(p_i.cd0) >= 0.0
+                and float(p_i.induced_k) >= 0.0
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
                 and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
             )
@@ -510,9 +518,9 @@ class LightweightFlight6DoF:
             sy_y = vhz * lx
             sy_z = vhx * ly - vhy * lx
             sy_norm = xp.maximum(xp.sqrt(sy_x * sy_x + sy_y * sy_y + sy_z * sy_z), 1.0e-9)
-            sy_x = xp.where(has_xy, sy_x / sy_norm, 0.0)
+            sy_x = xp.where(has_xy, sy_x / sy_norm, xp.where(vhz >= 0.0, -1.0, 1.0))
             sy_y = xp.where(has_xy, sy_y / sy_norm, 0.0)
-            sy_z = xp.where(has_xy, sy_z / sy_norm, 1.0)
+            sy_z = xp.where(has_xy, sy_z / sy_norm, 0.0)
 
             fbx = -drag_n * vhx + lift_n * lx + side_n * sy_x
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
@@ -833,7 +841,7 @@ class LightweightFlight6DoF:
                     sn = sqrt(sx * sx + sy * sy + sz * sz)
                     inv_sn = 1.0 / (1e-9 if sn < 1e-9 else sn)
                 else:
-                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 1.0, 1.0
+                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, (-1.0 if vhz >= 0.0 else 1.0), 0.0, 0.0, 1.0
                 cy_s = cy_b * beta * inv_sn
                 fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
                 fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)

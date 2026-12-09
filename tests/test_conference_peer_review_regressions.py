@@ -161,3 +161,52 @@ def test_qa05_planar_pitch_loop_has_no_gimbal_roll_flip() -> None:
     # Real inverted landing (launch_roll_deg=180) must still crash
     r_inv = sim.simulate(polar, mass_kg=0.005, launch_speed_mps=4.0, launch_pitch_deg=-10.0, launch_roll_deg=180.0, launch_altitude_m=0.3)
     assert r_inv.crashed is True
+
+
+def test_qa06_6dof_sideslip_orthogonality_zero_inertia_and_polar_guards() -> None:
+    """QA-06: Guard zero inertia, invalid polar params (cl_max=NaN, cd0<0), and pure-sideslip energy passivity."""
+    import numpy as np
+    from milcy.aero.flight_6dof import LightweightFlight6DoF, _safe_symmetric_inertia_inv
+    from milcy.aero.vlm import VLMPolar
+
+    # 1. Zero/negative diagonal inertia must not raise LinAlgError
+    mat, mat_inv = _safe_symmetric_inertia_inv(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert np.all(np.isfinite(mat)) and np.all(np.isfinite(mat_inv))
+    assert float(np.min(np.linalg.eigvalsh(mat))) > 0.0
+
+    # 2. cl_max=NaN and negative cd0/induced_k must be rejected as diverged
+    base = VLMPolar(
+        cl0=0.1, cl_alpha=4.5, cm0=0.02, cm_alpha=-0.3, cd0=0.03, induced_k=0.1,
+        cl_max=1.2, stall_alpha_deg=15.0, panel_count=16,
+        ref_area_m2=0.02, ref_chord_m=0.1, ref_span_m=0.2,
+        static_margin_norm=0.07, dihedral_deg=5.0, elevon_deg=0.0,
+    )
+    sim = LightweightFlight6DoF()
+    bad_clmax = VLMPolar(**{**base.__dict__, "cl_max": float("nan")})
+    bad_cd0 = VLMPolar(**{**base.__dict__, "cd0": -0.5})
+    bad_k = VLMPolar(**{**base.__dict__, "induced_k": -0.2})
+    for bad in (bad_clmax, bad_cd0, bad_k):
+        res = sim.simulate(bad, mass_kg=0.005, launch_speed_mps=8.0)
+        assert res.diverged is True and res.status in ("diverged", "invalid_input")
+
+    # 3. Pure sideslip (v_body = (0, 0, +v)): sideforce must be orthogonal to velocity (zero energy injection)
+    pure_side = VLMPolar(
+        cl0=0.0, cl_alpha=0.0, cm0=0.0, cm_alpha=0.0, cd0=0.0, induced_k=0.0,
+        cl_max=1.2, stall_alpha_deg=15.0, panel_count=16,
+        ref_area_m2=0.02, ref_chord_m=0.1, ref_span_m=0.2,
+        static_margin_norm=0.05, dihedral_deg=0.0, elevon_deg=0.0,
+        cy_beta=-2.0, cn_beta=0.0, cl_beta=0.0,
+    )
+    # Launch at v=0 into pure crosswind wz=-5 m/s so body-frame airspeed is purely along +z
+    sim0 = LightweightFlight6DoF(gravity=0.0)
+    r_sca = sim0.simulate(pure_side, mass_kg=0.005, launch_speed_mps=0.0, wind_mps=(0.0, 0.0, -5.0), duration_s=0.02, dt=0.002)
+    r_vec = sim0.simulate_batch(
+        polars=[pure_side] * 65,
+        masses_kg=[0.005] * 65,
+        launch_speeds_mps=[0.0] * 65,
+        winds_mps=[(0.0, 0.0, -5.0)] * 65,
+        duration_s=0.02,
+        dt=0.002,
+    )[0]
+    assert not r_sca.diverged and not r_vec.diverged
+    assert abs(r_sca.distance_m - r_vec.distance_m) < 1.0e-9
