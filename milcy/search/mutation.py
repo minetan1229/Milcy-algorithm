@@ -67,7 +67,7 @@ def mutate_parametric_config(
     wing = parent.wing
     new_span = wing.wingspan_ratio
     if r.random() < mutation_rate:
-        new_span = _clamp(wing.wingspan_ratio + r.gauss(0.0, 0.04), 0.55, 0.88)
+        new_span = _clamp(wing.wingspan_ratio + r.gauss(0.0, 0.04), 0.55, 0.86)
 
     new_dihedral = wing.dihedral_deg
     if r.random() < mutation_rate:
@@ -157,7 +157,7 @@ def crossover_parametric_config(
     elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, -4.0, 8.0)
     elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, -4.0, 8.0)
     wing = ParametricWingSpec(
-        wingspan_ratio=_clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.88),
+        wingspan_ratio=_clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.86),
         dihedral_deg=_clamp(w * wa.dihedral_deg + (1.0 - w) * wb.dihedral_deg, 0.0, 8.0),
         elevon_left_deg=elev_l,
         elevon_right_deg=elev_r,

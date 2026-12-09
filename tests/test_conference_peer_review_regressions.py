@@ -535,3 +535,33 @@ def test_to05_robustness_dryden_crosswinds_are_mirror_paired() -> None:
     assert len(captured_winds) == 17
     dryden_wz = [w[2] for w in captured_winds[:6]]
     assert abs(sum(dryden_wz)) < 1.0e-12, f"Dryden lateral winds are not mirror-balanced: {dryden_wz}"
+
+
+def test_to09_search_domain_excludes_invalid_wingspan_corner() -> None:
+    """TO-09 (Option A): Search domain mutation/crossover/MCTS cap wingspan_ratio at 0.86 to exclude invalid 0.88 corner."""
+    import random
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricNoseSpec, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+    from milcy.origami.mcts import MCTSOrigamiGenerator
+    from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
+
+    rng = random.Random(42)
+    hi_cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(nose_length_ratio=0.22),
+        wing=ParametricWingSpec(wingspan_ratio=0.86),
+    )
+    for _ in range(50):
+        m = mutate_parametric_config(hi_cfg, mutation_rate=1.0, rng=rng)
+        assert m.wing.wingspan_ratio <= 0.86
+    c = crossover_parametric_config(hi_cfg, hi_cfg, rng=rng)
+    assert c.wing.wingspan_ratio <= 0.86
+
+    mcts = MCTSOrigamiGenerator(seed=42)
+    cands = mcts.search_valid_candidates(iterations=25, top_k=25)
+    assert all(cand.config.wing.wingspan_ratio <= 0.86 for cand in cands)
+
+    # Confirm the new domain corner (ws=0.86, nl=0.22) is Tier-0 valid
+    adapter = OrigamiAdapter()
+    corner_cand = adapter.compile_candidate(hi_cfg, candidate_id="to09-corner")
+    ok, reasons = validate_tier0(corner_cand)
+    assert ok, f"New domain corner (ws=0.86, nl=0.22) failed Tier-0: {reasons}"
