@@ -88,7 +88,8 @@ def _config_from_dict(raw: Dict[str, Any]) -> ParametricOrigamiConfig:
         nose=ParametricNoseSpec(**nose) if isinstance(nose, dict) else ParametricNoseSpec(),
         keel=ParametricKeelSpec(**keel) if isinstance(keel, dict) else ParametricKeelSpec(),
         wing=ParametricWingSpec(**wing) if isinstance(wing, dict) else ParametricWingSpec(),
-        paper_gsm=float(raw.get("paper_gsm", 100.0)),
+        paper_gsm=float(raw.get("paper_gsm", 80.0)),
+        grain_angle_deg=float(raw.get("grain_angle_deg", 0.0)),
     )
 
 
@@ -191,13 +192,18 @@ def init_template(
 def _summarize_1d(vals: Sequence[float]) -> Dict[str, float]:
     arr = np.asarray(vals, dtype=float)
     if arr.size == 0:
-        return {"mean": 0.0, "std": 0.0, "median": 0.0, "iqr": 0.0}
+        return {"mean": 0.0, "std": 0.0, "median": 0.0, "iqr": 0.0, "q25": 0.0, "cvar20": 0.0}
     q25, q50, q75 = np.percentile(arr, [25.0, 50.0, 75.0])
+    sorted_arr = np.sort(arr)
+    k_tail = max(1, int(math.ceil(0.20 * sorted_arr.size)))
+    cvar20 = float(np.mean(sorted_arr[:k_tail]))
     return {
         "mean": float(np.mean(arr)),
         "std": float(np.std(arr, ddof=1)) if arr.size > 1 else 0.0,
         "median": float(q50),
         "iqr": float(q75 - q25),
+        "q25": float(q25),
+        "cvar20": cvar20,
     }
 
 
@@ -247,12 +253,19 @@ def _error_metrics(sim_vals: np.ndarray, meas_vals: np.ndarray) -> Dict[str, flo
     errs = meas_vals - sim_vals
     mae = float(np.mean(np.abs(errs)))
     rmse = float(np.sqrt(np.mean(errs * errs)))
-    denom = np.maximum(np.abs(meas_vals), 1.0e-9)
-    mape_pct = float(np.mean(np.abs(errs) / denom) * 100.0)
+    pos_mask = np.abs(meas_vals) > 1.0e-6
+    if np.any(pos_mask):
+        mape_pct = float(np.mean(np.abs(errs[pos_mask]) / np.abs(meas_vals[pos_mask])) * 100.0)
+    else:
+        mape_pct = 0.0
+    smape_denom = np.maximum(np.abs(meas_vals) + np.abs(sim_vals), 1.0e-9)
+    smape_pct = float(np.mean(2.0 * np.abs(errs) / smape_denom) * 100.0)
     return {
         "mae_m": mae,
         "rmse_m": rmse,
         "mape_pct": mape_pct,
+        "mape_valid_count": int(np.sum(pos_mask)),
+        "smape_pct": smape_pct,
     }
 
 
@@ -272,6 +285,7 @@ def _summarize_stratum(
     *,
     bootstrap: int,
     seed: int,
+    pooled_speed_confounded: bool = False,
 ) -> Dict[str, Any]:
     """Compute per-group stats, §4 glide/crash/composite/Mann-Whitney metrics, and agreement."""
     per_group: Dict[str, Dict[str, Any]] = {}
@@ -284,6 +298,8 @@ def _summarize_stratum(
     all_trial_meas: List[float] = []
     elite_trials: List[float] = []
     ref_trials: List[float] = []
+    elite_design_medians: List[float] = []
+    ref_design_medians: List[float] = []
 
     for gkey in sorted(by_group.keys()):
         recs = by_group[gkey]
@@ -305,6 +321,8 @@ def _summarize_stratum(
             "measured_std_m": m_stats["std"],
             "measured_median_m": m_stats["median"],
             "measured_iqr_m": m_stats["iqr"],
+            "measured_q25_m": m_stats["q25"],
+            "measured_cvar20_m": m_stats["cvar20"],
             "bias_m": m_stats["mean"] - s_mean,
             "effective_glide_ratio_mean": gr_stats["mean"],
             "effective_glide_ratio_median": gr_stats["median"],
@@ -335,8 +353,10 @@ def _summarize_stratum(
         all_trial_meas.extend(m_arr)
         if did.startswith("ref_"):
             ref_trials.extend(m_arr)
+            ref_design_medians.append(m_stats["median"])
         else:
             elite_trials.extend(m_arr)
+            elite_design_medians.append(m_stats["median"])
 
     sim_vec = np.asarray(sim_means, dtype=float)
     meas_mean_vec = np.asarray(meas_means, dtype=float)
@@ -367,7 +387,7 @@ def _summarize_stratum(
                 "p_value": float(cs_res.pvalue) if math.isfinite(float(cs_res.pvalue)) else 1.0,
             }
 
-    elite_vs_ref: Optional[Dict[str, float]] = None
+    elite_vs_ref: Optional[Dict[str, Any]] = None
     if len(elite_trials) >= 2 and len(ref_trials) >= 2:
         mw_u, mw_p = mannwhitneyu(elite_trials, ref_trials, alternative="two-sided")
         elite_vs_ref = {
@@ -377,6 +397,28 @@ def _summarize_stratum(
             "reference_n": float(len(ref_trials)),
             "elite_median_m": float(np.median(elite_trials)),
             "reference_median_m": float(np.median(ref_trials)),
+            "unit_of_analysis": "trial_pooled_legacy",
+            "pseudoreplication_warning": True,
+        }
+
+    elite_vs_ref_design: Optional[Dict[str, Any]] = None
+    if len(elite_design_medians) >= 2 and len(ref_design_medians) >= 2:
+        n_e = len(elite_design_medians)
+        n_r = len(ref_design_medians)
+        dmw_u, dmw_p = mannwhitneyu(elite_design_medians, ref_design_medians, alternative="two-sided")
+        cliffs_d = float((2.0 * float(dmw_u)) / float(n_e * n_r) - 1.0)
+        min_p = float(2.0 / math.comb(n_e + n_r, n_e))
+        elite_vs_ref_design = {
+            "u_statistic": float(dmw_u),
+            "p_value": float(dmw_p),
+            "cliffs_delta": cliffs_d,
+            "elite_design_n": n_e,
+            "reference_design_n": n_r,
+            "elite_median_m": float(np.median(elite_design_medians)),
+            "reference_median_m": float(np.median(ref_design_medians)),
+            "min_achievable_p_value": min_p,
+            "underpowered_alpha_0_05": bool(min_p >= 0.05),
+            "unit_of_analysis": "design_median",
         }
 
     agreement: Dict[str, Any] = {
@@ -398,6 +440,9 @@ def _summarize_stratum(
         "errors_trial": _error_metrics(trial_sim_vec, trial_meas_vec),
         "composite_score_spearman": comp_corr,
         "elite_vs_reference_mannwhitney": elite_vs_ref,
+        "elite_vs_reference_design_level_mannwhitney": elite_vs_ref_design,
+        "pooled_speed_confounded": bool(pooled_speed_confounded),
+        "speed_scaling_bias_ratio": float(np.mean(meas_mean_vec) / max(float(np.mean(sim_vec)), 1.0e-9)),
     }
     return {
         "per_design": per_group,
@@ -430,25 +475,39 @@ def analyze_trials(
             if not did:
                 continue
             sc = (row.get("launch_speed_class") or "").strip() or "default"
+            sim_val = float(raw_sim)
+            meas_val = float(raw_meas)
+            h_val = float((row.get("launch_height_m") or "").strip() or 1.5)
+            if not (math.isfinite(sim_val) and math.isfinite(meas_val) and math.isfinite(h_val)):
+                raise ValueError(f"Non-finite numeric value in CSV row for design_id='{did}' ({sc}).")
             rec: Dict[str, Any] = {
                 "design_id": did,
                 "launch_speed_class": sc,
-                "sim_distance_m": float(raw_sim),
-                "measured_distance_m": float(raw_meas),
-                "launch_height_m": float((row.get("launch_height_m") or "").strip() or 1.5),
+                "sim_distance_m": sim_val,
+                "measured_distance_m": meas_val,
+                "launch_height_m": h_val,
             }
             comp_raw = (row.get("sim_composite_score") or "").strip()
             if comp_raw:
-                rec["sim_composite_score"] = float(comp_raw)
+                v = float(comp_raw)
+                if not math.isfinite(v):
+                    raise ValueError(f"Non-finite sim_composite_score for design_id='{did}'.")
+                rec["sim_composite_score"] = v
             crash_flag = _parse_flag(row.get("crash_or_roll_divergence") or "")
             if crash_flag is not None:
                 rec["crash_or_roll_divergence"] = crash_flag
             ft_raw = (row.get("flight_time_s") or "").strip()
             if ft_raw:
-                rec["flight_time_s"] = float(ft_raw)
+                v = float(ft_raw)
+                if not math.isfinite(v):
+                    raise ValueError(f"Non-finite flight_time_s for design_id='{did}'.")
+                rec["flight_time_s"] = v
             lat_raw = (row.get("lateral_deviation_m") or "").strip()
             if lat_raw:
-                rec["lateral_deviation_m"] = float(lat_raw)
+                v = float(lat_raw)
+                if not math.isfinite(v):
+                    raise ValueError(f"Non-finite lateral_deviation_m for design_id='{did}'.")
+                rec["lateral_deviation_m"] = v
             by_stratum.setdefault((did, sc), []).append(rec)
             unique_designs.add(did)
             speed_class_set.add(sc)
@@ -469,7 +528,7 @@ def analyze_trials(
         top_summary = by_speed_class[speed_classes[0]]
     else:
         strat_groups = {f"{did}@{sc}": recs for (did, sc), recs in by_stratum.items()}
-        top_summary = _summarize_stratum(strat_groups, bootstrap=bootstrap, seed=seed)
+        top_summary = _summarize_stratum(strat_groups, bootstrap=bootstrap, seed=seed, pooled_speed_confounded=True)
 
     per_design = top_summary["per_design"]
     agreement = top_summary["agreement"]
@@ -501,7 +560,7 @@ def analyze_trials(
 
     if output_json is not None:
         output_json.parent.mkdir(parents=True, exist_ok=True)
-        output_json.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        output_json.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 
     if output_md is not None:
         md_lines = [

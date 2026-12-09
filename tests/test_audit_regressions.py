@@ -783,3 +783,74 @@ def test_assign_layers_reports_cycle_and_tier0_rejects_cyclic_stack() -> None:
     ok, reasons = validate_tier0(cand)
     assert ok is False
     assert any("invalid" in r.lower() for r in reasons)
+
+
+# =============================================================================
+# Paper Review Audit Regressions (T-01 .. T-11)
+# =============================================================================
+
+def test_t01_sim_to_real_design_level_mwu_speed_confound_and_guards(tmp_path: Path) -> None:
+    """T-01: design-level MWU, Q25/CVaR20, speed-confounding flag, 80gsm default, MAPE zero guard, NaN rejection."""
+    import csv
+    import math
+    import pytest
+    from tools.analyze_sim_to_real import CSV_FIELDNAMES, _config_from_dict, analyze_trials
+
+    # 1. _config_from_dict default paper_gsm=80.0 and grain_angle_deg preservation
+    cfg = _config_from_dict({"grain_angle_deg": 15.0})
+    assert math.isclose(cfg.paper_gsm, 80.0, abs_tol=1e-9)
+    assert math.isclose(cfg.grain_angle_deg, 15.0, abs_tol=1e-9)
+
+    # 2. NaN CSV input must raise ValueError instead of poisoning JSON
+    csv_nan = tmp_path / "nan_trials.csv"
+    with csv_nan.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(CSV_FIELDNAMES))
+        w.writeheader()
+        for did, m in [("d1", "nan"), ("d2", "5.0")]:
+            w.writerow({
+                "design_id": did, "trial_idx": 1, "launch_speed_class": "low_6ms",
+                "sim_distance_m": "5.0", "measured_distance_m": m,
+            })
+    with pytest.raises(ValueError, match="(?i)finite|nan"):
+        analyze_trials(csv_nan, bootstrap=50, seed=42)
+
+    # 3. Design-level MWU (4 vs 4), Q25/CVaR20, zero-distance MAPE guard, and multi-speed confounding flag
+    csv_ok = tmp_path / "design_level.csv"
+    with csv_ok.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(CSV_FIELDNAMES))
+        w.writeheader()
+        rows = [
+            ("ref_1", "low_6ms", 5.0, [0.0, 4.0, 5.0, 6.0, 5.5]),
+            ("ref_2", "low_6ms", 6.0, [5.5, 6.0, 6.2, 5.8, 6.1]),
+            ("ref_3", "low_6ms", 7.0, [6.5, 7.0, 7.2, 6.8, 7.1]),
+            ("ref_4", "low_6ms", 8.0, [7.5, 8.0, 8.2, 7.8, 8.1]),
+            ("elite_1", "low_6ms", 10.0, [10.0, 10.2, 9.8, 10.1, 9.9]),
+            ("elite_2", "low_6ms", 11.0, [11.0, 11.2, 10.8, 11.1, 10.9]),
+            ("elite_3", "low_6ms", 12.0, [12.0, 12.2, 11.8, 12.1, 11.9]),
+            ("elite_4", "low_6ms", 13.0, [13.0, 13.2, 12.8, 13.1, 12.9]),
+            ("ref_1", "mid_10ms", 9.0, [9.0, 9.2]),
+            ("elite_1", "mid_10ms", 15.0, [15.0, 15.2]),
+        ]
+        for did, sc, sim_d, meas in rows:
+            for idx, m in enumerate(meas, start=1):
+                w.writerow({
+                    "design_id": did, "trial_idx": idx, "launch_speed_class": sc,
+                    "sim_distance_m": f"{sim_d:.4f}", "measured_distance_m": f"{m:.4f}",
+                    "launch_height_m": "1.50",
+                })
+    out_json = tmp_path / "out.json"
+    rep = analyze_trials(csv_ok, output_json=out_json, bootstrap=50, seed=42)
+    assert rep["agreement"]["pooled_speed_confounded"] is True
+    low = rep["by_speed_class"]["low_6ms"]
+    assert low["agreement"]["pooled_speed_confounded"] is False
+    assert "speed_scaling_bias_ratio" in low["agreement"]
+    assert "measured_q25_m" in low["per_design"]["ref_1"]
+    assert "measured_cvar20_m" in low["per_design"]["ref_1"]
+    # Zero-distance trial must not explode trial MAPE to 1e11%
+    assert low["agreement"]["errors_trial"]["mape_pct"] < 100.0
+    dmw = low["agreement"]["elite_vs_reference_design_level_mannwhitney"]
+    assert dmw is not None
+    assert dmw["elite_design_n"] == 4
+    assert dmw["reference_design_n"] == 4
+    assert dmw["p_value"] < 0.05
+    assert "cliffs_delta" in dmw
