@@ -42,7 +42,7 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import mutate_parametric_config
+from milcy.cli import _bootstrap_random_population
 
 
 def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
@@ -109,7 +109,30 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
 
 
 def _make_archive() -> MAPElitesGridArchive:
-    return MAPElitesGridArchive()
+    return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
+
+
+def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
+    """Independent uniform sampling over the declared pure-A4 80gsm parametric box."""
+    elevon = rng.uniform(-4.0, 8.0)
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=rng.randint(3, 5),
+            taper_ratio=rng.uniform(0.45, 0.85),
+            nose_length_ratio=rng.uniform(0.22, 0.42),
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.06, 0.14)),
+        wing=ParametricWingSpec(
+            wingspan_ratio=rng.uniform(0.55, 0.88),
+            dihedral_deg=rng.uniform(0.0, 8.0),
+            elevon_left_deg=elevon,
+            elevon_right_deg=elevon,
+            winglet_angle_deg=rng.uniform(15.0, 80.0),
+            has_winglet=rng.choice([False, True]),
+        ),
+        paper_gsm=80.0,
+    )
 
 
 def _get_git_commit() -> str:
@@ -165,10 +188,9 @@ def _run_random_search(
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
-    base = ParametricOrigamiConfig()
     eval_count = 0
     for idx in range(iterations):
-        cfg = mutate_parametric_config(base, mutation_rate=0.85, rng=rng)
+        cfg = _sample_uniform_config(rng)
         cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
         ok, _ = validate_tier0(cand)
         if not ok:
@@ -227,7 +249,10 @@ def _run_variant(
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=eff_mcts)
+    if variant == "no_mcts":
+        _bootstrap_random_population(engine, count=max(1, bootstrap_count))
+    else:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=eff_mcts)
     if batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
@@ -335,13 +360,27 @@ def run_paper_benchmarks(
             "total_evaluations": _summarize_values(evals),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
-            _, p_best = mannwhitneyu(ref_best, bests, alternative="two-sided")
-            _, p_qd = mannwhitneyu(ref_qd, qds, alternative="two-sided")
-            _, p_rob = mannwhitneyu(ref_rob, robs, alternative="two-sided")
-            entry["mannwhitney_p_vs_full_best"] = float(p_best)
-            entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
-            entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
+            denom = float(len(ref_best) * len(bests))
+            for m_key, ref_vals, var_vals in (("best", ref_best, bests), ("qd", ref_qd, qds), ("robustness", ref_rob, robs)):
+                u_stat, p_val = mannwhitneyu(ref_vals, var_vals, alternative="two-sided")
+                a12 = float(u_stat) / denom
+                entry[f"mannwhitney_p_vs_full_{m_key}"] = float(p_val)
+                entry[f"vargha_delaney_a12_vs_full_{m_key}"] = a12
+                entry[f"cliffs_delta_vs_full_{m_key}"] = 2.0 * a12 - 1.0
         summary[v] = entry
+
+    # Holm-Bonferroni step-down correction per metric across all non-full_milcy comparisons
+    for m_key in ("best", "qd", "robustness"):
+        p_key = f"mannwhitney_p_vs_full_{m_key}"
+        comp_vs = [v for v in summary if p_key in summary[v]]
+        m_tests = len(comp_vs)
+        if m_tests > 0:
+            ordered = sorted(comp_vs, key=lambda v: summary[v][p_key])
+            running_max = 0.0
+            for rank_idx, v_name in enumerate(ordered):
+                adj = min(1.0, (m_tests - rank_idx) * float(summary[v_name][p_key]))
+                running_max = max(running_max, adj)
+                summary[v_name][f"mannwhitney_p_holm_vs_full_{m_key}"] = float(running_max)
 
     ref_archive = _make_archive()
     cal_prof = load_calibration_profile()
