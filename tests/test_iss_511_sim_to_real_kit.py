@@ -150,3 +150,75 @@ def test_analyze_reversed_ranking_yields_minus_one(tmp_path: Path) -> None:
     rep = main(["analyze", "--input", str(csv_path), "--bootstrap", "300", "--seed", "7"])
     assert math.isclose(rep["agreement"]["spearman"]["rho"], -1.0, abs_tol=1.0e-12)
     assert math.isclose(rep["agreement"]["kendall_tau_b"]["tau_b"], -1.0, abs_tol=1.0e-12)
+
+
+def test_iss406_stratified_both_speed_classes_and_section4_metrics(tmp_path: Path) -> None:
+    """ISS-406: --speed-class both must stratify by (design_id, launch_speed_class) with zero false std, and compute §4 metrics."""
+    import inspect
+    from tools.analyze_sim_to_real import analyze_trials, init_template
+
+    # 1. Defaults match §4 protocol (trials_per_design=10, duration_s=6.0)
+    sig = inspect.signature(init_template)
+    assert sig.parameters["trials_per_design"].default == 10
+    assert sig.parameters["duration_s"].default == 6.0
+
+    # 2. Zero-error synthetic trials across both speed classes must have measured_std_m == 0.0 (no cross-speed pooling)
+    csv_both = tmp_path / "both_classes.csv"
+    init_template(csv_both, trials_per_design=2, speed_class="both", duration_s=2.0, include_stage4=False)
+    rows = list(csv.DictReader(csv_both.open("r", encoding="utf-8", newline="")))
+    for r in rows:
+        r["measured_distance_m"] = r["sim_distance_m"]
+    with csv_both.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+
+    rep = analyze_trials(csv_both, bootstrap=100, seed=42)
+    assert rep["design_count"] == 3
+    assert rep["stratum_count"] == 6
+    assert rep["speed_classes"] == ["low_6ms", "mid_10ms"]
+    assert set(rep["by_speed_class"].keys()) == {"low_6ms", "mid_10ms"}
+    for skey, st in rep["per_design"].items():
+        assert math.isclose(st["measured_std_m"], 0.0, abs_tol=1.0e-12), f"False pooling std on {skey}"
+        assert st["n_trials"] == 2
+        assert math.isclose(st["effective_glide_ratio_mean"], st["measured_mean_m"] / 1.5, rel_tol=1.0e-6)
+
+    # 3. §4 metrics: effective glide ratio D/h0, crash/roll divergence rate, composite_score Spearman, elite vs ref Mann-Whitney U
+    csv_s4 = tmp_path / "section4.csv"
+    with csv_s4.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(CSV_FIELDNAMES))
+        w.writeheader()
+        spec = [
+            ("ref_dart", 6.0, 0.40, [6.0, 6.2, 5.8], [1, 0, 0]),
+            ("ref_glider", 9.0, 0.70, [9.0, 9.1, 8.9], [0, 0, 0]),
+            ("elite_top", 12.0, 1.10, [12.0, 12.4, 12.2], [0, 0, 0]),
+        ]
+        for did, sim_d, comp, meas_list, crashes in spec:
+            for idx, (m, cf) in enumerate(zip(meas_list, crashes), start=1):
+                w.writerow(
+                    {
+                        "design_id": did,
+                        "trial_idx": idx,
+                        "launch_speed_class": "low_6ms",
+                        "sim_distance_m": f"{sim_d:.4f}",
+                        "sim_dist_6ms_m": f"{sim_d:.4f}",
+                        "sim_dist_10ms_m": f"{sim_d * 1.4:.4f}",
+                        "sim_composite_score": f"{comp:.4f}",
+                        "sim_stage4_robustness": "0.6000",
+                        "measured_distance_m": f"{m:.4f}",
+                        "flight_time_s": "1.80",
+                        "lateral_deviation_m": "0.15",
+                        "paper_gsm": "100.0",
+                        "launch_height_m": "1.50",
+                        "crash_or_roll_divergence": str(cf),
+                        "notes": "",
+                    }
+                )
+    rep_s4 = analyze_trials(csv_s4, bootstrap=100, seed=42)
+    assert rep_s4["per_design"]["ref_dart"]["crash_or_roll_divergence_count"] == 1
+    assert math.isclose(rep_s4["per_design"]["ref_dart"]["crash_or_roll_divergence_rate"], 1.0 / 3.0, abs_tol=1.0e-9)
+    assert math.isclose(rep_s4["per_design"]["elite_top"]["effective_glide_ratio_median"], 12.2 / 1.5, rel_tol=1.0e-6)
+    cs = rep_s4["agreement"]["composite_score_spearman"]
+    assert cs is not None and math.isclose(cs["rho"], 1.0, abs_tol=1.0e-12)
+    mw = rep_s4["agreement"]["elite_vs_reference_mannwhitney"]
+    assert mw is not None and mw["elite_n"] == 3.0 and mw["reference_n"] == 6.0 and mw["p_value"] < 0.05
