@@ -146,7 +146,7 @@ def test_c07_engine_curiosity_entropy_migration_and_batch_rotation():
 
 def test_c08_surrogate_dead_dim_mask_adaptive_ls_and_feas_cache():
     """C-08: Surrogate masks zero-variance dims, adapts length_scale, and caches _feas_xs via _feas_dirty."""
-    surr = RBFSurrogateModel(min_samples=4)
+    surr = RBFSurrogateModel(min_samples=4, adaptive_length_scale=True, mask_dead_dims=True)
     base = ParametricOrigamiConfig()
     # Vary only wingspan_ratio and dihedral_deg; all other dims are constant (dead)
     for idx, (ws, dih) in enumerate([(0.65, 2.0), (0.72, 4.0), (0.78, 6.0), (0.85, 8.0), (0.90, 9.0)]):
