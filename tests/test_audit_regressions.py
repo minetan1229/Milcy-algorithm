@@ -1057,3 +1057,50 @@ def test_t05_openfoam_case_input_validation_and_convergence_gate(tmp_path: Path)
     )
     res_good = parse_openfoam_force_coeffs(good_p, tail_fraction=1.0)
     assert res_good["converged"] == 1.0
+
+
+def test_t06_deterministic_score_guards_and_anchor() -> None:
+    """T-06: deterministic_score must reject NaN max_altitude, excess energy height, bad status, and preserve exact anchor."""
+    from milcy.interfaces import EvaluationMetric
+
+    base_kw = dict(
+        speed_mps=6.0,
+        flight_time_s=3.0,
+        max_ld_ratio=8.0,
+        steady_glide_fraction=1.0,
+        stability=1.0,
+        distance_m=15.0,
+        max_altitude_m=1.6,
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+        launch_altitude_m=1.5,
+    )
+
+    # 1. Exact quantitative anchor (prevents silent scaling drift; QS-08)
+    m_ok = EvaluationMetric(**base_kw)
+    h_energy = 1.5 + (6.0 ** 2) / (2.0 * 9.80665)
+    expected_ok = 3.0 * math.sqrt(min(8.0, 15.0 / h_energy, 25.0))
+    assert abs(m_ok.deterministic_score - expected_ok) < 1e-12
+
+    # Timeout status remains valid with 0.85 penalty
+    m_timeout = EvaluationMetric(**{**base_kw, "landed": False, "status": "timeout"})
+    assert abs(m_timeout.deterministic_score - expected_ok * 0.85) < 1e-12
+
+    # 2. NaN / Inf / negative max_altitude_m and NaN bounce_count / negative launch_altitude_m
+    for bad_ov in (
+        {"max_altitude_m": float("nan")},
+        {"max_altitude_m": float("inf")},
+        {"max_altitude_m": -0.1},
+        {"launch_altitude_m": -100.0},
+        {"bounce_count": float("nan")},
+    ):
+        assert EvaluationMetric(**{**base_kw, **bad_ov}).deterministic_score == 0.0
+
+    # 3. Perpetual-motion excess altitude (> h_energy + 0.5)
+    assert EvaluationMetric(**{**base_kw, "max_altitude_m": 50.0}).deterministic_score == 0.0
+
+    # 4. Non-normal statuses rejected
+    for bad_status in ("rejected", "degenerate_mesh", "aeroelastic_buckled", "unknown_error"):
+        assert EvaluationMetric(**{**base_kw, "status": bad_status}).deterministic_score == 0.0
