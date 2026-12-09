@@ -929,3 +929,46 @@ def test_t03_flight_6dof_rejects_negative_drag_and_invalid_static_margin() -> No
     for r in batch_res[52:]:
         assert r.status == "invalid_input"
         assert r.diverged and r.crashed and not r.landed and r.stability == 0.0 and r.distance_m == 0.0
+
+
+def test_t04_calibration_kfold_and_finite_point_guards() -> None:
+    """T-04: evaluate_calibration_kfold and fit_parsimonious_cfd_calibration must reject k_folds<2, empty folds, and non-finite points."""
+    from dataclasses import replace
+    import pytest
+    from milcy.cfd.calibration import (
+        CFDCalibrationPoint,
+        evaluate_calibration_kfold,
+        fit_parsimonious_cfd_calibration,
+    )
+
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id="c1", ar=2.0, speed_mps=8.0, alpha_deg=0.0,
+            vlm_cl=0.0, vlm_cd=0.02, vlm_cm=0.0, cfd_cl=0.01, cfd_cd=0.025, cfd_cm=-0.005,
+        ),
+        CFDCalibrationPoint(
+            candidate_id="c2", ar=2.0, speed_mps=8.0, alpha_deg=6.0,
+            vlm_cl=0.3, vlm_cd=0.04, vlm_cm=-0.02, cfd_cl=0.28, cfd_cd=0.05, cfd_cm=-0.025,
+        ),
+    ]
+
+    # 1. k_folds < 2 (0, 1, -1, bool) must raise ValueError, never ZeroDivisionError or fake 0.0 RMSE
+    for bad_k in (0, 1, -2, True):
+        with pytest.raises(ValueError):
+            evaluate_calibration_kfold(pts, k_folds=bad_k)
+
+    # 2. Fewer than 2 points cannot be cross-validated -> ValueError (not fake 0.0 RMSE)
+    with pytest.raises(ValueError):
+        evaluate_calibration_kfold(pts[:1], k_folds=2)
+
+    # 3. Non-finite fields must raise clear ValueError in both kfold and fit_parsimonious
+    for field_name in ("vlm_cl", "vlm_cd", "vlm_cm", "cfd_cl", "cfd_cd", "cfd_cm", "ar", "speed_mps", "alpha_deg"):
+        bad_pts = [replace(pts[0], **{field_name: float("nan")}), pts[1]]
+        with pytest.raises(ValueError, match="Non-finite"):
+            evaluate_calibration_kfold(bad_pts, k_folds=2)
+        with pytest.raises(ValueError, match="Non-finite"):
+            fit_parsimonious_cfd_calibration(bad_pts, _run_cv=False)
+
+    # 4. Normal finite points with k_folds >= 2 remain valid
+    cv = evaluate_calibration_kfold(pts, k_folds=2)
+    assert cv["cv_cl_rmse"] >= 0.0 and cv["cv_cd_rmse"] >= 0.0
