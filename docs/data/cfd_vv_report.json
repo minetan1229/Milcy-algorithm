@@ -362,9 +362,12 @@
     }
   },
   "yplus_sensitivity_vs_grid_fine": {
-    "d_cl": 0.027832,
-    "d_cd": 0.001106,
-    "d_cm_pitch": -0.000462,
+    "comparable": false,
+    "geometry_mismatch": true,
+    "reason": "Legacy grid_fine (490,209 cells, old ballast/elevon geometry) is not directly comparable to current 80gsm uncut grid_yplus_refined (1,155,538 cells).",
+    "d_cl": null,
+    "d_cd": null,
+    "d_cm_pitch": null,
     "yplus_avg_before": 3.841,
     "yplus_avg_after": 4.274079,
     "yplus_max_before": 26.816,
@@ -403,11 +406,11 @@
       "R": 17.245211793451656,
       "convergence_type": "divergent",
       "p_obs": null,
-      "p_used": 2.0,
+      "p_used": null,
       "Fs": 3.0,
       "rel_diff_med_fine_pct": 3.5781,
-      "extrapolated_fine": 0.031089,
-      "gci_fine_pct": 9.6986
+      "extrapolated_fine": null,
+      "gci_fine_pct": null
     },
     "cm_pitch": {
       "coarse": -0.01746454463492063,

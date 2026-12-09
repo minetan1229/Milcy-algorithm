@@ -64,6 +64,8 @@ def _select_five_field_test_candidates(
     iterations: int = 8,
     seed: int = 42,
     duration_s: float = 6.0,
+    n_refs: int = 3,
+    n_elites: int = 2,
 ) -> List[Tuple[str, AircraftCandidate]]:
     """Compile 3 pure 80gsm reference designs + 2 lightweight MAP-Elites elites."""
     adapter = OrigamiAdapter()
@@ -73,8 +75,23 @@ def _select_five_field_test_candidates(
     selected: List[Tuple[str, AircraftCandidate]] = []
     seen_cfgs: set[str] = set()
 
-    # 1. Three canonical pure A4 80gsm zero-ballast hand-designed references
-    for name, cfg in reference_hand_designs().items():
+    # 1. Canonical pure A4 80gsm zero-ballast hand-designed references
+    ref_designs = dict(reference_hand_designs())
+    if n_refs > len(ref_designs):
+        ref_designs["ref_high_stab_dart"] = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.58, nose_length_ratio=0.30, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.56,
+                dihedral_deg=5.0,
+                elevon_left_deg=1.5,
+                elevon_right_deg=1.5,
+                has_winglet=True,
+                winglet_angle_deg=80.0,
+            ),
+            paper_gsm=80.0,
+        )
+    for name, cfg in list(ref_designs.items())[: max(0, int(n_refs))]:
         cand = adapter.compile_candidate(cfg, candidate_id=name)
         ok, reasons = validate_tier0(cand)
         if not ok:
@@ -121,7 +138,7 @@ def _select_five_field_test_candidates(
         selected.append((pid, e))
         seen_cfgs.add(cfg_sig)
         elite_idx += 1
-        if elite_idx > 2:
+        if elite_idx > int(n_elites):
             break
 
     # Deterministic fallback elites if short iteration budget yielded <2 distinct elites
@@ -138,9 +155,21 @@ def _select_five_field_test_candidates(
             wing=ParametricWingSpec(wingspan_ratio=0.56, dihedral_deg=4.0, elevon_left_deg=2.0, elevon_right_deg=2.0, has_winglet=True),
             paper_gsm=80.0,
         ),
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.60, nose_length_ratio=0.26, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.07),
+            wing=ParametricWingSpec(wingspan_ratio=0.60, dihedral_deg=3.0, elevon_left_deg=3.0, elevon_right_deg=3.0, has_winglet=True),
+            paper_gsm=80.0,
+        ),
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.64, nose_length_ratio=0.27, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.09),
+            wing=ParametricWingSpec(wingspan_ratio=0.54, dihedral_deg=4.5, elevon_left_deg=2.2, elevon_right_deg=2.2, has_winglet=True),
+            paper_gsm=80.0,
+        ),
     ]
     for fb_cfg in fallback_cfgs:
-        if elite_idx > 2:
+        if elite_idx > int(n_elites):
             break
         cfg_sig = json.dumps(fb_cfg.to_dict(), sort_keys=True)
         if cfg_sig in seen_cfgs:
@@ -164,10 +193,18 @@ def prepare_field_test_kit(
     throws_per_plane: int = 10,
     dpi: int = 150,
     render_sheets: bool = True,
+    n_refs: int = 3,
+    n_elites: int = 2,
 ) -> Dict[str, Any]:
     """Generate complete A4 80gsm indoor field-test kit and manifest."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    planes = _select_five_field_test_candidates(iterations=iterations, seed=seed, duration_s=duration_s)
+    planes = _select_five_field_test_candidates(
+        iterations=iterations,
+        seed=seed,
+        duration_s=duration_s,
+        n_refs=n_refs,
+        n_elites=n_elites,
+    )
 
     manifest_entries: List[Dict[str, Any]] = []
     for plane_id, cand in planes:
@@ -202,7 +239,7 @@ def prepare_field_test_kit(
             render_a4_printable_sheet(payload, preview_path, include_manual_page=True, dpi=dpi)
             raw_manual = output_dir / f"{plane_id}_manual.png"
             if raw_manual.exists():
-                shutil.copyfile(raw_manual, manual_page2_png)
+                shutil.move(str(raw_manual), str(manual_page2_png))
 
         manifest_entries.append(
             {
@@ -248,10 +285,10 @@ def prepare_field_test_kit(
         "",
         "## 2. 投射・計測条件",
         "- **環境**: 屋内無風環境（体育館・廊下等）。",
-        "- **投射条件**: 投射高さ **`1.5 m`**・**水平投射 (`0°`)**・各機体 **`10 回`**（計 50 投射）。機体順はバイアス防止のため 1 ラウンドごとにローテーション推奨。",
+        f"- **投射条件**: 投射高さ **`1.5 m`**・**水平投射 (`0°`)**・各機体 **`{throws_per_plane} 回`**（計 {len(manifest_entries) * throws_per_plane} 投射）。機体順はバイアス防止のため 1 ラウンドごとにローテーション推奨。",
         "- **記録**: `field_test_log_template.csv` の `distance_m`（水平飛行距離 [m]）、`flight_time_s`（滞空時間 [s]）、`crashed`（急降下墜落またはロール発散時 `1`、正常滑空時 `0`）を記入。",
         "",
-        "## 3. 対象 5 機体とシミュレーション予測値",
+        f"## 3. 対象 {len(manifest_entries)} 機体とシミュレーション予測値",
         "",
         "| Plane ID | Mass (g) | Slit Gap (mm) | Sim Score | Pred Dist 6m/s (m) | Pred Dist 10m/s (m) | Pred Time 6/10m/s (s) |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -271,6 +308,17 @@ def prepare_field_test_kit(
             "```",
         ]
     )
+    if int(n_refs) < 4 or int(n_elites) < 4:
+        protocol_lines.extend(
+            [
+                "",
+                "## 5. 検出力に関する注意（パイロット専用）",
+                (
+                    f"- 本構成（{n_refs} vs {n_elites}）は **パイロット確認・順位相関チェック専用（検出力不足）** です。"
+                    " 設計単位の正規 Mann-Whitney U 検定で $\\alpha=0.05$ の有意水準へ到達するには最低 4 vs 4（`--n-refs 4 --n-elites 4`, 最小両側 $p=0.0286$）が必要です（3 vs 2 では最小 $p=2/\\binom{5}{2}=0.2000 > 0.05$）。"
+                ),
+            ]
+        )
     (output_dir / "FIELD_TEST_PROTOCOL.md").write_text("\n".join(protocol_lines) + "\n", encoding="utf-8")
 
     manifest: Dict[str, Any] = {
@@ -515,6 +563,8 @@ def main() -> None:
     parser.add_argument("--iterations", type=int, default=8, help="Lightweight MAP-Elites iterations for elite selection")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--dpi", type=int, default=150, help="PNG DPI for printable A4 patterns")
+    parser.add_argument("--n-refs", type=int, default=3, help="Number of hand-designed reference planes (use 4+ for powered MWU)")
+    parser.add_argument("--n-elites", type=int, default=2, help="Number of Milcy elite planes (use 4+ for powered MWU)")
     parser.add_argument("--analyze", type=str, default=None, help="Path to filled field_test_log CSV")
     parser.add_argument("--manifest", type=str, default=None, help="Path to kit manifest.json")
     parser.add_argument("--out-json", type=str, default=None, help="Optional JSON output path for --analyze")
@@ -526,6 +576,8 @@ def main() -> None:
             iterations=args.iterations,
             seed=args.seed,
             dpi=args.dpi,
+            n_refs=args.n_refs,
+            n_elites=args.n_elites,
         )
         print(f"[+] Field-test kit generated at: {Path(args.output_dir).resolve()} ({len(manifest['planes'])} planes)")
         return

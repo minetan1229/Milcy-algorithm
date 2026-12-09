@@ -38,6 +38,7 @@ def generate_openfoam_case(
     end_time: Optional[float] = None,
     turbulence_model: str = "kOmegaSST",
     n_surface_layers: Optional[int] = None,
+    wall_function_mode: str = "auto",
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -54,6 +55,17 @@ def generate_openfoam_case(
         raise ValueError(f"Invalid end_time={end_time!r}: must be finite and > 0")
     if n_surface_layers is not None and (isinstance(n_surface_layers, bool) or not isinstance(n_surface_layers, int) or n_surface_layers < 0):
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
+    if wall_function_mode not in ("auto", "low_re", "spalding"):
+        raise ValueError(f"Unsupported wall_function_mode '{wall_function_mode}'. Use 'auto', 'low_re', or 'spalding'.")
+    if wall_function_mode == "low_re":
+        use_low_re_wall = True
+    elif wall_function_mode == "spalding":
+        use_low_re_wall = False
+    else:
+        use_low_re_wall = (
+            turbulence_model == "kOmegaSSTLM"
+            and (n_surface_layers is None or n_surface_layers >= 10)
+        )
 
     src_stl = Path(stl_path)
     if not src_stl.exists():
@@ -170,8 +182,8 @@ boundaryField
     }}
     airframe
     {{
-        type            {"kLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "kqRWallFunction"};
-        value           uniform {1.0e-10 if turbulence_model == "kOmegaSSTLM" else k_in:.6e};
+        type            {"kLowReWallFunction" if use_low_re_wall else "kqRWallFunction"};
+        value           uniform {1.0e-10 if use_low_re_wall else k_in:.6e};
     }}
 }}
 """,
@@ -206,7 +218,7 @@ boundaryField
         encoding="utf-8",
     )
 
-    nut_wall_bc = "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"
+    nut_wall_bc = "nutLowReWallFunction" if use_low_re_wall else "nutUSpaldingWallFunction"
     (root / "0" / "nut").write_text(
         f"""FoamFile
 {{

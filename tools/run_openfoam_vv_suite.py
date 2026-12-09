@@ -586,6 +586,7 @@ def run_task_yplus(
     cfd = parse_openfoam_force_coeffs(case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat")
 
     entry: Dict[str, Any] = {
+        "geometry_spec": "80gsm_no_ballast_uncut_v1",
         "thickness_m": 0.0008,
         "alpha_deg": 6.0,
         "speed_mps": 8.0,
@@ -604,15 +605,35 @@ def run_task_yplus(
 
     ref_fine = vv_report.get("cases", {}).get("grid_fine")
     if ref_fine:
-        vv_report["yplus_sensitivity_vs_grid_fine"] = {
-            "d_cl": round(cfd["cl"] - float(ref_fine["cl"]), 6),
-            "d_cd": round(cfd["cd"] - float(ref_fine["cd"]), 6),
-            "d_cm_pitch": round(cfd["cm_pitch"] - float(ref_fine["cm_pitch"]), 6),
-            "yplus_avg_before": float(ref_fine.get("yplus_avg", 0.0)),
-            "yplus_avg_after": float(yplus.get("yplus_avg", 0.0)),
-            "yplus_max_before": float(ref_fine.get("yplus_max", 0.0)),
-            "yplus_max_after": float(yplus.get("yplus_max", 0.0)),
-        }
+        same_geom = ref_fine.get("geometry_spec") == entry.get("geometry_spec")
+        if same_geom:
+            vv_report["yplus_sensitivity_vs_grid_fine"] = {
+                "comparable": True,
+                "geometry_mismatch": False,
+                "d_cl": round(cfd["cl"] - float(ref_fine["cl"]), 6),
+                "d_cd": round(cfd["cd"] - float(ref_fine["cd"]), 6),
+                "d_cm_pitch": round(cfd["cm_pitch"] - float(ref_fine["cm_pitch"]), 6),
+                "yplus_avg_before": float(ref_fine.get("yplus_avg", 0.0)),
+                "yplus_avg_after": float(yplus.get("yplus_avg", 0.0)),
+                "yplus_max_before": float(ref_fine.get("yplus_max", 0.0)),
+                "yplus_max_after": float(yplus.get("yplus_max", 0.0)),
+            }
+        else:
+            vv_report["yplus_sensitivity_vs_grid_fine"] = {
+                "comparable": False,
+                "geometry_mismatch": True,
+                "reason": (
+                    f"Reference 'grid_fine' geometry_spec={ref_fine.get('geometry_spec')!r} "
+                    f"differs from 'grid_yplus_refined' ({entry['geometry_spec']!r})."
+                ),
+                "d_cl": None,
+                "d_cd": None,
+                "d_cm_pitch": None,
+                "yplus_avg_before": float(ref_fine.get("yplus_avg", 0.0)),
+                "yplus_avg_after": float(yplus.get("yplus_avg", 0.0)),
+                "yplus_max_before": float(ref_fine.get("yplus_max", 0.0)),
+                "yplus_max_after": float(yplus.get("yplus_max", 0.0)),
+            }
     return {"status": "completed", "case_dir": str(case_dir), "entry": entry}
 
 
