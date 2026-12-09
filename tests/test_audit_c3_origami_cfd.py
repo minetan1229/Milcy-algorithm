@@ -99,3 +99,35 @@ def test_t07_clip_segment_equivalence_and_boundaries() -> None:
         (1.0, 0.0, 0.0),
         [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
     ) == ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+
+
+def test_t08a_clamp_rejects_non_finite_and_preserves_finite_clamping() -> None:
+    """T-08a: _clamp in layout.py and compiler.py rejects NaN/Inf while keeping finite clamping."""
+    import pytest
+    from milcy.origami.compiler import _clamp as compiler_clamp
+    from milcy.origami.layout import _clamp as layout_clamp
+
+    for fn in (layout_clamp, compiler_clamp):
+        assert fn(-5.0, 0.0, 1.0) == 0.0
+        assert fn(5.0, 0.0, 1.0) == 1.0
+        assert fn(0.5, 0.0, 1.0) == 0.5
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError):
+                fn(bad, 0.0, 1.0)
+
+
+def test_t08a_replay_exception_fails_closed(monkeypatch) -> None:
+    """T-08a: Exceptions in 2.5D replay fail closed (flat_foldable_ok=False) with reason."""
+    import milcy.origami.kernel_25d as k25d
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.compiler import ParametricOrigamiCompiler, validate_crease_pattern_physics
+
+    steps = ParametricOrigamiCompiler().compile_steps(ParametricOrigamiConfig())
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("injected 2.5D replay error")
+
+    monkeypatch.setattr(k25d.Sequential2DOrigamiKernel, "clip_polygon", _boom)
+    res = validate_crease_pattern_physics(steps, paper_gsm=80.0, nose_fold_count=4)
+    assert res.flat_foldable_ok is False
+    assert any("2.5D" in r or "replay" in r.lower() for r in res.reasons)

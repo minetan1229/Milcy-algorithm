@@ -48,6 +48,8 @@ def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
 
 
 def _clamp(v: float, low: float, high: float) -> float:
+    if not math.isfinite(v):
+        raise ValueError(f"Non-finite value passed to _clamp: {v!r}")
     return max(low, min(high, v))
 
 
@@ -282,6 +284,7 @@ def validate_crease_pattern_physics(
             if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
                 finite_uv_segments.append(seg)
     replayed_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    replay_failed = False
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
@@ -436,8 +439,9 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+    except Exception as exc:
+        replay_failed = True
+        reasons.append(f"2.5D flat-fold replay failed: {exc}")
 
     vertex_merge_tol_m = 5.0e-4
 
@@ -573,7 +577,7 @@ def validate_crease_pattern_physics(
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
-    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
+    flat_ok = (not replay_failed) and (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
         thickness_limit_ok=thickness_ok,
@@ -784,7 +788,7 @@ class ParametricOrigamiCompiler:
 
         if p.fold_count >= 5:
             # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel pocket tail folds strictly FORWARD (+X)
+            # Applied before wing_folds so the inner keel collar tail folds strictly FORWARD (+X)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_col = make_reflection_matrix(
@@ -834,7 +838,7 @@ class ParametricOrigamiCompiler:
 
         if p.fold_count >= 6:
             # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
-            # Applied after wing_folds so only the inner keel corner-flap tail folds strictly FORWARD (+X)
+            # Applied before wing_folds so the inner keel corner-flap tail folds strictly FORWARD (+X)
             from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
 
             m_crn = make_reflection_matrix(
