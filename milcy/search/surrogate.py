@@ -64,8 +64,10 @@ class RBFSurrogateModel:
         noise_var: float = 0.05,
         min_samples: int = 12,
         max_samples: int = 256,
+        adaptive_length_scale: bool = False,
     ) -> None:
         self.length_scale = max(float(length_scale), 1.0e-3)
+        self.adaptive_length_scale = bool(adaptive_length_scale)
         self.noise_var = max(float(noise_var), 1.0e-5)
         self.min_samples = max(4, int(min_samples))
         self.max_samples = max(self.min_samples, int(max_samples))
@@ -171,10 +173,10 @@ class RBFSurrogateModel:
 
         mask, eff_ls = self._compute_active_mask_and_ls(X_full, self.length_scale)
         self._active_mask = mask
-        self._eff_length_scale = eff_ls
+        self._eff_length_scale = eff_ls if self.adaptive_length_scale else self.length_scale
         X = X_full[:, mask]
 
-        K = self._kernel(X, X, length_scale=eff_ls)
+        K = self._kernel(X, X, length_scale=self._eff_length_scale)
         K[np.diag_indices_from(K)] += self.noise_var
         try:
             L = np.linalg.cholesky(K)
@@ -236,7 +238,8 @@ class RBFSurrogateModel:
         Xf_full = self._X_feas_fit
         yf = self._y_feas_fit
         mask, eff_ls = self._compute_active_mask_and_ls(Xf_full, self.length_scale)
-        W = self._kernel(Xq_safe[:, mask], Xf_full[:, mask], length_scale=eff_ls)  # (n, M)
+        feas_ls = eff_ls if self.adaptive_length_scale else self.length_scale
+        W = self._kernel(Xq_safe[:, mask], Xf_full[:, mask], length_scale=feas_ls)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
         alpha0, beta0 = 0.4, 0.2

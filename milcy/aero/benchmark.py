@@ -336,6 +336,24 @@ class DeterministicFlightBenchmark:
             ),
         )
         setattr(candidate, "_vlm_polar_multi_cache", (cache_key, tuple(polars)))
+        if polars:
+            single_cache_key = (
+                geom_key,
+                float(speeds_key[-1]),
+                int(n_span),
+                int(n_chord),
+                self.vlm.calibration,
+                float(self.vlm.rho),
+                float(self.vlm.nu),
+                float(self.vlm.core_eps),
+                float(self.vlm.tikhonov_reg),
+                tuple(float(v) for v in geom.cg_m),
+                float(geom.planform_area_m2 or geom.wing_area_m2),
+                float(geom.chord_m),
+                float(geom.wingspan_m),
+                int(getattr(geom, "keel_layers", 4) or 4),
+            )
+            setattr(candidate, "_vlm_polar_cache", (single_cache_key, polars[-1]))
         return list(polars)
 
     @staticmethod

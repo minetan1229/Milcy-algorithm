@@ -996,7 +996,19 @@ class OrigamiAdapter:
     ) -> AircraftCandidate:
         """Compile a parametric config into a strictly validated AircraftCandidate."""
         cid = candidate_id or f"v3-cand-{uuid.uuid4().hex[:8]}"
-        steps = self.compiler.compile_steps(config)
+        try:
+            steps = self.compiler.compile_steps(config)
+        except ValueError as exc:
+            if raise_on_failure:
+                raise
+            return AircraftCandidate(
+                candidate_id=cid,
+                config=config,
+                step_count=0,
+                raw_genome=None,
+                geometry=None,
+                metadata={"tier0_valid": False, "tier0_errors": [str(exc)]},
+            )
         step_count = len(steps)
         genome = OrigamiGenome(
             steps=steps,
