@@ -9,6 +9,7 @@
 1. **多忠実度空力分離（3D VLM + OpenFOAM 4パラメータ校正）**
    - Stage 2 の 3D VLM（`milcy/aero/vlm.py`）は機体軸 `-X` 固定の後流（body-axis trailing wake）と Trefftz 面誘導抗力を用いて高速評価し、低アスペクト比・低レイノルズ数（$Re \approx 10^4\text{--}10^5$）の粘性・前縁剥離渦効果は `milcy/aero/aero_model.py`（SSOT）と `config/cfd_calibration.json` により補正します。
    - 動安定微係数（$C_{m_q}, C_{l_p}, C_{n_r}, C_{m_{\dot{\alpha}}}$）はストリップ理論と経験ベースライン（`milcy/aero/vlm.py`, `milcy/cfd/calibration.py`）に基づく近似であり、強制振動 CFD による直接同定ではないことを明記してください。
+   - **VLM 格子感度（$C_{m_\alpha}$）**: Stage 2/3/4 では計算速度と再現性のため `10×5` / `12×6` パネル格子を採用していますが、`12×6 -> 16×8` への精細化に伴う $C_{m_\alpha}$ の離散化感度が残存するため、高精度検証・論文考察では OpenFOAM 校正誤差と併せて VLM 格子依存性（Limitations）を明記してください。
 2. **準静的空力弾性（Representatively Loaded Elastica）**
    - `milcy/aero/benchmark.py` の `compute_aeroelastic_flex` は $10\text{ m/s}$ 射出時の代表荷重に対する非伸縮エラスティカ（Cosserat 追従荷重モデル、`milcy/aero/aeroelastic.py`）を用いて翼端たわみ比・実効上反角増加・投影翼幅短縮（foreshortening）による誘導抗力増加・剛性ペナルティを評価します。
    - 連成流体構造相互作用（FSI）や翼ねじり（空力弾性ウォッシュアウト）、テーパー翼の断面剛性分布は今後の拡張課題（Limitations）として明示してください。
@@ -67,7 +68,7 @@ python tools/run_paper_benchmarks.py \
 - **ASME V&V 20-2009 GCI 評価（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）**:
   - 格子細分化比は $r_{32} = 1.8126 \ge 1.3$、$r_{21} = 1.4515 \ge 1.3$ と ASME 推奨下限を満たす。
   - $C_L$: Medium vs Fine 相対差 **0.3324%**（振動収束 $R = -0.0150$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{0.9011\%}$）
-  - $C_D$: Medium vs Fine 相対差 **3.5781%**（非単調 $R = 17.245$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{9.6986\%}$）
+  - $C_D$: Medium vs Fine 相対差 **3.5781%**（発散・非単調 $R = 17.245$, $|R| \ge 1$ のため現行 HEAD の `compute_asme_gci` は fail-closed で `None`［外挿不可］を返す；旧レポート `cfd_vv_report.json` 記載の参考値 $\text{GCI}_{\text{fine}} = \mathbf{9.6986\%}$ は $F_s = 3.0$ 仮定下の履歴値であり漸近収束の証明ではない）
   - $C_m$: Medium vs Fine 相対差 **37.1335%**（振動収束 $R = -0.1048$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{100.6516\%}$）。絶対差としては $|\Delta C_m| = 0.00156$（等価空力中心ズレ $|\Delta x_{\text{ac}}/c| \approx 0.96\%$）でありゼロ近傍分母により相対 GCI が増幅しているが、ピッチングモーメントの単調格子収束は未達である。
 - **150 万セル超での失敗原因と実行可能最大解像度**:
   - `grid_fine_asme`（1,515,216 セル）は OOM ではなく、`snappyHexMesh` による薄肉 0.8 mm エッジ近傍への 14 層付加時に負体積セル 2 個（`min = -2.028734e-11`, `max non-orthogonality = 132.86°`, `Failed 9 mesh checks`）が発生し、`simpleFoam` rank 1 が iteration 10 で `SIGFPE`（exit 136）終了した（150 万セル級での単調収束解および厳密な全面 $y^+ \lesssim 1$ 解は未取得）。
@@ -103,7 +104,7 @@ python tools/run_paper_benchmarks.py \
 ### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 既存 5 機体 15 ケース（旧バラスト・旧エレボンジオメトリ仕様で生成し、各ケースに対応ジオメトリの VLM 値を保持）に、現行 80g/m² 無バラスト無切断 Tier-0 適合の低アスペクト比 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施した（旧ジオメトリ 15 ケースと現行無切断 0 g ジオメトリ 6 ケースの混在データセットである点を明示する；`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV, `milcy/cfd/calibration.py` 既定 `k_folds=5`）:
+- 校正前（Raw VLM）→ 校正後（21 ケース学習；現行 `milcy/cfd/calibration.py` 既定は `k_folds=None`［7 機体時は 7-fold LOOCV］、下記カッコ内は `openfoam_calibration_report.json` 記録の履歴 5-fold CV 値）:
   - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
   - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
   - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）

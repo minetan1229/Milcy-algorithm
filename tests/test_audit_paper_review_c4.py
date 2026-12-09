@@ -131,3 +131,23 @@ def test_t11_sim_to_real_nan_bootstrap_and_empty_stats_guards() -> None:
 
     err_empty = s2r._error_metrics(np.array([]), np.array([]))
     assert all(math.isfinite(v) for v in err_empty.values())
+
+
+# ---------------------------------------------------------------------------
+# T-12: PAPER_VERIFICATION_AND_LIMITATIONS.md sync (GCI None, LOOCV, VLM grid)
+# ---------------------------------------------------------------------------
+def test_t12_paper_doc_syncs_divergent_gci_loocv_default_and_vlm_sensitivity() -> None:
+    doc = (REPO_ROOT / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
+
+    # 1. Divergent CD GCI (R = 17.245) must disclose HEAD compute_asme_gci fail-closed None
+    assert "compute_asme_gci" in doc
+    assert "None" in doc and "17.245" in doc
+
+    # 2. Calibration default k_folds=None (7-fold LOOCV) synced alongside historical 5-fold report
+    assert "k_folds=None" in doc
+    assert "既定 `k_folds=5`" not in doc
+
+    # 3. VLM Cm_alpha grid sensitivity (12x6 -> 16x8) disclosed
+    assert "12x6" in doc or "12×6" in doc
+    assert "16x8" in doc or "16×8" in doc
+    assert "C_{m_\\alpha}" in doc or "Cm_alpha" in doc
