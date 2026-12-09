@@ -150,3 +150,15 @@ def test_t05_trim_memoizes_evaluations_and_reuses_p0_vlm_polar() -> None:
     tr = trimmer.optimize_trim(cand)
     assert math.isfinite(tr.optimized_score)
     assert bp_calls[0] == 0
+
+
+def test_t06_mutation_clamp_rejects_non_finite() -> None:
+    import pytest
+    from milcy.search.mutation import _clamp
+
+    assert _clamp(0.5, 0.0, 1.0) == 0.5
+    assert _clamp(-2.0, 0.0, 1.0) == 0.0
+    assert _clamp(2.0, 0.0, 1.0) == 1.0
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            _clamp(bad, 0.0, 1.0)

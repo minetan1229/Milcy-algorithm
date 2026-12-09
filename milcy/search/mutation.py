@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from typing import Optional
 
@@ -14,6 +15,8 @@ from milcy.interfaces import (
 
 
 def _clamp(v: float, low: float, high: float) -> float:
+    if not math.isfinite(v):
+        raise ValueError(f"Non-finite value {v!r} passed to _clamp")
     return max(low, min(high, v))
 
 
