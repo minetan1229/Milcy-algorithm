@@ -490,8 +490,8 @@ def test_qa15_robustness_cg_shift_updates_cn_beta() -> None:
 
     bench.sim.simulate_batch = spy_batch  # type: ignore[method-assign]
     ev.evaluate(cand, seed=42)
-    assert len(captured) == 16
-    p_nom, p_aft, p_fwd = captured[0], captured[12], captured[13]
+    assert len(captured) == 17
+    p_nom, p_aft, p_fwd = captured[0], captured[13], captured[14]
     expected_dcn = (0.004 / max(float(p_nom.ref_span_m), 0.05)) * float(p_nom.cy_beta)
     assert abs((p_aft.cn_beta - p_nom.cn_beta) - expected_dcn) < 1.0e-12
     assert abs((p_fwd.cn_beta - p_nom.cn_beta) + expected_dcn) < 1.0e-12
@@ -509,3 +509,29 @@ def test_to03_folded_nose_thickness_uses_physical_16_layer_cap() -> None:
     assert t3 < t4 < t5
     assert abs(t5 - 1.8 * t_sheet * 16.0) < 1.0e-9
     assert t6 == t5
+
+
+def test_to05_robustness_dryden_crosswinds_are_mirror_paired() -> None:
+    """TO-05 (Option A): Stage 4 Dryden wind batch must have zero net lateral bias (6 mirrored winds, 17 flights)."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.eval.robustness import RobustnessEvaluator
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=1.0, device="cpu")
+    ev = RobustnessEvaluator(benchmark=bench, n_span=10, n_chord=5)
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="to05-mirror")
+
+    captured_winds = []
+    orig_batch = bench.sim.simulate_batch
+
+    def spy_batch(*args, **kwargs):
+        captured_winds.extend(kwargs["winds_mps"])
+        return orig_batch(*args, **kwargs)
+
+    bench.sim.simulate_batch = spy_batch  # type: ignore[method-assign]
+    ev.evaluate(cand, seed=42)
+    assert len(captured_winds) == 17
+    dryden_wz = [w[2] for w in captured_winds[:6]]
+    assert abs(sum(dryden_wz)) < 1.0e-12, f"Dryden lateral winds are not mirror-balanced: {dryden_wz}"

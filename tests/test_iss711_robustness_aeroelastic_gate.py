@@ -93,8 +93,8 @@ def test_iss711_stiff_glider_passes_and_applies_foreshortening_induced_k(
     monkeypatch.setattr(rob.sim, "simulate_batch", _spy_simulate_batch)
     rep = rob.evaluate(cand)
     assert rep.overall_robustness_score > 0.0
-    assert len(captured_polars) == 16
+    assert len(captured_polars) == 17
     # Slot 0 is nominal polar, slot 7 is polar_flex; flex induced_k >= nominal induced_k
     p_nom = captured_polars[0]
-    p_flex = captured_polars[7]
+    p_flex = captured_polars[8]
     assert float(p_flex.induced_k) > float(p_nom.induced_k)  # type: ignore[attr-defined]

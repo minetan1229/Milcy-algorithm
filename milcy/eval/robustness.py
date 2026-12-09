@@ -147,28 +147,29 @@ class RobustnessEvaluator:
             static_margin_norm=sm_fwd_norm,
         )
 
-        # Batch layout (16 flights):
-        # [0..4]=Dryden(5, incl. vertical draft), [5..8]=LaunchJitter(4, incl. speed/pitch spread),
-        # [9]=HighPitch(1), [10..11]=FoldAsymmetry(2), [12..13]=CGShift(2), [14..15]=CombinedDisturbance(2)
+        # Batch layout (17 flights, mirror-paired lateral crosswinds):
+        # [0..5]=Dryden(6, incl. mirrored +/-1.5 m/s crosswinds), [6..9]=LaunchJitter(4, incl. speed/pitch spread),
+        # [10]=HighPitch(1), [11..12]=FoldAsymmetry(2), [13..14]=CGShift(2), [15..16]=CombinedDisturbance(2)
         polars = (
-            [polar] * 5
+            [polar] * 6
             + [polar, polar, polar_flex, polar_flex]
             + [polar_flex]
             + [polar_asym_pos, polar_asym_neg]
             + [polar_cg_aft, polar_cg_fwd]
             + [polar_asym_pos, polar_asym_neg]
         )
-        masses = [geom.mass_kg] * 16
-        speeds = [8.0] * 5 + [6.0, 8.0, 10.5, 8.0] + [9.0] + [8.0, 8.0] + [8.0, 8.0] + [8.0, 8.0]
-        pitches = [0.0] * 5 + [-4.0, 4.0, 0.0, 0.0] + [18.0] + [0.0, 0.0] + [0.0, 0.0] + [-3.0, -3.0]
-        rolls = [0.0] * 5 + [5.0, -5.0, 5.0, -5.0] + [0.0] + [2.0, -2.0] + [0.0, 0.0] + [4.0, -4.0]
-        yaws = [0.0] * 5 + [-3.0, 3.0, 3.0, -3.0] + [0.0] + [0.0, 0.0] + [0.0, 0.0] + [-2.0, 2.0]
+        masses = [geom.mass_kg] * 17
+        speeds = [8.0] * 6 + [6.0, 8.0, 10.5, 8.0] + [9.0] + [8.0, 8.0] + [8.0, 8.0] + [8.0, 8.0]
+        pitches = [0.0] * 6 + [-4.0, 4.0, 0.0, 0.0] + [18.0] + [0.0, 0.0] + [0.0, 0.0] + [-3.0, -3.0]
+        rolls = [0.0] * 6 + [5.0, -5.0, 5.0, -5.0] + [0.0] + [2.0, -2.0] + [0.0, 0.0] + [4.0, -4.0]
+        yaws = [0.0] * 6 + [-3.0, 3.0, 3.0, -3.0] + [0.0] + [0.0, 0.0] + [0.0, 0.0] + [-2.0, 2.0]
         winds = [
             (-1.5, 0.25, 1.3),
             (-1.5, -0.25, -1.3),
             (1.2, 0.20, 1.0),
             (1.2, -0.20, -1.0),
             (0.0, 0.0, 1.5),
+            (0.0, 0.0, -1.5),
         ] + [(0.0, 0.0, 0.0)] * 5 + [
             (-0.6, 0.0, 0.5),
             (-0.6, 0.0, -0.5),
@@ -177,8 +178,8 @@ class RobustnessEvaluator:
             (-0.8, -0.2, 0.8),
             (-0.8, -0.2, -0.8),
         ]
-        gusts = [0.8] * 5 + [0.0] * 5 + [0.3, 0.3, 0.2, 0.2, 0.6, 0.6]
-        seeds = [seed + i for i in range(16)]
+        gusts = [0.8] * 6 + [0.0] * 5 + [0.3, 0.3, 0.2, 0.2, 0.6, 0.6]
+        seeds = [seed + i for i in range(17)]
 
         results = self.sim.simulate_batch(
             polars=polars,
@@ -187,20 +188,20 @@ class RobustnessEvaluator:
             launch_pitches_deg=pitches,
             launch_rolls_deg=rolls,
             launch_yaws_deg=yaws,
-            launch_altitudes_m=[1.5] * 16,
+            launch_altitudes_m=[1.5] * 17,
             duration_s=self.duration_s,
             dt=self.dt,
             winds_mps=winds,
             gust_intensities=gusts,
             seeds=seeds,
-            inertias_kg_m2=[geom.inertia_kg_m2] * 16,
-            inertia_products_kg_m2=[geom.inertia_products_kg_m2] * 16,
+            inertias_kg_m2=[geom.inertia_kg_m2] * 17,
+            inertia_products_kg_m2=[geom.inertia_products_kg_m2] * 17,
         )
 
-        # 1. Dryden turbulence (indices 0..4)
+        # 1. Dryden turbulence (indices 0..5)
         dryden_survived = 0
         dryden_times: List[float] = []
-        for r in results[0:5]:
+        for r in results[0:6]:
             if (
                 not r.diverged
                 and not r.crashed
@@ -210,28 +211,28 @@ class RobustnessEvaluator:
             ):
                 dryden_survived += 1
             dryden_times.append(r.flight_time_s)
-        dryden_rate = dryden_survived / 5.0
-        dryden_mean_t = sum(dryden_times) / 5.0
+        dryden_rate = dryden_survived / 6.0
+        dryden_mean_t = sum(dryden_times) / 6.0
 
         def _flight_quality(r: object) -> float:
             if getattr(r, "diverged", True) or getattr(r, "crashed", True) or getattr(r, "flight_time_s", 0.0) < 1.0 or getattr(r, "distance_m", 0.0) < 2.5:
                 return 0.0
             return float(getattr(r, "stability", 0.0)) * float(getattr(r, "steady_glide_fraction", 0.0))
 
-        # 2. Launch perturbation jitter (indices 5..8)
-        jitter_score = sum(_flight_quality(r) for r in results[5:9]) / 4.0
+        # 2. Launch perturbation jitter (indices 6..9)
+        jitter_score = sum(_flight_quality(r) for r in results[6:10]) / 4.0
 
-        # 3. High-pitch launch recovery (index 9)
-        r_hi = results[9]
+        # 3. High-pitch launch recovery (index 10)
+        r_hi = results[10]
         if r_hi.diverged or r_hi.crashed or r_hi.flight_time_s < 1.2:
             hi_recovery = 0.0
         else:
             hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
 
-        # 4. Real-world manufacturing & combined disturbances (indices 10..15)
-        fold_asym_score = sum(_flight_quality(r) for r in results[10:12]) / 2.0
-        cg_shift_score = sum(_flight_quality(r) for r in results[12:14]) / 2.0
-        combined_score = sum(_flight_quality(r) for r in results[14:16]) / 2.0
+        # 4. Real-world manufacturing & combined disturbances (indices 11..16)
+        fold_asym_score = sum(_flight_quality(r) for r in results[11:13]) / 2.0
+        cg_shift_score = sum(_flight_quality(r) for r in results[13:15]) / 2.0
+        combined_score = sum(_flight_quality(r) for r in results[15:17]) / 2.0
         real_world_score = 0.35 * fold_asym_score + 0.35 * cg_shift_score + 0.30 * combined_score
 
         stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
