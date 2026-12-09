@@ -149,9 +149,16 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
 
 def _spearman_rank_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
     """Compute Spearman rank correlation coefficient without external dependencies."""
-    n = len(xs)
+    pairs = [
+        (float(x), float(y))
+        for x, y in zip(xs, ys)
+        if math.isfinite(float(x)) and math.isfinite(float(y))
+    ]
+    n = len(pairs)
     if n < 2:
-        return 1.0
+        return 0.0
+    xs = [p[0] for p in pairs]
+    ys = [p[1] for p in pairs]
 
     def _ranks(vals: Sequence[float]) -> np.ndarray:
         arr = np.asarray(vals, dtype=float)
@@ -280,7 +287,8 @@ def fit_calibration_from_cfd_dataset(
     fitted = _profile_from_vec(opt.x)
     metrics = evaluate_calibration_holdout(points, fitted)
     if _run_cv and len(points) >= 4:
-        cv = evaluate_calibration_kfold(points, base=init_prof, parsimonious=False)
+        n_groups = len({pt.candidate_id for pt in points})
+        cv = evaluate_calibration_kfold(points, base=init_prof, k_folds=(n_groups if n_groups >= 2 else 5), parsimonious=False)
         metrics.update(cv)
     return fitted, metrics
 
@@ -432,8 +440,14 @@ def fit_parsimonious_cfd_calibration(
     )
     metrics["active_bound_count"] = float(active_bounds)
     if _run_cv and len(points) >= 4:
+        n_groups = len({pt.candidate_id for pt in points})
         cv = evaluate_calibration_kfold(
-            points, base=init_prof, active_params=param_names, reg_weight=reg_weight, parsimonious=True
+            points,
+            base=init_prof,
+            active_params=param_names,
+            reg_weight=reg_weight,
+            k_folds=(n_groups if n_groups >= 2 else 5),
+            parsimonious=True,
         )
         metrics.update(cv)
     return fitted, metrics
