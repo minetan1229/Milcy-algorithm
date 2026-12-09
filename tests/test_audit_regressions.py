@@ -897,3 +897,27 @@ def test_audit05_nonfinite_altitude_and_polar_rejected_in_score_and_zoom_gate() 
     pol = DeterministicFlightBenchmark(duration_s=2.0, device="cpu").build_polar(cand)
     assert stall_and_zoom_factor(pol, float("nan"), 1.5) == 0.05
     assert stall_and_zoom_factor(pol, 1.5, float("nan")) == 0.05
+
+
+def test_audit06_dead_load_elastica_monotonic_fundamental_branch_and_nan_guard() -> None:
+    """AUDIT-06 (EIN-01/FEY-04): Dead-load elastica must stay on fundamental branch (y_tip monotonic >0) and guard NaN."""
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+
+    # NaN inputs must return (nan, nan, nan)
+    z_n, y_n, th_n = elastica_cantilever_tip(float("nan"), 0.5, 1.0e-4, follower_load=False)
+    assert math.isnan(z_n) and math.isnan(y_n) and math.isnan(th_n)
+
+    # Monotonic fundamental branch across beta = 20, 100, 150, 200, 500
+    L, ei = 0.1, 1.0e-4
+    prev_y = 0.0
+    for beta in (20.0, 100.0, 150.0, 200.0, 500.0):
+        w = beta * ei / (L ** 3)
+        z, y, th = elastica_cantilever_tip(L, w, ei, n_steps=80, follower_load=False)
+        assert math.isfinite(z) and math.isfinite(y) and math.isfinite(th)
+        assert y > prev_y, f"Non-monotonic y_tip at beta={beta}: y={y:.5f} <= prev_y={prev_y:.5f}"
+        assert z > 0.0 and math.hypot(z, y) <= L + 1.0e-6
+        prev_y = y
+
+    # Extreme load (L=0.1, w=100, ei=1e-6 -> beta=1e5): must never return negative y_tip under positive load
+    z_e, y_e, th_e = elastica_cantilever_tip(0.1, 100.0, 1.0e-6, n_steps=80, follower_load=False)
+    assert math.isnan(y_e) or y_e > 0.0

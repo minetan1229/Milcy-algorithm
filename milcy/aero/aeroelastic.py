@@ -91,6 +91,12 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
+    if not (
+        math.isfinite(float(semispan_m))
+        and math.isfinite(float(ei_nm2))
+        and math.isfinite(float(uniform_line_load_npm))
+    ):
+        return float("nan"), float("nan"), float("nan")
     L = max(float(semispan_m), 1.0e-6)
     ei = max(float(ei_nm2), 1.0e-15)
     w = float(uniform_line_load_npm)
@@ -140,6 +146,7 @@ def elastica_cantilever_tip(
         kap = 0.0
         thetas = np.empty(n + 1, dtype=np.float64)
         thetas[n] = th
+        min_th = th
         for i in range(n - 1, -1, -1):
             s_cur = (i + 1) * ds
             s_mid = (i + 0.5) * ds
@@ -155,25 +162,31 @@ def elastica_cantilever_tip(
             th += (h / 6.0) * (k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t)
             kap += (h / 6.0) * (k1_k + 2.0 * k2_k + 2.0 * k3_k + k4_k)
             thetas[i] = th
-        return th, thetas
+            if th < min_th:
+                min_th = th
+        return min_th, thetas
 
-    lo_th, hi_th = 0.0, 0.5 * math.pi - 1.0e-9
+    half_pi = 0.5 * math.pi
+    lo_th, hi_th = 0.0, half_pi - 1.0e-15
     f_lo, _ = _shoot_dead(lo_th)
     f_hi, _ = _shoot_dead(hi_th)
+    if not (math.isfinite(f_lo) and math.isfinite(f_hi)) or f_lo * f_hi > 0.0:
+        return float("nan"), float("nan"), float("nan")
     thetas_sol = np.zeros(n + 1, dtype=np.float64)
-    if f_lo * f_hi <= 0.0:
-        for _ in range(52):
-            mid_th = 0.5 * (lo_th + hi_th)
-            f_mid, thetas_sol = _shoot_dead(mid_th)
-            if abs(f_mid) < 1.0e-10 or (hi_th - lo_th) < 1.0e-10:
-                break
-            if f_lo * f_mid <= 0.0:
-                hi_th = mid_th
-            else:
-                lo_th = mid_th
-                f_lo = f_mid
-    else:
-        _, thetas_sol = _shoot_dead(hi_th)
+    # Bisect in log-space of delta = pi/2 - theta_tip to resolve steep boundary layers at high load
+    log_lo, log_hi = math.log(1.0e-15), math.log(half_pi)
+    for _ in range(72):
+        log_mid = 0.5 * (log_lo + log_hi)
+        mid_th = half_pi - math.exp(log_mid)
+        f_mid, thetas_sol = _shoot_dead(mid_th)
+        if abs(f_mid) < 1.0e-10 or (log_hi - log_lo) < 1.0e-11:
+            break
+        if f_mid >= 0.0:
+            log_lo = log_mid
+        else:
+            log_hi = log_mid
+    if abs(float(thetas_sol[0])) > 1.0e-2 or not np.all(np.isfinite(thetas_sol)):
+        return float("nan"), float("nan"), float("nan")
     theta = sign_w * thetas_sol
     th_mid = 0.5 * (theta[:-1] + theta[1:])
     z_tip = float(np.sum(np.cos(th_mid) * ds))
