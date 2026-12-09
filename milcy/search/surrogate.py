@@ -223,8 +223,8 @@ class RBFSurrogateModel:
             mu, std = self.predict(configs)
             p_feas = self.predict_feasibility(configs)
         ucb = mu + float(kappa) * std
-        # Batch-independent non-negative clamp preserves IIA (unrelated negative UCBs cannot flip ranks)
-        ucb_pos = np.maximum(ucb, 0.0) + 1.0e-3
+        # Strictly monotone softplus preserves both IIA and strict ranking across negative UCB values
+        ucb_pos = np.logaddexp(0.0, np.clip(ucb, -50.0, 500.0))
         acq = p_feas * ucb_pos
         order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]

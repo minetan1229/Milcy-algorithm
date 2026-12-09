@@ -355,3 +355,18 @@ def test_qa11a_mcts_seed_diversity_and_no_deadend_reeval() -> None:
     m3.evaluate_leaf_geometry = spy_eval  # type: ignore[method-assign]
     m3.search_valid_candidates(iterations=20, top_k=5)
     assert len(seen_cfgs) == len(set(seen_cfgs)), "MCTS re-evaluated the same leaf configuration"
+
+
+def test_qa11b_surrogate_preserves_ranking_for_negative_ucb() -> None:
+    """QA-11b: Surrogate select_top_indices must preserve strict ranking even when UCB values are negative."""
+    import numpy as np
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.search.surrogate import RBFSurrogateModel
+
+    ranker = RBFSurrogateModel()
+    cfgs = [ParametricOrigamiConfig() for _ in range(4)]
+    # All UCBs negative (e.g., GP overshoot); index 2 (-0.05) strictly dominates index 0 (-1.0)
+    ranker.predict = lambda _c: (np.array([-1.0, -0.5, -0.05, -2.0]), np.zeros(4))  # type: ignore[method-assign]
+    ranker.predict_feasibility = lambda _c: np.ones(4)  # type: ignore[method-assign]
+    selected = ranker.select_top_indices(cfgs, k=2, kappa=0.5)
+    assert selected == [2, 1], f"Negative UCB ranking collapsed: got {selected}, expected [2, 1]"
