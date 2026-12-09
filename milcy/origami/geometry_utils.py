@@ -330,7 +330,78 @@ def planform_area_silhouette(faces: Sequence[Any]) -> float:
             union = unary_union(polys)
         return max(float(union.area), 1.0e-9)
     else:
-        return _planform_area_grid(faces)
+        return _planform_area_exact(faces)
+
+
+def _planform_area_exact(faces: Sequence[Any]) -> float:
+    """Exact XZ-projected polygon union area via vertical-slab sweep (no-shapely fallback)."""
+    poly_edges: List[List[Tuple[float, float, float, float]]] = []
+    all_edges: List[Tuple[float, float, float, float]] = []
+    xs: List[float] = []
+    for face in faces:
+        poly = getattr(face, "poly3d", None)
+        if not poly or len(poly) < 3:
+            continue
+        pts = [(float(p[0]), float(p[2])) for p in poly]
+        edges: List[Tuple[float, float, float, float]] = []
+        for i, (x1, y1) in enumerate(pts):
+            x2, y2 = pts[(i + 1) % len(pts)]
+            if x1 == x2:
+                continue
+            e = (x1, y1, x2, y2) if x1 < x2 else (x2, y2, x1, y1)
+            edges.append(e)
+            all_edges.append(e)
+            xs.extend((e[0], e[2]))
+        if edges:
+            poly_edges.append(edges)
+    if not poly_edges:
+        return 1.0e-9
+
+    for i, (x1, y1, x2, y2) in enumerate(all_edges):
+        dx1, dy1 = x2 - x1, y2 - y1
+        scale1 = abs(dx1) + abs(dy1)
+        for x3, y3, x4, y4 in all_edges[i + 1 :]:
+            if x2 <= x3 or x4 <= x1:
+                continue
+            dx2, dy2 = x4 - x3, y4 - y3
+            denom = dx1 * dy2 - dy1 * dx2
+            if abs(denom) <= max(scale1 * (abs(dx2) + abs(dy2)) * 1.0e-12, 1.0e-24):
+                continue
+            t = ((x3 - x1) * dy2 - (y3 - y1) * dx2) / denom
+            u = ((x3 - x1) * dy1 - (y3 - y1) * dx1) / denom
+            if 0.0 < t < 1.0 and 0.0 < u < 1.0:
+                xs.append(x1 + t * dx1)
+
+    xs.sort()
+    span = xs[-1] - xs[0]
+    if span <= 1.0e-15:
+        return 1.0e-9
+    eps = span * 1.0e-12
+    uniq_x = [xs[0]]
+    for x in xs[1:]:
+        if x - uniq_x[-1] > eps:
+            uniq_x.append(x)
+
+    total_area = 0.0
+    for xa, xb in zip(uniq_x, uniq_x[1:]):
+        xm = 0.5 * (xa + xb)
+        intervals: List[Tuple[float, float]] = []
+        for edges in poly_edges:
+            ys = sorted(y1 + (y2 - y1) * (xm - x1) / (x2 - x1) for x1, y1, x2, y2 in edges if x1 < xm < x2)
+            intervals.extend((ys[idx], ys[idx + 1]) for idx in range(0, len(ys) - 1, 2))
+        if not intervals:
+            continue
+        intervals.sort()
+        cur_lo, cur_hi = intervals[0]
+        slab_len = 0.0
+        for lo, hi in intervals[1:]:
+            if lo <= cur_hi:
+                cur_hi = max(cur_hi, hi)
+            else:
+                slab_len += cur_hi - cur_lo
+                cur_lo, cur_hi = lo, hi
+        total_area += (xb - xa) * (slab_len + cur_hi - cur_lo)
+    return max(total_area, 1.0e-9)
 
 
 def _planform_area_grid(faces: Sequence[Any], grid_size: int = 600) -> float:

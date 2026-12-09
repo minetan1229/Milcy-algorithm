@@ -112,7 +112,6 @@ def test_batched_4alpha_solve_matches_single_solve_alpha_to_machine_precision() 
         ref_chord_m=g.chord_m, ref_span_m=g.wingspan_m, speed_mps=8.0, n_span=10, n_chord=5,
     )
     import math
-    import numpy as np
     from milcy.aero.aero_model import low_ar_cl_scale
 
     alphas_rad = np.radians(alphas)

@@ -275,6 +275,10 @@ class LightweightFlight6DoF:
                 and float(p_i.induced_k) >= 0.0
                 and abs(float(p_i.static_margin_norm)) <= 5.0
                 and (p_i.cl_beta is None or math.isfinite(float(p_i.cl_beta)))
+                and (getattr(p_i, "cl_p", -0.50) is None or float(getattr(p_i, "cl_p", -0.50)) <= 0.0)
+                and (getattr(p_i, "cm_q", -0.95) is None or float(getattr(p_i, "cm_q", -0.95)) <= 0.0)
+                and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
+                and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
                 and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
             )
