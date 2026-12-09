@@ -35,8 +35,16 @@ class MAPElitesGridArchive:
         reject_out_of_bounds: bool = False,
         use_planform_bd: bool = True,
     ) -> None:
-        self.bins = bins
-        self.ranges = ranges
+        if len(bins) != 3 or any(isinstance(b, bool) or int(b) < 1 for b in bins):
+            raise ValueError(f"Invalid bins: {bins!r} (expected 3 integers >= 1)")
+        if len(ranges) != 3:
+            raise ValueError(f"Invalid ranges: {ranges!r} (expected 3 (low, high) pairs)")
+        for lo, hi in ranges:
+            lo_f, hi_f = float(lo), float(hi)
+            if not (math.isfinite(lo_f) and math.isfinite(hi_f) and lo_f < hi_f):
+                raise ValueError(f"Invalid ranges: {ranges!r} (each (low, high) must be finite with low < high)")
+        self.bins = (int(bins[0]), int(bins[1]), int(bins[2]))
+        self.ranges = ((float(ranges[0][0]), float(ranges[0][1])), (float(ranges[1][0]), float(ranges[1][1])), (float(ranges[2][0]), float(ranges[2][1])))
         self.min_improvement_eps = float(min_improvement_eps)
         self.reject_out_of_bounds = bool(reject_out_of_bounds)
         self.use_planform_bd = bool(use_planform_bd)
@@ -232,6 +240,7 @@ class MAPElitesGridArchive:
         ]
         for bin_idx in to_remove:
             del self.cells[bin_idx]
+            self._cell_peak_score.pop(bin_idx, None)
             self.curiosity.pop(bin_idx, None)
         return len(to_remove)
 
