@@ -920,6 +920,16 @@ def fold_genome(
     line and rotates the moving half about that line, so the result is the
     state a pair of hands would actually produce.
     """
+    if not (math.isfinite(float(paper_gsm)) and float(paper_gsm) > 0.0):
+        raise ValueError(f"Invalid paper_gsm={paper_gsm!r}: must be finite and > 0")
+    if not math.isfinite(float(alpha)):
+        raise ValueError(f"Invalid alpha={alpha!r}: must be finite")
+    for idx, step in enumerate(genome.steps):
+        if not math.isfinite(float(step.fold_angle_deg)):
+            raise ValueError(f"Invalid non-finite fold_angle_deg at step {idx}: {step.fold_angle_deg!r}")
+        for pt in step.crease_line:
+            if not (math.isfinite(float(pt[0])) and math.isfinite(float(pt[1]))):
+                raise ValueError(f"Invalid non-finite crease_line at step {idx}: {step.crease_line!r}")
     creases = genome_to_creases(genome)
     pattern = compile_creases(creases, genome.sheet, alpha, genome.key, genome.label)
     faces = _fold_faces(pattern)

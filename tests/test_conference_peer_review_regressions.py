@@ -421,3 +421,28 @@ def test_qa13a_right_only_elevon_emits_gusset_macro_step() -> None:
         for s in cand.metadata.get("macro_steps", [])
     ]
     assert "elevon_gusset_fold" in macro_names, f"Missing elevon_gusset_fold in macro_steps: {macro_names}"
+
+
+def test_qa13b_fold_genome_rejects_nonfinite_gsm_and_fold_angle() -> None:
+    """QA-13b: fold_genome must raise ValueError on non-finite paper_gsm or fold_angle_deg."""
+    import dataclasses
+    import pytest
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.origami.genome import fold_genome
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="qa13b-base")
+    assert cand.raw_genome is not None
+
+    with pytest.raises(ValueError):
+        fold_genome(cand.raw_genome, paper_gsm=float("nan"))
+
+    with pytest.raises(ValueError):
+        fold_genome(cand.raw_genome, paper_gsm=-10.0)
+
+    bad_steps = list(cand.raw_genome.steps)
+    bad_steps[0] = dataclasses.replace(bad_steps[0], fold_angle_deg=float("nan"))
+    bad_genome = dataclasses.replace(cand.raw_genome, steps=tuple(bad_steps))
+    with pytest.raises(ValueError):
+        fold_genome(bad_genome, paper_gsm=80.0)
