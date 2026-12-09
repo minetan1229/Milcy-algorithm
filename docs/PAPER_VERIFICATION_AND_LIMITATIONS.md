@@ -126,6 +126,7 @@ python tools/run_paper_benchmarks.py \
   - `ref_balanced_glider`: Composite `0.6174`（Low `8.80 m` / Mid `14.73 m`, Stage 4 Robustness `0.3654`）
   - `ref_wide_glider`: Composite `0.5993`（Low `8.73 m` / Mid `14.83 m`, Stage 4 Robustness `0.3014`）
 - `full_milcy` は `random_search` に対して Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
+- **ベンチマーク版注記**: 上記 §5.4 の数値および `docs/data/paper_benchmarks.{json,md}` は、本監査での幾何・探索ハーネス修正（負エレボン法線・シルエット面積・一様箱 `random_search`・`no_mcts` 初期化・`feasible` サロゲート配線・Holm-Bonferroni 補正）以前の計測スナップショットであり、修正済みコードでの 10 シード再計測と表の同期は別 Issue にて実施する（また `no_mcts` / `no_surrogate` / `no_perturbation` に対する統計的有意差は本短予算 150 反復では示されていない）。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
