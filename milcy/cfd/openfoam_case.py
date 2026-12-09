@@ -722,7 +722,8 @@ def parse_openfoam_force_coeffs(
     cm_pitch_mean = sum(r[2] for r in tail) * inv
     cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
-    converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
+    cm_std = math.sqrt(sum((r[2] - cm_pitch_mean) ** 2 for r in tail) * inv)
+    converged = 1.0 if (len(tail) >= 3 and cd_std < 0.005 and cl_std < 0.02 and cm_std < 0.015) else 0.0
     roll_sign = -1.0 if body_frame_signs else 1.0
     lat_scale = (
         float(ref_chord_m) / max(float(ref_span_m), 1.0e-6)
@@ -738,5 +739,6 @@ def parse_openfoam_force_coeffs(
         "samples": float(len(tail)),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,
+        "cm_tail_std": cm_std,
         "converged": converged,
     }

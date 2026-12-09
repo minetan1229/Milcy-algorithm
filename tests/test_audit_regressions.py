@@ -1027,3 +1027,22 @@ def test_t07_aeroelastic_nonfinite_and_deadload_guard_and_stl_thickness_validati
         export_candidate_to_stl(cand, tmp_path, thickness_m=-0.005)
     with pytest.raises(ValueError, match="(?i)thickness"):
         export_candidate_to_stl(cand, tmp_path, thickness_m=0.0)
+
+
+def test_t08_openfoam_cm_tail_std_convergence_gate_and_stl_cli_default(tmp_path: Path) -> None:
+    """T-08: parse_openfoam_force_coeffs must compute cm_tail_std and reject oscillating Cm; export_origami_stl CLI default must be 0.8 mm."""
+    from milcy.cfd.openfoam_case import parse_openfoam_force_coeffs
+
+    fc = tmp_path / "coefficient.dat"
+    lines = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"]
+    for i in range(1, 21):
+        cm = 0.50 if i % 2 == 0 else -0.50
+        lines.append(f"{i} 0.030 0.000 0.160 0.000 {cm:.4f} 0.000\n")
+    fc.write_text("".join(lines), encoding="utf-8")
+    parsed = parse_openfoam_force_coeffs(fc)
+    assert "cm_tail_std" in parsed
+    assert parsed["cm_tail_std"] > 0.4
+    assert parsed["converged"] == 0.0
+
+    src = Path("tools/export_origami_stl.py").read_text(encoding="utf-8")
+    assert "default=0.8" in src
