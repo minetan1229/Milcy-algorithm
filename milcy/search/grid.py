@@ -155,6 +155,9 @@ class MAPElitesGridArchive:
             )
             candidate.descriptor = desc
         elif not self.use_planform_bd and candidate.geometry is not None:
+            if not desc.is_finite():
+                self.rejected_evaluations += 1
+                return False
             desc = candidate.geometry.compute_behavior_descriptor(
                 stability=float(desc.static_stability),
                 use_planform=False,

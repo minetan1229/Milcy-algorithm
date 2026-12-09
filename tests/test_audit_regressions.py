@@ -783,3 +783,29 @@ def test_assign_layers_reports_cycle_and_tier0_rejects_cyclic_stack() -> None:
     ok, reasons = validate_tier0(cand)
     assert ok is False
     assert any("invalid" in r.lower() for r in reasons)
+
+
+def test_audit01_nan_static_stability_rejected_in_bd_and_grid() -> None:
+    """AUDIT-01 (FEY-01): NaN static_stability must not clamp to 1.0 or enter MAPElitesGridArchive."""
+    from milcy.interfaces import BehaviorDescriptor
+    from milcy.search.grid import MAPElitesGridArchive
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+
+    c1 = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit01-nan-1")
+    bench.evaluate_candidate(c1)
+    assert c1.geometry is not None
+    bd_nan = c1.geometry.compute_behavior_descriptor(stability=float("nan"))
+    assert not bd_nan.is_finite()
+
+    c1.descriptor = None
+    c1.metadata["vlm_polar"]["static_margin_norm"] = float("nan")
+    arc = MAPElitesGridArchive()
+    assert arc.add_candidate(c1) is False
+
+    c2 = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="audit01-nan-2")
+    bench.evaluate_candidate(c2)
+    c2.descriptor = BehaviorDescriptor(0.18, float("nan"), 1.2)
+    arc2 = MAPElitesGridArchive(use_planform_bd=False)
+    assert arc2.add_candidate(c2) is False

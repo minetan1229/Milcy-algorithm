@@ -222,9 +222,11 @@ class AirframeGeometry:
             area = max(1.0e-5, self.wing_area_m2)
             ar = self.aspect_ratio
         loading = self.mass_kg / area
+        stab_val = float(stability)
+        clamped_stab = max(0.0, min(1.0, stab_val)) if math.isfinite(stab_val) else float("nan")
         return BehaviorDescriptor(
             wing_loading_kg_m2=loading,
-            static_stability=max(0.0, min(1.0, float(stability))),
+            static_stability=clamped_stab,
             aspect_ratio=ar,
         )
 
