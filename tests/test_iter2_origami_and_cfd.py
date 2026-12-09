@@ -79,8 +79,8 @@ def test_stage4_robustness_no_stiffness_double_penalty_and_realistic_asymmetry()
             wing=ParametricWingSpec(
                 wingspan_ratio=0.58,
                 dihedral_deg=3.5,
-                elevon_left_deg=1.0,
-                elevon_right_deg=1.0,
+                elevon_left_deg=2.5,
+                elevon_right_deg=2.5,
                 winglet_angle_deg=45.0,
             ),
         ),

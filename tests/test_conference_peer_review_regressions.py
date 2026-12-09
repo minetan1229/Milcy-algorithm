@@ -596,3 +596,24 @@ def test_qa16_paper_benchmarks_uniform_random_holm_cliffs_and_6dof_accounting(tm
     for v in ("no_perturbation", "random_search"):
         sv = rep["summary"][v]
         assert "holm_p_vs_full_best" in sv and "cliffs_delta_vs_full_best" in sv
+
+
+def test_to01_pure_a4_openfoam_recalibration_and_negative_x_ac_shift() -> None:
+    """TO-01: CFD calibration must use 100% pure A4 80gsm uncut/unballasted cases with negative x_ac_shift_c."""
+    import json
+    from pathlib import Path
+    from milcy.cfd.calibration import load_calibration_profile
+
+    repo_root = Path(__file__).resolve().parent.parent
+    prof = load_calibration_profile()
+    assert prof.version == "1.4-openfoam-pure-a4-4param-map"
+    assert prof.low_ar_cl_alpha_blend == 0.0
+    assert prof.x_ac_shift_c < 0.0
+
+    cal_rep = json.loads((repo_root / "docs" / "data" / "openfoam_calibration_report.json").read_text(encoding="utf-8"))
+    assert cal_rep["total_cfd_cases"] == 13
+    assert cal_rep["after_cfd_fitted"]["active_bound_count"] == 0.0
+    assert all(
+        c["paper_gsm"] == 80.0 and c["nose_ballast_g"] == 0.0 and c["uncut_4valent"] is True
+        for c in cal_rep["cases"]
+    )

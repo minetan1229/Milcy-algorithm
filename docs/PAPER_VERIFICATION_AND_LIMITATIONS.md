@@ -81,19 +81,19 @@ python tools/run_paper_benchmarks.py \
 - `0.8 mm`（採用値）: $C_D = 0.03123, C_L = 0.13685, C_m = -0.00476$（`0.4 mm` との差 $\Delta C_D = +0.00171$）
 - `2.0 mm`（旧設定）: $C_D = 0.04275, C_L = 0.14913, C_m = -0.01035$（鈍頭バイアスにより $C_D$ が +36.9% 過大評価）
 
-### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
-- 既存 5 機体 15 ケース（各ケースの同一ジオメトリ VLM 値を保持）に低アスペクト比 Tier-0 適合 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施（`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
-- 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・7-fold 機体グループ CV）:
-  - $C_L$ RMSE: `0.0185` → **`0.0125`**（7-fold CV: `0.0126`）
-  - $C_D$ RMSE: `0.0174` → **`0.0039`**（7-fold CV: `0.0044`）
-  - $C_m$ RMSE: `0.0040` → **`0.0042`**（7-fold CV: `0.0044`）
-  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（7-fold CV: `0.871`）
-  - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
-- **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
-  - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
-- **アスペクト比カバレッジと外挿範囲**: 低 AR 2 機体の追加により校正データの実測 AR 範囲は `[0.995, 1.181]` から **`[0.703, 1.181]`** へと拡張され、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーした（ただし MAP-Elites 探索範囲 `[0.75, 1.85]` の高 AR 側 `[1.21, 1.85]` では外挿リスクが残る）。
-- 同定パラメータ: `polhamus_kv = 1.1696`、`cd0_form_offset = 0.0113`、`oswald_efficiency_cap = 0.5861`、`x_ac_shift_c = +0.0061`。
+### 5.3 純粋 A4 80g/m²・無バラスト・無切断 5 機体 13 ケース OpenFOAM 再校正 (`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
+- 旧 21 ケース校正に含まれていたレガシー機体（バラスト付き・スリット付き 15 ケース、71.4%）を完全除外し、**100% 純粋 A4 80g/m²・`nose_ballast_g = 0.0`・無切断 4-Valent ガセット仕様の 5 機体 13 収束ケース**（`cal_low_ar_dart_070` $\text{AR}=0.703$, `cal_low_ar_dart_080` $\text{AR}=0.796$, `ref_balanced_glider` $\text{AR}=0.921$, `ref_classic_dart` $\text{AR}=1.006$, `cal_dart_narrow_no_winglet_a4` $\text{AR}=1.181$）のみで OpenFOAM v1912 再校正を実施（`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = pure_a4_80gsm_uncut_unballasted_13case_refit`, `version = 1.4-openfoam-pure-a4-4param-map`）。
+- 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・標準 MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を解消。
+- 校正前（Raw VLM）→ 校正後（13 ケース学習・5-fold 機体グループ CV）:
+  - $C_L$ RMSE: `0.0375` → **`0.0277`**（5-fold CV: `0.0280`）
+  - $C_D$ RMSE: `0.0178` → **`0.0057`**（5-fold CV: `0.0064`）
+  - $C_m$ RMSE: `0.0069` → **`0.0036`**（5-fold CV: `0.0039`）
+  - $L/D$ Spearman $\rho$: `0.637` → **`0.599`**（5-fold CV: `0.566`）
+  - $C_m$ 符号一致率: `69.2%` → **`84.6%`**（ホールドアウトでは `100.0%`）
+- **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet_a4`, $N=3$）の全 5 指標**:
+  - `cl_rmse = 0.0437`、`cd_rmse = 0.0097`、`cm_rmse = 0.0049`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
+- **アスペクト比カバレッジと外挿範囲**: 純粋 A4 5 機体の実測 AR 範囲は **`[0.703, 1.181]`** であり、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーする（ただし MAP-Elites 探索範囲 `[0.75, 1.85]` の高 AR 側 `[1.21, 1.85]` では外挿リスクが残る）。
+- 同定パラメータ: `polhamus_kv = 1.2536`、`cd0_form_offset = 0.0139`、`oswald_efficiency_cap = 0.6059`、`x_ac_shift_c = -0.0270`（旧レガシー混在データでの符号反転 `+0.0061` を解消し、物理的に一貫した空力中心後方シフトを同定）。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
 21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）および純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:

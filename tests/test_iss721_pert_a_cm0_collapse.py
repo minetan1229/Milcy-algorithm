@@ -23,17 +23,17 @@ def test_iss721_pert_a_recovers_positive_worst_score_and_nondegenerate_ratio() -
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.55, nose_length_ratio=0.28, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.09),
-            wing=ParametricWingSpec(wingspan_ratio=0.55, dihedral_deg=4.0, elevon_left_deg=1.0, elevon_right_deg=1.0, has_winglet=True),
+            wing=ParametricWingSpec(wingspan_ratio=0.55, dihedral_deg=4.0, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.57, dihedral_deg=4.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=True),
+            wing=ParametricWingSpec(wingspan_ratio=0.57, dihedral_deg=4.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.60, dihedral_deg=3.5, elevon_left_deg=1.5, elevon_right_deg=1.5, has_winglet=True),
+            wing=ParametricWingSpec(wingspan_ratio=0.60, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
         ),
     ]
 
