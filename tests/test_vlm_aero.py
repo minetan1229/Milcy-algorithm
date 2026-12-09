@@ -100,6 +100,7 @@ def test_iss205_high_dihedral_wing_retains_panels_and_zero_speed_does_not_divide
     # speed_mps <= 0.0 must not raise ZeroDivisionError in evaluate_mesh or solve_alpha
     flat_faces = _rect_wing(0.4, 0.2, 0.0)
     pol_ref = solver.evaluate_mesh(flat_faces, (0.0, 0.0, 0.0), 0.08, 0.2, 0.4, speed_mps=8.0)
+    assert pol_ref.valid is True
     pol_zero = solver.evaluate_mesh(flat_faces, (0.0, 0.0, 0.0), 0.08, 0.2, 0.4, speed_mps=0.0)
     assert pol_zero.valid is False
 

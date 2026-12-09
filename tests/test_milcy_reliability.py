@@ -323,8 +323,6 @@ def test_elastica_follower_load_high_load_never_returns_nan_and_preserves_inexte
 
 def test_compute_aeroelastic_flex_treats_nonfinite_elastica_as_buckled(monkeypatch) -> None:
     """ISS-202: benchmark.py must treat non-finite elastica output as buckled (never stiffness_factor=1.0)."""
-    import math
-    import pytest
 
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")

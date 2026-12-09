@@ -316,7 +316,6 @@ def test_iss105_flat_fold_does_not_silently_flip_v_fold_and_exposes_hinge_penetr
     pat = compile_creases(creases, sheet=sheet, alpha=1.0)
     ff = _fold_faces(pat)
     lay = assign_layers(ff)
-    by_grp = {f.group: f for f in ff}
     assert len(set(lay.index.values())) == len(ff)
     assert lay.has_cycle is False
 
