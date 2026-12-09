@@ -22,7 +22,7 @@ import random
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -42,7 +42,6 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import mutate_parametric_config
 
 
 def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
@@ -109,7 +108,7 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
 
 
 def _make_archive() -> MAPElitesGridArchive:
-    return MAPElitesGridArchive()
+    return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
 
 
 def _get_git_commit() -> str:
@@ -155,6 +154,54 @@ def _evaluate_top_robustness(
     return float(rep.overall_robustness_score)
 
 
+def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
+    """Sample uniformly across the legal pure-A4 80gsm parameter space (fair global random search)."""
+    elevon = rng.uniform(-4.0, 8.0)
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=rng.randint(3, 6),
+            taper_ratio=rng.uniform(0.45, 0.85),
+            nose_length_ratio=rng.uniform(0.20, 0.40),
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.05, 0.14)),
+        wing=ParametricWingSpec(
+            wingspan_ratio=rng.uniform(0.42, 0.90),
+            dihedral_deg=rng.uniform(0.0, 8.0),
+            elevon_left_deg=elevon,
+            elevon_right_deg=elevon,
+            winglet_angle_deg=rng.uniform(20.0, 80.0),
+            has_winglet=rng.random() < 0.75,
+        ),
+        paper_gsm=80.0,
+        grain_angle_deg=0.0,
+    )
+
+
+def _cliffs_delta(x: Sequence[float], y: Sequence[float]) -> float:
+    """Compute non-parametric Cliff's delta effect size in [-1, 1]."""
+    if not x or not y:
+        return 0.0
+    gt = sum(1 for a in x for b in y if a > b)
+    lt = sum(1 for a in x for b in y if a < b)
+    return float(gt - lt) / float(len(x) * len(y))
+
+
+def _holm_bonferroni(p_values: Sequence[float]) -> List[float]:
+    """Compute Holm-Bonferroni step-down adjusted p-values preserving input order."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    indexed = sorted(enumerate(p_values), key=lambda kv: kv[1])
+    adjusted = [0.0] * m
+    running_max = 0.0
+    for rank, (orig_idx, pval) in enumerate(indexed):
+        val = min(1.0, float(pval) * float(m - rank))
+        running_max = max(running_max, val)
+        adjusted[orig_idx] = running_max
+    return adjusted
+
+
 def _run_random_search(
     iterations: int,
     seed: int,
@@ -165,10 +212,9 @@ def _run_random_search(
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
-    base = ParametricOrigamiConfig()
     eval_count = 0
     for idx in range(iterations):
-        cfg = mutate_parametric_config(base, mutation_rate=0.85, rng=rng)
+        cfg = _sample_uniform_config(rng)
         cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
         ok, _ = validate_tier0(cand)
         if not ok:
@@ -237,6 +283,8 @@ def _run_variant(
     elites = archive.get_elites()
     if train_pert != eval_benchmark.perturbation_weight and elites:
         eval_benchmark.evaluate_batch(elites)
+        archive.purge_invalid_elites()
+        elites = archive.get_elites()
     valid_elites = [e for e in elites if e.benchmark and e.benchmark.valid]
     scores = [float(e.benchmark.composite_score) for e in valid_elites if e.benchmark is not None]
     best = max(
@@ -341,7 +389,25 @@ def run_paper_benchmarks(
             entry["mannwhitney_p_vs_full_best"] = float(p_best)
             entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
             entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
+            entry["cliffs_delta_vs_full_best"] = _cliffs_delta(ref_best, bests)
+            entry["cliffs_delta_vs_full_qd"] = _cliffs_delta(ref_qd, qds)
+            entry["cliffs_delta_vs_full_robustness"] = _cliffs_delta(ref_rob, robs)
         summary[v] = entry
+
+    # Global Holm-Bonferroni correction across all (variant x metric) comparisons vs full_milcy
+    holm_keys: List[Tuple[str, str]] = []
+    holm_raw: List[float] = []
+    for v, ent in summary.items():
+        for raw_k, adj_k in (
+            ("mannwhitney_p_vs_full_best", "mannwhitney_p_holm_vs_full_best"),
+            ("mannwhitney_p_vs_full_qd", "mannwhitney_p_holm_vs_full_qd"),
+            ("mannwhitney_p_vs_full_robustness", "mannwhitney_p_holm_vs_full_robustness"),
+        ):
+            if raw_k in ent:
+                holm_keys.append((v, adj_k))
+                holm_raw.append(float(ent[raw_k]))
+    for (v, adj_k), adj_p in zip(holm_keys, _holm_bonferroni(holm_raw)):
+        summary[v][adj_k] = float(adj_p)
 
     ref_archive = _make_archive()
     cal_prof = load_calibration_profile()

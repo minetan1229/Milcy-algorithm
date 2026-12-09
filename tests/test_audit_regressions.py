@@ -906,3 +906,35 @@ def test_t03_stage4_vlm_grid_ssot_and_disjoint_dryden_seeds() -> None:
         assert len(dryden) == 5
         assert seen.isdisjoint(dryden), f"Overlap detected for seed {s}"
         seen.update(dryden)
+
+
+def test_t04_paper_benchmarks_uniform_random_archive_ssot_and_holm_effects() -> None:
+    """T-04: _make_archive uses ARCHIVE_BINS/RANGES, uniform random sampler spans full bounds, and Holm/Cliff's delta are computed."""
+    import random
+    from tools.run_paper_benchmarks import (
+        ARCHIVE_BINS,
+        ARCHIVE_RANGES,
+        _cliffs_delta,
+        _holm_bonferroni,
+        _make_archive,
+        _sample_uniform_config,
+    )
+
+    arch = _make_archive()
+    assert arch.bins == ARCHIVE_BINS
+    assert arch.ranges == ARCHIVE_RANGES
+
+    # Uniform random sampler must cover both low and high wingspan/fold_count/dihedral bounds
+    rng = random.Random(42)
+    samples = [_sample_uniform_config(rng) for _ in range(200)]
+    fold_counts = {c.nose.fold_count for c in samples}
+    spans = [c.wing.wingspan_ratio for c in samples]
+    assert {3, 4, 5, 6}.issubset(fold_counts)
+    assert min(spans) < 0.50 and max(spans) > 0.85
+
+    # Cliff's delta and Holm-Bonferroni
+    assert abs(_cliffs_delta([10.0, 11.0, 12.0], [1.0, 2.0, 3.0]) - 1.0) < 1e-12
+    adj = _holm_bonferroni([0.01, 0.04, 0.03])
+    assert abs(adj[0] - 0.03) < 1e-12
+    assert abs(adj[2] - 0.06) < 1e-12
+    assert abs(adj[1] - 0.06) < 1e-12
