@@ -1107,3 +1107,23 @@ def test_t12_cycle2_elastica_root_residual_and_multispeed_design_mwu_guard(tmp_p
     assert rep["agreement"]["pooled_speed_confounded"] is True
     assert rep["agreement"]["elite_vs_reference_design_level_mannwhitney"] is None
     assert rep["by_speed_class"]["low_6mps"]["agreement"]["elite_vs_reference_design_level_mannwhitney"]["elite_design_n"] == 2
+
+
+def test_to_g07_exact_inextensible_elastica_foreshortening_z_tip_sq() -> None:
+    """TO-G07 (#84): compute_aeroelastic_flex_detailed must use exact (z_tip/L)^2 foreshortening and strictly exceed linear approx at large flex."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.78, has_winglet=False), paper_gsm=80.0),
+        candidate_id="tog07-exact-ztip",
+    )
+    pol = bench.build_polar(cand, speed_mps=8.0)
+    tip_r, dih, stiff, f_eff = bench.compute_aeroelastic_flex_detailed(cand, pol, speed_mps=10.0)
+    assert bench.compute_aeroelastic_flex(cand, pol, speed_mps=10.0) == (tip_r, dih, stiff)
+    assert 0.55 <= f_eff < 1.0
+    linear_approx = max(0.55, 1.0 - 0.5 * (min(tip_r, 0.9) ** 2))
+    assert f_eff < linear_approx

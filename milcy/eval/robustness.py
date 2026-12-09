@@ -87,7 +87,7 @@ class RobustnessEvaluator:
                 details={"error": "degenerate_vlm_mesh"},
             )
 
-        tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
+        tip_ratio, flex_dih_deg, stiff_factor, foreshorten_eff = self.benchmark.compute_aeroelastic_flex_detailed(
             candidate, polar, speed_mps=10.0
         )
         if not (
@@ -115,7 +115,6 @@ class RobustnessEvaluator:
             if polar.cl_beta is not None
             else None
         )
-        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
         polar_flex = replace(
             polar,
             dihedral_deg=polar.dihedral_deg + flex_dih_deg,
