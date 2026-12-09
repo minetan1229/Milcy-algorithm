@@ -15,6 +15,10 @@
 3. **評価ステージ分離とサロゲート利用**
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（対称 $\Delta C_{m0}=\pm 0.005$・重み $w=0.25$ のパレート最適 CVaR/Minimax ゲート、`TO-004`）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
    - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
+4. **確定済み数値・探索設計トレードオフ（Option A 固定）**
+   - **VLM 微小面ガード（`TO-02`）**: `milcy/aero/vlm.py` の `3 mm` 絶対最小翼弦・ウィングレット下限を維持し、手折り不能な極小面（例: `0.5 mm`）の不要パネル化を防止します。
+   - **失速後ブレンド・空力弾性ゲート（`TO-04`, `TO-05`）**: `milcy/aero/aero_model.py` の OpenFOAM 校正連動 Polhamus＋失速モデル、および `milcy/aero/aeroelastic.py` の一様 `EI`・`tip_ratio <= 0.60` ゲートを維持します。
+   - **探索・評価契約（`TO-06`, `TO-07`, `TO-08`）**: 物理評価回数基準のベンチマーク予算・現行 `random_search` 比較・MAP-Elites の `eps` ヒステリシス（`milcy/search/grid.py`）を維持し、V&V 欠損時は全体停止せず `None`/`invalid` を明示返却する契約（`tools/run_openfoam_vv_suite.py`）を採用します。
 
 ## 2. CFD 数値検証（Verification）チェックリスト
 
