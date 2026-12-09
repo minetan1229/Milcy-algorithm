@@ -104,9 +104,16 @@ def detect_strict_self_intersections(
     eps_box, stack_clear = max(float(tolerance), 1.6e-3), max(float(tolerance), 0.15e-3)
     aabbs: List[Optional[Tuple[float, float, float, float, float, float]]] = [None] * count
     proj2d: List[Optional[Tuple[int, List[Tuple[float, float]]]]] = [None] * count
+    unit_norms: List[Optional[Tuple[float, float, float]]] = [None] * count
     for idx, pts in enumerate(polys):
         if len(pts) < 3:
             continue
+        nx, ny, nz = faces[idx].normal
+        n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if n_len <= 1.0e-12:
+            continue
+        inv_n = 1.0 / n_len
+        unit_norms[idx] = (nx * inv_n, ny * inv_n, nz * inv_n)
         x0 = x1 = pts[0][0]
         y0 = y1 = pts[0][1]
         z0 = z1 = pts[0][2]
@@ -143,8 +150,8 @@ def detect_strict_self_intersections(
                 continue
             pj = polys[j]
 
-            p2i, p2j, ni, nj, pi0, pj0, n_pi, n_pj = proj2d[i], proj2d[j], fi.normal, fj.normal, pi[0], pj[0], len(pi), len(pj)
-            assert p2i is not None and p2j is not None
+            p2i, p2j, ni, nj, pi0, pj0, n_pi, n_pj = proj2d[i], proj2d[j], unit_norms[i], unit_norms[j], pi[0], pj[0], len(pi), len(pj)
+            assert p2i is not None and p2j is not None and ni is not None and nj is not None
             di, dj = [(p[0] - pj0[0]) * nj[0] + (p[1] - pj0[1]) * nj[1] + (p[2] - pj0[2]) * nj[2] for p in pi], [(p[0] - pi0[0]) * ni[0] + (p[1] - pi0[1]) * ni[1] + (p[2] - pi0[2]) * ni[2] for p in pj]
             da_min, da_max, db_min, db_max = min(di), max(di), min(dj), max(dj)
             if da_min <= tolerance and da_max >= -tolerance and db_min <= tolerance and db_max >= -tolerance:
@@ -176,12 +183,8 @@ def detect_strict_self_intersections(
                 )
                 pierced = raw_pierced
             if not pierced:
-                n_dot = abs(
-                    fi.normal[0] * fj.normal[0]
-                    + fi.normal[1] * fj.normal[1]
-                    + fi.normal[2] * fj.normal[2]
-                )
-                if n_dot > 0.99:
+                n_dot = abs(ni[0] * nj[0] + ni[1] * nj[1] + ni[2] * nj[2])
+                if n_dot > 0.99 and da_min <= edge_eps and da_max >= -edge_eps and db_min <= edge_eps and db_max >= -edge_eps:
                     # Detect coplanar '+' edge-edge crossings where no vertex lies inside the other polygon
                     for ki in range(len(pi)):
                         a0, a1 = pi[ki], pi[(ki + 1) % len(pi)]
@@ -614,7 +617,9 @@ def extract_airframe_geometry(
                 or int(getattr(layers_info, "taco_tortilla_violations", 0)) > 0
             ):
                 fold_valid = False
-            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)[0]:
+            uncut_strict = check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)
+            setattr(geometry_obj, "_cached_uncut_strict", uncut_strict)
+            if not uncut_strict[0]:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
@@ -1092,10 +1097,15 @@ class OrigamiAdapter:
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
             if hasattr(geometry_obj, "pattern"):
-                _, _strict_gap_m, _strict_viols = check_uncut_continuity(
-                    geometry_obj.pattern,
-                    adjacency=getattr(geometry_obj, "_cached_adj_pairs", None),
-                    allow_elevon_slit=False,
+                _cached_uncut = getattr(geometry_obj, "_cached_uncut_strict", None)
+                _, _strict_gap_m, _strict_viols = (
+                    _cached_uncut
+                    if _cached_uncut is not None
+                    else check_uncut_continuity(
+                        geometry_obj.pattern,
+                        adjacency=getattr(geometry_obj, "_cached_adj_pairs", None),
+                        allow_elevon_slit=False,
+                    )
                 )
                 _slit_mm = max(
                     (

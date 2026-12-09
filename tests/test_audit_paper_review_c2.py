@@ -61,3 +61,44 @@ def test_t05_compile_macro_origami_asymmetric_elevons_and_gussets() -> None:
     sym_names = {m.name: m for m in sym_macros}
     assert "elevon_reflex_trim" in sym_names and sym_names["elevon_reflex_trim"].fold_type == "bilateral_symmetric"
     assert "elevon_gusset_fold" in sym_names and sym_names["elevon_gusset_fold"].fold_type == "bilateral_symmetric"
+
+
+def test_t06_detect_strict_self_intersections_and_uncut_cache(monkeypatch) -> None:
+    """T-06: Unit-normal normalization, zero-normal safe skip, tilted plane guard, and uncut continuity cache."""
+    import milcy.origami.adapter as adapter_mod
+    from milcy.interfaces import ParametricKeelSpec, ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.genome import FoldedFace
+
+    def _face(fid: int, pts, normal):
+        return FoldedFace(fid=fid, poly3d=pts, normal=normal, front=True, level=0, group="wing", role="wing", parent=None, centroid3d=pts[0], area_m2=1e-4)
+
+    # Coplanar '+' crossing on tilted plane x+y+z=0 with non-unit normal (2, 2, 2)
+    f_a = _face(0, [(-0.02, 0.01, 0.01), (0.02, -0.01, -0.01), (0.01, -0.02, 0.01), (-0.01, 0.02, -0.01)], (2.0, 2.0, 2.0))
+    f_b = _face(1, [(-0.01, -0.01, 0.02), (0.01, 0.01, -0.02), (0.02, -0.01, -0.01), (-0.02, 0.01, 0.01)], (3.0, 3.0, 3.0))
+    # Parallel non-coplanar shift by 1e-3 along (1,1,1)/sqrt(3)
+    d = 1.0e-3 / (3.0 ** 0.5)
+    f_b_sep = _face(2, [(x + d, y + d, z + d) for x, y, z in f_b.poly3d], (3.0, 3.0, 3.0))
+    # Zero-normal degenerate face must be skipped without error
+    f_zero = _face(3, [(0.0, 0.0, 0.0), (0.01, 0.0, 0.0), (0.0, 0.01, 0.0)], (0.0, 0.0, 0.0))
+
+    assert len(adapter_mod.detect_strict_self_intersections([f_a, f_b])) == 1
+    assert len(adapter_mod.detect_strict_self_intersections([f_a, f_b_sep])) == 0
+    assert len(adapter_mod.detect_strict_self_intersections([f_a, f_zero])) == 0
+
+    # Verify check_uncut_continuity is called only once per compile_candidate via _cached_uncut_strict
+    calls = {"n": 0}
+    orig_check = adapter_mod.check_uncut_continuity
+
+    def _counted(*args, **kwargs):
+        calls["n"] += 1
+        return orig_check(*args, **kwargs)
+
+    monkeypatch.setattr(adapter_mod, "check_uncut_continuity", _counted)
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4, nose_ballast_g=0.0),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+        wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=3.0, has_winglet=True),
+    )
+    cand = adapter_mod.OrigamiAdapter().compile_candidate(cfg, include_macro=False)
+    assert calls["n"] == 1
+    assert hasattr(cand._folded_cache[1], "_cached_uncut_strict")
