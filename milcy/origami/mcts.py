@@ -140,7 +140,7 @@ class MCTSOrigamiGenerator:
 
         raw_variations: List[Tuple[str, ParametricOrigamiConfig]] = [
             # Phase 1 Nose variations
-            ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(5, base.nose.fold_count + 1)))),
+            ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(6, base.nose.fold_count + 1)))),
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),

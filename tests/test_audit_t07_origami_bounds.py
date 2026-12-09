@@ -4,6 +4,7 @@ import random
 
 from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig, ParametricWingSpec
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+from milcy.origami.mcts import MCTSNode, MCTSOrigamiGenerator
 from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
 
 
@@ -68,3 +69,11 @@ def test_t07_mutation_and_crossover_respect_ssot_bounds_and_winglet_elevon() -> 
         assert cross.wing.elevon_left_deg >= 0.0
         assert cross.wing.elevon_right_deg >= 0.0
 
+
+
+def test_t07_mcts_can_expand_to_fold_count_6() -> None:
+    """WLD-06: MCTS expansion must be able to reach fold_count=6."""
+    mcts = MCTSOrigamiGenerator()
+    root = MCTSNode(config=ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=5)))
+    mcts._expand_node(root)
+    assert any(child.config.nose.fold_count == 6 for child in root.children)
