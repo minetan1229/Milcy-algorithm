@@ -1046,3 +1046,37 @@ def test_t08_openfoam_cm_tail_std_convergence_gate_and_stl_cli_default(tmp_path:
 
     src = Path("tools/export_origami_stl.py").read_text(encoding="utf-8")
     assert "default=0.8" in src
+
+
+def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp_path: Path) -> None:
+    """T-09: prepare_field_test_kit --analyze must emit median/IQR/Q25/CVaR20, median Spearman, and design-level MWU; nose_reinforce clipping must not cross main wing."""
+    import csv
+    from tools.generate_printable_a4 import _clip_nose_crease_segment
+    from tools.prepare_field_test_kit import analyze_field_test_results, prepare_field_test_kit
+
+    # 1. Nose reinforce crease clipping must stay within nose band (v >= 1 - nose_length_ratio - 0.05), never crossing down to v=0
+    p0, p1 = _clip_nose_crease_segment((0.35, 0.85), (0.20, 0.65), is_left=True, nose_length_ratio=0.30)
+    assert min(p0[1], p1[1]) >= 0.60 - 1e-6
+
+    # 2. Field test kit analysis must report median/IQR/Q25/CVaR20, median Spearman, and design-level MWU
+    kit_dir = tmp_path / "kit"
+    manifest = prepare_field_test_kit(kit_dir, iterations=2, seed=42, dpi=72)
+    pred_by_id = {p["plane_id"]: float(p["pred_distance_m"]) for p in manifest["planes"]}
+    csv_in = kit_dir / "field_test_log_template.csv"
+    rows = list(csv.DictReader(csv_in.open("r", encoding="utf-8", newline="")))
+    for r in rows:
+        d = pred_by_id[r["plane_id"]]
+        r["distance_m"] = f"{d + 0.2:.3f}"
+        r["flight_time_s"] = "1.50"
+        r["crashed"] = "0"
+    filled = kit_dir / "filled.csv"
+    with filled.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    res = analyze_field_test_results(filled, kit_dir / "manifest.json")
+    assert "spearman_distance_median_rho" in res
+    assert "elite_vs_reference_design_level_mannwhitney" in res
+    first_plane = res["per_plane"][0]
+    for k in ("obs_distance_median_m", "obs_distance_iqr_m", "obs_distance_q25_m", "obs_distance_cvar20_m"):
+        assert k in first_plane
