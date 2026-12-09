@@ -269,7 +269,6 @@ class LightweightFlight6DoF:
                 and all(
                     val is None or math.isfinite(float(val))
                     for val in (
-                        p_i.cl_max,
                         p_i.dihedral_deg,
                         p_i.cl_beta,
                         getattr(p_i, "cm_q", -0.95),

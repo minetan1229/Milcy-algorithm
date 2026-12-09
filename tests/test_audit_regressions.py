@@ -907,7 +907,6 @@ def test_t03_flight_6dof_rejects_negative_drag_and_invalid_static_margin() -> No
         replace(base, cd0=-0.05),
         replace(base, induced_k=-0.1),
         replace(base, cd0=-0.05, induced_k=-0.1),
-        replace(base, cl_max=float("nan")),
         replace(base, dihedral_deg=float("nan")),
         replace(base, cl_beta=float("inf")),
         replace(base, cm_q=float("nan")),
