@@ -48,9 +48,9 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import folded_nose_thickness_m
 from tools.calibrate_from_openfoam import (
-    CALIBRATION_AR_DOMAIN_META,
     _build_provenance,
     _default_calibration_suite,
+    build_ar_domain_meta,
     build_calibration_point_from_vlm_cfd,
     compute_raw_vlm_x_ac_rel,
 )
@@ -928,7 +928,12 @@ def run_task_low_ar(
     )
     raw_vlm = VLMSolver(device="cpu", calibration=raw_cal)
 
-    full_suite = list(_default_calibration_suite()) + list(low_suite)
+    _seen_cids: set[str] = set()
+    full_suite = []
+    for _entry in list(_default_calibration_suite()) + list(low_suite):
+        if _entry[0] not in _seen_cids:
+            _seen_cids.add(_entry[0])
+            full_suite.append(_entry)
     points: List[CFDCalibrationPoint] = []
     case_logs: List[Dict[str, Any]] = []
     for cid, cfg, sweeps in full_suite:
@@ -1045,10 +1050,7 @@ def run_task_low_ar(
             **_build_provenance(),
             "low_ar_expanded_airframes": [cid for cid, _, _ in low_suite],
         },
-        "ar_domain": {
-            **CALIBRATION_AR_DOMAIN_META,
-            "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
-        },
+        "ar_domain": build_ar_domain_meta(measured_ars),
         "total_cfd_cases": len(points),
         "skipped_unconverged_count": 0,
         "skipped_unconverged": [],
