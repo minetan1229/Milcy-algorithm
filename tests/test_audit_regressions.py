@@ -1020,3 +1020,36 @@ def test_audit09_mcts_breaks_ucb1_ties_randomly_with_seed() -> None:
         for c in MCTSOrigamiGenerator(adapter=adapter, seed=42).search_valid_candidates(iterations=4, top_k=2)
     )
     assert out42_a == out42_b
+
+
+def test_audit10_spearman_rejects_nonfinite_and_short_inputs_and_kfold_bounds() -> None:
+    """AUDIT-10 (FEY-08/FEY-09): _spearman_rank_corr rejects NaN/short inputs; K-fold CV satisfies quantitative bounds."""
+    from milcy.cfd.calibration import CFDCalibrationPoint, _spearman_rank_corr, fit_parsimonious_cfd_calibration
+
+    assert _spearman_rank_corr([1.0, float("nan"), 3.0], [1.0, 2.0, 3.0]) == 0.0
+    assert _spearman_rank_corr([1.0, 2.0, 3.0], [1.0, float("inf"), 3.0]) == 0.0
+    assert _spearman_rank_corr([], []) == 0.0
+    assert _spearman_rank_corr([1.0], [2.0]) == 0.0
+    assert _spearman_rank_corr([1.0, 2.0], [1.0, 2.0, 3.0]) == 0.0
+
+    # Quantitative K-fold CV regression bounds (non-hollow check for FEY-09)
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id=f"c{i}",
+            ar=0.85 + 0.15 * (i % 3),
+            speed_mps=8.0,
+            alpha_deg=2.0 + 1.5 * i,
+            vlm_cl=0.08 + 0.05 * i,
+            vlm_cd=0.015 + ((0.08 + 0.05 * i) ** 2) / (math.pi * (0.85 + 0.15 * (i % 3)) * 0.90),
+            vlm_cm=-0.005 - 0.004 * i,
+            cfd_cl=0.09 + 0.055 * i,
+            cfd_cd=0.026 + ((0.09 + 0.055 * i) ** 2) / (math.pi * (0.85 + 0.15 * (i % 3)) * 0.60),
+            cfd_cm=-0.006 - 0.0045 * i,
+        )
+        for i in range(6)
+    ]
+    _, metrics = fit_parsimonious_cfd_calibration(pts)
+    assert 0.0 <= metrics["cv_cl_rmse"] < 0.20
+    assert 0.0 <= metrics["cv_cd_rmse"] < 0.05
+    assert 0.0 <= metrics["cv_cm_rmse"] < 0.05
+    assert metrics["cv_ld_spearman_rho"] > 0.80
