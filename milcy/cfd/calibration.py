@@ -285,6 +285,19 @@ def fit_calibration_from_cfd_dataset(
     return fitted, metrics
 
 
+_REQUIRED_FINITE_POINT_FIELDS: Tuple[str, ...] = (
+    "vlm_cl", "vlm_cd", "vlm_cm", "cfd_cl", "cfd_cd", "cfd_cm", "ar", "speed_mps", "alpha_deg",
+)
+
+
+def _validate_calibration_points(points: Sequence[CFDCalibrationPoint]) -> None:
+    for idx, pt in enumerate(points):
+        for fname in _REQUIRED_FINITE_POINT_FIELDS:
+            val = getattr(pt, fname)
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"Non-finite calibration point field {fname}={val!r} at index {idx}")
+
+
 def evaluate_calibration_kfold(
     points: Sequence[CFDCalibrationPoint],
     base: Optional[CFDCalibrationProfile] = None,
@@ -294,12 +307,15 @@ def evaluate_calibration_kfold(
     parsimonious: bool = True,
 ) -> Dict[str, float]:
     """Compute out-of-sample K-fold cross-validation metrics to prevent training-error optimism."""
+    if isinstance(k_folds, bool) or int(k_folds) < 2:
+        raise ValueError(f"k_folds must be an integer >= 2, got {k_folds!r}")
+    _validate_calibration_points(points)
     n = len(points)
     if n < 2:
-        return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
+        raise ValueError(f"At least 2 calibration points are required for K-fold CV, got {n}")
     unique_cids = sorted({pt.candidate_id for pt in points})
     use_group_cv = len(unique_cids) >= 2
-    folds = min(int(k_folds), len(unique_cids)) if use_group_cv else max(2, min(int(k_folds), n))
+    folds = min(int(k_folds), len(unique_cids)) if use_group_cv else min(int(k_folds), n)
     cid_to_fold = {cid: idx % folds for idx, cid in enumerate(unique_cids)}
     cl_errs: List[float] = []
     cd_errs: List[float] = []
@@ -330,7 +346,7 @@ def evaluate_calibration_kfold(
             pred_lds.append(pcl / max(pcd, 1.0e-4))
             cfd_lds.append(pt.cfd_cl / max(pt.cfd_cd, 1.0e-4))
     if not cl_errs:
-        return {"cv_cl_rmse": 0.0, "cv_cd_rmse": 0.0, "cv_cm_rmse": 0.0, "cv_ld_spearman_rho": 0.0}
+        raise ValueError("K-fold cross-validation produced 0 valid evaluation predictions")
     return {
         "cv_cl_rmse": float(np.sqrt(np.mean(np.square(cl_errs)))),
         "cv_cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
@@ -382,6 +398,7 @@ def fit_parsimonious_cfd_calibration(
         cm0_bias=0.0,
         x_ac_shift_c=-0.02,
     )
+    _validate_calibration_points(points)
     param_names = [k for k in active_params if k in _PARAM_BOUNDS_AND_PRIORS]
     if not points or not param_names:
         return init_prof, evaluate_calibration_holdout(points, init_prof)

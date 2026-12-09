@@ -112,6 +112,30 @@ def _newell_normal(pts: np.ndarray) -> np.ndarray:
     return normal / mag
 
 
+def _validate_positive_thickness(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) <= 0.0:
+        raise ValueError(f"{name} must be a finite positive number, got {value!r}")
+    return float(value)
+
+
+def _coplanar_2d_overlap(pts_a: np.ndarray, pts_b: np.ndarray, n: np.ndarray, eps: float = 1.0e-4) -> bool:
+    ref = np.array([1.0, 0.0, 0.0]) if abs(float(n[0])) < 0.9 else np.array([0.0, 1.0, 0.0])
+    u = np.cross(n, ref)
+    u = u / float(np.linalg.norm(u))
+    v = np.cross(n, u)
+    pa, pb = np.column_stack((pts_a @ u, pts_a @ v)), np.column_stack((pts_b @ u, pts_b @ v))
+    for poly in (pa, pb):
+        for e in np.roll(poly, -1, axis=0) - poly:
+            mag = math.hypot(float(e[0]), float(e[1]))
+            if mag < 1.0e-12:
+                continue
+            ax = np.array([-e[1] / mag, e[0] / mag])
+            qa, qb = pa @ ax, pb @ ax
+            if float(np.max(qa)) <= float(np.min(qb)) + eps or float(np.max(qb)) <= float(np.min(qa)) + eps:
+                return False
+    return True
+
+
 def export_faces_to_stl(
     faces: Sequence[object],
     out_stl_path: Path,
@@ -120,6 +144,9 @@ def export_faces_to_stl(
     nose_thickness_m: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII overlapping thin-shell closed-prism STL (non-single-manifold) with coplanar layer separation."""
+    thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
+    if nose_thickness_m is not None:
+        nose_thickness_m = _validate_positive_thickness(nose_thickness_m, "nose_thickness_m")
     all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
     # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,
@@ -136,11 +163,14 @@ def export_faces_to_stl(
         if float(np.linalg.norm(n)) < 0.5:
             continue
         n_canon = n.copy()
-        for ax in range(3):
-            if abs(n_canon[ax]) > 1.0e-4:
-                if n_canon[ax] < 0.0:
-                    n_canon = -n_canon
-                break
+        if abs(float(n_canon[0])) > 1.0e-4:
+            if n_canon[0] < 0.0:
+                n_canon = -n_canon
+        elif abs(float(n_canon[1])) > 1.0e-4:
+            if n_canon[1] < 0.0:
+                n_canon = -n_canon
+        elif n_canon[2] * (1.0 if float(np.mean(pts[:, 2])) >= 0.0 else -1.0) < 0.0:
+            n_canon = -n_canon
         d_plane = float(np.dot(n_canon, np.mean(pts, axis=0)))
         key = (
             int(round(n_canon[0] * 20.0)),
@@ -174,12 +204,13 @@ def export_faces_to_stl(
                 queue = [i]
                 while queue:
                     cur = queue.pop()
-                    cmin, cmax = raw_entries[cur][3], raw_entries[cur][4]
+                    pts_c, n_c = raw_entries[cur][0], raw_entries[cur][1]
+                    ctr_c = np.mean(pts_c, axis=0)
                     for j in range(len(raw_entries)):
                         if visited[j]:
                             continue
-                        omin, omax = raw_entries[j][3], raw_entries[j][4]
-                        if np.all(cmin <= omax - 1.0e-4) and np.all(cmax >= omin + 1.0e-4):
+                        pts_o, n_o = raw_entries[j][0], raw_entries[j][1]
+                        if abs(float(np.dot(n_c, n_o))) > 0.99 and abs(float(np.dot(ctr_c - np.mean(pts_o, axis=0), n_c))) <= 2.0e-3 and _coplanar_2d_overlap(pts_c, pts_o, n_c):
                             visited[j] = True
                             comp_idxs.append(j)
                             queue.append(j)
@@ -187,6 +218,17 @@ def export_faces_to_stl(
 
         for entries in clusters:
             n_stack = len(entries)
+            if n_stack > 1:
+                def _sig(e: Tuple[np.ndarray, np.ndarray, bool]) -> Tuple[float, float, float, float]:
+                    q = e[0]
+                    return (round(float(np.mean(q[:, 0])), 5), round(float(np.mean(q[:, 1])), 5), round(float(np.ptp(q[:, 0])), 5), round(float(np.ptp(q[:, 1])), 5))
+                if bkey == (0, 0, 20, 0):
+                    z_mid = float(np.mean([float(np.mean(e[0][:, 2])) for e in entries]))
+                    left_e = sorted([e for e in entries if float(np.mean(e[0][:, 2])) < z_mid], key=_sig, reverse=True)
+                    right_e = sorted([e for e in entries if float(np.mean(e[0][:, 2])) >= z_mid], key=_sig)
+                    entries = left_e + right_e
+                else:
+                    entries = sorted(entries, key=_sig)
             has_nose = any(flag for _, _, flag in entries)
             if has_nose and nose_thickness_m is not None:
                 total_t = max(base_t, float(nose_thickness_m))
@@ -199,7 +241,7 @@ def export_faces_to_stl(
                     face_t = max(base_t, total_t / max(1.0, 0.9 * float(n_stack - 1) + 1.0))
                     stride = max(0.0, min(0.9 * face_t, (total_t - face_t) / float(n_stack - 1)))
                     n_ref = entries[0][1]
-                    mid_d = float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
+                    mid_d = 0.0 if bkey == (0, 0, 20, 0) else float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
                     for idx, (pts_k, n_canon, _) in enumerate(entries):
                         cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
                         target_offset = (idx - 0.5 * (n_stack - 1)) * stride
@@ -250,6 +292,7 @@ def export_candidate_to_stl(
     thickness_m: float = 0.0008,
 ) -> Tuple[Path, Path]:
     """Export an AircraftCandidate to `<cid>.stl` and `case_meta.json` for CFD."""
+    thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
     geom = candidate.geometry
     if geom is None:
         raise ValueError(f"Candidate {candidate.candidate_id} has no compiled AirframeGeometry")

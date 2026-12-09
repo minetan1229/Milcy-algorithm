@@ -91,9 +91,11 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
-    L = max(float(semispan_m), 1.0e-6)
-    ei = max(float(ei_nm2), 1.0e-15)
-    w = float(uniform_line_load_npm)
+    raw_L, raw_ei, w = float(semispan_m), float(ei_nm2), float(uniform_line_load_npm)
+    if not (math.isfinite(raw_L) and math.isfinite(raw_ei)) or math.isnan(w):
+        raise ValueError("elastica_cantilever_tip requires finite semispan_m, ei_nm2, and non-NaN load")
+    L = max(raw_L, 1.0e-6)
+    ei = max(raw_ei, 1.0e-15)
     n = max(8, int(n_steps))
     if abs(w) < 1.0e-15:
         return L, 0.0, 0.0
@@ -104,7 +106,7 @@ def elastica_cantilever_tip(
 
     if follower_load:
         if not math.isfinite(w_abs):
-            return 0.0, sign_w * L, sign_w * math.pi
+            return 0.0, sign_w * 0.5 * L, sign_w * math.pi
         # Cosserat/elastica exact 1-pass backward IVP for normal follower load:
         #   dN/ds = kappa * Q,  dQ/ds = -kappa * N - w_abs,  dkappa/ds = -Q / EI
         # with free-tip IC at s=L: N(L)=0, Q(L)=0, kappa(L)=0 (decoupled from theta!).
@@ -146,10 +148,17 @@ def elastica_cantilever_tip(
                 if math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end):
                     return z_tip, y_tip, th_end
             if n_cur >= max_n_steps:
-                return 0.0, sign_w * L, sign_w * math.pi
+                return 0.0, sign_w * 0.5 * L, sign_w * math.pi
             n_cur = min(max_n_steps, n_cur * 2)
 
     # Dead vertical load: exact 1D shooting from free tip s=L (kappa=0, theta=theta_tip) to s=0 (theta(0)=0)
+    half_pi = 0.5 * math.pi
+    if not math.isfinite(w_abs):
+        return 0.0, sign_w * L, sign_w * half_pi
+    lam = w_abs * (L ** 3) / ei
+    n = max(n, min(640, int(n * max(1.0, math.sqrt(lam / 40.0)))))
+    ds = L / n
+
     def _shoot_dead(th_tip: float) -> Tuple[float, np.ndarray]:
         h = -ds
         th = th_tip
@@ -170,26 +179,25 @@ def elastica_cantilever_tip(
             k4_k = -w_abs * (L - s_nxt) * math.cos(th + h * k3_t) / ei
             th += (h / 6.0) * (k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t)
             kap += (h / 6.0) * (k1_k + 2.0 * k2_k + 2.0 * k3_k + k4_k)
+            if not math.isfinite(th) or th < -0.5:
+                return -1.0, thetas
             thetas[i] = th
         return th, thetas
 
-    lo_th, hi_th = 0.0, 0.5 * math.pi - 1.0e-9
-    f_lo, _ = _shoot_dead(lo_th)
-    f_hi, _ = _shoot_dead(hi_th)
-    thetas_sol = np.zeros(n + 1, dtype=np.float64)
-    if f_lo * f_hi <= 0.0:
-        for _ in range(52):
-            mid_th = 0.5 * (lo_th + hi_th)
-            f_mid, thetas_sol = _shoot_dead(mid_th)
-            if abs(f_mid) < 1.0e-10 or (hi_th - lo_th) < 1.0e-10:
-                break
-            if f_lo * f_mid <= 0.0:
-                hi_th = mid_th
-            else:
-                lo_th = mid_th
-                f_lo = f_mid
-    else:
-        _, thetas_sol = _shoot_dead(hi_th)
+    lo_lp, hi_lp = math.log(1.0e-12), math.log(half_pi)
+    f_hi, thetas_sol = _shoot_dead(half_pi - math.exp(lo_lp))
+    if f_hi <= 0.0:
+        inv_s = 1.0 / math.sqrt(lam)
+        return L * math.sqrt(2.0) * inv_s, sign_w * L * (1.0 - (2.0 - math.sqrt(2.0)) * inv_s), sign_w * half_pi
+    for _ in range(60):
+        mid_lp = 0.5 * (lo_lp + hi_lp)
+        f_mid, thetas_sol = _shoot_dead(half_pi - math.exp(mid_lp))
+        if abs(f_mid) < 1.0e-10 or (hi_lp - lo_lp) < 1.0e-12:
+            break
+        if f_mid < 0.0:
+            hi_lp = mid_lp
+        else:
+            lo_lp = mid_lp
     theta = sign_w * thetas_sol
     th_mid = 0.5 * (theta[:-1] + theta[1:])
     z_tip = float(np.sum(np.cos(th_mid) * ds))

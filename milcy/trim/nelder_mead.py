@@ -70,7 +70,7 @@ class NelderMeadTrimOptimizer:
     ) -> None:
         self.adapter = adapter or OrigamiAdapter()
         self.benchmark = benchmark or DeterministicFlightBenchmark()
-        self.max_iter = max(1, int(max_iter))
+        self.max_iter = max(0, int(max_iter))
         e_lo, e_hi = float(elevon_bounds[0]), float(elevon_bounds[1])
         d_lo, d_hi = float(dihedral_bounds[0]), float(dihedral_bounds[1])
         if not (math.isfinite(e_lo) and math.isfinite(e_hi) and e_lo <= e_hi):
@@ -156,7 +156,7 @@ class NelderMeadTrimOptimizer:
         )
         # Returned coordinates are already projected onto the feasible box, so store pure
         # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
-        cost = -score + barrier_penalty
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -183,6 +183,9 @@ class NelderMeadTrimOptimizer:
         p1 = (_clamp(e0 + step_e, e_lo, e_hi), d0)
         p2 = (e0, _clamp(d0 + step_d, d_lo, d_hi))
 
+        if (e_hi - e_lo) <= 1.0e-12 and (d_hi - d_lo) <= 1.0e-12:
+            item = self._evaluate_point(e0, d0, base_candidate)
+            return [item, item, item]
         pts = [p0, p1, p2]
         if hasattr(self.benchmark, "evaluate_batch"):
             compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
@@ -228,7 +231,7 @@ class NelderMeadTrimOptimizer:
                 else:
                     bench = cand.benchmark
                     sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
-                    simplex_out.append((-sc + bpen, pt_v, cand))
+                    simplex_out.append((-sc, pt_v, cand))
             return simplex_out
         c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
         c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
@@ -277,7 +280,7 @@ class NelderMeadTrimOptimizer:
         )
         simplex_best_score = float(p0_cand.benchmark.composite_score) if (p0_valid and p0_cand.benchmark is not None) else 0.0
         if same_fidelity:
-            initial_score = max(orig_score, simplex_best_score)
+            initial_score = max(orig_score, simplex_best_score) if orig_matches_p0 else orig_score
         elif orig_matches_p0:
             initial_score = simplex_best_score
         else:
@@ -295,9 +298,10 @@ class NelderMeadTrimOptimizer:
                     candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
                 initial_score = 0.0
 
+        zero_width = (self.elevon_bounds[1] - self.elevon_bounds[0]) <= 1.0e-12 and (self.dihedral_bounds[1] - self.dihedral_bounds[0]) <= 1.0e-12
         # Direction 3: Physics-inverse Cm(alpha_trim)=0 analytical trim seed (with CL_delta_e coupling)
         e_analytical = e0
-        if candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
+        if self.max_iter > 0 and not zero_width and candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
             try:
                 polar = (
                     self.benchmark.build_polar(candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
@@ -350,7 +354,7 @@ class NelderMeadTrimOptimizer:
         sigma = 0.5
 
         iterations = 0
-        converged = False
+        converged = zero_width
         restarts_used = 0
 
         e_mid = 0.5 * (self.elevon_bounds[0] + self.elevon_bounds[1])
@@ -366,7 +370,7 @@ class NelderMeadTrimOptimizer:
 
         global_best = min(simplex, key=lambda item: item[0])
 
-        for _ in range(self.max_iter):
+        for _ in range(0 if zero_width else self.max_iter):
             iterations += 1
             simplex.sort(key=lambda item: item[0])
             best_cost, best_v, best_cand = simplex[0]
@@ -460,7 +464,7 @@ class NelderMeadTrimOptimizer:
         clamped_best_dihedral = _clamp(final_v[1], self.dihedral_bounds[0], self.dihedral_bounds[1])
 
         applied = final_tier0_valid and final_score > initial_score
-        sync_cand = final_cand if applied else (p0_cand if (not same_fidelity and orig_matches_p0 and p0_valid) else None)
+        sync_cand = final_cand if applied else (p0_cand if ((not same_fidelity or candidate.benchmark is None) and orig_matches_p0 and p0_valid) else None)
         sync_reasons = final_reasons if applied else p0_reasons
         if sync_cand is not None:
             candidate.config = sync_cand.config
@@ -493,7 +497,7 @@ class NelderMeadTrimOptimizer:
                 candidate.benchmark = p0_cand.benchmark
                 if isinstance(candidate.metadata.get("vlm_polar"), dict):
                     candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
-            reported_score = orig_score if same_fidelity else initial_score
+            reported_score = initial_score
         else:
             reported_elevon = clamped_best_elevon
             reported_dihedral = clamped_best_dihedral
