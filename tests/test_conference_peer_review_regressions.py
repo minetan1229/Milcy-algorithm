@@ -210,3 +210,36 @@ def test_qa06_6dof_sideslip_orthogonality_zero_inertia_and_polar_guards() -> Non
     )[0]
     assert not r_sca.diverged and not r_vec.diverged
     assert abs(r_sca.distance_m - r_vec.distance_m) < 1.0e-9
+
+
+def test_qa07_landing_interpolation_eliminates_dt_quantization() -> None:
+    """QA-07: Linear landing-crossing interpolation eliminates O(dt) quantization error at y=0."""
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.aero.vlm import VLMPolar
+
+    polar = VLMPolar(
+        cl0=0.15, cl_alpha=4.2, cm0=0.03, cm_alpha=-0.35, cd0=0.035, induced_k=0.12,
+        cl_max=1.2, stall_alpha_deg=15.0, panel_count=16,
+        ref_area_m2=0.025, ref_chord_m=0.12, ref_span_m=0.22,
+        static_margin_norm=0.08, dihedral_deg=5.0, elevon_deg=0.0,
+    )
+    sim = LightweightFlight6DoF()
+    r_coarse = sim.simulate(polar, mass_kg=0.005, launch_speed_mps=7.0, launch_altitude_m=1.53, dt=0.004)
+    r_fine = sim.simulate(polar, mass_kg=0.005, launch_speed_mps=7.0, launch_altitude_m=1.53, dt=0.0005)
+    assert r_coarse.landed and r_fine.landed
+    assert abs(r_coarse.flight_time_s - r_fine.flight_time_s) < 5.0e-5, (
+        f"dt quantization too large: {abs(r_coarse.flight_time_s - r_fine.flight_time_s)}"
+    )
+    assert abs(r_coarse.distance_m - r_fine.distance_m) < 5.0e-4, (
+        f"distance quantization too large: {abs(r_coarse.distance_m - r_fine.distance_m)}"
+    )
+    # Scalar vs Vector parity at landing interpolation
+    r_vec = sim.simulate_batch(
+        polars=[polar] * 65,
+        masses_kg=[0.005] * 65,
+        launch_speeds_mps=[7.0] * 65,
+        launch_altitudes_m=[1.53] * 65,
+        dt=0.004,
+    )[0]
+    assert abs(r_coarse.flight_time_s - r_vec.flight_time_s) < 1.0e-12
+    assert abs(r_coarse.distance_m - r_vec.distance_m) < 1.0e-12
