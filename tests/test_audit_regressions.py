@@ -887,3 +887,22 @@ def test_t02_calibration_loao_cv_and_7airframe_suite() -> None:
     ]
     cv = evaluate_calibration_kfold(pts, parsimonious=True)
     assert cv.get("cv_folds_used") == 7.0
+
+
+def test_t03_stage4_vlm_grid_ssot_and_disjoint_dryden_seeds() -> None:
+    """T-03: Stage 4 VLM grid SSOT must match cli/tools (12x6) and adjacent experiment seeds must have 0% Dryden seed overlap."""
+    from milcy.eval.robustness import RobustnessEvaluator, STAGE4_DEFAULT_N_SPAN, STAGE4_DEFAULT_N_CHORD, derive_stage4_flight_seeds
+
+    ev = RobustnessEvaluator()
+    assert ev.n_span == STAGE4_DEFAULT_N_SPAN == 12
+    assert ev.n_chord == STAGE4_DEFAULT_N_CHORD == 6
+
+    # Adjacent experiment seeds 42..51 must share zero Dryden turbulence seeds (indices 0..4)
+    seen = set()
+    for s in range(42, 52):
+        flight_seeds = derive_stage4_flight_seeds(s)
+        assert len(flight_seeds) == 16
+        dryden = set(flight_seeds[:5])
+        assert len(dryden) == 5
+        assert seen.isdisjoint(dryden), f"Overlap detected for seed {s}"
+        seen.update(dryden)
