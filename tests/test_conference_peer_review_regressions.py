@@ -370,3 +370,32 @@ def test_qa11b_surrogate_preserves_ranking_for_negative_ucb() -> None:
     ranker.predict_feasibility = lambda _c: np.ones(4)  # type: ignore[method-assign]
     selected = ranker.select_top_indices(cfgs, k=2, kappa=0.5)
     assert selected == [2, 1], f"Negative UCB ranking collapsed: got {selected}, expected [2, 1]"
+
+
+def test_qa12_deterministic_score_allowlist_and_stall_zoom_nan_guard() -> None:
+    """QA-12: deterministic_score must allowlist statuses and check max_altitude_m; stall_and_zoom_factor must reject NaN."""
+    from milcy.aero.benchmark import stall_and_zoom_factor
+    from milcy.aero.vlm import VLMPolar
+    from milcy.interfaces import EvaluationMetric
+
+    m_unknown = EvaluationMetric(
+        speed_mps=8.0, flight_time_s=3.0, distance_m=15.0, max_altitude_m=1.6,
+        max_ld_ratio=6.0, steady_glide_fraction=0.9, stability=0.9,
+        landed=False, crashed=False, diverged=False, status="aborted",
+    )
+    assert m_unknown.deterministic_score == 0.0
+
+    m_nan_alt = EvaluationMetric(
+        speed_mps=8.0, flight_time_s=3.0, distance_m=15.0, max_altitude_m=float("nan"),
+        max_ld_ratio=6.0, steady_glide_fraction=0.9, stability=0.9,
+        landed=True, crashed=False, diverged=False, status="landed",
+    )
+    assert m_nan_alt.deterministic_score == 0.0
+
+    polar = VLMPolar(
+        cl0=0.1, cl_alpha=4.0, cm0=0.02, cm_alpha=-0.3, cd0=0.03, induced_k=0.1,
+        cl_max=1.2, stall_alpha_deg=15.0, panel_count=16,
+        ref_area_m2=0.02, ref_chord_m=0.1, ref_span_m=0.2, static_margin_norm=0.08,
+    )
+    f_nan = stall_and_zoom_factor(polar, float("nan"), 1.6, launch_alt_m=1.5)
+    assert f_nan <= 0.05 + 1.0e-12, f"NaN bypassed stall_and_zoom_factor: got {f_nan}"
