@@ -1,0 +1,101 @@
+"""Regression tests for Cluster 01 audit tickets (T-01a, T-01b, T-02, T-03)."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+
+from milcy.aero.flight_6dof import LightweightFlight6DoF
+from milcy.aero.vlm import VLMPolar
+from milcy.interfaces import AirframeGeometry, EvaluationMetric
+
+
+def _base_polar(**overrides) -> VLMPolar:
+    kwargs = dict(
+        cl0=0.10,
+        cl_alpha=3.0,
+        cm0=0.02,
+        cm_alpha=-0.30,
+        cd0=0.03,
+        induced_k=0.20,
+        cl_max=1.10,
+        stall_alpha_deg=18.0,
+        panel_count=32,
+        ref_area_m2=0.025,
+        ref_chord_m=0.20,
+        ref_span_m=0.14,
+        static_margin_norm=0.35,
+        dihedral_deg=5.0,
+        cl_beta=-0.08,
+    )
+    kwargs.update(overrides)
+    return VLMPolar(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# T-01a: flight_6dof.py & interfaces.py NaN clamp bypasses & VLMPolar guards
+# ---------------------------------------------------------------------------
+def test_t01a_6dof_rejects_nan_static_margin_and_invalid_polar_fields() -> None:
+    sim_sc = LightweightFlight6DoF(device="cpu")
+    sim_vec = LightweightFlight6DoF(device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+
+    bad_cases = [
+        {"static_margin_norm": float("nan")},
+        {"valid": False},
+        {"cd0": -0.05},
+        {"induced_k": -0.10},
+        {"dihedral_deg": float("nan"), "cl_beta": None},
+        {"cl_beta": float("nan")},
+        {"cm_q": float("nan")},
+        {"cl_p": float("nan")},
+        {"cn_r": float("nan")},
+        {"polhamus_kv": float("nan")},
+        {"cm_alpha_dot": float("nan")},
+        {"ref_speed_mps": float("nan")},
+        {"cd0_re_exp": float("nan")},
+    ]
+    for ov in bad_cases:
+        pol = _base_polar(**ov)
+        r_sc = sim_sc.simulate(pol, 0.005, 8.0, duration_s=0.1)
+        r_vc = sim_vec.simulate(pol, 0.005, 8.0, duration_s=0.1)
+        assert r_sc.status == "invalid_input" and r_sc.diverged and r_sc.stability == 0.0, f"scalar failed for {ov}: {r_sc}"
+        assert r_vc.status == "invalid_input" and r_vc.diverged and r_vc.stability == 0.0, f"vec failed for {ov}: {r_vc}"
+
+
+def test_t01a_interfaces_non_finite_max_altitude_and_behavior_descriptor() -> None:
+    m_nan_alt = EvaluationMetric(
+        speed_mps=8.0,
+        flight_time_s=3.0,
+        max_ld_ratio=10.0,
+        steady_glide_fraction=0.8,
+        stability=0.8,
+        distance_m=18.0,
+        max_altitude_m=float("nan"),
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+    )
+    assert m_nan_alt.deterministic_score == 0.0
+
+    geom = AirframeGeometry(
+        mass_kg=0.005,
+        wing_area_m2=0.025,
+        wingspan_m=0.14,
+        chord_m=0.20,
+        aspect_ratio=0.784,
+        cg_m=(0.0, 0.0, 0.0),
+        keel_height_m=0.02,
+        keel_length_m=0.20,
+        keel_layers=4,
+        step_count=10,
+    )
+    bd_nan_stab = geom.compute_behavior_descriptor(stability=float("nan"))
+    assert math.isnan(bd_nan_stab.static_stability)
+    assert not bd_nan_stab.is_finite()
+
+    geom_nan_area = replace(geom, wing_area_m2=float("nan"))
+    bd_nan_area = geom_nan_area.compute_behavior_descriptor(stability=0.5)
+    assert not bd_nan_area.is_finite()

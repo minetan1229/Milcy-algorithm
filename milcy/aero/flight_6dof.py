@@ -254,14 +254,23 @@ class LightweightFlight6DoF:
                 and math.isfinite(float(p_i.ref_area_m2)) and float(p_i.ref_area_m2) > 0.0
                 and math.isfinite(float(p_i.ref_chord_m)) and float(p_i.ref_chord_m) > 0.0
                 and math.isfinite(float(p_i.ref_span_m)) and float(p_i.ref_span_m) > 0.0
+                and bool(getattr(p_i, "valid", True))
+                and float(p_i.cd0) >= 0.0
+                and float(p_i.induced_k) >= 0.0
                 and all(
                     math.isfinite(float(val))
                     for val in (
                         p_i.cl0, p_i.cl_alpha, p_i.cm0, p_i.cm_alpha, p_i.cd0,
                         p_i.induced_k, p_i.stall_alpha_deg,
                         p_i.cl_roll0, p_i.cn_yaw0, p_i.cn_beta, p_i.cy_beta,
+                        p_i.static_margin_norm, p_i.dihedral_deg,
+                        getattr(p_i, "cm_q", -0.95), getattr(p_i, "cl_p", -0.50),
+                        getattr(p_i, "cn_r", -0.22), getattr(p_i, "polhamus_kv", 0.0),
+                        getattr(p_i, "cm_alpha_dot", -0.20), getattr(p_i, "ref_speed_mps", 8.0),
+                        getattr(p_i, "cd0_re_exp", 0.35), getattr(p_i, "polhamus_cm_coeff", 0.08),
                     )
                 )
+                and (p_i.cl_beta is None or math.isfinite(float(p_i.cl_beta)))
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
                 and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
             )
@@ -728,7 +737,8 @@ class LightweightFlight6DoF:
             s_frac = float(steady_h[i]) / float(tot_h[i])
             skim_frac = float(skim_h[i]) / float(tot_h[i])
             roll_pen = max(0.0, 1.0 - float(max_roll_h[i]) / 90.0)
-            stab = max(0.0, min(1.0, 0.5 * float(sm_norm[i]) + 0.3 * s_frac + 0.2 * roll_pen))
+            stab_raw = 0.5 * float(sm_norm[i]) + 0.3 * s_frac + 0.2 * roll_pen
+            stab = max(0.0, min(1.0, stab_raw)) if math.isfinite(stab_raw) else 0.0
             eff_ld = float(ld_sum_h[i]) / float(steady_h[i]) if steady_h[i] > 0 else 0.0
             st = "diverged" if div_h[i] else ("crashed" if crash_h[i] else ("landed" if land_h[i] else "timeout"))
             summaries.append(
@@ -954,7 +964,7 @@ class LightweightFlight6DoF:
                 if py <= 0.0:
                     crashed, landed, py = (vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), not (vn > 20.0 or p_deg > 45.0 or r_deg > 85.0 or vwy < -4.0), 0.0
                     break
-            summaries.append(FlightSummary(flight_time_s=flight_t, distance_m=math.hypot(px, pz), max_altitude_m=max_alt, max_ld_ratio=(steady_ld / steady_s if steady_s > 0 else 0.0), steady_glide_fraction=steady_s / float(tot_s or 1), stability=max(0.0, min(1.0, 0.5 * float(sm_norm[i]) + 0.3 * (steady_s / float(tot_s or 1)) + 0.2 * max(0.0, 1.0 - max_roll / 90.0))), max_abs_roll_deg=max_roll, ground_skim_fraction=skim_s / float(tot_s or 1), landed=landed, crashed=crashed, diverged=diverged, status=("diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout")))))
+            summaries.append(FlightSummary(flight_time_s=flight_t, distance_m=math.hypot(px, pz), max_altitude_m=max_alt, max_ld_ratio=(steady_ld / steady_s if steady_s > 0 else 0.0), steady_glide_fraction=steady_s / float(tot_s or 1), stability=(max(0.0, min(1.0, _sr)) if isfinite(_sr := 0.5 * float(sm_norm[i]) + 0.3 * (steady_s / float(tot_s or 1)) + 0.2 * max(0.0, 1.0 - max_roll / 90.0)) else 0.0), max_abs_roll_deg=max_roll, ground_skim_fraction=skim_s / float(tot_s or 1), landed=landed, crashed=crashed, diverged=diverged, status=("diverged" if diverged else ("crashed" if crashed else ("landed" if landed else "timeout")))))
         return summaries
 
     def simulate(

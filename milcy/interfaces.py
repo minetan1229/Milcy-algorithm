@@ -67,6 +67,7 @@ class EvaluationMetric:
             and math.isfinite(self.steady_glide_fraction)
             and math.isfinite(self.stability)
             and math.isfinite(self.distance_m)
+            and math.isfinite(self.max_altitude_m)
             and math.isfinite(self.max_abs_roll_deg)
             and math.isfinite(self.ground_skim_fraction)
             and math.isfinite(self.speed_mps)
@@ -219,12 +220,16 @@ class AirframeGeometry:
             area = self.planform_area_m2
             ar = self.planform_aspect_ratio if self.planform_aspect_ratio > 0.0 else (self.wingspan_m ** 2) / area
         else:
-            area = max(1.0e-5, self.wing_area_m2)
+            area = float(self.wing_area_m2)
+            if math.isfinite(area):
+                area = max(1.0e-5, area)
             ar = self.aspect_ratio
         loading = self.mass_kg / area
+        stab_f = float(stability)
+        stab_out = max(0.0, min(1.0, stab_f)) if math.isfinite(stab_f) else float("nan")
         return BehaviorDescriptor(
             wing_loading_kg_m2=loading,
-            static_stability=max(0.0, min(1.0, float(stability))),
+            static_stability=stab_out,
             aspect_ratio=ar,
         )
 
