@@ -16,6 +16,19 @@
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動ワーストケース（対称 $\Delta C_{m0}=\pm 0.005$・重み $w=0.25$ のパレート最適 CVaR/Minimax ゲート、`TO-004`）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
    - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
 
+### 1.1 査読対応に伴う設計判断の明文化（Option B 採用項目・将来課題）
+
+1. **MAP-Elites 3D 行動空間の有効カバレッジ定義（`TO-02`）**
+   - 既存ベンチマークとの互換性維持のため 3D MAP-Elites グリッド境界（例: $\text{AR} \in [0.75, 1.85]$）は保持する一方、縦置き純粋 A4 紙飛行機（`wingspan_ratio <= 0.86`）が物理的に到達可能な部分空間は $\text{AR} \in [0.632, 1.210]$ に限定される。論文では全グリッドに対する生カバレッジ（約 3%）だけでなく、**物理到達可能部分空間に対する有効カバレッジ（reachable-subspace effective coverage）**を併記すること。
+2. **`deterministic_score` の物理次元と解釈（`TO-06`）**
+   - `deterministic_score` は無次元ユーティリティではなく、物理滞空時間 `[s]` に姿勢安定・ピッチ振動ペナルティを等価秒換算で差し引いた **ペナルティ調整済み実効滞空時間（penalty-adjusted effective hangtime `[s]`）** として定義・報告する。
+3. **Stage 3 決定的トリム最適化と Stage 4 手折り公差検証の役割分離（`TO-07`）**
+   - Stage 3 の Nelder-Mead トリム最適化（`milcy/trim/nelder_mead.py`）は公称形状における最適エレボン角（nominal trim）を高速同定する役割に特化し、手折り非対称性・重心ズレ・射出ジッター・対称 6 方向 Dryden 乱流（計 17 フライト）に対するロバスト性評価は Stage 4（`milcy/eval/robustness.py`）へ明確に分離する。
+4. **パラメータ範囲外クランプの射影作用素としての定式化（`TO-08`）**
+   - 変異・交叉時の範囲外パラメータのサイレント・クランプは、物理製造可能領域 $\mathcal{B}$（干渉コーナーを除外した `wingspan_ratio <= 0.86` を含む）への **箱制約射影作用素（box-constrained projection operator）** $\Pi_{\mathcal{B}}(\mathbf{x})$ として定式化する。
+5. **v1 凍結物理スコープと Future Work（`TO-10` / `TO-04`）**
+   - 本研究 v1 の物理スコープは「剛体 4-Valent 無切断ガセット折り＋3D VLM＋純粋 A4 4 パラメータ OpenFOAM MAP 校正＋ストリップ理論動安定微係数＋準静的非伸縮エラスティカ」に凍結する。紙の塑性クリープ・湿気依存剛性・連成非定常 FSI・翼ねじりウォッシュアウト、および空力弾性投影翼幅短縮の厳密 2 次項 $(z_{\text{tip}}/L)^2$ 化（`TO-04`, 別 Issue 管理）は v2 以降の Future Work とする。
+
 ## 2. CFD 数値検証（Verification）チェックリスト
 
 OpenFOAM 校正（`tools/calibrate_from_openfoam.py`）およびエリート機体スポット監査（`tools/verify_elites_with_cfd.py`）を論文へ掲載する際は、以下を記録・添付してください。
