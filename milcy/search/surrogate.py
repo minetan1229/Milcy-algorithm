@@ -224,7 +224,7 @@ class RBFSurrogateModel:
             p_feas = self.predict_feasibility(configs)
         ucb = mu + float(kappa) * std
         # Strictly monotone softplus preserves both IIA and strict ranking across negative UCB values
-        ucb_pos = np.logaddexp(0.0, np.clip(ucb, -50.0, 500.0))
+        ucb_pos = np.logaddexp(0.0, 20.0 * np.clip(ucb, -2.5, 25.0)) / 20.0
         acq = p_feas * ucb_pos
         order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]
