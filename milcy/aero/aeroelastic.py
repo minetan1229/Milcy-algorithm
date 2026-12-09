@@ -203,6 +203,7 @@ def elastica_cantilever_tip(
     z_tip = float(np.sum(np.cos(th_mid) * ds))
     y_tip = float(np.sum(np.sin(th_mid) * ds))
     th_end = float(theta[-1])
-    if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end)) or z_tip < 0.0:
+    root_res = float(abs(thetas_sol[0]))
+    if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end) and math.isfinite(root_res)) or z_tip < 0.0 or root_res > 0.05:
         return 0.0, sign_w * L, sign_w * 0.5 * math.pi
     return z_tip, y_tip, th_end

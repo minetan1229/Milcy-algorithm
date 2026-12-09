@@ -1080,3 +1080,30 @@ def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp
     first_plane = res["per_plane"][0]
     for k in ("obs_distance_median_m", "obs_distance_iqr_m", "obs_distance_q25_m", "obs_distance_cvar20_m"):
         assert k in first_plane
+
+
+def test_t12_cycle2_elastica_root_residual_and_multispeed_design_mwu_guard(tmp_path: Path) -> None:
+    """T-12: elastica dead-load w=500 must not slip past root BC residual; multi-speed top-level design MWU must not double-count designs."""
+    import csv
+    import math
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+    from tools.analyze_sim_to_real import analyze_trials
+
+    # 1. Dead-load shooting at w=500 N/m (lambda=500) must satisfy inextensible arc-length envelope
+    z500, y500, th500 = elastica_cantilever_tip(0.10, 1.0e-3, 500.0, follower_load=False)
+    assert all(math.isfinite(v) for v in (z500, y500, th500))
+    assert z500 >= 0.0 and math.hypot(z500, y500) >= 0.90 * 0.10
+
+    # 2. Multi-speed CSV with 2v2 designs must NOT double-count to 4v4 in top-level design-level MWU
+    csv_path = tmp_path / "multi_speed.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["design_id", "launch_speed_class", "trial_idx", "sim_distance_m", "measured_distance_m", "flight_time_s"])
+        for did, base in [("elite_1", 10.0), ("elite_2", 9.5), ("ref_1", 7.0), ("ref_2", 6.5)]:
+            for sc, mult in [("low_6mps", 1.0), ("mid_10mps", 1.5)]:
+                for tidx in range(1, 4):
+                    w.writerow([did, sc, tidx, f"{base * mult:.2f}", f"{base * mult + 0.1:.2f}", "1.5"])
+    rep = analyze_trials(csv_path, bootstrap=100, seed=42)
+    assert rep["agreement"]["pooled_speed_confounded"] is True
+    assert rep["agreement"]["elite_vs_reference_design_level_mannwhitney"] is None
+    assert rep["by_speed_class"]["low_6mps"]["agreement"]["elite_vs_reference_design_level_mannwhitney"]["elite_design_n"] == 2

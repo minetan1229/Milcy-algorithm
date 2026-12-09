@@ -402,7 +402,7 @@ def _summarize_stratum(
         }
 
     elite_vs_ref_design: Optional[Dict[str, Any]] = None
-    if len(elite_design_medians) >= 2 and len(ref_design_medians) >= 2:
+    if (not pooled_speed_confounded) and len(elite_design_medians) >= 2 and len(ref_design_medians) >= 2:
         n_e = len(elite_design_medians)
         n_r = len(ref_design_medians)
         dmw_u, dmw_p = mannwhitneyu(elite_design_medians, ref_design_medians, alternative="two-sided")
