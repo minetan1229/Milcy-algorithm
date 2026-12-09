@@ -28,18 +28,18 @@
     "sign_and_monotonicity": {
       "ref_classic_dart": {
         "cfd_dcl_4_to_8": 0.128421,
-        "vlm_dcl_4_to_8": 0.117187,
+        "vlm_dcl_4_to_8": 0.11752,
         "cl_monotonic_agree": true,
         "cfd_dcm_4_to_8": -0.011279,
-        "vlm_dcm_4_to_8": -0.00812,
+        "vlm_dcm_4_to_8": -0.00717,
         "cm_slope_sign_agree": true
       },
       "ref_balanced_glider": {
         "cfd_dcl_4_to_8": 0.122086,
-        "vlm_dcl_4_to_8": 0.109298,
+        "vlm_dcl_4_to_8": 0.10965,
         "cl_monotonic_agree": true,
         "cfd_dcm_4_to_8": -0.002318,
-        "vlm_dcm_4_to_8": -0.000409,
+        "vlm_dcm_4_to_8": -0.00079,
         "cm_slope_sign_agree": true
       }
     }

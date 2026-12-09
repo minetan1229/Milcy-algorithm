@@ -1130,10 +1130,12 @@ def test_audit13_paper_doc_factual_sync_and_disclosures() -> None:
     doc = (root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
     ver = json.loads((root / "docs" / "data" / "cfd_80gsm_uncut_verification.json").read_text(encoding="utf-8"))
 
-    # PRA-04: Must report 5-fold group CV (not false 7-fold)
-    assert "5-fold 機体グループ CV" in doc
-    assert "7-fold 機体グループ CV" not in doc
-    assert "7-fold CV" not in doc
+    # TO-04 / PRA-04: Must report true 7-fold Leave-One-Airframe-Out CV and TO-08 box-projection spec
+    assert "7-fold Leave-One-Airframe-Out CV" in doc
+    assert "境界射影仕様" in doc
+    pb = json.loads((root / "docs" / "data" / "paper_benchmarks.json").read_text(encoding="utf-8"))
+    assert pb["mcts_iterations"] == 36
+    assert pb["grid_ranges"] == [[0.14, 0.24], [0.0, 0.4], [0.65, 1.25]]
 
     # PRA-02: Must disclose divergent C_D and checkMesh mesh_ok=false
     assert "divergent" in doc

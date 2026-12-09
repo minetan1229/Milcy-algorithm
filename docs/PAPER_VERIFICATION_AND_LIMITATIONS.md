@@ -87,34 +87,35 @@ python tools/run_paper_benchmarks.py \
 - 既存 5 機体 15 ケース（各ケースの同一ジオメトリ VLM 値を保持）に低アスペクト比 Tier-0 適合 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施（`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
 - *注記（混在データセット開示）*: 本 21 ケースは `ISS-801`/`ISS-802` 適用前の既存 5 機体 15 ケース（旧ジオメトリ CFD 実測値＋$e_{\text{VLM}}=0.95$ フォールバック分解）と、適用後の厳格無切断 80g/m² 低 AR 2 機体 6 ケースを統合したハイブリッド校正データである。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV；`fit_parsimonious_cfd_calibration` 既定 `k_folds=5`）:
-  - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
-  - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
-  - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）
-  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（5-fold CV: `0.871`）
+- 校正前（Raw VLM）→ 校正後（21 ケース学習・**7-fold Leave-One-Airframe-Out CV**；`evaluate_calibration_kfold` 既定 `k_folds=None` による全 7 機体 LOO 評価、`TO-04`）:
+  - $C_L$ RMSE: `0.0185` → **`0.0125`**（7-fold LOO CV: `0.0126`）
+  - $C_D$ RMSE: `0.0174` → **`0.0035`**（7-fold LOO CV: `0.0036`）
+  - $C_m$ RMSE: `0.0040` → **`0.0042`**（7-fold LOO CV: `0.0045`）
+  - $L/D$ Spearman $\rho$: `0.818` → **`0.819`**（7-fold LOO CV: `0.805`）
   - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
+- *境界射影仕様（`TO-08`）*: `milcy/origami/layout.py`（`compute_origami_layout_params`）は範囲外の連続・離散設計パラメータを合法 A4 設計ボックスへ射影（box projection / clamping）する仕様を採用しており、探索変異や外部呼び出し時の表現型連続性を保証している。
 - **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
   - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
 - **アスペクト比カバレッジと外挿範囲**: 低 AR 2 機体の追加により校正データの実測 AR 範囲は `[0.995, 1.181]` から **`[0.703, 1.181]`** へと拡張され、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーした（MAP-Elites 探索範囲は到達可能包絡線に整合する `[0.65, 1.25]` へ再校正済みであり、高 AR 側の未検証外挿をほぼ解消した）。
 - 同定パラメータ: `polhamus_kv = 1.1696`、`cd0_form_offset = 0.0113`、`oswald_efficiency_cap = 0.5861`、`x_ac_shift_c = +0.0061`。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）および純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
+21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）、厳密二次エラスティカ翼幅短縮 `(z_tip/L)^2`（`TO-01`）、到達可能 A4 境界 `[0.00, 0.40] × [0.65, 1.25]`（`TO-06`）、一様ボックス `random_search`（`TO-05`）、`mcts_iterations = 36`（`TO-07`）、タイムアウト崖撤廃（`TO-09`）、および `SeedSequence` 独立 Stage 4 シード（`AUDIT-03`）上で再実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の実測結果:
 
-| Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Mann-Whitney $p$ vs `full_milcy` (Best / QD / Rob) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 149.0 | **0.817 ± 0.039** (0.801 / 0.061) | 4.590 ± 0.674 (4.769 / 0.898) | 0.031 | 0.596 ± 0.123 (0.544 / 0.229) | - |
-| `no_surrogate` | 149.1 | 0.782 ± 0.032 (0.791 / 0.045) | 4.645 ± 0.897 (4.768 / 0.855) | 0.034 | 0.592 ± 0.128 (0.594 / 0.200) | 0.1041 / 0.9097 / 1.0000 |
-| `no_perturbation` | 146.7 | 0.825 ± 0.081 (0.795 / 0.028) | 4.905 ± 1.574 (4.565 / 1.700) | 0.033 | 0.576 ± 0.108 (0.577 / 0.202) | 0.6776 / 1.0000 / 0.4727 |
-| `no_mcts` | 148.4 | 0.831 ± 0.051 (0.808 / 0.089) | 4.945 ± 0.950 (5.050 / 1.200) | 0.034 | 0.658 ± 0.089 (0.676 / 0.087) | 0.5708 / 0.4727 / 0.5205 |
-| `random_search` | 147.5 | 0.738 ± 0.034 (0.732 / 0.052) | 3.727 ± 0.304 (3.717 / 0.267) | 0.028 | 0.513 ± 0.125 (0.481 / 0.084) | **0.0010** / **0.0036** / 0.1620 |
+| Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Holm $p$ vs `full_milcy` (Best / QD / Rob) | Cliff's $\delta$ (Best / QD / Rob) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `full_milcy` | 146.7 | **0.779 ± 0.024** (0.788 / 0.022) | **5.855 ± 0.988** (5.980 / 1.666) | 0.046 | 0.535 ± 0.077 (0.522 / 0.068) | - | - |
+| `no_surrogate` | 147.5 | 0.771 ± 0.011 (0.770 / 0.011) | 6.841 ± 1.178 (6.877 / 1.599) | 0.059 | 0.557 ± 0.094 (0.541 / 0.097) | 0.5338 / 0.5122 / 1.0000 | +0.44 / -0.50 / -0.10 |
+| `no_perturbation` | 149.2 | 0.769 ± 0.018 (0.769 / 0.023) | 6.025 ± 0.980 (5.867 / 1.194) | 0.050 | 0.513 ± 0.056 (0.526 / 0.080) | 0.7435 / 1.0000 / 1.0000 | +0.36 / -0.14 / +0.10 |
+| `no_mcts` | 147.8 | 0.832 ± 0.080 (0.806 / 0.065) | 7.654 ± 1.462 (7.552 / 2.348) | 0.066 | 0.682 ± 0.092 (0.727 / 0.098) | 0.5296 / 0.1020 / **0.0311** | -0.48 / -0.68 / -0.80 |
+| `random_search` | 144.3 | 0.660 ± 0.089 (0.658 / 0.046) | 3.020 ± 0.905 (2.815 / 0.807) | 0.064 | 0.589 ± 0.138 (0.642 / 0.072) | **0.0361** / **0.0030** / 0.5338 | +0.78 / +0.98 / -0.46 |
 
 - **手設計参照ベースライン（Tier-0 適合, 80g/m²・無バラスト・無切断）**:
-  - `ref_classic_dart`: Composite `0.2507`（Low `5.08 m` / Mid `8.73 m`, Stage 4 Robustness `0.2288`）
-  - `ref_balanced_glider`: Composite `0.6174`（Low `8.80 m` / Mid `14.73 m`, Stage 4 Robustness `0.3654`）
-  - `ref_wide_glider`: Composite `0.5993`（Low `8.73 m` / Mid `14.83 m`, Stage 4 Robustness `0.3014`）
-- `full_milcy` は `random_search` に対して、全 12 ペア検定（4 変種 × 3 指標）に対する Holm-Bonferroni 多重比較補正後でも Best Score（`0.817 ± 0.039` vs `0.738 ± 0.034`, $p = 0.0010$, $p_{\text{Holm}} = 0.0121$, Cliff's $\delta = +0.880$）および QD Score（`4.590 ± 0.674` vs `3.727 ± 0.304`, $p = 0.0036$, $p_{\text{Holm}} = 0.0397$, Cliff's $\delta = +0.780$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.6174`）を大きく上回る。
-- **アブレーション有意差の誠実開示**: 一方、150 反復予算下での 3 種のコンポーネント除去（`no_surrogate`, `no_perturbation`, `no_mcts`）はいずれの指標でも `full_milcy` に対して統計的有意な劣化を示さなかった（全 raw $p \ge 0.1041$, 全 $p_{\text{Holm}} = 1.0000$；特に `no_mcts` は 3 指標すべてで負の Cliff's $\delta = -0.160, -0.200, -0.180$）。また 10 シード（`42–51`）ベンチマーク記録時点では Stage 4 の連続シード重複があった（`AUDIT-03` で `SeedSequence` 独立化済み）。
+  - `ref_classic_dart`: Composite `0.251`（Low `5.08 m` / Mid `8.70 m`, Stage 4 Robustness `0.254`）
+  - `ref_balanced_glider`: Composite `0.599`（Low `8.80 m` / Mid `14.20 m`, Stage 4 Robustness `0.353`）
+  - `ref_wide_glider`: Composite `0.590`（Low `8.73 m` / Mid `14.47 m`, Stage 4 Robustness `0.296`）
+- `full_milcy` は一様ボックス `random_search` に対して、全 12 ペア検定（4 変種 × 3 指標）に対する Holm-Bonferroni 多重比較補正後でも Best Score（`0.779 ± 0.024` vs `0.660 ± 0.089`, raw $p = 0.0036$, $p_{\text{Holm}} = 0.0361$, Cliff's $\delta = +0.78$）および QD Score（`5.855 ± 0.988` vs `3.020 ± 0.905`, raw $p = 0.0002$, $p_{\text{Holm}} = 0.0030$, Cliff's $\delta = +0.98$）の両方で統計的に有意に優位であり、手設計最良機 `ref_balanced_glider`（`0.599`）を大きく上回る。
+- **アブレーション結果の誠実開示**: 150 反復予算下では `no_surrogate`・`no_perturbation` は `full_milcy` に対して統計的有意差を示さず（全 $p_{\text{Holm}} \ge 0.5122$）、さらに `no_mcts` は `mcts_iterations = 36` としても Stage 4 Robustness で `full_milcy` を有意に上回った（`0.682 ± 0.092` vs `0.535 ± 0.077`, $p_{\text{Holm}} = 0.0311$, Cliff's $\delta = -0.80$）。これは現行 MCTS ブートストラップのヒューリスティック評価が初期シードを狭域へ偏らせていることを示す重要な負のアブレーション知見であり、MCTS 報酬関数の再設計が今後の課題であることを明記する。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
