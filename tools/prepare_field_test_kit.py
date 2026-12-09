@@ -303,7 +303,7 @@ def analyze_field_test_results(
     manifest_path: Path,
 ) -> Dict[str, Any]:
     """Analyze filled field-test CSV against manifest predictions (Spearman rho, MAE, RMSE)."""
-    from scipy.stats import spearmanr
+    from scipy.stats import mannwhitneyu, spearmanr
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     planes_by_id: Dict[str, Dict[str, Any]] = {str(p["plane_id"]): p for p in manifest.get("planes", [])}
@@ -331,10 +331,13 @@ def analyze_field_test_results(
 
     per_plane: List[Dict[str, Any]] = []
     obs_dist_means: List[float] = []
+    obs_dist_medians: List[float] = []
     pred_dist_vals: List[float] = []
     pred_score_vals: List[float] = []
     obs_time_means: List[float] = []
     pred_time_vals: List[float] = []
+    elite_design_medians: List[float] = []
+    ref_design_medians: List[float] = []
 
     for pid, meta in planes_by_id.items():
         rows = grouped[pid]
@@ -346,8 +349,13 @@ def analyze_field_test_results(
                     "n_throws": 0,
                     "obs_distance_mean_m": None,
                     "obs_distance_std_m": None,
+                    "obs_distance_median_m": None,
+                    "obs_distance_iqr_m": None,
+                    "obs_distance_q25_m": None,
+                    "obs_distance_cvar20_m": None,
                     "obs_flight_time_mean_s": None,
                     "obs_flight_time_std_s": None,
+                    "obs_flight_time_median_s": None,
                     "crash_rate": None,
                     "pred_distance_m": float(meta["pred_distance_m"]),
                     "pred_flight_time_s": float(meta["pred_flight_time_s"]),
@@ -361,14 +369,26 @@ def analyze_field_test_results(
         crashes = np.asarray([r[2] for r in rows], dtype=float)
         d_mean = float(np.mean(dists))
         d_std = float(np.std(dists, ddof=1)) if n_valid > 1 else 0.0
+        d_med = float(np.median(dists))
+        d_q25 = float(np.percentile(dists, 25.0))
+        d_q75 = float(np.percentile(dists, 75.0))
+        d_iqr = d_q75 - d_q25
+        k_tail = max(1, int(math.ceil(0.20 * n_valid)))
+        d_cvar20 = float(np.mean(np.sort(dists)[:k_tail]))
         t_mean = float(np.mean(times))
         t_std = float(np.std(times, ddof=1)) if n_valid > 1 else 0.0
+        t_med = float(np.median(times))
 
         obs_dist_means.append(d_mean)
+        obs_dist_medians.append(d_med)
         pred_dist_vals.append(float(meta["pred_distance_m"]))
         pred_score_vals.append(float(meta["pred_composite_score"]))
         obs_time_means.append(t_mean)
         pred_time_vals.append(float(meta["pred_flight_time_s"]))
+        if pid.startswith("milcy_elite"):
+            elite_design_medians.append(d_med)
+        else:
+            ref_design_medians.append(d_med)
 
         per_plane.append(
             {
@@ -376,8 +396,13 @@ def analyze_field_test_results(
                 "n_throws": n_valid,
                 "obs_distance_mean_m": d_mean,
                 "obs_distance_std_m": d_std,
+                "obs_distance_median_m": d_med,
+                "obs_distance_iqr_m": d_iqr,
+                "obs_distance_q25_m": d_q25,
+                "obs_distance_cvar20_m": d_cvar20,
                 "obs_flight_time_mean_s": t_mean,
                 "obs_flight_time_std_s": t_std,
+                "obs_flight_time_median_s": t_med,
                 "crash_rate": float(np.mean(crashes)),
                 "pred_distance_m": float(meta["pred_distance_m"]),
                 "pred_flight_time_s": float(meta["pred_flight_time_s"]),
@@ -395,6 +420,23 @@ def analyze_field_test_results(
 
     rho_dist, p_dist = _safe_spearman(obs_dist_means, pred_dist_vals)
     rho_score, p_score = _safe_spearman(obs_dist_means, pred_score_vals)
+    rho_dist_med, p_dist_med = _safe_spearman(obs_dist_medians, pred_dist_vals)
+    rho_score_med, p_score_med = _safe_spearman(obs_dist_medians, pred_score_vals)
+
+    if elite_design_medians and ref_design_medians:
+        mwu = mannwhitneyu(elite_design_medians, ref_design_medians, alternative="two-sided")
+        n_e, n_r = len(elite_design_medians), len(ref_design_medians)
+        min_two_sided_p = 2.0 / float(math.comb(n_e + n_r, n_e))
+        design_mwu: Optional[Dict[str, Any]] = {
+            "u_stat": float(mwu.statistic),
+            "p_value": float(mwu.pvalue),
+            "elite_designs": n_e,
+            "reference_designs": n_r,
+            "min_achievable_two_sided_p": min_two_sided_p,
+            "underpowered_for_alpha_0_05": bool(min_two_sided_p >= 0.05),
+        }
+    else:
+        design_mwu = None
 
     if obs_dist_means:
         d_err = np.asarray(obs_dist_means) - np.asarray(pred_dist_vals)
@@ -453,6 +495,11 @@ def analyze_field_test_results(
         "spearman_distance_pvalue": p_dist,
         "spearman_score_rho": rho_score,
         "spearman_score_pvalue": p_score,
+        "spearman_distance_median_rho": rho_dist_med,
+        "spearman_distance_median_pvalue": p_dist_med,
+        "spearman_score_median_rho": rho_score_med,
+        "spearman_score_median_pvalue": p_score_med,
+        "elite_vs_reference_design_level_mannwhitney": design_mwu,
         "distance_mae_m": dist_mae if math.isfinite(dist_mae) else None,
         "distance_rmse_m": dist_rmse if math.isfinite(dist_rmse) else None,
         "flight_time_mae_s": time_mae if math.isfinite(time_mae) else None,

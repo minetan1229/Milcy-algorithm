@@ -31,7 +31,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Export Milcy origami candidate to STL + OpenFOAM CFD case")
     parser.add_argument("--elite-json", type=str, default=None, help="Path to elite_rank*.json")
     parser.add_argument("--output-dir", type=str, default="output/cfd_case")
-    parser.add_argument("--thickness-mm", type=float, default=2.0)
+    parser.add_argument("--thickness-mm", type=float, default=0.8)
     parser.add_argument("--speed", type=float, default=8.0)
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--beta", type=float, default=0.0)

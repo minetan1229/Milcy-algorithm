@@ -711,6 +711,8 @@ def validate_tier0(
                 reasons.append(f"paper_gsm {fnum:.2f} violates pure A4 80gsm standard [79.0, 81.0]")
             elif fname == "nose.nose_ballast_g" and abs(fnum) > 1.0e-9:
                 reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
+            elif fname == "grain_angle_deg" and abs(fnum) > 1.0e-6:
+                reasons.append(f"grain_angle_deg {fnum:.2f} violates standard A4 longitudinal grain policy (must be 0.0)")
             elif fname == "nose.fold_count" and fnum != int(fnum):
                 reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
 

@@ -359,6 +359,7 @@ def evaluate_calibration_kfold(
         "cv_cd_rmse": float(np.sqrt(np.mean(np.square(cd_errs)))),
         "cv_cm_rmse": float(np.sqrt(np.mean(np.square(cm_errs)))),
         "cv_ld_spearman_rho": _spearman_rank_corr(pred_lds, cfd_lds),
+        "cv_folds_used": float(folds),
     }
 
 
