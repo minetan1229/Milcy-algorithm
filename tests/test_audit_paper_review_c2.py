@@ -102,3 +102,31 @@ def test_t06_detect_strict_self_intersections_and_uncut_cache(monkeypatch) -> No
     cand = adapter_mod.OrigamiAdapter().compile_candidate(cfg, include_macro=False)
     assert calls["n"] == 1
     assert hasattr(cand._folded_cache[1], "_cached_uncut_strict")
+
+
+def test_t07_clip_segment_to_poly_edges_3d_parity_and_degenerate_guard() -> None:
+    """T-07: Exact 3D edge clipping parity and 1e-6 degenerate-edge zero-division guard."""
+    from milcy.origami.domain import _clip_segment_to_poly_edges_3d
+
+    # Collinear overlap on tilted 3D edge
+    poly = [(0.0, 0.0, 0.0), (0.04, 0.03, 0.0), (0.04, 0.03, 0.02), (0.0, 0.0, 0.02)]
+    res = _clip_segment_to_poly_edges_3d((-0.04, -0.03, 0.0), (0.02, 0.015, 0.0), poly)
+    assert res is not None
+    assert max(abs(a - b) for a, b in zip(res[0], (0.0, 0.0, 0.0))) < 1.0e-12
+    assert max(abs(a - b) for a, b in zip(res[1], (0.02, 0.015, 0.0))) < 1.0e-12
+
+    # Parallel offset > 1e-4 must return None
+    assert _clip_segment_to_poly_edges_3d((0.0, 0.0, 2.0e-4), (0.04, 0.03, 2.0e-4), poly) is None
+
+    # Degenerate edge (<= 1e-6) must be safely skipped without ZeroDivisionError
+    deg_poly = [(0.0, 0.0, 0.0), (1.0e-6, 0.0, 0.0), (0.0, 0.0, 0.0)]
+    assert _clip_segment_to_poly_edges_3d((-0.01, 0.0, 0.0), (0.01, 0.0, 0.0), deg_poly) is None
+
+    # Just above 1e-6 threshold must clip cleanly
+    tiny_poly = [(0.0, 0.0, 0.0), (2.0e-6, 0.0, 0.0), (2.0e-6, 0.01, 0.0)]
+    res_tiny = _clip_segment_to_poly_edges_3d((-0.01, 0.0, 0.0), (0.01, 0.0, 0.0), tiny_poly)
+    assert res_tiny is not None
+    assert abs((res_tiny[1][0] - res_tiny[0][0]) - 2.0e-6) < 1.0e-12
+
+    # Degenerate query segment (<= 1e-6) returns None
+    assert _clip_segment_to_poly_edges_3d((0.0, 0.0, 0.0), (5.0e-7, 0.0, 0.0), poly) is None

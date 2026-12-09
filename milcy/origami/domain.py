@@ -547,37 +547,43 @@ def _clip_segment_to_poly_edges_3d(
     p0: Vec3, p1: Vec3, poly: Sequence[Vec3]
 ) -> Optional[Tuple[Vec3, Vec3]]:
     """Return the sub-segment of (p0, p1) lying collinearly on any edge of ``poly``."""
-    seg = _sub3(p1, p0)
-    seg_len = _len3(seg)
-    if seg_len <= 1.0e-6 or len(poly) < 2:
+    n = len(poly)
+    if n < 2:
         return None
-    u = _scale3(seg, 1.0 / seg_len)
+    p0x, p0y, p0z = p0
+    sx, sy, sz = p1[0] - p0x, p1[1] - p0y, p1[2] - p0z
+    seg_len = math.sqrt(sx * sx + sy * sy + sz * sz)
+    if seg_len <= 1.0e-6:
+        return None
+    inv_seg = 1.0 / seg_len
+    ux, uy, uz = sx * inv_seg, sy * inv_seg, sz * inv_seg
     best: Optional[Tuple[Vec3, Vec3]] = None
     best_len = 1.0e-6
-    n = len(poly)
     for i in range(n):
-        e0, e1 = poly[i], poly[(i + 1) % n]
-        ed = _sub3(e1, e0)
-        el = _len3(ed)
-        if el <= 1.0e-6:
+        e0 = poly[i]
+        e1 = poly[i + 1] if i + 1 < n else poly[0]
+        edx, edy, edz = e1[0] - e0[0], e1[1] - e0[1], e1[2] - e0[2]
+        el_sq = edx * edx + edy * edy + edz * edz
+        if el_sq <= 1.0e-12:
             continue
-        eu = _scale3(ed, 1.0 / el)
-        if abs(_dot3(u, eu)) < 0.9999:
+        dot = ux * edx + uy * edy + uz * edz
+        if dot * dot < 0.99980001 * el_sq:
             continue
-        rel0 = _sub3(e0, p0)
-        t0 = _dot3(rel0, u)
-        perp0 = _sub3(rel0, _scale3(u, t0))
-        rel1 = _sub3(e1, p0)
-        t1_chk = _dot3(rel1, u)
-        perp1 = _sub3(rel1, _scale3(u, t1_chk))
-        if _len3(perp0) > 1.0e-4 or _len3(perp1) > 1.0e-4:
+        r0x, r0y, r0z = e0[0] - p0x, e0[1] - p0y, e0[2] - p0z
+        t0 = r0x * ux + r0y * uy + r0z * uz
+        q0x, q0y, q0z = r0x - ux * t0, r0y - uy * t0, r0z - uz * t0
+        if q0x * q0x + q0y * q0y + q0z * q0z > 1.0e-8:
             continue
-        t1 = _dot3(_sub3(e1, p0), u)
-        lo = max(0.0, min(t0, t1))
-        hi = min(seg_len, max(t0, t1))
+        r1x, r1y, r1z = e1[0] - p0x, e1[1] - p0y, e1[2] - p0z
+        t1 = r1x * ux + r1y * uy + r1z * uz
+        q1x, q1y, q1z = r1x - ux * t1, r1y - uy * t1, r1z - uz * t1
+        if q1x * q1x + q1y * q1y + q1z * q1z > 1.0e-8:
+            continue
+        lo = max(0.0, t0 if t0 < t1 else t1)
+        hi = min(seg_len, t1 if t0 < t1 else t0)
         if hi - lo > best_len:
             best_len = hi - lo
-            best = (_add3(p0, _scale3(u, lo)), _add3(p0, _scale3(u, hi)))
+            best = ((p0x + ux * lo, p0y + uy * lo, p0z + uz * lo), (p0x + ux * hi, p0y + uy * hi, p0z + uz * hi))
     return best
 
 
