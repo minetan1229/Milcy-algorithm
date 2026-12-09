@@ -237,6 +237,30 @@ def _run_variant(
     }
 
 
+def cliffs_delta(xs: Sequence[float], ys: Sequence[float]) -> float:
+    """Compute non-parametric Cliff's delta effect size in [-1, 1] (positive => xs > ys)."""
+    if not xs or not ys:
+        return 0.0
+    gt = sum(1 for a in xs for b in ys if a > b)
+    lt = sum(1 for a in xs for b in ys if a < b)
+    return float((gt - lt) / (len(xs) * len(ys)))
+
+
+def holm_bonferroni_adjust(p_values: Sequence[float]) -> List[float]:
+    """Step-down Holm-Bonferroni FWER adjustment preserving input order."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    order = sorted(range(m), key=lambda i: float(p_values[i]))
+    adjusted = [0.0] * m
+    running_max = 0.0
+    for rank, idx in enumerate(order):
+        val = min(1.0, float(p_values[idx]) * (m - rank))
+        running_max = max(running_max, val)
+        adjusted[idx] = running_max
+    return adjusted
+
+
 def _summarize_values(vals: Sequence[float]) -> Dict[str, float]:
     arr = np.asarray(vals, dtype=float)
     q25, q50, q75 = np.percentile(arr, [25, 50, 75]) if arr.size > 0 else (0.0, 0.0, 0.0)
@@ -323,7 +347,22 @@ def run_paper_benchmarks(
             entry["mannwhitney_p_vs_full_best"] = float(p_best)
             entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
             entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
+            entry["cliffs_delta_vs_full_best"] = cliffs_delta(ref_best, bests)
+            entry["cliffs_delta_vs_full_qd"] = cliffs_delta(ref_qd, qds)
+            entry["cliffs_delta_vs_full_robustness"] = cliffs_delta(ref_rob, robs)
         summary[v] = entry
+
+    # Apply Holm-Bonferroni FWER correction across all pairwise variant x metric tests
+    holm_slots: List[tuple[str, str, float]] = []
+    for v_name, sv in summary.items():
+        if "mannwhitney_p_vs_full_best" in sv:
+            holm_slots.append((v_name, "holm_p_vs_full_best", float(sv["mannwhitney_p_vs_full_best"])))
+            holm_slots.append((v_name, "holm_p_vs_full_qd", float(sv["mannwhitney_p_vs_full_qd"])))
+            holm_slots.append((v_name, "holm_p_vs_full_robustness", float(sv["mannwhitney_p_vs_full_robustness"])))
+    if holm_slots:
+        adj_ps = holm_bonferroni_adjust([slot[2] for slot in holm_slots])
+        for (v_name, key, _), adj_p in zip(holm_slots, adj_ps):
+            summary[v_name][key] = float(adj_p)
 
     ref_archive = _make_archive()
     cal_prof = load_calibration_profile()

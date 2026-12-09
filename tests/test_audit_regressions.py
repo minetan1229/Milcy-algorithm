@@ -1084,3 +1084,38 @@ def test_audit11_asme_gci_divergent_and_refit_preserves_21_cases(tmp_path) -> No
     assert len(res["cases"]) == 21
     assert res["ar_domain"]["measured_suite_ar_range"][0] < 0.75
     assert res["ar_domain"]["uncovered_low_ar_range"][1] <= 0.75
+
+
+def test_audit12_paper_benchmarks_emits_holm_bonferroni_and_cliffs_delta(tmp_path) -> None:
+    """AUDIT-12 (SHA-04): run_paper_benchmarks must compute Holm-Bonferroni adjusted p-values and Cliff's delta."""
+    from tools.run_paper_benchmarks import cliffs_delta, holm_bonferroni_adjust, run_paper_benchmarks
+
+    assert math.isclose(cliffs_delta([3.0, 4.0], [1.0, 2.0]), 1.0, abs_tol=1.0e-12)
+    assert math.isclose(cliffs_delta([1.0, 2.0], [3.0, 4.0]), -1.0, abs_tol=1.0e-12)
+    adj = holm_bonferroni_adjust([0.001, 0.02, 0.50])
+    assert math.isclose(adj[0], 0.003, abs_tol=1.0e-12)
+    assert math.isclose(adj[1], 0.04, abs_tol=1.0e-12)
+    assert math.isclose(adj[2], 0.50, abs_tol=1.0e-12)
+
+    rep = run_paper_benchmarks(
+        seeds=(42, 43),
+        iterations=2,
+        bootstrap_count=1,
+        mcts_iterations=4,
+        batch_size=2,
+        duration_s=1.0,
+        variants=("full_milcy", "random_search"),
+        output_dir=tmp_path / "bench",
+    )
+    rs = rep["summary"]["random_search"]
+    for key in (
+        "holm_p_vs_full_best",
+        "holm_p_vs_full_qd",
+        "holm_p_vs_full_robustness",
+        "cliffs_delta_vs_full_best",
+        "cliffs_delta_vs_full_qd",
+        "cliffs_delta_vs_full_robustness",
+    ):
+        assert key in rs and math.isfinite(float(rs[key]))
+    assert rs["holm_p_vs_full_best"] >= rs["mannwhitney_p_vs_full_best"] - 1.0e-12
+    assert -1.0 <= rs["cliffs_delta_vs_full_best"] <= 1.0
