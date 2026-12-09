@@ -1201,3 +1201,20 @@ def test_to06_map_elites_ranges_recalibrated_to_a4_reachable_envelope() -> None:
 
     archive = MAPElitesGridArchive()
     assert archive.ranges == ((0.14, 0.24), (0.00, 0.40), (0.65, 1.25))
+
+
+def test_to05_random_search_uses_uniform_box_sampling() -> None:
+    """TO-05 Option A: random_search samples uniformly across >80% of the legal parametric box."""
+    import random
+    from tools.run_paper_benchmarks import sample_uniform_parametric_config
+
+    rng = random.Random(42)
+    cfgs = [sample_uniform_parametric_config(rng) for _ in range(200)]
+    tapers = [c.nose.taper_ratio for c in cfgs]
+    spans = [c.wing.wingspan_ratio for c in cfgs]
+    elevs = [c.wing.elevon_left_deg for c in cfgs]
+    assert (max(tapers) - min(tapers)) / (0.85 - 0.45) > 0.90
+    assert (max(spans) - min(spans)) / (0.88 - 0.55) > 0.90
+    assert (max(elevs) - min(elevs)) / (8.0 - (-4.0)) > 0.90
+    assert {c.nose.fold_count for c in cfgs} == {3, 4, 5}
+    assert {c.wing.has_winglet for c in cfgs} == {False, True}
