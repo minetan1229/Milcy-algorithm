@@ -156,7 +156,7 @@ class NelderMeadTrimOptimizer:
         )
         # Returned coordinates are already projected onto the feasible box, so store pure
         # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
-        cost = -score + barrier_penalty
+        cost = -score
         return cost, (clamped_e, clamped_d), cand
 
     def _build_simplex(
@@ -228,7 +228,7 @@ class NelderMeadTrimOptimizer:
                 else:
                     bench = cand.benchmark
                     sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
-                    simplex_out.append((-sc + bpen, pt_v, cand))
+                    simplex_out.append((-sc, pt_v, cand))
             return simplex_out
         c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
         c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
@@ -277,7 +277,7 @@ class NelderMeadTrimOptimizer:
         )
         simplex_best_score = float(p0_cand.benchmark.composite_score) if (p0_valid and p0_cand.benchmark is not None) else 0.0
         if same_fidelity:
-            initial_score = max(orig_score, simplex_best_score)
+            initial_score = max(orig_score, simplex_best_score) if orig_matches_p0 else orig_score
         elif orig_matches_p0:
             initial_score = simplex_best_score
         else:
@@ -493,7 +493,7 @@ class NelderMeadTrimOptimizer:
                 candidate.benchmark = p0_cand.benchmark
                 if isinstance(candidate.metadata.get("vlm_polar"), dict):
                     candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
-            reported_score = orig_score if same_fidelity else initial_score
+            reported_score = initial_score
         else:
             reported_elevon = clamped_best_elevon
             reported_dihedral = clamped_best_dihedral
