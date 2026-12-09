@@ -42,6 +42,20 @@ def generate_openfoam_case(
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
         raise ValueError(f"Unsupported OpenFOAM solver '{solver}'. Use 'simpleFoam' or 'pimpleFoam'.")
+    if not (math.isfinite(float(speed_mps)) and float(speed_mps) > 0.0):
+        raise ValueError(f"Invalid speed_mps={speed_mps!r}: must be finite and > 0")
+    if not (math.isfinite(float(alpha_deg)) and math.isfinite(float(beta_deg))):
+        raise ValueError(f"Invalid flow angles alpha_deg={alpha_deg!r}, beta_deg={beta_deg!r}")
+    if not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0):
+        raise ValueError(f"Invalid ref_area_m2={ref_area_m2!r}: must be finite and > 0")
+    if not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0):
+        raise ValueError(f"Invalid ref_chord_m={ref_chord_m!r}: must be finite and > 0")
+    if not (math.isfinite(float(nu_m2_s)) and float(nu_m2_s) > 0.0):
+        raise ValueError(f"Invalid nu_m2_s={nu_m2_s!r}: must be finite and > 0")
+    if len(cg_m) != 3 or not all(math.isfinite(float(v)) for v in cg_m):
+        raise ValueError(f"Invalid cg_m={cg_m!r}: must be 3 finite coordinates")
+    if end_time is not None and not (math.isfinite(float(end_time)) and float(end_time) > 0.0):
+        raise ValueError(f"Invalid end_time={end_time!r}: must be finite and > 0")
 
     src_stl = Path(stl_path)
     if not src_stl.exists():

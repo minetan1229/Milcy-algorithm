@@ -446,3 +446,24 @@ def test_qa13b_fold_genome_rejects_nonfinite_gsm_and_fold_angle() -> None:
     bad_genome = dataclasses.replace(cand.raw_genome, steps=tuple(bad_steps))
     with pytest.raises(ValueError):
         fold_genome(bad_genome, paper_gsm=80.0)
+
+
+def test_qa14_openfoam_case_rejects_invalid_physical_inputs(tmp_path) -> None:
+    """QA-14: generate_openfoam_case must reject NaN/zero speed, NaN alpha, and non-positive ref_area/ref_chord."""
+    import pytest
+    from milcy.cfd.openfoam_case import generate_openfoam_case
+
+    stl = tmp_path / "dummy.stl"
+    stl.write_text("solid dummy\nendsolid dummy\n", encoding="utf-8")
+
+    for bad_kwargs in (
+        {"speed_mps": 0.0},
+        {"speed_mps": float("nan")},
+        {"alpha_deg": float("nan")},
+        {"ref_area_m2": 0.0},
+        {"ref_chord_m": -0.1},
+        {"nu_m2_s": 0.0},
+        {"cg_m": (float("nan"), 0.0, 0.0)},
+    ):
+        with pytest.raises(ValueError):
+            generate_openfoam_case(stl, tmp_path / "case", **bad_kwargs)
