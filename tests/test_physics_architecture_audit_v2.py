@@ -306,7 +306,7 @@ def test_p2_follower_load_elastica_and_specific_energy_score_and_backend_cache()
         speed_mps=10.0, flight_time_s=3.0, distance_m=18.0, max_altitude_m=2.0,
         max_ld_ratio=20.0, steady_glide_fraction=0.9, stability=0.9, landed=False, crashed=False, diverged=False, status="timeout",
     )
-    assert m_timeout.deterministic_score < m_land.deterministic_score
+    assert math.isclose(m_timeout.deterministic_score, m_land.deterministic_score, rel_tol=1e-9)
     # Specific energy height at 10 m/s from 1.5 m is ~6.6 m, so eff_ld <= 18/6.6 ~ 2.73 << 18/1.5 = 12
     assert m_land.deterministic_score < 3.0 * math.sqrt(3.0)
 

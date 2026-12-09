@@ -95,7 +95,6 @@ class EvaluationMetric:
 
         skim = max(0.0, min(1.0, float(self.ground_skim_fraction)))
         skim_penalty = math.exp(-3.0 * max(0.0, skim - 0.15))
-        timeout_penalty = 0.85 if self.status == "timeout" else 1.0
 
         return float(
             self.flight_time_s
@@ -106,7 +105,6 @@ class EvaluationMetric:
             * bounce_penalty
             * attitude_penalty
             * skim_penalty
-            * timeout_penalty
         )
 
     def to_dict(self) -> Dict[str, Any]:

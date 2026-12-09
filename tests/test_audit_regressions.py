@@ -1163,3 +1163,20 @@ def test_to01_exact_quadratic_elastica_foreshortening() -> None:
     linear_approx = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
     assert 0.35 <= foreshorten_eff < linear_approx
     assert foreshorten_eff < 0.75
+
+
+def test_to09_timeout_no_discontinuous_penalty_cliff() -> None:
+    """TO-09 Option A: gliders still aloft at duration_s timeout are not penalized -15% vs earlier landing."""
+    from milcy.interfaces import EvaluationMetric
+
+    m_599 = EvaluationMetric(
+        speed_mps=8.0, flight_time_s=5.99, distance_m=30.0, max_altitude_m=2.0,
+        max_ld_ratio=12.0, steady_glide_fraction=0.9, stability=0.9,
+        landed=True, crashed=False, diverged=False, status="landed",
+    )
+    m_600 = EvaluationMetric(
+        speed_mps=8.0, flight_time_s=6.00, distance_m=30.05, max_altitude_m=2.0,
+        max_ld_ratio=12.0, steady_glide_fraction=0.9, stability=0.9,
+        landed=False, crashed=False, diverged=False, status="timeout",
+    )
+    assert m_600.deterministic_score > m_599.deterministic_score
