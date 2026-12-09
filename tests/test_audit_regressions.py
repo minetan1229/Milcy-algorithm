@@ -852,3 +852,22 @@ def test_audit03_stage4_seeds_independent_across_consecutive_benchmark_seeds(
 
     all_160 = [x for batch in captured[:10] for x in batch]
     assert len(set(all_160)) == 160, f"Expected 160 unique Stage-4 seeds across 42..51, got {len(set(all_160))}"
+
+
+def test_audit04_genome_from_dict_rejects_nonfinite_and_zero_length_crease() -> None:
+    """AUDIT-04 (FEY-03): genome_from_dict must reject NaN/Inf angles, NaN/Inf creases, and zero-length creases."""
+    import pytest
+    from milcy.origami.genome import genome_from_dict
+
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="audit04-base")
+    assert cand.raw_genome is not None
+    step0 = dict(cand.raw_genome.to_dict()["steps"][0])
+
+    with pytest.raises(ValueError, match="finite"):
+        genome_from_dict({"key": "k", "label": "l", "steps": [{**step0, "fold_angle_deg": float("nan")}]})
+
+    with pytest.raises(ValueError, match="finite"):
+        genome_from_dict({"key": "k", "label": "l", "steps": [{**step0, "crease_line": [[float("nan"), 0.5], [1.0, 0.5]]}]})
+
+    with pytest.raises(ValueError, match="non-zero"):
+        genome_from_dict({"key": "k", "label": "l", "steps": [{**step0, "crease_line": [[0.5, 0.5], [0.5, 0.5]]}]})

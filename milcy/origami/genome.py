@@ -802,7 +802,13 @@ def genome_from_dict(payload: Dict[str, Any]) -> OrigamiGenome:
             raise ValueError("every fold step needs a crease line with two points")
         p0 = (float(line[0][0]), float(line[0][1]))
         p1 = (float(line[1][0]), float(line[1][1]))
+        if not all(math.isfinite(v) for v in (p0[0], p0[1], p1[0], p1[1])):
+            raise ValueError("crease_line coordinates must be finite")
+        if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 1.0e-9:
+            raise ValueError("crease_line must have non-zero length")
         angle = float(raw.get("fold_angle_deg", 0.0))
+        if not math.isfinite(angle):
+            raise ValueError("fold_angle_deg must be finite")
         magnitude = abs(_clamp(angle, MIN_FOLD_ANGLE_DEG, MAX_FOLD_ANGLE_DEG))
         fold_type = raw.get("fold_type")
         if fold_type is None:
@@ -820,6 +826,9 @@ def genome_from_dict(payload: Dict[str, Any]) -> OrigamiGenome:
         if isinstance(group, str):
             group = (group,)
         pair = raw.get("set_group_pair")
+        residual_deg = float(raw.get("residual_deg", 0.0))
+        if not math.isfinite(residual_deg):
+            raise ValueError("residual_deg must be finite")
         steps.append(
             FoldStep(
                 step_index=int(raw.get("step_index", index)),
@@ -832,15 +841,18 @@ def genome_from_dict(payload: Dict[str, Any]) -> OrigamiGenome:
                 set_group=str(raw.get("set_group", "base")),
                 set_group_pair=(str(pair[0]), str(pair[1])) if pair else None,
                 level=int(raw.get("level", 0)),
-                residual_deg=float(raw.get("residual_deg", 0.0)),
+                residual_deg=residual_deg,
                 mountain=mountain,
                 label=str(raw.get("label", "")),
             )
         )
     sheet = payload.get("sheet") or SHEET_OUTLINE
+    sheet_pts = [(float(point[0]), float(point[1])) for point in sheet]
+    if not all(math.isfinite(x) and math.isfinite(y) for x, y in sheet_pts):
+        raise ValueError("sheet coordinates must be finite")
     return OrigamiGenome(
         steps=steps,
-        sheet=[(float(point[0]), float(point[1])) for point in sheet],
+        sheet=sheet_pts,
         key=str(payload.get("key", "program")),
         label=str(payload.get("label", "fold programme")),
         seed=int(payload.get("seed", 0)),
