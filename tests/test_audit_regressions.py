@@ -951,3 +951,38 @@ def test_audit07_near_vertical_winglet_straddling_ny_threshold_not_dropped() -> 
     panels = extract_vlm_panels_from_faces([wing, wl_r1, wl_r2, wl_l1, wl_l2], n_span=8, n_chord=4)
     wl_panels = [p for p in panels if abs(p.normal[2]) > 0.4]
     assert len(wl_panels) >= 4, f"Expected winglet panels to survive near-vertical normal straddle, got {len(wl_panels)}"
+
+
+def test_audit08_nelder_mead_applies_symmetrization_gain_monotonically() -> None:
+    """AUDIT-08 (SHA-03/FEY-05): NelderMeadTrimOptimizer must apply symmetrization gains at p0 and stay monotonic."""
+    from milcy.interfaces import EvaluationMetric, FlightBenchmarkResult, ParametricWingSpec
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    class _PeakAtP0Bench:
+        def evaluate_candidate(self, c):
+            e, d = c.config.wing.elevon_left_deg, c.config.wing.dihedral_deg
+            sc = max(0.01, 1.0 - 0.1 * ((e - 2.5) ** 2 + (d - 3.5) ** 2))
+            m = EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.9, 10.0, 1.5, True, False, False, "landed")
+            r = FlightBenchmarkResult(low_speed=m, mid_speed=m, composite_score=sc, valid=True)
+            c.benchmark = r
+            return r
+
+        def evaluate_batch(self, cs):
+            return [self.evaluate_candidate(c) for c in cs]
+
+        def build_polar(self, *a, **kw):
+            raise RuntimeError("skip analytical")
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=0.5, elevon_right_deg=4.5, dihedral_deg=3.5)),
+        candidate_id="audit08-asym-p0",
+    )
+    m0 = EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.9, 10.0, 1.5, True, False, False, "landed")
+    cand.benchmark = FlightBenchmarkResult(low_speed=m0, mid_speed=m0, composite_score=0.50, valid=True)
+    res = NelderMeadTrimOptimizer(
+        adapter=adapter, benchmark=_PeakAtP0Bench(), max_iter=5, max_restarts=0, high_fidelity=False
+    ).optimize_trim(cand)
+    assert res.optimized_score >= res.initial_score
+    assert res.optimized_score > 0.99
+    assert cand.config.wing.elevon_left_deg == cand.config.wing.elevon_right_deg

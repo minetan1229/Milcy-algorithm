@@ -277,7 +277,7 @@ class NelderMeadTrimOptimizer:
         )
         simplex_best_score = float(p0_cand.benchmark.composite_score) if (p0_valid and p0_cand.benchmark is not None) else 0.0
         if same_fidelity:
-            initial_score = max(orig_score, simplex_best_score)
+            initial_score = max(orig_score, simplex_best_score) if orig_matches_p0 else orig_score
         elif orig_matches_p0:
             initial_score = simplex_best_score
         else:
