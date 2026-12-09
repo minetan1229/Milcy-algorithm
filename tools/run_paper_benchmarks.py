@@ -45,12 +45,19 @@ from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
 
 
-def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+def _load_yaml_ssot() -> Dict[str, Any]:
     cfg_path = Path(_REPO_ROOT) / "config" / "milcy_map_elites.yaml"
     if cfg_path.exists():
         import yaml
 
-        me = (yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("map_elites", {})
+        return yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    return {}
+
+
+def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+    raw = _load_yaml_ssot()
+    me = raw.get("map_elites", {})
+    if me:
         b = [int(x) for x in me.get("bins", [6, 6, 6])]
         wl = [float(x) for x in me.get("wing_loading_range", [0.14, 0.24])]
         st = [float(x) for x in me.get("stability_range", [0.10, 0.65])]
@@ -60,6 +67,18 @@ def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float
     return default_grid.bins, default_grid.ranges
 
 
+_YAML_SSOT = _load_yaml_ssot()
+BENCHMARK_SSOT = {
+    "duration_s": float(_YAML_SSOT.get("benchmark", {}).get("duration_s", 6.0)),
+    "dt": float(_YAML_SSOT.get("benchmark", {}).get("dt", 0.002)),
+    "perturbation_weight": float(_YAML_SSOT.get("benchmark", {}).get("perturbation_weight", 0.25)),
+}
+SURROGATE_SSOT = {
+    "enabled": bool(_YAML_SSOT.get("surrogate", {}).get("enabled", True)),
+    "oversample": int(_YAML_SSOT.get("surrogate", {}).get("oversample", 3)),
+    "ucb_kappa": float(_YAML_SSOT.get("surrogate", {}).get("ucb_kappa", 0.5)),
+    "min_samples": int(_YAML_SSOT.get("surrogate", {}).get("min_samples", 12)),
+}
 ARCHIVE_BINS, ARCHIVE_RANGES = _load_archive_ssot()
 
 
@@ -263,8 +282,8 @@ def _run_variant(
             robustness_eval=robustness_eval,
         )
 
-    use_surrogate = variant != "no_surrogate"
-    train_pert = 0.0 if variant == "no_perturbation" else 0.25
+    use_surrogate = (variant != "no_surrogate") and bool(SURROGATE_SSOT["enabled"])
+    train_pert = 0.0 if variant == "no_perturbation" else float(eval_benchmark.perturbation_weight)
     train_bench_raw = DeterministicFlightBenchmark(
         duration_s=eval_benchmark.duration_s,
         dt=eval_benchmark.dt,
@@ -279,6 +298,9 @@ def _run_variant(
         benchmark=train_bench,  # type: ignore[arg-type]
         seed=seed,
         use_surrogate=use_surrogate,
+        surrogate_oversample=int(SURROGATE_SSOT["oversample"]),
+        surrogate_ucb_kappa=float(SURROGATE_SSOT["ucb_kappa"]),
+        surrogate_min_samples=int(SURROGATE_SSOT["min_samples"]),
     )
     if variant == "no_mcts":
         _bootstrap_random_population(engine, count=bootstrap_count)
@@ -296,6 +318,8 @@ def _run_variant(
         for cell_key, (_, cand) in list(archive.cells.items()):
             if cand.benchmark is None or not cand.benchmark.valid:
                 archive.cells.pop(cell_key, None)
+            else:
+                archive.cells[cell_key] = (float(cand.benchmark.composite_score), cand)
     valid_elites = [e for e in archive.get_elites() if e.benchmark and e.benchmark.valid]
     scores = [float(e.benchmark.composite_score) for e in valid_elites if e.benchmark is not None]
     best = max(
@@ -368,8 +392,10 @@ def run_paper_benchmarks(
     """Execute multi-seed ablation & reference baseline benchmark suite."""
     from scipy.stats import mannwhitneyu
 
-    eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
-    robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=0.002, device="cpu")
+    eval_dt = float(BENCHMARK_SSOT["dt"])
+    eval_pert = float(BENCHMARK_SSOT["perturbation_weight"])
+    eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=eval_dt, device="cpu", perturbation_weight=eval_pert)
+    robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=eval_dt, device="cpu")
     adapter = OrigamiAdapter()
 
     ref_results: Dict[str, Dict[str, float]] = {}
@@ -487,9 +513,9 @@ def run_paper_benchmarks(
                 "| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) "
                 "| QD Score (mean +/- std; med / IQR) | Coverage (mean) "
                 "| Stage 4 Robustness (mean +/- std; med / IQR) "
-                "| p-val vs full (Best / QD / Rob) |"
+                "| p-val vs full (Best / QD / Rob) | Holm adj-p (Best / QD / Rob) | Cliff's delta (Best / QD / Rob) |"
             ),
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
         for v in variants:
             sv = summary[v]
@@ -499,8 +525,20 @@ def run_paper_benchmarks(
                     f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
                     f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
                 )
+                holm_str = (
+                    f"{sv.get('holm_adjusted_p_vs_full_best', 1.0):.4f} / "
+                    f"{sv.get('holm_adjusted_p_vs_full_qd', 1.0):.4f} / "
+                    f"{sv.get('holm_adjusted_p_vs_full_robustness', 1.0):.4f}"
+                )
+                delta_str = (
+                    f"{sv.get('cliffs_delta_vs_full_best', 0.0):+.3f} / "
+                    f"{sv.get('cliffs_delta_vs_full_qd', 0.0):+.3f} / "
+                    f"{sv.get('cliffs_delta_vs_full_robustness', 0.0):+.3f}"
+                )
             else:
                 p_str = "-"
+                holm_str = "-"
+                delta_str = "-"
             bs = sv["best_score"]
             qd = sv["qd_score"]
             rb = sv["top_robustness_score"]
@@ -510,7 +548,7 @@ def run_paper_benchmarks(
                 f"| {qd['mean']:.3f} +/- {qd['std']:.3f} ({qd['median']:.3f} / {qd['iqr']:.3f}) "
                 f"| {sv['coverage']['mean']:.3f} "
                 f"| {rb['mean']:.3f} +/- {rb['std']:.3f} ({rb['median']:.3f} / {rb['iqr']:.3f}) "
-                f"| {p_str} |"
+                f"| {p_str} | {holm_str} | {delta_str} |"
             )
 
         md_lines.extend(

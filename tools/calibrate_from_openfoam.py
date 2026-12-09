@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end automated OpenFOAM 3D viscous CFD calibration runner for Milcy-algorithm.
 
-Exports a diverse suite of folded origami airframes to watertight thin-shell STLs, runs
+Exports a diverse suite of folded origami airframes to overlapping thin-shell closed-prism STLs, runs
 OpenFOAM (`blockMesh` -> `snappyHexMesh` -> `simpleFoam`), filters unconverged runs,
 pairs real viscous CFD `forceCoeffs` against uncalibrated VLM predictions (including
 `vlm_x_ac_rel` for exact Polhamus vortex pitch-moment SSOT parity with 6DoF), fits
@@ -57,6 +57,64 @@ def _openfoam_env() -> Dict[str, str]:
         env["WM_PROJECT_DIR"] = "/usr/share/openfoam"
         env["FOAM_ETC"] = "/usr/share/openfoam/etc"
     return env
+
+def _parse_checkmesh_log(log_text: str) -> Dict[str, Any]:
+    import re
+    cells = None
+    m = re.search(r"cells:\s+(\d+)", log_text)
+    if m:
+        cells = int(m.group(1))
+    skew = None
+    m = re.search(r"Max skewness\s*=\s*([0-9.eE+-]+)", log_text)
+    if m:
+        skew = float(m.group(1))
+    return {
+        "cells": cells,
+        "max_skewness": skew,
+        "mesh_ok": "Mesh OK." in log_text,
+    }
+
+
+def _run_checkmesh(case_dir: Path, env: Dict[str, str]) -> Dict[str, Any]:
+    log_path = case_dir / "log.checkMesh"
+    if not log_path.exists():
+        res = subprocess.run(
+            ["checkMesh", "-allGeometry", "-allTopology"],
+            cwd=case_dir,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        log_path.write_text((res.stdout or "") + (res.stderr or ""), encoding="utf-8")
+    return _parse_checkmesh_log(log_path.read_text(encoding="utf-8"))
+
+
+def _compute_yplus_stats(case_dir: Path, env: Dict[str, str], solver: str = "simpleFoam") -> Dict[str, float]:
+    import re
+    log_path = case_dir / "log.yPlus"
+    if not log_path.exists():
+        res = subprocess.run(
+            [solver, "-postProcess", "-func", "yPlus", "-latestTime"],
+            cwd=case_dir,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        log_path.write_text((res.stdout or "") + (res.stderr or ""), encoding="utf-8")
+    txt = log_path.read_text(encoding="utf-8")
+    m = re.search(
+        r"patch\s+airframe\s+y\+\s*:\s*min\s*=\s*([0-9.eE+-]+),\s*max\s*=\s*([0-9.eE+-]+),\s*average\s*=\s*([0-9.eE+-]+)",
+        txt,
+    )
+    if not m:
+        return {}
+    return {
+        "yplus_min": float(m.group(1)),
+        "yplus_max": float(m.group(2)),
+        "yplus_avg": float(m.group(3)),
+    }
 
 
 CALIBRATION_AR_DOMAIN_META: Dict[str, Any] = {
@@ -338,6 +396,7 @@ def run_openfoam_calibration(
             subprocess.run(["blockMesh"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["surfaceFeatureExtract"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["snappyHexMesh", "-overwrite"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        mesh_info = _run_checkmesh(mesh_template_dir, env) if (mesh_template_dir / "constant" / "polyMesh").is_dir() else {}
 
         def _run_sweep(item: Tuple[float, float]) -> Tuple[float, float, Path]:
             spd, alp = item
@@ -375,6 +434,7 @@ def run_openfoam_calibration(
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
+            yplus_stats = _compute_yplus_stats(case_dir, env, solver="simpleFoam") if shutil.which("simpleFoam") else {}
 
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
@@ -421,6 +481,14 @@ def run_openfoam_calibration(
                 "converged": bool(cfd.get("converged", 0.0) >= 0.5),
                 "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 5),
                 "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 5),
+                "mesh_ok": mesh_info.get("mesh_ok"),
+                "max_skewness": mesh_info.get("max_skewness"),
+                "cells": mesh_info.get("cells"),
+                "yplus_min": yplus_stats.get("yplus_min"),
+                "yplus_avg": yplus_stats.get("yplus_avg"),
+                "yplus_max": yplus_stats.get("yplus_max"),
+                "yplus_warning": bool(yplus_stats.get("yplus_avg") is not None and float(yplus_stats["yplus_avg"]) > 5.0),
+                "mesh_quality_warning": bool(mesh_info.get("mesh_ok") is False),
             }
             if pt is None:
                 skipped_unconverged.append(log_entry)
@@ -462,6 +530,14 @@ def run_openfoam_calibration(
         "thickness_m": float(thickness_m),
         "end_time": int(end_time),
         "turbulence_model": turbulence_model,
+        "yplus_warnings": [
+            f"{c['candidate_id']}_u{c['speed_mps']}_a{c['alpha_deg']}"
+            for c in case_logs
+            if c.get("yplus_warning")
+        ],
+        "mesh_quality_warnings": sorted(
+            {c["candidate_id"] for c in case_logs if c.get("mesh_quality_warning")}
+        ),
         "cases": case_logs,
         "before_raw_vlm": before_metrics,
         "after_cfd_fitted": after_metrics,
@@ -479,6 +555,7 @@ def refit_from_openfoam_report(
     report_path: Path,
     output_report_path: Optional[Path] = None,
     write_config: bool = True,
+    allow_geometry_mismatch: bool = False,
 ) -> Dict[str, Any]:
     """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths using current HEAD VLM."""
     existing = json.loads(report_path.read_text(encoding="utf-8"))
@@ -530,6 +607,17 @@ def refit_from_openfoam_report(
             rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
             if rec is None:
                 raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
+            rec_ar = rec.get("ar")
+            rec_x_ac = rec.get("vlm_x_ac_rel")
+            ar_diff = abs(ar - float(rec_ar)) if rec_ar is not None else 0.0
+            x_ac_diff = abs(vlm_x_ac_rel - float(rec_x_ac)) if rec_x_ac is not None else 0.0
+            if not allow_geometry_mismatch and (ar_diff > 0.02 or x_ac_diff > 0.03):
+                raise ValueError(
+                    f"Geometry mismatch for ({cid}, U={speed_mps}, alpha={alpha_deg}): "
+                    f"HEAD ar={ar:.4f} vs recorded={rec_ar}, "
+                    f"HEAD vlm_x_ac_rel={vlm_x_ac_rel:.4f} vs recorded={rec_x_ac}. "
+                    "Pass allow_geometry_mismatch=True to override."
+                )
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
             )

@@ -494,7 +494,7 @@ def _summarize_stratum(
         "bland_altman_trial": _bland_altman(trial_sim_vec, trial_meas_vec),
         "errors_design": _error_metrics(sim_vec, meas_mean_vec),
         "errors_trial": _error_metrics(trial_sim_vec, trial_meas_vec),
-        "composite_score_spearman": comp_corr,
+        "composite_score_spearman": None if pooled_speed_confounded else comp_corr,
         "elite_vs_reference_design_mannwhitney": elite_vs_ref_design,
         "elite_vs_reference_mannwhitney": elite_vs_ref,
         "elite_vs_reference_design_level_mannwhitney": elite_vs_ref_design,

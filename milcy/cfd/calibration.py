@@ -390,7 +390,7 @@ def fit_parsimonious_cfd_calibration(
 ) -> Tuple[CFDCalibrationProfile, Dict[str, float]]:
     """Fit a parsimonious subset of physical CFD parameters via MAP-regularized Huber least-squares.
 
-    Locks non-active parameters (e.g. cl0_bias=0, cm0_bias=0, low_ar_cl_alpha_blend=0.85)
+    Locks non-active parameters (e.g. cl0_bias=0.0, cm0_bias=0.0, low_ar_cl_alpha_blend=0.0)
     to prevent overfitting when calibrating against a compact OpenFOAM RANS dataset.
     """
     from dataclasses import replace

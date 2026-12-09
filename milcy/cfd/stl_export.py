@@ -139,7 +139,7 @@ def _coplanar_2d_overlap(pts_a: np.ndarray, pts_b: np.ndarray, n: np.ndarray, ep
 def export_faces_to_stl(
     faces: Sequence[object],
     out_stl_path: Path,
-    thickness_m: float = 0.0012,
+    thickness_m: float = 0.0008,
     solid_name: str = "milcy_origami",
     nose_thickness_m: Optional[float] = None,
 ) -> Dict[str, Any]:

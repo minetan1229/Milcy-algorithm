@@ -17,7 +17,7 @@
 4. **Stage 4: 多次元頑健性ストレステスト (`milcy/eval/`)**
    - Dryden 乱流、射出ロール/ヨー摂動、高ピッチ投射からの回復性能を 16 フライト一括バッチで評価します。
 5. **CFD 校正・STL 出力 (`milcy/cfd/`, `config/cfd_calibration.json`)**
-   - `milcy/cfd/stl_export.py` / `openfoam_case.py` / `calibration.py`: 薄肉 STL 生成、OpenFOAM `kOmegaSSTLM` ケース生成、VLM 4 パラメータ校正とホールドアウト検証を行います。
+   - `milcy/cfd/stl_export.py` / `openfoam_case.py` / `calibration.py`: 薄肉重畳閉角柱 STL 生成、OpenFOAM ケース生成（既定 `kOmegaSST`／遷移検証用 `kOmegaSSTLM` 対応）、VLM 4 パラメータ校正とホールドアウト検証を行います。
 
 ## クイックスタート
 
