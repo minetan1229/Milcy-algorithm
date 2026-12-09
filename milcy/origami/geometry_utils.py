@@ -274,24 +274,48 @@ def origami_to_frd_inertia(tensor_orig: Sequence[Sequence[float]]) -> Dict[str, 
 def planform_area_silhouette(faces: Sequence[Any]) -> float:
     """Compute true silhouette (projected) planform area by union of XZ projections.
 
-    Uses shapely if available for exact polygon union, otherwise falls back to
-    a grid-based approximation. This avoids double-counting overlapping layers.
+    Uses shapely if available for exact polygon union with scale-adaptive precision
+    snapping (preventing GEOS floating-point topology drops on overlapping origami
+    layers), otherwise falls back to a grid-based approximation.
     """
     if HAS_SHAPELY:
+        import shapely
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
+
         polys = []
+        min_x = float("inf")
+        max_x = float("-inf")
+        min_z = float("inf")
+        max_z = float("-inf")
         for face in faces:
             if len(face.poly3d) < 3:
                 continue
             # Project to XZ plane
-            coords = [(p[0], p[2]) for p in face.poly3d]
+            coords = [(float(p[0]), float(p[2])) for p in face.poly3d]
             poly = Polygon(coords)
-            if poly.is_valid and poly.area > 1.0e-12:
-                polys.append(poly)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if poly.is_empty or poly.area <= 1.0e-12:
+                continue
+            polys.append(poly)
+            bx0, bz0, bx1, bz1 = poly.bounds
+            if bx0 < min_x:
+                min_x = bx0
+            if bx1 > max_x:
+                max_x = bx1
+            if bz0 < min_z:
+                min_z = bz0
+            if bz1 > max_z:
+                max_z = bz1
         if not polys:
             return 1.0e-9
-        union = unary_union(polys)
+        char_len = math.hypot(max_x - min_x, max_z - min_z)
+        grid_snap = max(char_len * 1.0e-6, 1.0e-9)
+        if hasattr(shapely, "union_all"):
+            union = shapely.union_all(polys, grid_size=grid_snap)
+        else:
+            union = unary_union(polys)
         return max(float(union.area), 1.0e-9)
     else:
         return _planform_area_grid(faces)
