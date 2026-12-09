@@ -39,21 +39,40 @@ def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
 
 
 def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
-    """Seed archive/islands via deterministic random parametric sampling without invoking MCTS."""
-    target_n, seeded, max_attempts = max(1, int(count)), 0, max(max(1, int(count)) * 3, 6)
-    for idx in range(max_attempts + 1):
-        if seeded >= target_n or (idx == max_attempts and engine.archive.cells):
-            break
-        cfg = ParametricOrigamiConfig() if idx == max_attempts else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
+    """Seed archive/islands via deterministic random parametric sampling within strict budget."""
+    target_n = max(1, int(count))
+    valid_cands = []
+    for idx in range(target_n):
+        cfg = mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
         cand = engine.adapter.compile_candidate(cfg, candidate_id=f"rand-seed-{idx:03d}", include_macro=True)
         if not validate_tier0(cand)[0]:
+            engine.surrogate.observe(cand.config, 0.0, feasible=False)
             continue
-        b = engine.benchmark.evaluate_candidate(cand)
-        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0)
-        engine.archive.add_candidate(cand)
-        if cand.descriptor is not None and b.valid:
-            engine._update_island(seeded % engine.num_islands, cand)
-            seeded += 1
+        valid_cands.append(cand)
+    if valid_cands:
+        if hasattr(engine.benchmark, "evaluate_batch"):
+            engine.benchmark.evaluate_batch(valid_cands)
+        else:
+            for c in valid_cands:
+                engine.benchmark.evaluate_candidate(c)
+        seeded = 0
+        for cand in valid_cands:
+            b = cand.benchmark
+            ok_b = bool(b is not None and b.valid)
+            engine.surrogate.observe(cand.config, b.composite_score if (b is not None and b.valid) else 0.0, feasible=ok_b)
+            engine.archive.add_candidate(cand)
+            if cand.descriptor is not None and ok_b:
+                engine._update_island(seeded % engine.num_islands, cand)
+                seeded += 1
+    if not engine.archive.cells:
+        fallback = engine.adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="rand-seed-fallback", include_macro=True)
+        if validate_tier0(fallback)[0]:
+            b = engine.benchmark.evaluate_candidate(fallback)
+            ok_b = bool(b is not None and b.valid)
+            engine.surrogate.observe(fallback.config, b.composite_score if (b is not None and b.valid) else 0.0, feasible=ok_b)
+            engine.archive.add_candidate(fallback)
+            if fallback.descriptor is not None and ok_b:
+                engine._update_island(0, fallback)
 
 
 def run_pipeline(
@@ -147,6 +166,9 @@ def run_pipeline(
     valid_shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
     if valid_shortlist:
         shortlist = valid_shortlist
+    elif all_elites:
+        # Guard against Stage 2.5 total wipeout: fall back to Stage 2 valid elites rather than invalid 0.0 candidates
+        shortlist = [copy.deepcopy(e) for e in all_elites[:shortlist_n] if e.benchmark and e.benchmark.valid]
     shortlist.sort(
         key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0,
         reverse=True,

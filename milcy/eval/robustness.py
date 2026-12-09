@@ -145,7 +145,7 @@ class RobustnessEvaluator:
         # [9]=HighPitch(1), [10..11]=FoldAsymmetry(2), [12..13]=CGShift(2), [14..15]=CombinedDisturbance(2)
         polars = (
             [polar] * 5
-            + [polar, polar, polar_flex, polar_flex]
+            + [polar, polar, polar_flex, polar]
             + [polar_flex]
             + [polar_asym_pos, polar_asym_neg]
             + [polar_cg_aft, polar_cg_fwd]
@@ -209,7 +209,9 @@ class RobustnessEvaluator:
         def _flight_quality(r: object) -> float:
             if getattr(r, "diverged", True) or getattr(r, "crashed", True) or getattr(r, "flight_time_s", 0.0) < 1.0 or getattr(r, "distance_m", 0.0) < 2.5:
                 return 0.0
-            return float(getattr(r, "stability", 0.0)) * float(getattr(r, "steady_glide_fraction", 0.0))
+            dist = float(getattr(r, "distance_m", 0.0))
+            dist_factor = 0.70 + 0.30 * min(1.0, max(0.0, dist) / 10.0)
+            return float(getattr(r, "stability", 0.0)) * float(getattr(r, "steady_glide_fraction", 0.0)) * dist_factor
 
         # 2. Launch perturbation jitter (indices 5..8)
         jitter_score = sum(_flight_quality(r) for r in results[5:9]) / 4.0
@@ -235,12 +237,13 @@ class RobustnessEvaluator:
         real_world_score = 0.35 * fold_asym_score + 0.35 * cg_shift_score + 0.30 * combined_score
 
         stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
+        stiff_gate = 0.85 + 0.15 * min(1.0, max(0.0, float(stiff_factor)))
         overall = (
             0.30 * dryden_rate
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
-        ) * stab_gate
+        ) * stab_gate * stiff_gate
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),

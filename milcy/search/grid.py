@@ -232,6 +232,7 @@ class MAPElitesGridArchive:
         ]
         for bin_idx in to_remove:
             del self.cells[bin_idx]
+            self._cell_peak_score.pop(bin_idx, None)
             self.curiosity.pop(bin_idx, None)
         return len(to_remove)
 
