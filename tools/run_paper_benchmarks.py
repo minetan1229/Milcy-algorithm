@@ -299,7 +299,7 @@ def run_paper_benchmarks(
     seeds: Sequence[int] = (42, 43, 44, 45, 46),
     iterations: int = 24,
     bootstrap_count: int = 3,
-    mcts_iterations: int = 12,
+    mcts_iterations: int = 36,
     batch_size: int = 4,
     duration_s: float = 6.0,
     variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "no_mcts", "random_search"),
@@ -476,7 +476,7 @@ def main() -> None:
     parser.add_argument("--seeds", type=str, default="42,43,44,45,46")
     parser.add_argument("--iterations", type=int, default=24)
     parser.add_argument("--bootstrap-count", type=int, default=3)
-    parser.add_argument("--mcts-iterations", type=int, default=12)
+    parser.add_argument("--mcts-iterations", type=int, default=36)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--duration-s", type=float, default=6.0)
     parser.add_argument(

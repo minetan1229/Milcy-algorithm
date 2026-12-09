@@ -1218,3 +1218,12 @@ def test_to05_random_search_uses_uniform_box_sampling() -> None:
     assert (max(elevs) - min(elevs)) / (8.0 - (-4.0)) > 0.90
     assert {c.nose.fold_count for c in cfgs} == {3, 4, 5}
     assert {c.wing.has_winglet for c in cfgs} == {False, True}
+
+
+def test_to07_benchmark_default_mcts_iterations_exceeds_root_branching() -> None:
+    """TO-07 Option A: default benchmark mcts_iterations >= 36 so MCTS expands beyond depth-1 root children."""
+    import inspect
+    from tools.run_paper_benchmarks import run_paper_benchmarks
+
+    sig = inspect.signature(run_paper_benchmarks)
+    assert sig.parameters["mcts_iterations"].default >= 36
