@@ -507,7 +507,9 @@ def validate_crease_pattern_physics(
         uv_segments = raw_uv_segments + replayed_uv_segments
         vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
         if len(uv_segments) > len(raw_uv_segments):
-            vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
+            for anc, rays in _collect_vertex_clusters(uv_segments):
+                if not any(math.hypot(anc[0] - a0[0], anc[1] - a0[1]) <= vertex_merge_tol_m for a0, _ in vertex_clusters):
+                    vertex_clusters.append((anc, rays))
     # Unconditionally catch isolated slits and degree-1 interior dead-end endpoints
     bmargin = 1.0e-4
     def _is_in(pt: Tuple[float, float]) -> bool:
@@ -522,8 +524,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (
