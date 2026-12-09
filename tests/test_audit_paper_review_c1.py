@@ -97,3 +97,110 @@ def test_t01_simulate_batch_validates_sequence_lengths(kwargs: dict[str, object]
     call_kwargs.update(kwargs)
     with pytest.raises(ValueError, match="length"):
         sim.simulate_batch(**call_kwargs)  # type: ignore[arg-type]
+
+
+# =============================================================================
+# T-02: benchmark.py & interfaces.py fail-closed guards
+# =============================================================================
+
+
+@pytest.mark.parametrize("bad_dt", [0.0, -0.001, 0.0021, 0.005, float("nan"), float("inf"), True])
+def test_t02_benchmark_rejects_invalid_dt(bad_dt: float) -> None:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+
+    with pytest.raises(ValueError):
+        DeterministicFlightBenchmark(duration_s=6.0, dt=bad_dt)
+
+
+@pytest.mark.parametrize("bad_dur", [0.0, -2.0, float("nan"), float("inf"), False])
+def test_t02_benchmark_rejects_invalid_duration(bad_dur: float) -> None:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+
+    with pytest.raises(ValueError):
+        DeterministicFlightBenchmark(duration_s=bad_dur, dt=0.002)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"cl_alpha": float("nan")},
+        {"cl_alpha": float("inf")},
+        {"cl_alpha": float("-inf")},
+        {"cn_beta": float("nan")},
+        {"cn_beta": float("inf")},
+        {"cl_beta": float("nan")},
+        {"cl_beta": float("-inf")},
+    ],
+)
+def test_t02_static_pitch_stability_factor_nonfinite_fail_closed(kwargs: dict) -> None:
+    from milcy.aero.benchmark import static_pitch_stability_factor
+
+    assert static_pitch_stability_factor(-0.05, **kwargs) == 0.0
+    assert static_pitch_stability_factor(-0.05) == 1.0
+
+
+def test_t02_evaluation_metric_contradictory_landed_and_negative_bounce() -> None:
+    from milcy.interfaces import EvaluationMetric
+
+    base = dict(
+        speed_mps=8.0,
+        flight_time_s=2.0,
+        max_ld_ratio=8.0,
+        steady_glide_fraction=0.9,
+        stability=0.9,
+        distance_m=12.0,
+        max_altitude_m=1.6,
+        landed=True,
+        crashed=False,
+        diverged=False,
+        status="landed",
+        bounce_count=0,
+    )
+    assert EvaluationMetric(**base).deterministic_score > 0.0
+    assert EvaluationMetric(**{**base, "landed": False}).deterministic_score == 0.0
+    assert EvaluationMetric(**{**base, "bounce_count": -1}).deterministic_score == 0.0
+
+
+@pytest.mark.parametrize(
+    "override,expected_valid",
+    [
+        ({"max_altitude_m": 12.0}, False),
+        ({"distance_m": 200.0}, False),
+        ({"distance_m": 40.0, "flight_time_s": 2.0}, False),
+        ({"flight_time_s": 0.1, "distance_m": 0.4, "max_altitude_m": 1.5, "max_ld_ratio": 1.0}, True),
+    ],
+)
+def test_t02_calm_air_energy_bound_anti_cheat(override: dict, expected_valid: bool) -> None:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.aero.flight_6dof import FlightSummary
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    class _StubSim:
+        def simulate_batch(self, polars, **kwargs):
+            out = []
+            for _ in polars:
+                vals = dict(
+                    flight_time_s=1.5,
+                    distance_m=9.0,
+                    max_altitude_m=1.6,
+                    max_ld_ratio=7.0,
+                    steady_glide_fraction=0.8,
+                    stability=0.85,
+                    landed=True,
+                    crashed=False,
+                    diverged=False,
+                    status="landed",
+                    max_abs_roll_deg=5.0,
+                    ground_skim_fraction=0.0,
+                )
+                vals.update(override)
+                out.append(FlightSummary(**vals))
+            return out
+
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="t02_energy")
+    bench = DeterministicFlightBenchmark(duration_s=6.0, dt=0.002, flight_sim=_StubSim(), perturbation_weight=0.0)
+    res = bench.evaluate(cand)
+    assert res.valid is expected_valid
+    if not expected_valid:
+        assert res.composite_score == 0.0

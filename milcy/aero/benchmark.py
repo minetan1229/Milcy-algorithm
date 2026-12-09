@@ -86,6 +86,8 @@ def static_pitch_stability_factor(
     cma = float(cm_alpha)
     if not math.isfinite(cma):
         return 0.02
+    if any(v is not None and not math.isfinite(float(v)) for v in (cl_alpha, cn_beta, cl_beta)):
+        return 0.0
     if cma >= 0.0:
         if cl_alpha is None:
             pitch_f = max(0.05, 0.45 * math.exp(-8.0 * cma))
@@ -137,6 +139,24 @@ def _summary_to_metric(speed_mps: float, res: FlightSummary, launch_altitude_m: 
     )
 
 
+def _violates_calm_air_energy_bound(
+    metric: EvaluationMetric,
+    summary: Optional[FlightSummary] = None,
+) -> bool:
+    v0, h0 = float(metric.speed_mps), float(metric.launch_altitude_m)
+    max_alt, dist = float(metric.max_altitude_m), float(metric.distance_m)
+    if not (math.isfinite(v0) and math.isfinite(h0) and math.isfinite(max_alt) and math.isfinite(dist) and v0 > 0.0 and h0 >= 0.0):
+        return True
+    h_e = h0 + (v0 * v0) / (2.0 * 9.80665)
+    v_max = math.sqrt(v0 * v0 + 2.0 * 9.80665 * h0) + 0.5
+    if max_alt > h_e + 0.5 or dist > 25.0 * h_e:
+        return True
+    max_spd = getattr(summary, "max_speed_mps", None) if summary is not None else getattr(metric, "max_speed_mps", None)
+    if max_spd is not None:
+        return (not math.isfinite(float(max_spd))) or float(max_spd) > v_max
+    return metric.flight_time_s > 0.0 and math.isfinite(float(metric.flight_time_s)) and (dist / float(metric.flight_time_s)) > v_max
+
+
 class DeterministicFlightBenchmark:
     """Zero-wind, fixed-launch horizontal benchmark using 3D Mesh VLM + Batch 6DoF (CPU/GPU)."""
 
@@ -154,6 +174,10 @@ class DeterministicFlightBenchmark:
         flight_sim: Optional[LightweightFlight6DoF] = None,
         perturbation_weight: float = 0.25,
     ) -> None:
+        if isinstance(duration_s, bool) or not math.isfinite(float(duration_s)) or float(duration_s) <= 0.0:
+            raise ValueError(f"duration_s must be finite and > 0.0, got {duration_s!r}")
+        if isinstance(dt, bool) or not math.isfinite(float(dt)) or not (0.0 < float(dt) <= 0.002):
+            raise ValueError(f"dt must be finite and in (0.0, 0.002], got {dt!r}")
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
@@ -449,7 +473,8 @@ class DeterministicFlightBenchmark:
                 low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base])
                 mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 1])
 
-                if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
+                energy_violation = _violates_calm_air_energy_bound(low_m, summaries[base]) or _violates_calm_air_energy_bound(mid_m, summaries[base + 1])
+                if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed or energy_violation:
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
                         mid_speed=mid_m,
@@ -458,7 +483,7 @@ class DeterministicFlightBenchmark:
                         rejection_reason=(
                             "Flight diverged"
                             if (low_m.diverged or mid_m.diverged)
-                            else "Flight crashed"
+                            else ("Flight crashed" if (low_m.crashed or mid_m.crashed) else "Calm-air energy bound violated")
                         ),
                     )
                     cand.benchmark = res
@@ -677,7 +702,8 @@ class DeterministicFlightBenchmark:
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
-        if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
+        energy_violation = _violates_calm_air_energy_bound(low_m, summaries[0]) or _violates_calm_air_energy_bound(mid_m, summaries[1])
+        if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed or energy_violation:
             res_div = FlightBenchmarkResult(
                 low_speed=low_m,
                 mid_speed=mid_m,
@@ -686,7 +712,7 @@ class DeterministicFlightBenchmark:
                 rejection_reason=(
                     "High-fidelity flight diverged"
                     if (low_m.diverged or mid_m.diverged)
-                    else "High-fidelity flight crashed"
+                    else ("High-fidelity flight crashed" if (low_m.crashed or mid_m.crashed) else "High-fidelity calm-air energy bound violated")
                 ),
             )
             candidate.benchmark = res_div
