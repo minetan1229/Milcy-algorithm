@@ -131,3 +131,114 @@ def test_t08a_replay_exception_fails_closed(monkeypatch) -> None:
     res = validate_crease_pattern_physics(steps, paper_gsm=80.0, nose_fold_count=4)
     assert res.flat_foldable_ok is False
     assert any("2.5D" in r or "replay" in r.lower() for r in res.reasons)
+
+
+def test_t09_openfoam_parser_rejects_diverged_tail_and_tightens_gate(tmp_path) -> None:
+    """T-09: Trailing NaN/Inf row forces converged=0.0; convergence gate enforces cd/cl/cm std limits."""
+    from milcy.cfd.openfoam_case import parse_openfoam_force_coeffs
+
+    # 1. Trailing NaN row after converged finite rows must keep finite means but force converged=0.0
+    dat_div = tmp_path / "diverged.dat"
+    dat_div.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.0500 0.0 0.3000 0.0 -0.0200 0.0\n"
+        "200 0.0501 0.0 0.3001 0.0 -0.0201 0.0\n"
+        "300 0.0500 0.0 0.3000 0.0 -0.0200 0.0\n"
+        "400 0.0501 0.0 0.3001 0.0 -0.0201 0.0\n"
+        "500 nan 0.0 0.3000 0.0 -0.0200 0.0\n",
+        encoding="utf-8",
+    )
+    res_div = parse_openfoam_force_coeffs(dat_div, tail_fraction=1.0)
+    assert math.isfinite(res_div["cd"]) and abs(res_div["cd"] - 0.05005) < 1e-6
+    assert res_div["converged"] == 0.0
+
+    # 2. Loose cd_std (~0.005 < old 0.015, >= new 0.002) must fail tightened gate
+    dat_cd = tmp_path / "loose_cd.dat"
+    dat_cd.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.045 0.0 0.300 0.0 -0.020 0.0\n"
+        "200 0.055 0.0 0.300 0.0 -0.020 0.0\n"
+        "300 0.045 0.0 0.300 0.0 -0.020 0.0\n"
+        "400 0.055 0.0 0.300 0.0 -0.020 0.0\n",
+        encoding="utf-8",
+    )
+    res_cd = parse_openfoam_force_coeffs(dat_cd, tail_fraction=1.0)
+    assert res_cd["converged"] == 0.0
+
+    # 3. Loose cm_pitch std (~0.01 >= 0.005) must fail tightened gate and expose cm_tail_std
+    dat_cm = tmp_path / "loose_cm.dat"
+    dat_cm.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.050 0.0 0.300 0.0 -0.010 0.0\n"
+        "200 0.050 0.0 0.300 0.0 -0.030 0.0\n"
+        "300 0.050 0.0 0.300 0.0 -0.010 0.0\n"
+        "400 0.050 0.0 0.300 0.0 -0.030 0.0\n",
+        encoding="utf-8",
+    )
+    res_cm = parse_openfoam_force_coeffs(dat_cm, tail_fraction=1.0)
+    assert "cm_tail_std" in res_cm and res_cm["cm_tail_std"] >= 0.005
+    assert res_cm["converged"] == 0.0
+
+    # 4. Tight, finite tail passes
+    dat_ok = tmp_path / "tight_ok.dat"
+    dat_ok.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.0500 0.0 0.3000 0.0 -0.0200 0.0\n"
+        "200 0.0502 0.0 0.3005 0.0 -0.0202 0.0\n"
+        "300 0.0501 0.0 0.3002 0.0 -0.0201 0.0\n"
+        "400 0.0500 0.0 0.3001 0.0 -0.0200 0.0\n",
+        encoding="utf-8",
+    )
+    res_ok = parse_openfoam_force_coeffs(dat_ok, tail_fraction=1.0)
+    assert res_ok["converged"] == 1.0
+    assert res_ok["cm_tail_std"] < 0.005
+
+
+def test_t09_spearman_rank_corr_guards_short_and_non_finite() -> None:
+    """T-09: _spearman_rank_corr returns 0.0 on n < 2 or NaN/Inf inputs."""
+    from milcy.cfd.calibration import _spearman_rank_corr
+
+    assert _spearman_rank_corr([], []) == 0.0
+    assert _spearman_rank_corr([1.0], [1.0]) == 0.0
+    assert _spearman_rank_corr([1.0, float("nan"), 3.0], [1.0, 2.0, 3.0]) == 0.0
+    assert _spearman_rank_corr([1.0, 2.0, 3.0], [1.0, float("inf"), 3.0]) == 0.0
+    assert abs(_spearman_rank_corr([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) - 1.0) < 1e-12
+
+
+def test_t09_real_openfoam_calibration_report_21pts_regression() -> None:
+    """T-09: Real 21-point OpenFOAM calibration dataset maintains Spearman rank fidelity."""
+    import json
+    from pathlib import Path
+    from milcy.cfd.calibration import (
+        CFDCalibrationPoint,
+        CFDCalibrationProfile,
+        evaluate_calibration_holdout,
+    )
+
+    report = json.loads(Path("docs/data/openfoam_calibration_report.json").read_text(encoding="utf-8"))
+    cases = report["cases"]
+    assert len(cases) == 21
+
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id=str(c["candidate_id"]),
+            ar=float(c["ar"]),
+            speed_mps=float(c["speed_mps"]),
+            alpha_deg=float(c["alpha_deg"]),
+            vlm_cl=float(c["vlm_cl"]),
+            vlm_cd=float(c["vlm_cd"]),
+            vlm_cm=float(c["vlm_cm"]),
+            cfd_cl=float(c["cfd_cl"]),
+            cfd_cd=float(c["cfd_cd"]),
+            cfd_cm=float(c["cfd_cm"]),
+            vlm_x_ac_rel=float(c.get("vlm_x_ac_rel", 0.0)),
+        )
+        for c in cases
+    ]
+    prof = CFDCalibrationProfile.from_dict(report["fitted_profile"])
+    metrics = evaluate_calibration_holdout(pts, prof)
+    assert math.isfinite(metrics["ld_spearman_rho"])
+    assert metrics["ld_spearman_rho"] > 0.80
+    assert metrics["cm_rmse"] < 0.005
+    assert metrics["cd_rmse"] < 0.005
+    assert metrics["cl_rmse"] < 0.015

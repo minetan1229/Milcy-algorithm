@@ -669,6 +669,7 @@ def parse_openfoam_force_coeffs(
         raise FileNotFoundError(f"OpenFOAM coefficient.dat not found: {path}")
 
     rows: List[Tuple[float, float, float, float, float]] = []
+    diverged_tail = False
     col_map: Dict[str, int] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -687,6 +688,8 @@ def parse_openfoam_force_coeffs(
         except ValueError:
             continue
         if not all(math.isfinite(x) for x in vals):
+            if rows:
+                diverged_tail = True
             continue
         if col_map and "cd" in col_map and "cl" in col_map:
             cd_i = col_map["cd"]
@@ -722,7 +725,12 @@ def parse_openfoam_force_coeffs(
     cm_pitch_mean = sum(r[2] for r in tail) * inv
     cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
-    converged = 1.0 if (len(tail) >= 3 and cd_std < 0.015 and cl_std < 0.03) else 0.0
+    cm_std = math.sqrt(sum((r[2] - cm_pitch_mean) ** 2 for r in tail) * inv)
+    converged = (
+        1.0
+        if (len(tail) >= 3 and not diverged_tail and cd_std < 0.002 and cl_std < 0.005 and cm_std < 0.005)
+        else 0.0
+    )
     roll_sign = -1.0 if body_frame_signs else 1.0
     lat_scale = (
         float(ref_chord_m) / max(float(ref_span_m), 1.0e-6)
@@ -738,5 +746,6 @@ def parse_openfoam_force_coeffs(
         "samples": float(len(tail)),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,
+        "cm_tail_std": cm_std,
         "converged": converged,
     }
