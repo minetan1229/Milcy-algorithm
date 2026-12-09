@@ -31,6 +31,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.cli import _bootstrap_random_population
 from milcy.cfd.calibration import load_calibration_profile
 from milcy.eval.robustness import RobustnessEvaluator
 from milcy.interfaces import (
@@ -108,7 +109,7 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
 
 
 def _make_archive() -> MAPElitesGridArchive:
-    return MAPElitesGridArchive()
+    return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
 
 
 def _get_git_commit() -> str:
@@ -240,7 +241,6 @@ def _run_variant(
 
     use_surrogate = variant != "no_surrogate"
     train_pert = 0.0 if variant == "no_perturbation" else 0.25
-    eff_mcts = 0 if variant == "no_mcts" else int(mcts_iterations)
     train_bench_raw = DeterministicFlightBenchmark(
         duration_s=eval_benchmark.duration_s,
         dt=eval_benchmark.dt,
@@ -256,17 +256,23 @@ def _run_variant(
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    engine.bootstrap_population(count=bootstrap_count, mcts_iterations=eff_mcts)
+    if variant == "no_mcts":
+        _bootstrap_random_population(engine, count=bootstrap_count)
+    else:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=int(mcts_iterations))
     if batch_size > 1:
         engine.run_batch_iterations(iterations, batch_size=batch_size)
     else:
         engine.run_iterations(iterations)
 
-    # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) for fair comparison
+    # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) and purge invalid cells
     elites = archive.get_elites()
     if train_pert != eval_benchmark.perturbation_weight and elites:
         eval_benchmark.evaluate_batch(elites)
-    valid_elites = [e for e in elites if e.benchmark and e.benchmark.valid]
+        for cell_key, (_, cand) in list(archive.cells.items()):
+            if cand.benchmark is None or not cand.benchmark.valid:
+                archive.cells.pop(cell_key, None)
+    valid_elites = [e for e in archive.get_elites() if e.benchmark and e.benchmark.valid]
     scores = [float(e.benchmark.composite_score) for e in valid_elites if e.benchmark is not None]
     best = max(
         valid_elites,
@@ -278,7 +284,7 @@ def _run_variant(
         "best_score": max(scores) if scores else 0.0,
         "qd_score": float(sum(scores)),
         "coverage": float(archive.coverage()),
-        "elites": float(len(elites)),
+        "elites": float(len(valid_elites)),
         "total_evaluations": float(train_bench.eval_count),
         "top_robustness_score": top_rob,
     }
@@ -293,6 +299,36 @@ def _summarize_values(vals: Sequence[float]) -> Dict[str, float]:
         "median": float(q50),
         "iqr": float(q75 - q25),
     }
+
+
+def _cliffs_delta(x: Sequence[float], y: Sequence[float]) -> float:
+    if not x or not y:
+        return 0.0
+    diff = np.asarray(x, dtype=float)[:, None] - np.asarray(y, dtype=float)[None, :]
+    return float(np.mean(np.sign(diff)))
+
+
+def _paired_wilcoxon_p(x: Sequence[float], y: Sequence[float]) -> float:
+    from scipy.stats import wilcoxon
+
+    if len(x) != len(y) or len(x) < 2:
+        return 1.0
+    diffs = [float(a) - float(b) for a, b in zip(x, y)]
+    if all(abs(d) <= 1.0e-15 for d in diffs):
+        return 1.0
+    _, p = wilcoxon(diffs, alternative="two-sided", zero_method="wilcox")
+    return float(p)
+
+
+def _holm_bonferroni(pvals: Sequence[float]) -> List[float]:
+    m = len(pvals)
+    order = sorted(range(m), key=lambda i: pvals[i])
+    adj = [1.0] * m
+    rmax = 0.0
+    for rank, idx in enumerate(order):
+        rmax = min(1.0, max(rmax, float(pvals[idx]) * (m - rank)))
+        adj[idx] = rmax
+    return adj
 
 
 def run_paper_benchmarks(
@@ -364,13 +400,29 @@ def run_paper_benchmarks(
             "total_evaluations": _summarize_values(evals),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
-            _, p_best = mannwhitneyu(ref_best, bests, alternative="two-sided")
-            _, p_qd = mannwhitneyu(ref_qd, qds, alternative="two-sided")
-            _, p_rob = mannwhitneyu(ref_rob, robs, alternative="two-sided")
-            entry["mannwhitney_p_vs_full_best"] = float(p_best)
-            entry["mannwhitney_p_vs_full_qd"] = float(p_qd)
-            entry["mannwhitney_p_vs_full_robustness"] = float(p_rob)
+            for m_key, ref_vals, alt_vals in (
+                ("best", ref_best, bests),
+                ("qd", ref_qd, qds),
+                ("robustness", ref_rob, robs),
+            ):
+                _, p_mw = mannwhitneyu(ref_vals, alt_vals, alternative="two-sided")
+                entry[f"mannwhitney_p_vs_full_{m_key}"] = float(p_mw)
+                entry[f"wilcoxon_p_vs_full_{m_key}"] = _paired_wilcoxon_p(ref_vals, alt_vals)
+                entry[f"cliffs_delta_vs_full_{m_key}"] = _cliffs_delta(ref_vals, alt_vals)
         summary[v] = entry
+
+    mw_keys = [
+        (v, m_key)
+        for v, entry in summary.items()
+        for m_key in ("best", "qd", "robustness")
+        if f"mannwhitney_p_vs_full_{m_key}" in entry
+    ]
+    if mw_keys:
+        adj_mw = _holm_bonferroni([summary[v][f"mannwhitney_p_vs_full_{m}"] for v, m in mw_keys])
+        adj_wx = _holm_bonferroni([summary[v][f"wilcoxon_p_vs_full_{m}"] for v, m in mw_keys])
+        for (v, m_key), p_mw_adj, p_wx_adj in zip(mw_keys, adj_mw, adj_wx):
+            summary[v][f"holm_adjusted_p_vs_full_{m_key}"] = p_mw_adj
+            summary[v][f"holm_adjusted_wilcoxon_p_vs_full_{m_key}"] = p_wx_adj
 
     ref_archive = _make_archive()
     cal_prof = load_calibration_profile()
