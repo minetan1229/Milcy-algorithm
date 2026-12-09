@@ -85,3 +85,68 @@ def test_t04_solve_alphas_batch_small_ref_clamps_match_solve_alpha() -> None:
     )
     for s_val, b_list in zip(single, batch):
         assert math.isclose(s_val, b_list[0], rel_tol=1.0e-11, abs_tol=1.0e-11)
+
+
+def test_t05_boundary_optimum_not_penalized_by_barrier() -> None:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, dt=0.002, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="t05-bar")
+    bench.evaluate_candidate(cand)
+
+    trimmer = NelderMeadTrimOptimizer(
+        adapter=adapter,
+        benchmark=bench,
+        max_iter=3,
+        elevon_bounds=(-4.0, 8.0),
+        dihedral_bounds=(0.0, 8.0),
+        high_fidelity=False,
+    )
+    cost_on_bound, pt_on_bound, _ = trimmer._evaluate_point(8.0, 3.5, cand)
+    cost_overshoot, pt_overshoot, _ = trimmer._evaluate_point(12.0, 3.5, cand)
+    assert pt_on_bound == pt_overshoot == (8.0, 3.5)
+    assert math.isclose(cost_overshoot, cost_on_bound, rel_tol=1.0e-12, abs_tol=1.0e-12)
+
+
+def test_t05_trim_memoizes_evaluations_and_reuses_p0_vlm_polar() -> None:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, dt=0.002, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="t05-memo")
+    bench.evaluate_candidate(cand)
+
+    bp_calls = [0]
+    orig_bp = bench.build_polar
+
+    def counted_bp(*args: object, **kwargs: object) -> object:
+        bp_calls[0] += 1
+        return orig_bp(*args, **kwargs)  # type: ignore[arg-type]
+
+    bench.build_polar = counted_bp  # type: ignore[method-assign]
+
+    trimmer = NelderMeadTrimOptimizer(
+        adapter=adapter,
+        benchmark=bench,
+        max_iter=3,
+        elevon_bounds=(-4.0, 8.0),
+        dihedral_bounds=(0.0, 8.0),
+        high_fidelity=True,
+        n_span=12,
+        n_chord=6,
+    )
+    # 1. Explicit cache hit check + non-aliasing check
+    cache: dict[tuple[float, float], tuple[float, tuple[float, float], object]] = {}
+    c1, p1, cand1 = trimmer._evaluate_point(8.0, 3.5, cand, eval_cache=cache)  # type: ignore[call-arg]
+    c2, p2, cand2 = trimmer._evaluate_point(11.0, 3.5, cand, eval_cache=cache)  # type: ignore[call-arg]
+    assert c1 == c2 and p1 == p2 == (8.0, 3.5)
+    assert cand1 is not cand2
+
+    # 2. optimize_trim must reuse simplex[0] VLM polar instead of calling build_polar
+    bp_calls[0] = 0
+    tr = trimmer.optimize_trim(cand)
+    assert math.isfinite(tr.optimized_score)
+    assert bp_calls[0] == 0
