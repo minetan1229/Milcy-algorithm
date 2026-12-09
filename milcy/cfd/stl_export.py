@@ -172,6 +172,8 @@ def export_faces_to_stl(
                 comp_idxs = [i]
                 visited[i] = True
                 queue = [i]
+                n_axis = int(np.argmax(np.abs(raw_entries[i][1])))
+                plane_axes = [ax for ax in range(3) if ax != n_axis]
                 while queue:
                     cur = queue.pop()
                     cmin, cmax = raw_entries[cur][3], raw_entries[cur][4]
@@ -179,7 +181,10 @@ def export_faces_to_stl(
                         if visited[j]:
                             continue
                         omin, omax = raw_entries[j][3], raw_entries[j][4]
-                        if np.all(cmin <= omax - 1.0e-4) and np.all(cmax >= omin + 1.0e-4):
+                        if all(
+                            cmin[ax] <= omax[ax] - 1.0e-4 and cmax[ax] >= omin[ax] + 1.0e-4
+                            for ax in plane_axes
+                        ):
                             visited[j] = True
                             comp_idxs.append(j)
                             queue.append(j)
