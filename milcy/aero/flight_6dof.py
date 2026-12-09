@@ -1,4 +1,4 @@
-"""Minimal, energy-passive 6-DoF RK4 flight integrator driven by VLM polars.
+"""Minimal 6-DoF RK4 flight integrator driven by VLM polars (passive in translation and principal-axis damping over the physical A4 envelope; coupled lateral-directional terms at synthetic lower-clipped damping bounds are not globally sign-definite).
 
 Features:
   - Singularity-free unit-quaternion attitude integration (zero gimbal lock at +-90 deg loops)
@@ -182,7 +182,7 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
 
 class LightweightFlight6DoF:
     _SCALAR_FASTPATH_MAX_BATCH: int = 128
-    """Vectorized, energy-passive 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy)."""
+    """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
         self.rho = float(rho)

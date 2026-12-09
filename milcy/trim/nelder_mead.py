@@ -143,7 +143,7 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
-            return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
+            return (1.0 + barrier_penalty, (float(elevon), float(dihedral)), cand)
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
         else:

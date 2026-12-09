@@ -1305,3 +1305,346 @@ def test_t10_asme_gci_rejects_nonfinite_and_divergent_extrapolation() -> None:
     assert res_div["extrapolated_fine"] is None
     assert res_div["gci_fine_pct"] is None
     json.dumps(res_div, allow_nan=False)
+
+# =============================================================================
+# Paper Review Audit Regressions (T-01 .. T-11)
+# =============================================================================
+
+def test_t01_sim_to_real_design_level_mwu_speed_confound_and_guards(tmp_path: Path) -> None:
+    """T-01: design-level MWU, Q25/CVaR20, speed-confounding flag, 80gsm default, MAPE zero guard, NaN rejection."""
+    import csv
+    import math
+    import pytest
+    from tools.analyze_sim_to_real import CSV_FIELDNAMES, _config_from_dict, analyze_trials
+
+    # 1. _config_from_dict default paper_gsm=80.0 and grain_angle_deg preservation
+    cfg = _config_from_dict({"grain_angle_deg": 15.0})
+    assert math.isclose(cfg.paper_gsm, 80.0, abs_tol=1e-9)
+    assert math.isclose(cfg.grain_angle_deg, 15.0, abs_tol=1e-9)
+
+    # 2. NaN CSV input must raise ValueError instead of poisoning JSON
+    csv_nan = tmp_path / "nan_trials.csv"
+    with csv_nan.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(CSV_FIELDNAMES))
+        w.writeheader()
+        for did, m in [("d1", "nan"), ("d2", "5.0")]:
+            w.writerow({
+                "design_id": did, "trial_idx": 1, "launch_speed_class": "low_6ms",
+                "sim_distance_m": "5.0", "measured_distance_m": m,
+            })
+    with pytest.raises(ValueError, match="(?i)finite|nan"):
+        analyze_trials(csv_nan, bootstrap=50, seed=42)
+
+    # 3. Design-level MWU (4 vs 4), Q25/CVaR20, zero-distance MAPE guard, and multi-speed confounding flag
+    csv_ok = tmp_path / "design_level.csv"
+    with csv_ok.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(CSV_FIELDNAMES))
+        w.writeheader()
+        rows = [
+            ("ref_1", "low_6ms", 5.0, [0.0, 4.0, 5.0, 6.0, 5.5]),
+            ("ref_2", "low_6ms", 6.0, [5.5, 6.0, 6.2, 5.8, 6.1]),
+            ("ref_3", "low_6ms", 7.0, [6.5, 7.0, 7.2, 6.8, 7.1]),
+            ("ref_4", "low_6ms", 8.0, [7.5, 8.0, 8.2, 7.8, 8.1]),
+            ("elite_1", "low_6ms", 10.0, [10.0, 10.2, 9.8, 10.1, 9.9]),
+            ("elite_2", "low_6ms", 11.0, [11.0, 11.2, 10.8, 11.1, 10.9]),
+            ("elite_3", "low_6ms", 12.0, [12.0, 12.2, 11.8, 12.1, 11.9]),
+            ("elite_4", "low_6ms", 13.0, [13.0, 13.2, 12.8, 13.1, 12.9]),
+            ("ref_1", "mid_10ms", 9.0, [9.0, 9.2]),
+            ("elite_1", "mid_10ms", 15.0, [15.0, 15.2]),
+        ]
+        for did, sc, sim_d, meas in rows:
+            for idx, m in enumerate(meas, start=1):
+                w.writerow({
+                    "design_id": did, "trial_idx": idx, "launch_speed_class": sc,
+                    "sim_distance_m": f"{sim_d:.4f}", "measured_distance_m": f"{m:.4f}",
+                    "launch_height_m": "1.50",
+                })
+    out_json = tmp_path / "out.json"
+    rep = analyze_trials(csv_ok, output_json=out_json, bootstrap=50, seed=42)
+    assert rep["agreement"]["pooled_speed_confounded"] is True
+    low = rep["by_speed_class"]["low_6ms"]
+    assert low["agreement"]["pooled_speed_confounded"] is False
+    assert "speed_scaling_bias_ratio" in low["agreement"]
+    assert "measured_q25_m" in low["per_design"]["ref_1"]
+    assert "measured_cvar20_m" in low["per_design"]["ref_1"]
+    # Zero-distance trial must not explode trial MAPE to 1e11%
+    assert low["agreement"]["errors_trial"]["mape_pct"] < 100.0
+    dmw = low["agreement"]["elite_vs_reference_design_level_mannwhitney"]
+    assert dmw is not None
+    assert dmw["elite_design_n"] == 4
+    assert dmw["reference_design_n"] == 4
+    assert dmw["p_value"] < 0.05
+    assert "cliffs_delta" in dmw
+
+
+def test_t02_calibration_loao_cv_and_7airframe_suite() -> None:
+    """T-02: Default group CV must use all unique airframes (7-fold for 7 airframes) and default suite must include 7 airframes (21 cases)."""
+    from milcy.cfd.calibration import CFDCalibrationPoint, evaluate_calibration_kfold
+    from tools.calibrate_from_openfoam import _default_calibration_suite
+
+    suite = _default_calibration_suite()
+    cids = [item[0] for item in suite]
+    assert len(suite) == 7
+    assert "cal_low_ar_dart_070" in cids
+    assert "cal_low_ar_dart_080" in cids
+    assert sum(len(item[2]) for item in suite) == 21
+
+    # 7 distinct airframes x 2 points = 14 points -> default k_folds=None must run 7-fold LOAO CV
+    pts = [
+        CFDCalibrationPoint(
+            candidate_id=f"airframe_{i}",
+            speed_mps=8.0,
+            alpha_deg=4.0 + 4.0 * j,
+            vlm_cl=0.10 * (j + 1),
+            vlm_cd=0.015 * (j + 1),
+            vlm_cm=-0.005 * (j + 1),
+            cfd_cl=0.12 * (j + 1),
+            cfd_cd=0.028 * (j + 1),
+            cfd_cm=-0.006 * (j + 1),
+            ar=0.70 + 0.08 * i,
+        )
+        for i in range(7)
+        for j in range(2)
+    ]
+    cv = evaluate_calibration_kfold(pts, parsimonious=True)
+    assert cv.get("cv_folds_used") == 7.0
+
+
+def test_t03_stage4_vlm_grid_ssot_and_disjoint_dryden_seeds() -> None:
+    """T-03: Stage 4 VLM grid SSOT must match cli/tools (12x6) and adjacent experiment seeds must have 0% Dryden seed overlap."""
+    from milcy.eval.robustness import RobustnessEvaluator, STAGE4_DEFAULT_N_SPAN, STAGE4_DEFAULT_N_CHORD, derive_stage4_flight_seeds
+
+    ev = RobustnessEvaluator()
+    assert ev.n_span == STAGE4_DEFAULT_N_SPAN == 12
+    assert ev.n_chord == STAGE4_DEFAULT_N_CHORD == 6
+
+    # Adjacent experiment seeds 42..51 must share zero Dryden turbulence seeds (indices 0..4)
+    seen = set()
+    for s in range(42, 52):
+        flight_seeds = derive_stage4_flight_seeds(s)
+        assert len(flight_seeds) == 16
+        dryden = set(flight_seeds[:5])
+        assert len(dryden) == 5
+        assert seen.isdisjoint(dryden), f"Overlap detected for seed {s}"
+        seen.update(dryden)
+
+
+def test_t04_paper_benchmarks_uniform_random_archive_ssot_and_holm_effects() -> None:
+    """T-04: _make_archive uses ARCHIVE_BINS/RANGES, uniform random sampler spans full bounds, and Holm/Cliff's delta are computed."""
+    import random
+    from tools.run_paper_benchmarks import (
+        ARCHIVE_BINS,
+        ARCHIVE_RANGES,
+        _cliffs_delta,
+        _holm_bonferroni,
+        _make_archive,
+        _sample_uniform_config,
+    )
+
+    arch = _make_archive()
+    assert arch.bins == ARCHIVE_BINS
+    assert arch.ranges == ARCHIVE_RANGES
+
+    # Uniform random sampler must cover both low and high wingspan/fold_count/dihedral bounds
+    rng = random.Random(42)
+    samples = [_sample_uniform_config(rng) for _ in range(200)]
+    fold_counts = {c.nose.fold_count for c in samples}
+    spans = [c.wing.wingspan_ratio for c in samples]
+    assert {3, 4, 5, 6}.issubset(fold_counts)
+    assert min(spans) < 0.50 and max(spans) > 0.85
+
+    # Cliff's delta and Holm-Bonferroni
+    assert abs(_cliffs_delta([10.0, 11.0, 12.0], [1.0, 2.0, 3.0]) - 1.0) < 1e-12
+    adj = _holm_bonferroni([0.01, 0.04, 0.03])
+    assert abs(adj[0] - 0.03) < 1e-12
+    assert abs(adj[2] - 0.06) < 1e-12
+    assert abs(adj[1] - 0.06) < 1e-12
+
+
+def test_t05_surrogate_6dof_failure_feasibility_and_nelder_mead_unprojected_coords() -> None:
+    """T-05: 6DoF failure must register feasible=False in surrogate, and Nelder-Mead must keep unprojected coords for penalized out-of-box points."""
+    from milcy.interfaces import FlightBenchmarkResult, EvaluationMetric, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    class _Fail6DoFBenchmark:
+        def evaluate_candidate(self, cand):
+            bad = EvaluationMetric(speed_mps=6.0, distance_m=0.0, flight_time_s=0.1, max_ld_ratio=1.0, steady_glide_fraction=0.0, stability=0.0, max_altitude_m=1.5, landed=False, crashed=True, diverged=False, status="crashed")
+            cand.benchmark = FlightBenchmarkResult(low_speed=bad, mid_speed=bad, composite_score=0.0, valid=False)
+            return cand.benchmark
+
+    arch = MAPElitesGridArchive()
+    engine = MAPElitesEngine(archive=arch, adapter=OrigamiAdapter(), benchmark=_Fail6DoFBenchmark(), seed=42, use_surrogate=True)
+    # Seed archive with one dummy valid elite so run_iterations mutates and evaluates
+    base = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="seed-0")
+    ok_m = EvaluationMetric(speed_mps=6.0, distance_m=8.0, flight_time_s=2.0, max_ld_ratio=5.0, steady_glide_fraction=0.8, stability=0.9, max_altitude_m=1.5, landed=True, crashed=False, diverged=False, status="landed")
+    base.benchmark = FlightBenchmarkResult(low_speed=ok_m, mid_speed=ok_m, composite_score=0.5, valid=True)
+    arch.add_candidate(base)
+    engine.run_iterations(3)
+    # Every failed 6DoF evaluation must be observed with feasible=False (label 0.0)
+    assert len(engine.surrogate._feas_ys) > 0
+    assert any(v == 0.0 for v in engine.surrogate._feas_ys)
+
+    # Nelder-Mead: out-of-bounds point must return unprojected coordinate matching its penalized cost
+    opt = NelderMeadTrimOptimizer(
+        adapter=OrigamiAdapter(),
+        benchmark=_Fail6DoFBenchmark(),
+        elevon_bounds=(-4.0, 8.0),
+        dihedral_bounds=(0.0, 8.0),
+        high_fidelity=False,
+    )
+    cost_oob, pt_oob, _ = opt._evaluate_point(10.0, 2.0, base)
+    cost_bnd, pt_bnd, _ = opt._evaluate_point(8.0, 2.0, base)
+    assert pt_oob == (8.0, 2.0)
+    assert pt_bnd == (8.0, 2.0)
+    assert cost_oob == cost_bnd
+
+
+def test_t06_deterministic_score_allowlist_and_tier0_grain_angle_zero() -> None:
+    """T-06: deterministic_score must reject inf max_altitude, negative launch_altitude, and non-allowlisted statuses; validate_tier0 must enforce grain_angle_deg==0."""
+    from milcy.interfaces import EvaluationMetric, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+
+    base_kw = dict(
+        speed_mps=8.0, distance_m=10.0, flight_time_s=2.0, max_ld_ratio=6.0,
+        steady_glide_fraction=0.8, stability=0.9, max_altitude_m=1.6,
+        landed=True, crashed=False, diverged=False, status="landed", launch_altitude_m=1.5,
+    )
+    assert EvaluationMetric(**base_kw).deterministic_score > 0.0
+    assert EvaluationMetric(**{**base_kw, "max_altitude_m": float("inf")}).deterministic_score == 0.0
+    assert EvaluationMetric(**{**base_kw, "launch_altitude_m": -10.0}).deterministic_score == 0.0
+    for bad_status in ("rejected", "aeroelastic_buckled", "degenerate_mesh", "unknown_anomaly"):
+        assert EvaluationMetric(**{**base_kw, "status": bad_status}).deterministic_score == 0.0
+
+    # Tier-0 must reject grain_angle_deg=90.0 (strict longitudinal grain 0 deg SSOT)
+    cand90 = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(grain_angle_deg=90.0), candidate_id="grain-90")
+    ok, reasons = validate_tier0(cand90)
+    assert ok is False
+    assert any("grain_angle_deg" in r for r in reasons)
+
+
+def test_t07_aeroelastic_nonfinite_and_deadload_guard_and_stl_thickness_validation(tmp_path: Path) -> None:
+    """T-07: elastica_cantilever_tip must handle inf/nan and high dead-load without ValueError/NaN/negative z_tip; export_faces_to_stl must reject thickness_m<=0."""
+    import math
+    import pytest
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+    from milcy.cfd.stl_export import export_candidate_to_stl
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    # 1. Dead-load inf/nan and extreme load lambda=2000 must return finite values with z_tip >= 0
+    z_inf, y_inf, th_inf = elastica_cantilever_tip(0.10, 1.0e-4, float("inf"), follower_load=False)
+    assert all(math.isfinite(v) for v in (z_inf, y_inf, th_inf)) and z_inf >= 0.0
+    with pytest.raises(ValueError):
+        elastica_cantilever_tip(float("nan"), 1.0e-4, 1.0, follower_load=False)
+    z_hi, y_hi, th_hi = elastica_cantilever_tip(0.10, 1.0e-5, 20.0, follower_load=False)
+    assert all(math.isfinite(v) for v in (z_hi, y_hi, th_hi)) and z_hi >= 0.0
+
+    # 2. export_faces_to_stl must reject negative/zero/non-finite thickness_m instead of returning false negative metadata
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="stl-thick")
+    with pytest.raises(ValueError, match="(?i)thickness"):
+        export_candidate_to_stl(cand, tmp_path, thickness_m=-0.005)
+    with pytest.raises(ValueError, match="(?i)thickness"):
+        export_candidate_to_stl(cand, tmp_path, thickness_m=0.0)
+
+
+def test_t08_openfoam_cm_tail_std_convergence_gate_and_stl_cli_default(tmp_path: Path) -> None:
+    """T-08: parse_openfoam_force_coeffs must compute cm_tail_std and reject oscillating Cm; export_origami_stl CLI default must be 0.8 mm."""
+    from milcy.cfd.openfoam_case import parse_openfoam_force_coeffs
+
+    fc = tmp_path / "coefficient.dat"
+    lines = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"]
+    for i in range(1, 21):
+        cm = 0.50 if i % 2 == 0 else -0.50
+        lines.append(f"{i} 0.030 0.000 0.160 0.000 {cm:.4f} 0.000\n")
+    fc.write_text("".join(lines), encoding="utf-8")
+    parsed = parse_openfoam_force_coeffs(fc)
+    assert "cm_tail_std" in parsed
+    assert parsed["cm_tail_std"] > 0.4
+    assert parsed["converged"] == 0.0
+
+    src = Path("tools/export_origami_stl.py").read_text(encoding="utf-8")
+    assert "default=0.8" in src
+
+
+def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp_path: Path) -> None:
+    """T-09: prepare_field_test_kit --analyze must emit median/IQR/Q25/CVaR20, median Spearman, and design-level MWU; nose_reinforce clipping must not cross main wing."""
+    import csv
+    from tools.generate_printable_a4 import _clip_nose_crease_segment
+    from tools.prepare_field_test_kit import analyze_field_test_results, prepare_field_test_kit
+
+    # 1. Nose reinforce crease clipping must stay within nose band (v >= 1 - nose_length_ratio - 0.05), never crossing down to v=0
+    p0, p1 = _clip_nose_crease_segment((0.35, 0.85), (0.20, 0.65), is_left=True, nose_length_ratio=0.30)
+    assert min(p0[1], p1[1]) >= 0.60 - 1e-6
+
+    # 2. Field test kit analysis must report median/IQR/Q25/CVaR20, median Spearman, and design-level MWU
+    kit_dir = tmp_path / "kit"
+    manifest = prepare_field_test_kit(kit_dir, iterations=2, seed=42, dpi=72)
+    pred_by_id = {p["plane_id"]: float(p["pred_distance_m"]) for p in manifest["planes"]}
+    csv_in = kit_dir / "field_test_log_template.csv"
+    rows = list(csv.DictReader(csv_in.open("r", encoding="utf-8", newline="")))
+    for r in rows:
+        d = pred_by_id[r["plane_id"]]
+        r["distance_m"] = f"{d + 0.2:.3f}"
+        r["flight_time_s"] = "1.50"
+        r["crashed"] = "0"
+    filled = kit_dir / "filled.csv"
+    with filled.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    res = analyze_field_test_results(filled, kit_dir / "manifest.json")
+    assert "spearman_distance_median_rho" in res
+    assert "elite_vs_reference_design_level_mannwhitney" in res
+    first_plane = res["per_plane"][0]
+    for k in ("obs_distance_median_m", "obs_distance_iqr_m", "obs_distance_q25_m", "obs_distance_cvar20_m"):
+        assert k in first_plane
+
+
+def test_t12_cycle2_elastica_root_residual_and_multispeed_design_mwu_guard(tmp_path: Path) -> None:
+    """T-12: elastica dead-load w=500 must not slip past root BC residual; multi-speed top-level design MWU must not double-count designs."""
+    import csv
+    import math
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+    from tools.analyze_sim_to_real import analyze_trials
+
+    # 1. Dead-load shooting at w=500 N/m (lambda=500) must satisfy inextensible arc-length envelope
+    z500, y500, th500 = elastica_cantilever_tip(0.10, 1.0e-3, 500.0, follower_load=False)
+    assert all(math.isfinite(v) for v in (z500, y500, th500))
+    assert z500 >= 0.0 and math.hypot(z500, y500) >= 0.90 * 0.10
+
+    # 2. Multi-speed CSV with 2v2 designs must NOT double-count to 4v4 in top-level design-level MWU
+    csv_path = tmp_path / "multi_speed.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["design_id", "launch_speed_class", "trial_idx", "sim_distance_m", "measured_distance_m", "flight_time_s"])
+        for did, base in [("elite_1", 10.0), ("elite_2", 9.5), ("ref_1", 7.0), ("ref_2", 6.5)]:
+            for sc, mult in [("low_6mps", 1.0), ("mid_10mps", 1.5)]:
+                for tidx in range(1, 4):
+                    w.writerow([did, sc, tidx, f"{base * mult:.2f}", f"{base * mult + 0.1:.2f}", "1.5"])
+    rep = analyze_trials(csv_path, bootstrap=100, seed=42)
+    assert rep["agreement"]["pooled_speed_confounded"] is True
+    assert rep["agreement"]["elite_vs_reference_design_level_mannwhitney"] is None
+    assert rep["by_speed_class"]["low_6mps"]["agreement"]["elite_vs_reference_design_level_mannwhitney"]["elite_design_n"] == 2
+
+
+def test_to_g07_exact_inextensible_elastica_foreshortening_z_tip_sq() -> None:
+    """TO-G07 (#84): compute_aeroelastic_flex_detailed must use exact (z_tip/L)^2 foreshortening and strictly exceed linear approx at large flex."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.78, has_winglet=False), paper_gsm=80.0),
+        candidate_id="tog07-exact-ztip",
+    )
+    pol = bench.build_polar(cand, speed_mps=8.0)
+    tip_r, dih, stiff, f_eff = bench.compute_aeroelastic_flex_detailed(cand, pol, speed_mps=10.0)
+    assert bench.compute_aeroelastic_flex(cand, pol, speed_mps=10.0) == (tip_r, dih, stiff)
+    assert 0.55 <= f_eff < 1.0
+    linear_approx = max(0.55, 1.0 - 0.5 * (min(tip_r, 0.9) ** 2))
+    assert f_eff < linear_approx

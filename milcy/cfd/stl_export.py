@@ -188,6 +188,10 @@ def export_faces_to_stl(
         bmax = np.max(pts, axis=0)
         bucket_entries.setdefault(key, []).append((pts, n_canon, is_nose_keel, bmin, bmax))
 
+    if not math.isfinite(float(thickness_m)) or float(thickness_m) <= 0.0:
+        raise ValueError(f"thickness_m must be finite and > 0, got {thickness_m!r}")
+    if nose_thickness_m is not None and (not math.isfinite(float(nose_thickness_m)) or float(nose_thickness_m) <= 0.0):
+        raise ValueError(f"nose_thickness_m must be finite and > 0, got {nose_thickness_m!r}")
     base_t = max(float(thickness_m), 1.0e-4)
     layer_sep = max(1.05 * base_t, 0.00018)
     for bkey, raw_entries in bucket_entries.items():
@@ -279,8 +283,8 @@ def export_faces_to_stl(
     return {
         "stl_path": str(out_path),
         "triangle_count": len(all_tris),
-        "thickness_m": float(thickness_m),
-        "nose_thickness_m": float(nose_thickness_m) if nose_thickness_m is not None else float(thickness_m),
+        "thickness_m": float(base_t),
+        "nose_thickness_m": max(base_t, float(nose_thickness_m)) if nose_thickness_m is not None else float(base_t),
         "bbox_min_m": [float(x) for x in bbox_min],
         "bbox_max_m": [float(x) for x in bbox_max],
     }

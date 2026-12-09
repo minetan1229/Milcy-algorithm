@@ -744,9 +744,9 @@ def parse_openfoam_force_coeffs(
             and len(tail) >= 3
             and cd_mean > 0.0
             and abs(cl_mean) <= 5.0
-            and cd_std < 0.015
-            and cl_std < 0.03
-            and cm_pitch_std < 0.02
+            and cd_std < 0.005
+            and cl_std < 0.02
+            and cm_pitch_std < 0.015
         )
         else 0.0
     )
