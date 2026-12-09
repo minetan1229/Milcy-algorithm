@@ -149,10 +149,11 @@ def export_faces_to_stl(
             int(round(d_plane * 500.0)),
         )
         grp = str(getattr(face, "group", ""))
-        is_nose_keel = nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
-        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.005:
-            # Unify slightly V-tilted left/right center-keel layers into one symmetric z=0 stack
-            key = (0, 0, 20, 0)
+        is_rear_keel = grp.startswith(("body_", "keel_"))
+        is_nose_keel = nose_thickness_m is not None and (not is_rear_keel) and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
+        if (is_nose_keel or is_rear_keel) and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.005:
+            # Separate 2-layer rear body/keel from multi-ply nose stack so rear keel stays thin and z=0 symmetric
+            key = (0, 0, 20, 1 if is_rear_keel else 0)
             n_canon = np.array([0.0, 0.0, 1.0], dtype=float)
         bmin = np.min(pts, axis=0)
         bmax = np.max(pts, axis=0)
@@ -161,7 +162,7 @@ def export_faces_to_stl(
     base_t = max(float(thickness_m), 1.0e-4)
     layer_sep = max(1.05 * base_t, 0.00018)
     for bkey, raw_entries in bucket_entries.items():
-        if bkey == (0, 0, 20, 0):
+        if bkey in ((0, 0, 20, 0), (0, 0, 20, 1)):
             clusters = [[(e[0], e[1], e[2]) for e in raw_entries]]
         else:
             visited = [False] * len(raw_entries)

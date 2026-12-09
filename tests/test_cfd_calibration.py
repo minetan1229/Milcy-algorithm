@@ -248,7 +248,7 @@ def test_folded_nose_thickness_reflected_in_stl_and_vlm_drag(tmp_path: Path) -> 
 
     t3 = folded_nose_thickness_m(100.0, fold_count=3)
     t5 = folded_nose_thickness_m(100.0, fold_count=5)
-    assert t5 > t3 + 0.003
+    assert t5 > t3 + 0.002
 
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
@@ -271,4 +271,4 @@ def test_folded_nose_thickness_reflected_in_stl_and_vlm_drag(tmp_path: Path) -> 
     vlm_s = VLMSolver(device="cpu")
     p_thin = vlm_s.evaluate_mesh(folded3.faces, g3.cg_m, g3.planform_area_m2, g3.chord_m, g3.wingspan_m, nose_thickness_m=t3)
     p_thick = vlm_s.evaluate_mesh(folded3.faces, g3.cg_m, g3.planform_area_m2, g3.chord_m, g3.wingspan_m, nose_thickness_m=t5)
-    assert p_thick.cd0 > p_thin.cd0 + 0.003
+    assert p_thick.cd0 > p_thin.cd0 + 0.001
