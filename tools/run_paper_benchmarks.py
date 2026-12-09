@@ -42,7 +42,6 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.mutation import mutate_parametric_config
 
 
 def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
@@ -155,20 +154,50 @@ def _evaluate_top_robustness(
     return float(rep.overall_robustness_score)
 
 
+def _sample_uniform_random_config(rng: random.Random) -> ParametricOrigamiConfig:
+    """Sample uniformly across the declared parametric origami search box (pure A4 80gsm, 0g ballast)."""
+    elevon_l = rng.uniform(-4.0, 8.0)
+    elevon_r = (
+        elevon_l
+        if (rng.random() > 0.15)
+        else max(-4.0, min(8.0, elevon_l + rng.gauss(0.0, 0.3)))
+    )
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=rng.randint(3, 5),
+            taper_ratio=rng.uniform(0.45, 0.85),
+            nose_length_ratio=rng.uniform(0.22, 0.42),
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(
+            keel_depth_ratio=rng.uniform(0.06, 0.14),
+        ),
+        wing=ParametricWingSpec(
+            wingspan_ratio=rng.uniform(0.55, 0.88),
+            dihedral_deg=rng.uniform(0.0, 8.0),
+            elevon_left_deg=elevon_l,
+            elevon_right_deg=elevon_r,
+            winglet_angle_deg=rng.uniform(15.0, 80.0),
+            has_winglet=(rng.random() < 0.5),
+        ),
+        paper_gsm=80.0,
+        grain_angle_deg=0.0,
+    )
+
+
 def _run_random_search(
     iterations: int,
     seed: int,
     eval_benchmark: DeterministicFlightBenchmark,
     robustness_eval: RobustnessEvaluator,
 ) -> Dict[str, float]:
-    """Random-search baseline under identical archive and explicit evaluation counting."""
+    """Uniform random-search baseline over the declared search box under identical archive and evaluation counting."""
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
-    base = ParametricOrigamiConfig()
     eval_count = 0
     for idx in range(iterations):
-        cfg = mutate_parametric_config(base, mutation_rate=0.85, rng=rng)
+        cfg = _sample_uniform_random_config(rng)
         cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
         ok, _ = validate_tier0(cand)
         if not ok:
