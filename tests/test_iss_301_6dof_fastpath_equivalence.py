@@ -121,7 +121,8 @@ def test_iss301_cl_max_nan_and_pure_sideslip_fallback_parity() -> None:
     sc_nan = sim_sc.simulate(p_nan_clmax, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.2, dt=0.002)
     vc_nan = sim_vec.simulate(p_nan_clmax, mass_kg=m0, launch_speed_mps=8.0, inertia_kg_m2=in0, duration_s=0.2, dt=0.002)
     assert sc_nan.diverged is True and vc_nan.diverged is True
-    assert sc_nan.status == vc_nan.status == "diverged"
+    assert sc_nan.status == vc_nan.status == "invalid_input"
+    assert sc_nan.stability == vc_nan.stability == 0.0
     assert sc_nan.distance_m == vc_nan.distance_m == 0.0
 
     # Case B: Pure sideslip (vxy <= 1e-6 at launch: v_body=(0,0,4))
