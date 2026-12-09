@@ -765,5 +765,6 @@ def parse_openfoam_force_coeffs(
         "samples": float(len(tail)),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,
+        "cm_tail_std": cm_pitch_std,
         "converged": converged,
     }

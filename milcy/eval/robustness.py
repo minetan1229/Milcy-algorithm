@@ -10,6 +10,15 @@ from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stab
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
 
+STAGE4_DEFAULT_N_SPAN: int = 12
+STAGE4_DEFAULT_N_CHORD: int = 6
+
+
+def derive_stage4_flight_seeds(seed: int, count: int = 16) -> List[int]:
+    """Derive deterministic, disjoint per-flight seeds so adjacent experiment seeds do not overlap."""
+    base = int(seed)
+    return [int((base * 1009 + i * 37) & 0x7FFFFFFF) for i in range(int(count))]
+
 
 class RobustnessEvaluator:
     """Stress-tests top elites under Dryden turbulence, throw jitter, and high-pitch climb.
@@ -25,8 +34,8 @@ class RobustnessEvaluator:
         duration_s: Optional[float] = None,
         dt: Optional[float] = None,
         device: str = "auto",
-        n_span: int = 8,
-        n_chord: int = 4,
+        n_span: int = STAGE4_DEFAULT_N_SPAN,
+        n_chord: int = STAGE4_DEFAULT_N_CHORD,
     ) -> None:
         default_dur = 6.0 if duration_s is None else float(duration_s)
         default_dt = 0.002 if dt is None else float(dt)
@@ -78,7 +87,7 @@ class RobustnessEvaluator:
                 details={"error": "degenerate_vlm_mesh"},
             )
 
-        tip_ratio, flex_dih_deg, stiff_factor = self.benchmark.compute_aeroelastic_flex(
+        tip_ratio, flex_dih_deg, stiff_factor, foreshorten_eff = self.benchmark.compute_aeroelastic_flex_detailed(
             candidate, polar, speed_mps=10.0
         )
         if not (
@@ -106,7 +115,6 @@ class RobustnessEvaluator:
             if polar.cl_beta is not None
             else None
         )
-        foreshorten_eff = max(0.55, 1.0 - 0.5 * (min(tip_ratio, 0.9) ** 2))
         polar_flex = replace(
             polar,
             dihedral_deg=polar.dihedral_deg + flex_dih_deg,
@@ -163,7 +171,7 @@ class RobustnessEvaluator:
             (-0.8, -0.2, -0.8),
         ]
         gusts = [0.8] * 5 + [0.0] * 5 + [0.3, 0.3, 0.2, 0.2, 0.6, 0.6]
-        seeds = [seed + i for i in range(16)]
+        seeds = derive_stage4_flight_seeds(seed, 16)
 
         results = self.sim.simulate_batch(
             polars=polars,
@@ -208,8 +216,15 @@ class RobustnessEvaluator:
 
         # 3. High-pitch launch recovery (index 9)
         r_hi = results[9]
-        if r_hi.diverged or r_hi.crashed or r_hi.flight_time_s < 1.2:
+        if r_hi.diverged or r_hi.flight_time_s < 1.2:
             hi_recovery = 0.0
+        elif r_hi.crashed:
+            # Soften binary 0<->1 touchdown cliff when the airframe glides stably (>=5m) before a steep landing
+            hi_recovery = (
+                0.35 * max(0.0, min(1.0, r_hi.steady_glide_fraction))
+                if r_hi.distance_m >= 5.0
+                else 0.0
+            )
         else:
             hi_recovery = max(0.0, min(1.0, r_hi.steady_glide_fraction))
 

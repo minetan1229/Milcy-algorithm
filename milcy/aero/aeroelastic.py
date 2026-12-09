@@ -48,11 +48,14 @@ def orthotropic_spanwise_modulus(
         and math.isfinite(grain_angle_deg)
         and math.isfinite(nu_md_cd)
         and e_md_pa > 0.0
+        and anisotropy_ratio > 0.0
     ):
         return float("nan")
-    e_cd = e_md_pa / max(anisotropy_ratio, 1.0)
+    e_cd = e_md_pa / anisotropy_ratio
     # Poisson's ratio in the transverse direction
     nu_cd_md = nu_md_cd * (e_cd / e_md_pa)
+    if nu_md_cd * nu_cd_md >= 1.0:
+        return float("nan")
     # In-plane shear modulus approximation (Campbell)
     g_12 = math.sqrt(e_md_pa * e_cd) / (2.0 * (1.0 + math.sqrt(max(nu_md_cd * nu_cd_md, 0.0))))
 
@@ -60,7 +63,9 @@ def orthotropic_spanwise_modulus(
     phi = math.radians(grain_angle_deg + 90.0)
     c, s = math.cos(phi), math.sin(phi)
     inv_e = (c**4) / e_md_pa + (1.0 / g_12 - 2.0 * nu_md_cd / e_md_pa) * (s**2) * (c**2) + (s**4) / e_cd
-    return 1.0 / max(inv_e, 1.0e-30)
+    if not (math.isfinite(inv_e) and inv_e > 0.0):
+        return float("nan")
+    return 1.0 / inv_e
 
 
 # ---------------------------------------------------------------------------
@@ -202,4 +207,8 @@ def elastica_cantilever_tip(
     th_mid = 0.5 * (theta[:-1] + theta[1:])
     z_tip = float(np.sum(np.cos(th_mid) * ds))
     y_tip = float(np.sum(np.sin(th_mid) * ds))
-    return z_tip, y_tip, float(theta[-1])
+    th_end = float(theta[-1])
+    root_res = float(abs(thetas_sol[0]))
+    if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end) and math.isfinite(root_res)) or z_tip < 0.0 or root_res > 0.05:
+        return 0.0, sign_w * L, sign_w * half_pi
+    return z_tip, y_tip, th_end

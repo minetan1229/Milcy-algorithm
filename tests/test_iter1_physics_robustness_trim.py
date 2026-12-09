@@ -118,8 +118,7 @@ def test_stage4_robustness_penalizes_buckled_thin_paper_and_applies_foreshorteni
         candidate_id="iss204-120gsm",
     )
     pol_thin = bench.build_polar(c_thin, speed_mps=8.0, n_span=10, n_chord=5)
-    tip_r, _, stiff_expected = bench.compute_aeroelastic_flex(c_thin, pol_thin, speed_mps=10.0)
-    f_eff = max(0.55, 1.0 - 0.5 * (min(tip_r, 0.9) ** 2))
+    tip_r, _, stiff_expected, f_eff = bench.compute_aeroelastic_flex_detailed(c_thin, pol_thin, speed_mps=10.0)
 
     c_thin.metadata["tier0_valid"] = True
     c_stiff.metadata["tier0_valid"] = True

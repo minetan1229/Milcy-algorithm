@@ -111,6 +111,25 @@ def test_batched_4alpha_solve_matches_single_solve_alpha_to_machine_precision() 
         faces=faces, cg_m=g.cg_m, ref_area_m2=g.planform_area_m2,
         ref_chord_m=g.chord_m, ref_span_m=g.wingspan_m, speed_mps=8.0, n_span=10, n_chord=5,
     )
+    import math
+    from milcy.aero.aero_model import low_ar_cl_scale
+
+    alphas_rad = np.radians(alphas)
+    cl_slope_ref, cl0_ref = np.polyfit(alphas_rad, cls_ref, 1)
+    cm_slope_ref, cm0_ref = np.polyfit(alphas_rad, cms_ref, 1)
+    ar_safe = max((g.wingspan_m ** 2) / max(g.planform_area_m2, 1e-4), 0.2)
+    cal = solver.calibration
+    cl_scale = low_ar_cl_scale(ar_safe, cal.low_ar_cl_alpha_blend)
+    expected_cl_alpha = float(np.clip(cl_slope_ref * cl_scale, 0.3, 2.0 * math.pi))
+    expected_cl0 = float(cl0_ref) * cl_scale + float(cal.cl0_bias)
+    expected_cm_alpha = float(np.clip(cm_slope_ref * cl_scale + cal.x_ac_shift_c * expected_cl_alpha, -3.0, 1.0))
+    expected_cm0 = float(cm0_ref) * cl_scale + cal.cm0_bias + cal.x_ac_shift_c * expected_cl0
+    np.testing.assert_allclose(
+        [pol.cl_alpha, pol.cl0, pol.cm_alpha, pol.cm0],
+        [expected_cl_alpha, expected_cl0, expected_cm_alpha, expected_cm0],
+        rtol=1e-12,
+        atol=1e-12,
+    )
     # Verify high-fidelity benchmark also runs cleanly via single multi-speed VLM solve
     bench = DeterministicFlightBenchmark(device="cpu")
     res = bench.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
