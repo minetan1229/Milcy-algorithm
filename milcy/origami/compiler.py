@@ -102,15 +102,23 @@ def check_vertex_kawasaki_maekawa(
     n = len(sector_angles_deg)
     if n < 4 or n % 2 != 0 or len(fold_senses) != n:
         return False, False, 180.0
-    total_angle = sum(float(a) for a in sector_angles_deg)
-    if abs(total_angle - 360.0) > angle_tol_deg * 2.0:
+    if not (math.isfinite(float(angle_tol_deg)) and float(angle_tol_deg) >= 0.0):
+        return False, False, 180.0
+    angles = [float(a) for a in sector_angles_deg]
+    if any(not math.isfinite(a) or a <= 0.0 for a in angles):
+        return False, False, 180.0
+    total_angle = sum(angles)
+    if not (abs(total_angle - 360.0) <= angle_tol_deg * 2.0):
         return False, False, abs(total_angle - 360.0)
-    even_sum = sum(float(sector_angles_deg[i]) for i in range(0, n, 2))
-    odd_sum = sum(float(sector_angles_deg[i]) for i in range(1, n, 2))
+    even_sum = sum(angles[i] for i in range(0, n, 2))
+    odd_sum = sum(angles[i] for i in range(1, n, 2))
     kawasaki_err = max(abs(even_sum - 180.0), abs(odd_sum - 180.0))
-    kawasaki_ok = kawasaki_err <= angle_tol_deg
-    mv_diff = abs(sum(1 if s > 0 else -1 for s in fold_senses))
-    maekawa_ok = mv_diff == 2
+    kawasaki_ok = math.isfinite(kawasaki_err) and (kawasaki_err <= angle_tol_deg)
+    if any(isinstance(s, bool) or not math.isfinite(float(s)) or float(s) == 0.0 for s in fold_senses):
+        maekawa_ok = False
+    else:
+        mv_diff = abs(sum(1 if float(s) > 0.0 else -1 for s in fold_senses))
+        maekawa_ok = mv_diff == 2
     return kawasaki_ok, maekawa_ok, kawasaki_err
 
 

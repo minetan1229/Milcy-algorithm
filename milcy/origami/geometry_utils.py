@@ -45,21 +45,33 @@ def validate_flat_foldable_vertex(
         errors.append("assignments length must match sector_angles_rad")
         return False, errors
 
-    total_angle = sum(sector_angles_rad)
-    if abs(total_angle - 2.0 * math.pi) > tol_rad:
+    if not (math.isfinite(float(tol_rad)) and float(tol_rad) >= 0.0):
+        errors.append(f"invalid tolerance tol_rad={tol_rad}")
+        return False, errors
+
+    angles = [float(a) for a in sector_angles_rad]
+    if any(not math.isfinite(a) or a <= 0.0 for a in angles):
+        errors.append("all sector angles must be finite and strictly positive")
+        return False, errors
+
+    total_angle = sum(angles)
+    if not (abs(total_angle - 2.0 * math.pi) <= tol_rad):
         errors.append(f"non-developable vertex: sum(theta)={math.degrees(total_angle):.2f} deg != 360")
 
     # Kawasaki: sum of alternating angles = π (180 degrees)
     # For flat-foldable vertex with even number of creases:
     # sum(theta_0, theta_2, ...) = sum(theta_1, theta_3, ...) = π
-    even_sum = sum(sector_angles_rad[i] for i in range(0, n, 2))
-    odd_sum = sum(sector_angles_rad[i] for i in range(1, n, 2))
-    if abs(even_sum - math.pi) > tol_rad or abs(odd_sum - math.pi) > tol_rad:
+    even_sum = sum(angles[i] for i in range(0, n, 2))
+    odd_sum = sum(angles[i] for i in range(1, n, 2))
+    if not (abs(even_sum - math.pi) <= tol_rad and abs(odd_sum - math.pi) <= tol_rad):
         errors.append(f"Kawasaki violation: even sum={math.degrees(even_sum):.2f}, odd sum={math.degrees(odd_sum):.2f}, expected 180 each")
 
-    mv_diff = abs(sum(1 if a > 0 else -1 for a in assignments))
-    if mv_diff != 2:
-        errors.append(f"Maekawa violation: |M - V|={mv_diff} != 2")
+    if any(isinstance(a, bool) or not math.isfinite(float(a)) or float(a) == 0.0 for a in assignments):
+        errors.append("Maekawa violation: all fold assignments must be finite and non-zero (+1/-1)")
+    else:
+        mv_diff = abs(sum(1 if float(a) > 0.0 else -1 for a in assignments))
+        if mv_diff != 2:
+            errors.append(f"Maekawa violation: |M - V|={mv_diff} != 2")
 
     return len(errors) == 0, errors
 
