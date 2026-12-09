@@ -1183,3 +1183,88 @@ def test_t08_stl_export_thickness_symmetry_and_coplanar_overlap(tmp_path: Path) 
     export_faces_to_stl([f_outer, f_left], p_adj, thickness_m=0.001)
     ys_adj = sorted({round(float(l.split()[2]), 6) for l in p_adj.read_text(encoding="utf-8").splitlines() if l.strip().startswith("vertex ")})
     assert ys_adj == [-0.0005, 0.0005], f"Edge-adjacent wings were erroneously shifted: {ys_adj}"
+
+
+def test_t09_nelder_mead_asymmetric_boundary_and_max_iter_zero() -> None:
+    """T-09: Fix asymmetric elevon score inversion (S-03), projected boundary cost (S-07), and max_iter=0 / zero-width bounds (QF-05)."""
+    import pytest
+    from milcy.interfaces import EvaluationMetric, FlightBenchmarkResult
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    class _MockTrimBench(DeterministicFlightBenchmark):
+        def __init__(self) -> None:
+            super().__init__(device="cpu")
+
+        def _score_cand(self, cand: AircraftCandidate) -> FlightBenchmarkResult:
+            m = EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.8, 10.0, 1.5, True, False, False, "landed")
+            e = 0.5 * (cand.config.wing.elevon_left_deg + cand.config.wing.elevon_right_deg)
+            d = cand.config.wing.dihedral_deg
+            asym = abs(cand.config.wing.elevon_left_deg - cand.config.wing.elevon_right_deg)
+            sc = max(0.0, 0.85 - 0.05 * ((e - 2.0) ** 2 + (d - 4.0) ** 2) - 0.5 * asym)
+            res = FlightBenchmarkResult(m, m, composite_score=sc, valid=True)
+            cand.benchmark = res
+            return res
+
+        def evaluate_candidate(self, cand: AircraftCandidate) -> FlightBenchmarkResult:
+            return self._score_cand(cand)
+
+        def evaluate_batch(self, cands):
+            return [self._score_cand(c) for c in cands]
+
+    adapter = OrigamiAdapter()
+    bench = _MockTrimBench()
+
+    # 1. S-03: Asymmetric elevon input with high_fidelity=False must apply symmetric optimum without score inversion
+    c_asym = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=1.0, elevon_right_deg=3.0, dihedral_deg=4.0)),
+        candidate_id="t09-asym",
+    )
+    c_asym.benchmark = FlightBenchmarkResult(
+        EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.8, 10.0, 1.5, True, False, False, "landed"),
+        EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.8, 10.0, 1.5, True, False, False, "landed"),
+        composite_score=0.0,
+        valid=False,
+    )
+    nm = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=5, high_fidelity=False)
+    tr_asym = nm.optimize_trim(c_asym)
+    assert tr_asym.optimized_score >= tr_asym.initial_score
+    assert tr_asym.optimized_score == pytest.approx(0.85, abs=1.0e-9)
+    assert (c_asym.config.wing.elevon_left_deg, c_asym.config.wing.elevon_right_deg) == (2.0, 2.0)
+
+    # 2. S-07: Projected out-of-bounds evaluation must return pure feasible cost (-score), matching boundary evaluation
+    nm_bnd = NelderMeadTrimOptimizer(
+        adapter=adapter, benchmark=bench, max_iter=5, elevon_bounds=(-4.0, 8.0), dihedral_bounds=(0.0, 8.0)
+    )
+    c_bnd, pt_bnd, _ = nm_bnd._evaluate_point(8.0, 4.0, c_asym)
+    c_oob, pt_oob, _ = nm_bnd._evaluate_point(12.0, 4.0, c_asym)
+    assert pt_bnd == pt_oob == (8.0, 4.0)
+    assert c_oob == pytest.approx(c_bnd, abs=1.0e-12)
+
+    # 3a. QF-05: max_iter=0 must execute 0 iterations and preserve monotonicity
+    c_zero = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=2.0, elevon_right_deg=2.0, dihedral_deg=4.0)),
+        candidate_id="t09-maxiter0",
+    )
+    nm_zero = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=0)
+    tr_zero = nm_zero.optimize_trim(c_zero)
+    assert tr_zero.iterations == 0
+    assert tr_zero.optimized_score >= tr_zero.initial_score
+
+    # 3b. QF-05: Zero-width bounds with out-of-bounds initial config must evaluate single feasible point cleanly
+    c_zw = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(elevon_left_deg=45.0, elevon_right_deg=45.0, dihedral_deg=20.0)),
+        candidate_id="t09-zerowidth",
+    )
+    c_zw.benchmark = FlightBenchmarkResult(
+        EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.8, 10.0, 1.5, True, False, False, "landed"),
+        EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.8, 10.0, 1.5, True, False, False, "landed"),
+        composite_score=0.0,
+        valid=False,
+    )
+    nm_zw = NelderMeadTrimOptimizer(
+        adapter=adapter, benchmark=bench, max_iter=5, elevon_bounds=(2.0, 2.0), dihedral_bounds=(4.0, 4.0)
+    )
+    tr_zw = nm_zw.optimize_trim(c_zw)
+    assert tr_zw.optimized_score >= tr_zw.initial_score
+    assert tr_zw.optimized_score == pytest.approx(0.85, abs=1.0e-9)
+    assert (c_zw.config.wing.elevon_left_deg, c_zw.config.wing.elevon_right_deg, c_zw.config.wing.dihedral_deg) == (2.0, 2.0, 4.0)
