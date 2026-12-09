@@ -91,9 +91,14 @@ def elastica_cantilever_tip(
         (z_tip, y_tip, theta_tip_rad) where z is along the original span axis
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
-    L = max(float(semispan_m), 1.0e-6)
-    ei = max(float(ei_nm2), 1.0e-15)
+    raw_L = float(semispan_m)
+    raw_ei = float(ei_nm2)
     w = float(uniform_line_load_npm)
+    if not (math.isfinite(raw_L) and math.isfinite(raw_ei)) or math.isnan(w):
+        safe_L = max(raw_L, 1.0e-6) if math.isfinite(raw_L) else 1.0e-6
+        return safe_L, 0.0, 0.0
+    L = max(raw_L, 1.0e-6)
+    ei = max(raw_ei, 1.0e-15)
     n = max(8, int(n_steps))
     if abs(w) < 1.0e-15:
         return L, 0.0, 0.0
@@ -150,6 +155,9 @@ def elastica_cantilever_tip(
             n_cur = min(max_n_steps, n_cur * 2)
 
     # Dead vertical load: exact 1D shooting from free tip s=L (kappa=0, theta=theta_tip) to s=0 (theta(0)=0)
+    if not math.isfinite(w_abs):
+        return 0.0, sign_w * L, sign_w * 0.5 * math.pi
+
     def _shoot_dead(th_tip: float) -> Tuple[float, np.ndarray]:
         h = -ds
         th = th_tip
@@ -194,4 +202,7 @@ def elastica_cantilever_tip(
     th_mid = 0.5 * (theta[:-1] + theta[1:])
     z_tip = float(np.sum(np.cos(th_mid) * ds))
     y_tip = float(np.sum(np.sin(th_mid) * ds))
-    return z_tip, y_tip, float(theta[-1])
+    th_end = float(theta[-1])
+    if not (math.isfinite(z_tip) and math.isfinite(y_tip) and math.isfinite(th_end)) or z_tip < 0.0:
+        return 0.0, sign_w * L, sign_w * 0.5 * math.pi
+    return z_tip, y_tip, th_end

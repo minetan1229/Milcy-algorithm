@@ -1002,3 +1002,28 @@ def test_t06_deterministic_score_allowlist_and_tier0_grain_angle_zero() -> None:
     ok, reasons = validate_tier0(cand90)
     assert ok is False
     assert any("grain_angle_deg" in r for r in reasons)
+
+
+def test_t07_aeroelastic_nonfinite_and_deadload_guard_and_stl_thickness_validation(tmp_path: Path) -> None:
+    """T-07: elastica_cantilever_tip must handle inf/nan and high dead-load without ValueError/NaN/negative z_tip; export_faces_to_stl must reject thickness_m<=0."""
+    import math
+    import pytest
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+    from milcy.cfd.stl_export import export_candidate_to_stl
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    # 1. Dead-load inf/nan and extreme load lambda=2000 must return finite values with z_tip >= 0
+    z_inf, y_inf, th_inf = elastica_cantilever_tip(0.10, 1.0e-4, float("inf"), follower_load=False)
+    assert all(math.isfinite(v) for v in (z_inf, y_inf, th_inf)) and z_inf >= 0.0
+    z_nan, y_nan, th_nan = elastica_cantilever_tip(float("nan"), 1.0e-4, 1.0, follower_load=False)
+    assert all(math.isfinite(v) for v in (z_nan, y_nan, th_nan))
+    z_hi, y_hi, th_hi = elastica_cantilever_tip(0.10, 1.0e-5, 20.0, follower_load=False)
+    assert all(math.isfinite(v) for v in (z_hi, y_hi, th_hi)) and z_hi >= 0.0
+
+    # 2. export_faces_to_stl must reject negative/zero/non-finite thickness_m instead of returning false negative metadata
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="stl-thick")
+    with pytest.raises(ValueError, match="(?i)thickness"):
+        export_candidate_to_stl(cand, tmp_path, thickness_m=-0.005)
+    with pytest.raises(ValueError, match="(?i)thickness"):
+        export_candidate_to_stl(cand, tmp_path, thickness_m=0.0)
