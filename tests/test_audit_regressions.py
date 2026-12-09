@@ -979,3 +979,26 @@ def test_t05_surrogate_6dof_failure_feasibility_and_nelder_mead_unprojected_coor
     assert pt_oob == (10.0, 2.0)
     assert pt_bnd == (8.0, 2.0)
     assert cost_oob > cost_bnd
+
+
+def test_t06_deterministic_score_allowlist_and_tier0_grain_angle_zero() -> None:
+    """T-06: deterministic_score must reject inf max_altitude, negative launch_altitude, and non-allowlisted statuses; validate_tier0 must enforce grain_angle_deg==0."""
+    from milcy.interfaces import EvaluationMetric, ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+
+    base_kw = dict(
+        speed_mps=8.0, distance_m=10.0, flight_time_s=2.0, max_ld_ratio=6.0,
+        steady_glide_fraction=0.8, stability=0.9, max_altitude_m=1.6,
+        landed=True, crashed=False, diverged=False, status="landed", launch_altitude_m=1.5,
+    )
+    assert EvaluationMetric(**base_kw).deterministic_score > 0.0
+    assert EvaluationMetric(**{**base_kw, "max_altitude_m": float("inf")}).deterministic_score == 0.0
+    assert EvaluationMetric(**{**base_kw, "launch_altitude_m": -10.0}).deterministic_score == 0.0
+    for bad_status in ("rejected", "aeroelastic_buckled", "degenerate_mesh", "unknown_anomaly"):
+        assert EvaluationMetric(**{**base_kw, "status": bad_status}).deterministic_score == 0.0
+
+    # Tier-0 must reject grain_angle_deg=90.0 (strict longitudinal grain 0 deg SSOT)
+    cand90 = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(grain_angle_deg=90.0), candidate_id="grain-90")
+    ok, reasons = validate_tier0(cand90)
+    assert ok is False
+    assert any("grain_angle_deg" in r for r in reasons)
