@@ -292,3 +292,39 @@ def test_qa09_area_weighted_centroid_3d_handles_nonconvex_polygon() -> None:
     assert abs(centroid[0] - 5.0 / 6.0) < 1.0e-12
     assert abs(centroid[1] - 0.5) < 1.0e-12
     assert abs(centroid[2] - 5.0 / 6.0) < 1.0e-12
+
+
+def test_qa10_nelder_mead_applies_p0_improvement_and_guards_analytical_trim() -> None:
+    """QA-10: estimate_analytical_trim_elevon_deg must guard NaN/control-reversal, and optimize_trim must not discard improving p0."""
+    import dataclasses
+    from types import SimpleNamespace
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer, estimate_analytical_trim_elevon_deg
+
+    # 1. NaN mass_kg must return clamped current_elevon_deg (not fabricated midpoint/bound)
+    polar_ok = SimpleNamespace(ref_area_m2=0.025, cl_alpha=3.5, cl0=0.05, cl_max=1.1, cm0=-0.02, cm_alpha=-0.25)
+    e_nan = estimate_analytical_trim_elevon_deg(polar_ok, mass_kg=float("nan"), current_elevon_deg=1.5)
+    assert e_nan == 1.5, f"Expected current elevon 1.5 on NaN mass, got {e_nan}"
+
+    # 2. Control-reversal regime (eff_cm_de <= 1e-4) must skip update instead of flipping sign
+    polar_rev = SimpleNamespace(ref_area_m2=0.025, cl_alpha=2.0, cl0=0.0, cl_max=1.1, cm0=-0.05, cm_alpha=-1.2)
+    e_rev = estimate_analytical_trim_elevon_deg(polar_rev, mass_kg=0.005, current_elevon_deg=1.0)
+    assert e_rev == 1.0, f"Expected skipped update (1.0) under control reversal, got {e_rev}"
+
+    # 3. optimize_trim must apply p0_cand when p0 improves over incoming orig_score (same_fidelity=True)
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=1.0, device="cpu")
+    cfg = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(elevon_left_deg=12.0, elevon_right_deg=12.0, dihedral_deg=4.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="qa10-p0")
+    cand.benchmark = bench.evaluate(cand)
+    # Artificially set a lower valid incoming score to simulate p0 clamping improvement with max_iter=0
+    cand.benchmark = dataclasses.replace(cand.benchmark, composite_score=0.01)
+    opt = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, max_iter=0, max_restarts=0)
+    res = opt.optimize_trim(cand)
+    assert res.optimized_score >= res.initial_score
+    assert res.optimized_score > 0.01
+    assert abs(cand.config.wing.elevon_left_deg - res.optimal_elevon_deg) < 1.0e-6

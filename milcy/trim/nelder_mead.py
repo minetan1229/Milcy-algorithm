@@ -32,23 +32,36 @@ def estimate_analytical_trim_elevon_deg(
     gravity: float = 9.80665,
 ) -> float:
     """Analytically invert Cm(alpha_trim) = 0 at steady-glide CL with CL_delta_e coupling."""
-    s_ref = max(float(getattr(polar, "ref_area_m2", 0.02)), 1.0e-4)
-    cl_alpha = max(float(getattr(polar, "cl_alpha", 2.0)), 0.3)
-    cl0 = float(getattr(polar, "cl0", 0.0))
-    cl_max = max(float(getattr(polar, "cl_max", 0.9)), 0.2)
-    cm0 = float(getattr(polar, "cm0", 0.0))
-    cm_alpha = float(getattr(polar, "cm_alpha", -0.2))
+    safe_cur = _clamp(float(current_elevon_deg), elevon_bounds[0], elevon_bounds[1])
+    raw_vals = (
+        float(mass_kg), float(speed_mps), float(rho), float(gravity),
+        float(cm_delta_e_per_deg), float(cl_delta_e_per_deg),
+        float(getattr(polar, "ref_area_m2", 0.02)),
+        float(getattr(polar, "cl_alpha", 2.0)),
+        float(getattr(polar, "cl0", 0.0)),
+        float(getattr(polar, "cl_max", 0.9)),
+        float(getattr(polar, "cm0", 0.0)),
+        float(getattr(polar, "cm_alpha", -0.2)),
+    )
+    if not all(math.isfinite(v) for v in raw_vals) or raw_vals[0] <= 0.0 or raw_vals[1] <= 0.0 or raw_vals[2] <= 0.0:
+        return safe_cur
+    s_ref = max(raw_vals[6], 1.0e-4)
+    cl_alpha = max(raw_vals[7], 0.3)
+    cl0 = raw_vals[8]
+    cl_max = max(raw_vals[9], 0.2)
+    cm0 = raw_vals[10]
+    cm_alpha = raw_vals[11]
 
-    q_dyn = 0.5 * rho * max(speed_mps, 1.0) ** 2
-    cl_req = _clamp((max(mass_kg, 1.0e-4) * gravity) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
+    q_dyn = 0.5 * raw_vals[2] * max(raw_vals[1], 1.0) ** 2
+    cl_req = _clamp((max(raw_vals[0], 1.0e-4) * raw_vals[3]) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
     alpha_trim_rad = (cl_req - cl0) / cl_alpha
     cm_at_trim = cm0 + cm_alpha * alpha_trim_rad
     # Coupled control effectiveness accounting for CL_delta_e shift of alpha_trim
-    eff_cm_de = cm_delta_e_per_deg - (cm_alpha / cl_alpha) * cl_delta_e_per_deg
-    if eff_cm_de < 1.0e-4:
-        eff_cm_de = max(cm_delta_e_per_deg, 1.0e-4)
+    eff_cm_de = raw_vals[4] - (cm_alpha / cl_alpha) * raw_vals[5]
+    if eff_cm_de <= 1.0e-4:
+        return safe_cur
     delta_e = -cm_at_trim / eff_cm_de
-    return _clamp(current_elevon_deg + delta_e, elevon_bounds[0], elevon_bounds[1])
+    return _clamp(safe_cur + delta_e, elevon_bounds[0], elevon_bounds[1])
 
 
 class NelderMeadTrimOptimizer:
@@ -277,7 +290,7 @@ class NelderMeadTrimOptimizer:
         )
         simplex_best_score = float(p0_cand.benchmark.composite_score) if (p0_valid and p0_cand.benchmark is not None) else 0.0
         if same_fidelity:
-            initial_score = max(orig_score, simplex_best_score)
+            initial_score = orig_score
         elif orig_matches_p0:
             initial_score = simplex_best_score
         else:
