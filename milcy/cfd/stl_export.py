@@ -59,21 +59,30 @@ def _polygon_to_shell_triangles(
     bot = pts - half_t * normal[None, :]
 
     tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-    # Fan triangulation for top (+normal) and bottom (-normal, reversed winding)
-    for k in range(1, m - 1):
-        nt = _unit_normal(top[0], top[k], top[k + 1])
+    # Mirror-symmetric triangulation for top (+normal) and bottom (-normal, reversed winding)
+    if m == 3:
+        cap_pairs = [(top[0], top[1], top[2], bot[0], bot[2], bot[1])]
+    else:
+        c_top = np.mean(top, axis=0)
+        c_bot = np.mean(bot, axis=0)
+        cap_pairs = [
+            (c_top, top[k], top[(k + 1) % m], c_bot, bot[(k + 1) % m], bot[k])
+            for k in range(m)
+        ]
+    for ta, tb, tc, ba, bb, bc in cap_pairs:
+        nt = _unit_normal(ta, tb, tc)
         if float(np.linalg.norm(nt)) > 0.5:
             if float(np.dot(nt, normal)) < 0.0:
-                tris.append((-nt, top[0], top[k + 1], top[k]))
+                tris.append((-nt, ta, tc, tb))
             else:
-                tris.append((nt, top[0], top[k], top[k + 1]))
+                tris.append((nt, ta, tb, tc))
 
-        nb = _unit_normal(bot[0], bot[k + 1], bot[k])
+        nb = _unit_normal(ba, bb, bc)
         if float(np.linalg.norm(nb)) > 0.5:
             if float(np.dot(nb, -normal)) < 0.0:
-                tris.append((-nb, bot[0], bot[k], bot[k + 1]))
+                tris.append((-nb, ba, bc, bb))
             else:
-                tris.append((nb, bot[0], bot[k + 1], bot[k]))
+                tris.append((nb, ba, bb, bc))
 
     # Side-wall closing quads along perimeter edges with exact geometric outward normal (edge x normal)
     for k in range(m):
