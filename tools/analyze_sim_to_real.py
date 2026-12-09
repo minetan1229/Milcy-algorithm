@@ -18,6 +18,7 @@ import csv
 import json
 import math
 import platform
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -33,12 +34,7 @@ if _REPO_ROOT not in sys.path:
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.eval.robustness import RobustnessEvaluator
-from milcy.interfaces import (
-    ParametricKeelSpec,
-    ParametricNoseSpec,
-    ParametricOrigamiConfig,
-    ParametricWingSpec,
-)
+from milcy.interfaces import ParametricOrigamiConfig
 from milcy.origami.adapter import OrigamiAdapter
 from tools.run_paper_benchmarks import reference_hand_designs
 
@@ -81,15 +77,26 @@ def _build_provenance(command: Optional[str] = None) -> Dict[str, str]:
 
 
 def _config_from_dict(raw: Dict[str, Any]) -> ParametricOrigamiConfig:
-    nose = raw.get("nose", {})
-    keel = raw.get("keel", {})
-    wing = raw.get("wing", {})
-    return ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(**nose) if isinstance(nose, dict) else ParametricNoseSpec(),
-        keel=ParametricKeelSpec(**keel) if isinstance(keel, dict) else ParametricKeelSpec(),
-        wing=ParametricWingSpec(**wing) if isinstance(wing, dict) else ParametricWingSpec(),
-        paper_gsm=float(raw.get("paper_gsm", 100.0)),
-    )
+    return ParametricOrigamiConfig.from_dict(raw)
+
+
+_G_MPS2 = 9.80665
+_SPEED_CLASS_MPS = {"low_6ms": 6.0, "mid_10ms": 10.0}
+
+
+def _speed_mps_for_class(speed_class: str) -> Optional[float]:
+    if speed_class in _SPEED_CLASS_MPS:
+        return _SPEED_CLASS_MPS[speed_class]
+    m = re.search(r"(\d+(?:\.\d+)?)ms", speed_class.lower())
+    return float(m.group(1)) if m else None
+
+
+def _specific_energy_height_m(launch_height_m: float, speed_class: str) -> float:
+    h0 = max(float(launch_height_m), 1.0e-3)
+    v0 = _speed_mps_for_class(speed_class)
+    if v0 is None:
+        return h0
+    return h0 + (v0 * v0) / (2.0 * _G_MPS2)
 
 
 def _load_additional_elites(path: Path) -> Dict[str, ParametricOrigamiConfig]:
@@ -282,8 +289,13 @@ def _summarize_stratum(
     comp_medians: List[float] = []
     all_trial_sim: List[float] = []
     all_trial_meas: List[float] = []
+    sim_energy_grs: List[float] = []
+    meas_energy_gr_means: List[float] = []
+    meas_energy_gr_medians: List[float] = []
     elite_trials: List[float] = []
     ref_trials: List[float] = []
+    elite_design_medians: List[float] = []
+    ref_design_medians: List[float] = []
 
     for gkey in sorted(by_group.keys()):
         recs = by_group[gkey]
@@ -296,6 +308,9 @@ def _summarize_stratum(
         s_mean = float(np.mean(s_arr))
         did = str(recs[0]["design_id"])
         sc = str(recs[0]["launch_speed_class"])
+        he_arr = [_specific_energy_height_m(h, sc) for h in h_arr]
+        sim_egr = float(np.mean([s / he for s, he in zip(s_arr, he_arr)]))
+        meas_egr_stats = _summarize_1d([m / he for m, he in zip(m_arr, he_arr)])
         entry: Dict[str, Any] = {
             "design_id": did,
             "launch_speed_class": sc,
@@ -308,6 +323,9 @@ def _summarize_stratum(
             "bias_m": m_stats["mean"] - s_mean,
             "effective_glide_ratio_mean": gr_stats["mean"],
             "effective_glide_ratio_median": gr_stats["median"],
+            "sim_energy_glide_ratio": sim_egr,
+            "measured_energy_glide_ratio_mean": meas_egr_stats["mean"],
+            "measured_energy_glide_ratio_median": meas_egr_stats["median"],
         }
         crash_flags = [bool(r["crash_or_roll_divergence"]) for r in recs if r.get("crash_or_roll_divergence") is not None]
         if crash_flags:
@@ -333,10 +351,15 @@ def _summarize_stratum(
         meas_medians.append(m_stats["median"])
         all_trial_sim.extend(s_arr)
         all_trial_meas.extend(m_arr)
+        sim_energy_grs.append(sim_egr)
+        meas_energy_gr_means.append(meas_egr_stats["mean"])
+        meas_energy_gr_medians.append(meas_egr_stats["median"])
         if did.startswith("ref_"):
             ref_trials.extend(m_arr)
+            ref_design_medians.append(m_stats["median"])
         else:
             elite_trials.extend(m_arr)
+            elite_design_medians.append(m_stats["median"])
 
     sim_vec = np.asarray(sim_means, dtype=float)
     meas_mean_vec = np.asarray(meas_means, dtype=float)
@@ -367,17 +390,52 @@ def _summarize_stratum(
                 "p_value": float(cs_res.pvalue) if math.isfinite(float(cs_res.pvalue)) else 1.0,
             }
 
-    elite_vs_ref: Optional[Dict[str, float]] = None
+    elite_vs_ref_design: Optional[Dict[str, Any]] = None
+    if len(elite_design_medians) >= 2 and len(ref_design_medians) >= 2:
+        n_e, n_r = len(elite_design_medians), len(ref_design_medians)
+        mw_du, mw_dp = mannwhitneyu(elite_design_medians, ref_design_medians, alternative="two-sided")
+        min_p = min(1.0, 2.0 / float(math.comb(n_e + n_r, n_e)))
+        elite_vs_ref_design = {
+            "unit": "design",
+            "u_statistic": float(mw_du),
+            "p_value": float(mw_dp),
+            "elite_design_n": n_e,
+            "reference_design_n": n_r,
+            "elite_design_median_m": float(np.median(elite_design_medians)),
+            "reference_design_median_m": float(np.median(ref_design_medians)),
+            "min_achievable_two_sided_p": min_p,
+            "underpowered_for_alpha_0_05": bool(min_p >= 0.05),
+        }
+
+    elite_vs_ref: Optional[Dict[str, Any]] = None
     if len(elite_trials) >= 2 and len(ref_trials) >= 2:
         mw_u, mw_p = mannwhitneyu(elite_trials, ref_trials, alternative="two-sided")
         elite_vs_ref = {
+            "unit": "trial_pooled_legacy",
+            "pseudoreplication_warning": True,
             "u_statistic": float(mw_u),
             "p_value": float(mw_p),
             "elite_n": float(len(elite_trials)),
             "reference_n": float(len(ref_trials)),
             "elite_median_m": float(np.median(elite_trials)),
             "reference_median_m": float(np.median(ref_trials)),
+            "design_level": elite_vs_ref_design,
         }
+
+    sim_egr_vec = np.asarray(sim_energy_grs, dtype=float)
+    meas_egr_vec = np.asarray(meas_energy_gr_means, dtype=float)
+    meas_egr_med_vec = np.asarray(meas_energy_gr_medians, dtype=float)
+    egr_sp_res = spearmanr(sim_egr_vec, meas_egr_vec)
+    egr_sp_rho = float(egr_sp_res.statistic) if math.isfinite(float(egr_sp_res.statistic)) else 0.0
+    egr_sp_p = float(egr_sp_res.pvalue) if math.isfinite(float(egr_sp_res.pvalue)) else 1.0
+    egr_ci_lo, egr_ci_hi, egr_valid_boot = _bootstrap_spearman_ci(
+        sim_egr_vec, meas_egr_vec, n_bootstrap=bootstrap, seed=seed
+    )
+    egr_sp_med_res = spearmanr(sim_egr_vec, meas_egr_med_vec)
+    egr_sp_med_rho = float(egr_sp_med_res.statistic) if math.isfinite(float(egr_sp_med_res.statistic)) else 0.0
+    egr_kt_res = kendalltau(sim_egr_vec, meas_egr_vec, variant="b")
+    egr_kt_tau = float(egr_kt_res.statistic) if math.isfinite(float(egr_kt_res.statistic)) else 0.0
+    egr_kt_p = float(egr_kt_res.pvalue) if math.isfinite(float(egr_kt_res.pvalue)) else 1.0
 
     agreement: Dict[str, Any] = {
         "spearman": {
@@ -388,15 +446,30 @@ def _summarize_stratum(
             "valid_bootstrap_samples": valid_boot,
             "median_rho": sp_med_rho,
         },
+        "energy_normalized_spearman": {
+            "metric": "energy_normalized_glide_ratio_R_over_hE",
+            "rho": egr_sp_rho,
+            "p_value": egr_sp_p,
+            "ci_95_low": egr_ci_lo,
+            "ci_95_high": egr_ci_hi,
+            "valid_bootstrap_samples": egr_valid_boot,
+            "median_rho": egr_sp_med_rho,
+        },
         "kendall_tau_b": {
             "tau_b": kt_tau,
             "p_value": kt_p,
+        },
+        "energy_normalized_kendall_tau_b": {
+            "metric": "energy_normalized_glide_ratio_R_over_hE",
+            "tau_b": egr_kt_tau,
+            "p_value": egr_kt_p,
         },
         "bland_altman_design": _bland_altman(sim_vec, meas_mean_vec),
         "bland_altman_trial": _bland_altman(trial_sim_vec, trial_meas_vec),
         "errors_design": _error_metrics(sim_vec, meas_mean_vec),
         "errors_trial": _error_metrics(trial_sim_vec, trial_meas_vec),
         "composite_score_spearman": comp_corr,
+        "elite_vs_reference_design_mannwhitney": elite_vs_ref_design,
         "elite_vs_reference_mannwhitney": elite_vs_ref,
     }
     return {
@@ -470,6 +543,31 @@ def analyze_trials(
     else:
         strat_groups = {f"{did}@{sc}": recs for (did, sc), recs in by_stratum.items()}
         top_summary = _summarize_stratum(strat_groups, bootstrap=bootstrap, seed=seed)
+        ag_top = top_summary["agreement"]
+        ag_top["raw_pooled_distance_spearman"] = {
+            **ag_top["spearman"],
+            "simpson_paradox_warning": True,
+        }
+        ag_top["spearman"] = {
+            **ag_top["energy_normalized_spearman"],
+            "simpson_paradox_mitigated": True,
+        }
+        ag_top["kendall_tau_b"] = {
+            **ag_top["energy_normalized_kendall_tau_b"],
+            "simpson_paradox_mitigated": True,
+        }
+        per_sc_rho = {
+            sc: float(by_speed_class[sc]["agreement"]["spearman"]["rho"])
+            for sc in speed_classes
+            if sc in by_speed_class
+        }
+        rho_vals = list(per_sc_rho.values())
+        ag_top["stratified_spearman_summary"] = {
+            "per_speed_class_rho": per_sc_rho,
+            "mean_within_stratum_rho": float(np.mean(rho_vals)) if rho_vals else 0.0,
+            "min_within_stratum_rho": float(np.min(rho_vals)) if rho_vals else 0.0,
+            "max_within_stratum_rho": float(np.max(rho_vals)) if rho_vals else 0.0,
+        }
 
     per_design = top_summary["per_design"]
     agreement = top_summary["agreement"]
