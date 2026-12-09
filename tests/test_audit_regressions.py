@@ -1053,3 +1053,34 @@ def test_audit10_spearman_rejects_nonfinite_and_short_inputs_and_kfold_bounds() 
     assert 0.0 <= metrics["cv_cd_rmse"] < 0.05
     assert 0.0 <= metrics["cv_cm_rmse"] < 0.05
     assert metrics["cv_ld_spearman_rho"] > 0.80
+
+
+def test_audit11_asme_gci_divergent_and_refit_preserves_21_cases(tmp_path) -> None:
+    """AUDIT-11 (PRA-01/PRA-02): Divergent ASME GCI must mark gci_valid=False with None extrapolation; refit preserves all 21 cases."""
+    from pathlib import Path
+    from tools.calibrate_from_openfoam import refit_from_openfoam_report
+    from tools.run_openfoam_vv_suite import compute_asme_gci
+
+    # Divergent C_D sequence (R = 17.245 >= 1.0): must NOT report extrapolated_fine or gci_fine_pct
+    div = compute_asme_gci(
+        f_coarse=0.0333442989,
+        f_medium=0.0332776380,
+        f_fine=0.0321280557,
+        r32=1.8126,
+        r21=1.4515,
+    )
+    assert div["convergence_type"] == "divergent"
+    assert div["gci_valid"] is False
+    assert div["extrapolated_fine"] is None
+    assert div["gci_fine_pct"] is None
+
+    # refit_from_openfoam_report must preserve all 21 cases (5 legacy + 2 low-AR airframes)
+    report_path = Path(__file__).resolve().parents[1] / "docs" / "data" / "openfoam_calibration_report.json"
+    res = refit_from_openfoam_report(
+        report_path,
+        output_report_path=tmp_path / "refit.json",
+        write_config=False,
+    )
+    assert len(res["cases"]) == 21
+    assert res["ar_domain"]["measured_suite_ar_range"][0] < 0.75
+    assert res["ar_domain"]["uncovered_low_ar_range"][1] <= 0.75

@@ -159,6 +159,7 @@ def compute_asme_gci(
             "rel_diff_med_fine_pct": 0.0,
             "extrapolated_fine": float(f_fine),
             "gci_fine_pct": 0.0,
+            "gci_valid": True,
         }
 
     r_ratio: Optional[float] = (e21 / e32) if abs(e32) > 1.0e-15 else None
@@ -202,9 +203,15 @@ def compute_asme_gci(
             fs = 3.0
             p_used = 2.0
 
-    denom_p = max((r21 ** p_used) - 1.0, 1.0e-9)
-    extrap_fine = float(((r21 ** p_used) * f_fine - f_medium) / denom_p)
-    gci_fine_pct = float(fs * ea21 / denom_p * 100.0)
+    if conv_type == "divergent":
+        extrap_fine: Optional[float] = None
+        gci_fine_pct: Optional[float] = None
+        gci_valid = False
+    else:
+        denom_p = max((r21 ** p_used) - 1.0, 1.0e-9)
+        extrap_fine = round(float(((r21 ** p_used) * f_fine - f_medium) / denom_p), 6)
+        gci_fine_pct = round(float(fs * ea21 / denom_p * 100.0), 4)
+        gci_valid = True
 
     return {
         "coarse": float(f_coarse),
@@ -220,8 +227,9 @@ def compute_asme_gci(
         "p_used": round(p_used, 6),
         "Fs": float(fs),
         "rel_diff_med_fine_pct": round(ea21 * 100.0, 4),
-        "extrapolated_fine": round(extrap_fine, 6),
-        "gci_fine_pct": round(gci_fine_pct, 4),
+        "extrapolated_fine": extrap_fine,
+        "gci_fine_pct": gci_fine_pct,
+        "gci_valid": gci_valid,
     }
 
 
@@ -583,9 +591,12 @@ def run_task_yplus(
     }
     vv_report.setdefault("cases", {})["grid_yplus_refined"] = entry
 
-    ref_fine = vv_report.get("cases", {}).get("grid_fine")
+    cases_map = vv_report.get("cases", {})
+    ref_key = "grid_medium_asme" if "grid_medium_asme" in cases_map else "grid_fine"
+    ref_fine = cases_map.get(ref_key)
     if ref_fine:
         vv_report["yplus_sensitivity_vs_grid_fine"] = {
+            "reference_case": ref_key,
             "d_cl": round(cfd["cl"] - float(ref_fine["cl"]), 6),
             "d_cd": round(cfd["cd"] - float(ref_fine["cd"]), 6),
             "d_cm_pitch": round(cfd["cm_pitch"] - float(ref_fine["cm_pitch"]), 6),
@@ -1044,6 +1055,7 @@ def run_task_low_ar(
         "ar_domain": {
             **CALIBRATION_AR_DOMAIN_META,
             "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
+            "uncovered_low_ar_range": [0.632, round(min(measured_ars), 3)] if (measured_ars and min(measured_ars) > 0.632) else [],
         },
         "total_cfd_cases": len(points),
         "skipped_unconverged_count": 0,

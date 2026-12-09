@@ -402,6 +402,7 @@ def run_openfoam_calibration(
     ar_domain_meta = {
         **CALIBRATION_AR_DOMAIN_META,
         "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
+        "uncovered_low_ar_range": [0.632, round(min(measured_ars), 3)] if (measured_ars and min(measured_ars) > 0.632) else [],
     }
     report = {
         "provenance": _build_provenance(),
@@ -456,7 +457,10 @@ def refit_from_openfoam_report(
     points: List[CFDCalibrationPoint] = []
     case_logs: List[Dict[str, Any]] = []
 
-    for cid, cfg, sweeps in _default_calibration_suite():
+    from tools.run_openfoam_vv_suite import low_ar_suite
+
+    suite_specs = list(_default_calibration_suite()) + list(low_ar_suite())
+    for cid, cfg, sweeps in suite_specs:
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
         geom = cand.geometry
         if geom is None:
@@ -559,6 +563,7 @@ def refit_from_openfoam_report(
     ar_domain_meta = {
         **CALIBRATION_AR_DOMAIN_META,
         "measured_suite_ar_range": [round(min(measured_ars), 3), round(max(measured_ars), 3)] if measured_ars else [],
+        "uncovered_low_ar_range": [0.632, round(min(measured_ars), 3)] if (measured_ars and min(measured_ars) > 0.632) else [],
     }
     report = {
         "provenance": _build_provenance(),
