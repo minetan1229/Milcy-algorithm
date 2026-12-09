@@ -39,6 +39,7 @@ python -m milcy.cli --iterations 20 --seed 42
 | `tools/run_paper_benchmarks.py` | 多シード比較・アブレーション実験（`docs/data/paper_benchmarks.json` / `.md`）を実行 |
 | `tools/run_openfoam_vv_suite.py` | OpenFOAM 格子収束（ASME V&V 20 GCI）・$y^+$・非定常 PIMPLE・低 AR 検証スイートを実行 |
 | `tools/analyze_sim_to_real.py` | A4 実機 Sim-to-Real 飛行試験テンプレート生成および層別統計解析を実行 |
+| `tools/prepare_field_test_kit.py` | A4 実機フィールドテストキット（5 機体 1:1 展開図・計測 CSV・統計解析）を生成・集計 |
 
 ## ドキュメント
 
