@@ -43,6 +43,7 @@ from milcy.interfaces import (
     ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter, check_uncut_continuity, validate_tier0
+from milcy.origami.genome import fold_genome
 from milcy.search.engine import MAPElitesEngine
 from milcy.search.grid import MAPElitesGridArchive
 from tools.generate_printable_a4 import render_a4_printable_sheet
@@ -115,6 +116,10 @@ def _select_five_field_test_candidates(
         ok, _ = validate_tier0(e)
         if not ok:
             continue
+        folded_e = e._folded_cache[1] if getattr(e, "_folded_cache", None) is not None else fold_genome(e.raw_genome, paper_gsm=e.config.paper_gsm)  # type: ignore[attr-defined]
+        ok_uncut, gap_m, _ = check_uncut_continuity(folded_e.pattern, allow_elevon_slit=False)
+        if not ok_uncut or gap_m > 1.0e-4:
+            continue
         rob_rep = rob.evaluate(e, seed=seed)
         e.metadata["robustness_score"] = float(rob_rep.overall_robustness_score)
         pid = f"milcy_elite_{elite_idx}"
@@ -146,6 +151,13 @@ def _select_five_field_test_candidates(
         if cfg_sig in seen_cfgs:
             continue
         cand = adapter.compile_candidate(fb_cfg, candidate_id=f"milcy_elite_{elite_idx}")
+        ok_fb, _ = validate_tier0(cand)
+        if not ok_fb:
+            continue
+        folded_fb = cand._folded_cache[1] if getattr(cand, "_folded_cache", None) is not None else fold_genome(cand.raw_genome, paper_gsm=fb_cfg.paper_gsm)  # type: ignore[attr-defined]
+        ok_uncut_fb, gap_fb, _ = check_uncut_continuity(folded_fb.pattern, allow_elevon_slit=False)
+        if not ok_uncut_fb or gap_fb > 1.0e-4:
+            continue
         bench.evaluate_candidate(cand)
         rob_rep = rob.evaluate(cand, seed=seed)
         cand.metadata["robustness_score"] = float(rob_rep.overall_robustness_score)

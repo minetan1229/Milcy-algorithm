@@ -135,15 +135,19 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
     keel = config.get("keel", {})
     wing = config.get("wing", {})
 
-    keel_depth_ratio = float(keel.get("keel_depth_ratio", 0.08))
     raw_keel_height_m = geometry.get("keel_height_m")
     if raw_keel_height_m is not None and float(raw_keel_height_m) > 0.0:
         keel_mm = round(float(raw_keel_height_m) * 1000.0, 1)
     else:
-        keel_mm = round(keel_depth_ratio * 210.0 * 0.5, 1)
+        span_ratio = max(0.5, min(0.9, float(wing.get("wingspan_ratio", 0.58))))
+        keel_half_u = 0.5 - max(0.30, min(0.48, 0.30 + 0.18 * span_ratio))
+        keel_mm = round(keel_half_u * 210.0, 1)
 
     if stored_macros:
-        badge_map = {1: "①", 2: "②", 3: "③", 4: "④", 5: "⑤", 6: "⑥", 7: "⑦", 8: "⑧", 9: "⑨", 10: "⑩"}
+        badge_map = {
+            1: "①", 2: "②", 3: "③", 4: "④", 5: "⑤", 6: "⑥",
+            7: "⑦", 8: "⑧", 9: "⑨", 10: "⑩", 11: "⑪", 12: "⑫",
+        }
         instructions = []
         for m in stored_macros:
             s_idx = m.get("step_index", 1)

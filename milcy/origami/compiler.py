@@ -47,6 +47,37 @@ def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
     return (max(0.0, min(1.0, float(pt[0]))), max(0.0, min(1.0, float(pt[1]))))
 
 
+def _clip_uv_segment(
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+) -> Tuple[Tuple[float, float], Tuple[float, float]]:
+    """Clip UV segment to [0, 1]^2 via Liang-Barsky, preserving exact line direction (0 deg rotation)."""
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx = x1 - x0
+    dy = y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p_val, q_val in ((-dx, x0), (dx, 1.0 - x0), (-dy, y0), (dy, 1.0 - y0)):
+        if abs(p_val) <= 1.0e-15:
+            if q_val < 0.0:
+                return _clip_uv_point(p0), _clip_uv_point(p1)
+        else:
+            r = q_val / p_val
+            if p_val < 0.0:
+                if r > t1:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return _clip_uv_point(p0), _clip_uv_point(p1)
+                if r < t1:
+                    t1 = r
+    c0 = (max(0.0, min(1.0, x0 + t0 * dx)), max(0.0, min(1.0, y0 + t0 * dy)))
+    c1 = (max(0.0, min(1.0, x0 + t1 * dx)), max(0.0, min(1.0, y0 + t1 * dy)))
+    return c0, c1
+
+
 def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
@@ -522,8 +553,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (
@@ -855,8 +884,9 @@ class ParametricOrigamiCompiler:
             )
             c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
             b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
+            raw_tk_p0 = matvec3(m_crn, (b6[0], b6[1], 1.0))[:2]
+            raw_tk_p1 = matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2]
+            tk_p0, tk_p1 = _clip_uv_segment(raw_tk_p0, raw_tk_p1)
             m_crn_r = make_reflection_matrix(
                 p.crease_r[0],
                 (p.crease_r[1][0] - p.crease_r[0][0], p.crease_r[1][1] - p.crease_r[0][1]),
@@ -865,8 +895,9 @@ class ParametricOrigamiCompiler:
             )
             cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
             b6_r = (p.keel_offset_u + 0.02, b6[1])
-            tk_r1 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2])
-            tk_r0 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2])
+            raw_tk_r1 = matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2]
+            raw_tk_r0 = matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2]
+            tk_r0, tk_r1 = _clip_uv_segment(raw_tk_r0, raw_tk_r1)
             creases.extend([
                 Crease(
                     key="nose_tuck_l",
