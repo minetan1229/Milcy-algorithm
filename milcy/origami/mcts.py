@@ -144,16 +144,20 @@ class MCTSOrigamiGenerator:
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
-            ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.55, base.nose.nose_length_ratio + 0.03)))),
+            ("nose_extended", replace(base, nose=replace(base.nose, nose_length_ratio=min(0.42, base.nose.nose_length_ratio + 0.03)))),
             ("nose_shortened", replace(base, nose=replace(base.nose, nose_length_ratio=max(0.22, base.nose.nose_length_ratio - 0.03)))),
             # Phase 2 Keel variations
             ("keel_deeper", replace(base, keel=replace(base.keel, keel_depth_ratio=min(0.14, base.keel.keel_depth_ratio + 0.02)))),
             ("keel_shallower", replace(base, keel=replace(base.keel, keel_depth_ratio=max(0.06, base.keel.keel_depth_ratio - 0.02)))),
-            # Phase 3 Wing variations
+            # Phase 3 Wing, elevon & winglet variations
             ("wing_higher_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=min(0.88, base.wing.wingspan_ratio + 0.06)))),
             ("wing_lower_aspect", replace(base, wing=replace(base.wing, wingspan_ratio=max(0.55, base.wing.wingspan_ratio - 0.06)))),
             ("wing_more_dihedral", replace(base, wing=replace(base.wing, dihedral_deg=min(8.0, base.wing.dihedral_deg + 1.5)))),
             ("wing_less_dihedral", replace(base, wing=replace(base.wing, dihedral_deg=max(0.0, base.wing.dihedral_deg - 1.5)))),
+            ("elevon_up", replace(base, wing=replace(base.wing, elevon_left_deg=min(10.0, base.wing.elevon_left_deg + 2.0), elevon_right_deg=min(10.0, base.wing.elevon_right_deg + 2.0)))),
+            ("elevon_down", replace(base, wing=replace(base.wing, elevon_left_deg=max(-6.0, base.wing.elevon_left_deg - 2.0), elevon_right_deg=max(-6.0, base.wing.elevon_right_deg - 2.0)))),
+            ("winglet_toggle", replace(base, wing=replace(base.wing, has_winglet=not base.wing.has_winglet))),
+            ("winglet_steeper", replace(base, wing=replace(base.wing, winglet_angle_deg=min(80.0, base.wing.winglet_angle_deg + 10.0)))),
         ]
 
         for desc, cfg in raw_variations:
@@ -175,7 +179,7 @@ class MCTSOrigamiGenerator:
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
         best_candidates: List[Tuple[float, AircraftCandidate]] = []
 
-        for _ in range(iterations):
+        for _ in range(max(0, int(iterations))):
             curr = root
             while curr.children:
                 curr = max(curr.children, key=lambda c: c.ucb1)
@@ -202,13 +206,21 @@ class MCTSOrigamiGenerator:
         best_candidates.sort(key=lambda item: item[0], reverse=True)
         unique_results: List[AircraftCandidate] = []
         seen_keys: Set[Tuple[Any, ...]] = set()
-        for _, cand in best_candidates:
-            key = _config_key(cand.config)
-            if key not in seen_keys:
+        seen_coarse: Set[Tuple[Any, ...]] = set()
+        for pass_idx in (0, 1):
+            for _, cand in best_candidates:
+                if len(unique_results) >= top_k:
+                    break
+                c = cand.config
+                key = _config_key(c)
+                if key in seen_keys:
+                    continue
+                coarse = (int(c.nose.fold_count), round(c.wing.wingspan_ratio, 2), round(c.nose.nose_length_ratio, 2), round(c.wing.elevon_left_deg, 1), bool(c.wing.has_winglet))
+                if pass_idx == 0 and coarse in seen_coarse:
+                    continue
                 seen_keys.add(key)
+                seen_coarse.add(coarse)
                 unique_results.append(cand)
-            if len(unique_results) >= top_k:
-                break
 
         if not unique_results:
             fallback = self.adapter.compile_candidate(ParametricOrigamiConfig())

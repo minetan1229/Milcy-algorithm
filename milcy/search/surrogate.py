@@ -33,7 +33,7 @@ def extract_config_features(
     feats = [
         (float(nose.fold_count) - 3.0) / 2.0,
         float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
-        (float(nose.nose_length_ratio) + 0.5 * (float(getattr(nose, "taper_ratio", 0.65)) - 0.65) - 0.22) / 0.20,
+        (float(nose.nose_length_ratio) - 0.22) / 0.20,
         float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
         (float(keel.keel_depth_ratio) - 0.06) / 0.08,
         (float(wing.wingspan_ratio) - 0.55) / 0.33,
@@ -59,12 +59,14 @@ class RBFSurrogateModel:
 
     def __init__(
         self,
-        length_scale: float = 0.65,
+        length_scale: Optional[float] = None,
         noise_var: float = 0.05,
         min_samples: int = 12,
         max_samples: int = 256,
     ) -> None:
-        self.length_scale = max(float(length_scale), 1.0e-3)
+        self._adaptive_length_scale = length_scale is None
+        self._base_length_scale = max(float(1.5 if length_scale is None else length_scale), 1.0e-3)
+        self.length_scale = self._base_length_scale
         self.noise_var = max(float(noise_var), 1.0e-5)
         self.min_samples = max(4, int(min_samples))
         self.max_samples = max(self.min_samples, int(max_samples))
@@ -137,6 +139,14 @@ class RBFSurrogateModel:
         self._y_std = y_std if y_std > 1.0e-6 else 1.0
         y_norm = (y - self._y_mean) / self._y_std
 
+        if self._adaptive_length_scale and X.shape[0] >= 2:
+            xx = np.sum(X * X, axis=1, keepdims=True)
+            sq = np.maximum(xx + xx.T - 2.0 * (X @ X.T), 0.0)
+            dists = np.sqrt(sq[np.triu_indices(X.shape[0], k=1)])
+            pos = dists[(dists > 1.0e-9) & np.isfinite(dists)]
+            self.length_scale = max(float(np.median(pos)), 0.25) if pos.size > 0 else self._base_length_scale
+        else:
+            self.length_scale = self._base_length_scale
         K = self._kernel(X, X)
         K[np.diag_indices_from(K)] += self.noise_var
         try:
