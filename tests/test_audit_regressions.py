@@ -1648,3 +1648,51 @@ def test_to_g07_exact_inextensible_elastica_foreshortening_z_tip_sq() -> None:
     assert 0.55 <= f_eff < 1.0
     linear_approx = max(0.55, 1.0 - 0.5 * (min(tip_r, 0.9) ** 2))
     assert f_eff < linear_approx
+
+
+def test_iss84_elastica_foreshortening_small_large_and_monotonicity() -> None:
+    """#84: confirm small-deflection (z_tip/L)^2 scaling, bounded large-deflection projection, and monotonic flex scaling."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+
+    # 1. Small deflection (stiff wing, low speed): second-order foreshortening close to 1.0
+    stiff_cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.60, has_winglet=False), paper_gsm=160.0),
+        candidate_id="iss84-small",
+    )
+    stiff_pol = bench.build_polar(stiff_cand, speed_mps=4.0)
+    tip_s, dih_s, _, f_small = bench.compute_aeroelastic_flex_detailed(stiff_cand, stiff_pol, speed_mps=4.0)
+    assert 0.0 <= tip_s < 0.10
+    assert 0.98 < f_small <= 1.0
+
+    # 2. Large deflection / buckling (thin wing, high speed): bounded projection at floor 0.55
+    flex_cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.80, has_winglet=False), paper_gsm=45.0),
+        candidate_id="iss84-large",
+    )
+    flex_pol = bench.build_polar(flex_cand, speed_mps=10.0)
+    tip_l, dih_l, _, f_large = bench.compute_aeroelastic_flex_detailed(flex_cand, flex_pol, speed_mps=16.0)
+    assert tip_l > tip_s
+    assert dih_l >= dih_s
+    assert 0.55 <= f_large < f_small
+
+    # 3. Monotonic induced-drag scaling (1/f_eff) and effective dihedral shift across decreasing paper stiffness
+    prev_dih = -1.0
+    prev_inv_f = 0.0
+    for gsm in (160.0, 100.0, 80.0, 60.0):
+        cand = adapter.compile_candidate(
+            ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.72, has_winglet=False), paper_gsm=gsm),
+            candidate_id=f"iss84-gsm-{int(gsm)}",
+        )
+        pol = bench.build_polar(cand, speed_mps=8.0)
+        _, dih, _, f_eff = bench.compute_aeroelastic_flex_detailed(cand, pol, speed_mps=10.0)
+        assert 0.55 <= f_eff <= 1.0
+        inv_f = 1.0 / f_eff
+        assert dih >= prev_dih - 1e-9
+        assert inv_f >= prev_inv_f - 1e-9
+        prev_dih = dih
+        prev_inv_f = inv_f
