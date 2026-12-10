@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Tuple
 
 from milcy.interfaces import (
     AircraftCandidate,
@@ -119,7 +120,11 @@ class NelderMeadTrimOptimizer:
         base_candidate: AircraftCandidate,
     ) -> Tuple[float, Tuple[float, float], AircraftCandidate]:
         """Evaluate projected (elevon, dihedral) and return (cost, feasible_pt, candidate)."""
-        clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
+        clamped_e, clamped_d, _ = self._project(elevon, dihedral)
+        pt_key = (clamped_e, clamped_d)
+        cache = getattr(self, "_eval_cache", None)
+        if cache is not None and pt_key in cache:
+            return cache[pt_key]
         new_wing = ParametricWingSpec(
             wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
             dihedral_deg=clamped_d,
@@ -143,7 +148,10 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
-            return (1.0 + barrier_penalty, (float(elevon), float(dihedral)), cand)
+            res_fail = (1.0, pt_key, cand)
+            if cache is not None:
+                cache[pt_key] = res_fail
+            return res_fail
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
         else:
@@ -156,8 +164,10 @@ class NelderMeadTrimOptimizer:
         )
         # Returned coordinates are already projected onto the feasible box, so store pure
         # feasible cost (-score) to avoid penalizing boundary optima relative to worse interior points.
-        cost = -score
-        return cost, (clamped_e, clamped_d), cand
+        res_ok = (-score, pt_key, cand)
+        if cache is not None:
+            cache[pt_key] = res_ok
+        return res_ok
 
     def _build_simplex(
         self,
@@ -188,10 +198,16 @@ class NelderMeadTrimOptimizer:
             return [item, item, item]
         pts = [p0, p1, p2]
         if hasattr(self.benchmark, "evaluate_batch"):
-            compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
+            cache = getattr(self, "_eval_cache", None)
+            slots: List[Optional[Tuple[float, Tuple[float, float], AircraftCandidate]]] = [None] * len(pts)
+            pending: List[Tuple[int, Tuple[float, float], AircraftCandidate, bool]] = []
             valid_cands: List[AircraftCandidate] = []
-            for e_val, d_val in pts:
-                ce, cd_val, bpen = self._project(e_val, d_val)
+            for idx, (e_val, d_val) in enumerate(pts):
+                ce, cd_val, _ = self._project(e_val, d_val)
+                pt_key = (ce, cd_val)
+                if cache is not None and pt_key in cache:
+                    slots[idx] = cache[pt_key]
+                    continue
                 new_wing = ParametricWingSpec(
                     wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
                     dihedral_deg=cd_val,
@@ -215,7 +231,7 @@ class NelderMeadTrimOptimizer:
                     cand.metadata["tier0_reasons"] = list(reasons)
                 else:
                     valid_cands.append(cand)
-                compiled.append((bpen, (ce, cd_val), cand, is_ok))
+                pending.append((idx, pt_key, cand, is_ok))
             if valid_cands:
                 if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
                     for vc in valid_cands:
@@ -224,15 +240,17 @@ class NelderMeadTrimOptimizer:
                         )
                 else:
                     self.benchmark.evaluate_batch(valid_cands)
-            simplex_out: List[Tuple[float, Tuple[float, float], AircraftCandidate]] = []
-            for bpen, pt_v, cand, is_ok in compiled:
+            for idx, pt_v, cand, is_ok in pending:
                 if not is_ok:
-                    simplex_out.append((1.0 + bpen, pt_v, cand))
+                    item = (1.0, pt_v, cand)
                 else:
                     bench = cand.benchmark
                     sc = bench.composite_score if (bench and bench.valid and math.isfinite(bench.composite_score)) else 0.0
-                    simplex_out.append((-sc, pt_v, cand))
-            return simplex_out
+                    item = (-sc, pt_v, cand)
+                slots[idx] = item
+                if cache is not None:
+                    cache[pt_v] = item
+            return [s for s in slots if s is not None]
         c0, v0, cand0 = self._evaluate_point(p0[0], p0[1], base_candidate)
         c1, v1, cand1 = self._evaluate_point(p1[0], p1[1], base_candidate)
         c2, v2, cand2 = self._evaluate_point(p2[0], p2[1], base_candidate)
@@ -259,8 +277,6 @@ class NelderMeadTrimOptimizer:
             )
             else 0.0
         )
-        simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
-        p0_cand = simplex[0][2]
         orig_matches_p0 = (
             abs(candidate.config.wing.elevon_left_deg - e0) <= 1.0e-9
             and abs(candidate.config.wing.elevon_right_deg - e0) <= 1.0e-9
@@ -272,6 +288,14 @@ class NelderMeadTrimOptimizer:
         if self.high_fidelity:
             prev_lat = str(candidate.metadata.get("vlm_polar", {}).get("high_fidelity_lattice", ""))
             same_fidelity = prev_lat == f"{self.n_span}x{self.n_chord}"
+        eval_cache: Dict[Tuple[float, float], Tuple[float, Tuple[float, float], AircraftCandidate]] = {}
+        if orig_matches_p0 and same_fidelity and candidate.benchmark is not None:
+            orig_ok_pre, _ = validate_tier0(candidate)
+            if orig_ok_pre and candidate.geometry is not None and candidate.metadata.get("tier0_valid") is not False:
+                eval_cache[(e0, d0)] = (-orig_score, (e0, d0), candidate)
+        self._eval_cache: Optional[Dict[Tuple[float, float], Tuple[float, Tuple[float, float], AircraftCandidate]]] = eval_cache
+        simplex = self._build_simplex(e0, d0, scale=0.12, base_candidate=candidate)
+        p0_cand = simplex[0][2]
         p0_ok, p0_reasons = validate_tier0(p0_cand)
         p0_valid = (
             p0_ok and p0_cand.geometry is not None and p0_cand.metadata.get("tier0_valid") is not False
@@ -303,11 +327,17 @@ class NelderMeadTrimOptimizer:
         e_analytical = e0
         if self.max_iter > 0 and not zero_width and candidate.geometry is not None and candidate.metadata.get("tier0_valid", False):
             try:
-                polar = (
-                    self.benchmark.build_polar(candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
-                    if self.high_fidelity
-                    else self.benchmark.build_polar(candidate, speed_mps=8.0)
-                )
+                p0_meta = p0_cand.metadata.get("vlm_polar", {}) if (orig_matches_p0 and p0_valid and p0_cand.geometry is not None) else {}
+                polar: Any
+                if isinstance(p0_meta, dict) and p0_cand.geometry is not None and {"cl0", "cl_alpha", "cm0", "cm_alpha"} <= p0_meta.keys():
+                    s_ref = p0_cand.geometry.planform_area_m2 or p0_cand.geometry.wing_area_m2
+                    polar = SimpleNamespace(valid=True, ref_area_m2=s_ref, cl0=p0_meta["cl0"], cl_alpha=p0_meta["cl_alpha"], cm0=p0_meta["cm0"], cm_alpha=p0_meta["cm_alpha"])
+                else:
+                    polar = (
+                        self.benchmark.build_polar(candidate, speed_mps=8.0, n_span=self.n_span, n_chord=self.n_chord)
+                        if self.high_fidelity
+                        else self.benchmark.build_polar(candidate, speed_mps=8.0)
+                    )
                 if polar.valid:
                     # Estimate airframe-specific dCm0/d(elevon_deg) and dCL0/d(elevon_deg) from initial simplex
                     cm_de = 0.0080
@@ -336,8 +366,10 @@ class NelderMeadTrimOptimizer:
             except Exception:
                 e_analytical = e0
 
+        ana_item: Optional[Tuple[float, Tuple[float, float], AircraftCandidate]] = None
         if abs(e_analytical - e0) > 0.25:
             c_ana, v_ana, cand_ana = self._evaluate_point(e_analytical, d0, candidate)
+            ana_item = (c_ana, v_ana, cand_ana)
             # Replace a d==d0 vertex so the 2D simplex never collapses collinearly
             same_d_indices = [idx for idx, item in enumerate(simplex) if abs(item[1][1] - d0) < 1.0e-6]
             target_idx = max(same_d_indices, key=lambda idx: simplex[idx][0]) if same_d_indices else len(simplex) - 1
@@ -368,7 +400,8 @@ class NelderMeadTrimOptimizer:
             ),
         ]
 
-        global_best = min(simplex, key=lambda item: item[0])
+        best_pool = list(simplex) + ([ana_item] if ana_item is not None else [])
+        global_best = min(best_pool, key=lambda item: item[0])
 
         for _ in range(0 if zero_width else self.max_iter):
             iterations += 1
@@ -503,6 +536,7 @@ class NelderMeadTrimOptimizer:
             reported_dihedral = clamped_best_dihedral
             reported_score = final_score
 
+        self._eval_cache = None
         return TrimResult(
             candidate_id=candidate.candidate_id,
             optimal_elevon_deg=reported_elevon,
