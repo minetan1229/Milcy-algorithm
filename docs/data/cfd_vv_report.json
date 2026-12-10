@@ -368,7 +368,8 @@
     "yplus_avg_before": 3.841,
     "yplus_avg_after": 4.274079,
     "yplus_max_before": 26.816,
-    "yplus_max_after": 39.12718
+    "yplus_max_after": 39.12718,
+    "comparison_caveat": "Cross-snapshot comparison: grid_fine (490,209 cells) and grid_yplus_refined (1,155,538 cells) differ in surface refinement levels and geometry rebuild; within the same ASME snapshot, grid_medium_asme (cl=0.161797) vs grid_yplus_refined (cl=0.162336) differs by d_cl=+0.000540."
   },
   "gci_asme_summary": {
     "fine_grid_used": "grid_yplus_refined",
@@ -403,7 +404,7 @@
       "R": 17.245211793451656,
       "convergence_type": "divergent",
       "p_obs": null,
-      "p_used": 2.0,
+      "p_used": null,
       "Fs": 3.0,
       "rel_diff_med_fine_pct": 3.5781,
       "extrapolated_fine": null,

@@ -746,6 +746,12 @@ class VLMSolver:
         wake_mat: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, float, float, float]:
         """Solve panel circulations at a single alpha with body-axis (-X) trailing wake and mutual bound induction."""
+        if (
+            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
+            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
+            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
+        ):
+            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
         alpha = math.radians(float(alpha_deg))
         wake_dir = (-1.0, 0.0, 0.0)
         v_solve = float(speed_mps) if float(speed_mps) > 1.0e-6 else 1.0

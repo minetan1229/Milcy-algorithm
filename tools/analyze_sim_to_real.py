@@ -680,10 +680,10 @@ def analyze_trials(
         )
         if "stratified_spearman_summary" in agreement:
             ss = agreement["stratified_spearman_summary"]
-            sc_parts = ", ".join(f"`{k}`: $\rho={v:.4f}$" for k, v in ss["per_speed_class_rho"].items())
+            sc_parts = ", ".join(f"`{k}`: $\\rho={v:.4f}$" for k, v in ss["per_speed_class_rho"].items())
             md_lines.append(
                 f"- **Speed-Stratified Within-Stratum Spearman (Simpson's paradox guard):** {sc_parts} "
-                f"(mean $\rho = {ss['mean_within_stratum_rho']:.4f}$)"
+                f"(mean $\\rho = {ss['mean_within_stratum_rho']:.4f}$)"
             )
         if report["design_count"] < 5:
             md_lines.append(

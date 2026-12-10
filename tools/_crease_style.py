@@ -131,13 +131,12 @@ def resolve_step_crease_style(
             raw_mtn = float(wing_cfg.elevon_left_deg) >= 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        if True:
-            for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
-                if grp == "wing" and "winglet" in key:
-                    continue
-                if grp in key and grp in badge_map:
-                    badge = badge_map[grp]
-                    break
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "gusset", "elevon", "wing"):
+            if grp == "wing" and "winglet" in key:
+                continue
+            if grp in key and grp in badge_map:
+                badge = badge_map[grp]
+                break
     return is_mtn, badge, name
 
 
