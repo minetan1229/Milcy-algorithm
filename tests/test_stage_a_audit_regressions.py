@@ -86,3 +86,47 @@ def test_t002_csg_union_stl_has_zero_degenerate_normals_and_watertight_edges(tmp
     assert zero_n == 0
     assert sum(1 for c in edge_counts.values() if c == 1) == 0
     assert sum(1 for c in edge_counts.values() if c > 2) == 0
+
+
+def test_t003_6dof_polar_guards_and_vlm_nonfinite_vertices() -> None:
+    """T003: 6DoF rejects invalid/anti-damped/negative-cd0/None polars; VLM rejects non-finite vertices."""
+    from dataclasses import replace
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.aero.vlm import VLMPolar, VLMSolver
+
+    sim = LightweightFlight6DoF(device="cpu")
+    base = VLMPolar(
+        cl0=0.15, cl_alpha=2.8, cm0=0.02, cm_alpha=-0.35, cd0=0.05, induced_k=0.18,
+        cl_max=0.95, stall_alpha_deg=18.0, panel_count=32,
+        ref_area_m2=0.025, ref_chord_m=0.18, ref_span_m=0.16,
+        static_margin_norm=0.12, dihedral_deg=4.0, elevon_deg=2.0, valid=True,
+    )
+    ok_res = sim.simulate_batch([base], [0.005], [8.0], duration_s=1.0)[0]
+    assert ok_res.status != "invalid_input" and ok_res.distance_m > 0.0
+
+    # Inviscid cd0_const=0.0 boundary must pass
+    inviscid_p = replace(base, cd0_const=0.0, cd0_lam=0.03, cd0_re_form=0.02)
+    inv_res = sim.simulate_batch([inviscid_p], [0.005], [8.0], duration_s=1.0)[0]
+    assert inv_res.status != "invalid_input" and inv_res.distance_m > 0.0
+
+    # Invalid polars must be rejected cleanly without raising TypeError
+    for bad_polar in (
+        replace(base, valid=False),
+        replace(base, cm_alpha_dot=2.0),
+        replace(base, cd0_lam=-0.5),
+        replace(base, cd0_lam=float("nan")),
+        replace(base, cd0_re_form=-0.01),
+        replace(base, cd0_const=-0.01),
+        replace(base, cm_q=None),  # type: ignore[arg-type]
+    ):
+        res = sim.simulate_batch([bad_polar], [0.005], [8.0], duration_s=1.0)[0]
+        assert res.status == "invalid_input" and res.crashed is True
+
+    # VLM must reject NaN/Inf vertices with valid=False
+    bad_face = type("_F", (), {
+        "poly3d": [(0.0, 0.0, 0.0), (0.1, 0.0, float("nan")), (0.0, 0.0, 0.1)],
+        "group": "wing_r",
+    })()
+    vlm = VLMSolver()
+    pol = vlm.evaluate_mesh([bad_face], cg_m=(0.05, 0.0, 0.0), ref_area_m2=0.02, ref_chord_m=0.15, ref_span_m=0.15)
+    assert pol.valid is False

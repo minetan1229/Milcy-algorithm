@@ -112,6 +112,8 @@ def _triangulate_faces(
     if not tri_list:
         return np.empty((0, 3, 3), dtype=float), np.empty((0, 3), dtype=float), np.empty((0,), dtype=float)
     tris = np.asarray(tri_list, dtype=float)
+    if not np.all(np.isfinite(tris)):
+        return np.empty((0, 3, 3), dtype=float), np.empty((0, 3), dtype=float), np.empty((0,), dtype=float)
     e1 = tris[:, 1, :] - tris[:, 0, :]
     e2 = tris[:, 2, :] - tris[:, 0, :]
     n_vec = np.empty_like(e1)
@@ -1037,6 +1039,11 @@ class VLMSolver:
                 for spd in speeds
             ]
 
+        for _f in faces:
+            _poly = getattr(_f, "poly3d", None)
+            if _poly:
+                if not np.all(np.isfinite(np.asarray(_poly, dtype=float))):
+                    return _make_invalid_polars(0)
         if (
             not speeds
             or not all(math.isfinite(float(spd)) and float(spd) > 0.0 for spd in speeds)

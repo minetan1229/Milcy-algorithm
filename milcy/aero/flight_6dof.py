@@ -244,8 +244,29 @@ class LightweightFlight6DoF:
             g_i = float(gusts_in[i])
             inert_i = inertias_kg_m2[i] if inertias_kg_m2 is not None else None
             prod_i = inertia_products_kg_m2[i] if inertia_products_kg_m2 is not None else None
+            _opt_cd0_parts = (
+                getattr(p_i, "cd0_lam", None),
+                getattr(p_i, "cd0_re_form", None),
+                getattr(p_i, "cd0_const", None),
+            )
+            _req_polar_vals = (
+                p_i.ref_area_m2, p_i.ref_chord_m, p_i.ref_span_m,
+                p_i.cl0, p_i.cl_alpha, p_i.cm0, p_i.cm_alpha, p_i.cd0,
+                p_i.induced_k, p_i.cl_max, p_i.stall_alpha_deg,
+                p_i.static_margin_norm, p_i.dihedral_deg,
+                p_i.cl_roll0, p_i.cn_yaw0, p_i.cn_beta, p_i.cy_beta,
+                getattr(p_i, "polhamus_kv", 0.0),
+                getattr(p_i, "polhamus_cm_coeff", 0.08),
+                getattr(p_i, "cm_q", -0.95),
+                getattr(p_i, "cm_alpha_dot", -0.20),
+                getattr(p_i, "cl_p", -0.50),
+                getattr(p_i, "cn_r", -0.22),
+                getattr(p_i, "ref_speed_mps", 8.0),
+                getattr(p_i, "cd0_re_exp", 0.35),
+            )
             ok_i = (
-                math.isfinite(m_i) and m_i > 0.0
+                getattr(p_i, "valid", True) is True
+                and math.isfinite(m_i) and m_i > 0.0
                 and math.isfinite(v_i) and 0.0 <= v_i <= 1.0e4
                 and math.isfinite(alt_i) and alt_i > 0.0
                 and math.isfinite(float(pitches_in[i]))
@@ -253,36 +274,28 @@ class LightweightFlight6DoF:
                 and math.isfinite(float(yaws_in[i]))
                 and math.isfinite(g_i) and g_i >= 0.0
                 and all(math.isfinite(float(wc)) for wc in w_i)
-                and math.isfinite(float(p_i.ref_area_m2)) and float(p_i.ref_area_m2) > 0.0
-                and math.isfinite(float(p_i.ref_chord_m)) and float(p_i.ref_chord_m) > 0.0
-                and math.isfinite(float(p_i.ref_span_m)) and float(p_i.ref_span_m) > 0.0
                 and all(
-                    math.isfinite(float(val))
-                    for val in (
-                        p_i.cl0, p_i.cl_alpha, p_i.cm0, p_i.cm_alpha, p_i.cd0,
-                        p_i.induced_k, p_i.cl_max, p_i.stall_alpha_deg,
-                        p_i.static_margin_norm, p_i.dihedral_deg,
-                        p_i.cl_roll0, p_i.cn_yaw0, p_i.cn_beta, p_i.cy_beta,
-                        getattr(p_i, "polhamus_kv", 0.0),
-                        getattr(p_i, "polhamus_cm_coeff", 0.08),
-                        getattr(p_i, "cm_q", -0.95),
-                        getattr(p_i, "cm_alpha_dot", -0.20),
-                        getattr(p_i, "cl_p", -0.50),
-                        getattr(p_i, "cn_r", -0.22),
-                        getattr(p_i, "ref_speed_mps", 8.0),
-                        getattr(p_i, "cd0_re_exp", 0.35),
-                    )
+                    val is not None and not isinstance(val, (bool, np.bool_)) and math.isfinite(float(val))
+                    for val in _req_polar_vals
                 )
+                and float(p_i.ref_area_m2) > 0.0
+                and float(p_i.ref_chord_m) > 0.0
+                and float(p_i.ref_span_m) > 0.0
                 and float(p_i.cd0) >= 0.0
                 and float(p_i.induced_k) >= 0.0
                 and abs(float(p_i.static_margin_norm)) <= 5.0
-                and (p_i.cl_beta is None or math.isfinite(float(p_i.cl_beta)))
-                and (getattr(p_i, "cl_p", -0.50) is None or float(getattr(p_i, "cl_p", -0.50)) <= 0.0)
-                and (getattr(p_i, "cm_q", -0.95) is None or float(getattr(p_i, "cm_q", -0.95)) <= 0.0)
-                and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
-                and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
-                and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
-                and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
+                and (p_i.cl_beta is None or (not isinstance(p_i.cl_beta, (bool, np.bool_)) and math.isfinite(float(p_i.cl_beta))))
+                and float(getattr(p_i, "cl_p", -0.50)) <= 0.0
+                and float(getattr(p_i, "cm_q", -0.95)) <= 0.0
+                and float(getattr(p_i, "cm_alpha_dot", -0.20)) <= 0.0
+                and float(getattr(p_i, "cn_r", -0.22)) <= 0.0
+                and float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0
+                and all(
+                    part is None or (not isinstance(part, (bool, np.bool_)) and math.isfinite(float(part)) and float(part) >= 0.0)
+                    for part in _opt_cd0_parts
+                )
+                and (inert_i is None or all(iv is not None and math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
+                and (prod_i is None or all(pv is not None and math.isfinite(float(pv)) for pv in prod_i))
             )
             if ok_i:
                 valid_idx.append(i)
