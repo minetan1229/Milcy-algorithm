@@ -339,3 +339,42 @@ class RBFSurrogateModel:
         r2 = 1.0 - float(np.sum((yt - yp) ** 2)) / max(1.0e-12, float(np.sum((yt - float(np.mean(yt))) ** 2)))
         rho = float(spearmanr(yt, yp).statistic)
         return {"r2": float(r2), "spearman_rho": rho if math.isfinite(rho) else 0.0}
+
+
+class PairwiseRankSurrogate:
+    """Logistic pairwise rank-loss linear surrogate for ranking-consistent pre-screening."""
+
+    def __init__(self, reg_weight: float = 0.05, min_margin: float = 0.05) -> None:
+        self.reg_weight, self.min_margin = max(float(reg_weight), 1.0e-5), max(float(min_margin), 0.0)
+        self._xs: List[np.ndarray] = []
+        self._ys: List[float] = []
+        self._weights: np.ndarray = np.zeros(14, dtype=np.float64)
+        self._fitted: bool = False
+
+    def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
+        if feasible and np.isfinite(score):
+            feat = extract_config_features(cfg, include_extended=True)
+            if np.all(np.isfinite(feat)):
+                self._xs.append(feat)
+                self._ys.append(float(score))
+                self._fitted = False
+
+    def fit(self) -> bool:
+        if len(self._ys) < 4:
+            return False
+        X, y = np.stack(self._xs, axis=0), np.asarray(self._ys, dtype=np.float64)
+        yn = (y - float(np.mean(y))) / (float(np.std(y)) if float(np.std(y)) > 1.0e-6 else 1.0)
+        diffs = [X[i] - X[j] for i in range(len(yn)) for j in range(i + 1, len(yn)) if abs(yn[i] - yn[j]) > self.min_margin]
+        signs = [1.0 if yn[i] > yn[j] else -1.0 for i in range(len(yn)) for j in range(i + 1, len(yn)) if abs(yn[i] - yn[j]) > self.min_margin]
+        if not diffs:
+            return False
+        Xd, ys = np.stack(diffs, axis=0), np.asarray(signs, dtype=np.float64)
+        res = minimize(lambda w: float(np.mean(np.logaddexp(0.0, -(ys * (Xd @ w)))) + self.reg_weight * float(np.sum(w * w))), np.zeros(X.shape[1]), method="BFGS", options={"maxiter": 60})
+        if np.all(np.isfinite(res.x)):
+            self._weights, self._fitted = res.x.astype(np.float64), True
+        return self._fitted
+
+    def predict_scores(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
+        if not configs or (not self._fitted and not self.fit()):
+            return np.zeros(len(configs), dtype=np.float64)
+        return np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0) @ self._weights

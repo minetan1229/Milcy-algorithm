@@ -3,13 +3,14 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
+from scipy.stats import spearmanr
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.interfaces import BehaviorDescriptor, ParametricOrigamiConfig
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.mcts import MCTSOrigamiGenerator
 from milcy.search.grid import MAPElitesGridArchive
-from milcy.search.surrogate import RBFSurrogateModel
+from milcy.search.surrogate import PairwiseRankSurrogate, RBFSurrogateModel
 
 
 def test_iss116_mcts_default_budget_avoids_single_bin_collapse() -> None:
@@ -89,17 +90,22 @@ def test_iss116_matern_universal_kriging_and_rank_surrogate_beat_iso_rbf_oos() -
         tune_hyperparams=True,
         use_ard=True,
     )
+    rank_model = PairwiseRankSurrogate()
 
     for c, y in zip(train_c, train_y):
         base_rbf.observe(c, y, feasible=True)
         uk_matern.observe(c, y, feasible=True)
         ard_matern.observe(c, y, feasible=True)
+        rank_model.observe(c, y, feasible=True)
 
     m_base = base_rbf.evaluate_oos_metrics(test_c, test_y)
     m_uk = uk_matern.evaluate_oos_metrics(test_c, test_y)
     m_ard = ard_matern.evaluate_oos_metrics(test_c, test_y)
+    rank_pred = rank_model.predict_scores(test_c)
+    rho_rank = float(spearmanr(test_y, rank_pred).statistic)
 
     assert m_uk["r2"] > 0.0
     assert m_uk["r2"] > m_base["r2"]
     assert m_uk["spearman_rho"] > m_base["spearman_rho"]
     assert m_ard["spearman_rho"] > m_base["spearman_rho"]
+    assert rho_rank > m_base["spearman_rho"]
