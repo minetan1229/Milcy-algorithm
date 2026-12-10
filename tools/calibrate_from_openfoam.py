@@ -267,6 +267,15 @@ def build_calibration_point_from_vlm_cfd(
     )
 
 
+def _format_sweep_case_name(speed_mps: float, alpha_deg: float, suffix: str = "") -> str:
+    spd_f = float(speed_mps)
+    alp_f = float(alpha_deg)
+    spd_str = f"{spd_f:.0f}" if abs(spd_f - round(spd_f)) < 1.0e-9 else f"{spd_f:g}"
+    alp_str = f"{alp_f:+.0f}" if abs(alp_f - round(alp_f)) < 1.0e-9 else f"{alp_f:+g}"
+    base = f"u{spd_str}_a{alp_str}"
+    return f"{base}_{suffix}" if suffix else base
+
+
 def run_openfoam_calibration(
     work_dir: Path,
     end_time: int = 400,
@@ -307,7 +316,7 @@ def run_openfoam_calibration(
         ar = (b_ref * b_ref) / max(s_ref, 1.0e-4)
 
         cand_dir = work_dir / cid
-        stl_path, _ = export_candidate_to_stl(cand, cand_dir, thickness_m=thickness_m)
+        stl_path, _ = export_candidate_to_stl(cand, cand_dir, thickness_m=thickness_m, csg_union=True)
 
         raw_cache: Any = getattr(cand, "_folded_cache", None)
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
@@ -341,7 +350,7 @@ def run_openfoam_calibration(
 
         def _run_sweep(item: Tuple[float, float]) -> Tuple[float, float, Path]:
             spd, alp = item
-            c_dir = cand_dir / f"u{spd:.0f}_a{alp:+.0f}"
+            c_dir = cand_dir / _format_sweep_case_name(spd, alp)
             coeff_f = c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             if not coeff_f.exists():
                 generate_openfoam_case(
@@ -374,7 +383,7 @@ def run_openfoam_calibration(
         for speed_mps, alpha_deg, case_dir in completed_sweeps:
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
-            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
+            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25, ref_chord_m=c_ref, ref_span_m=b_ref)
 
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat

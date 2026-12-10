@@ -25,6 +25,15 @@ def _build_cfg(cfg_d: Dict[str, Any]) -> ParametricOrigamiConfig:
     return ParametricOrigamiConfig.from_dict(cfg_d)
 
 
+def _format_sweep_case_name(speed_mps: float, alpha_deg: float, suffix: str = "") -> str:
+    spd_f = float(speed_mps)
+    alp_f = float(alpha_deg)
+    spd_str = f"{spd_f:.0f}" if abs(spd_f - round(spd_f)) < 1.0e-9 else f"{spd_f:g}"
+    alp_str = f"{alp_f:+.0f}" if abs(alp_f - round(alp_f)) < 1.0e-9 else f"{alp_f:+g}"
+    base = f"u{spd_str}_a{alp_str}"
+    return f"{base}_{suffix}" if suffix else base
+
+
 def prepare_and_audit_elites(
     summary_json: Path,
     cfd_root: Path,
@@ -48,13 +57,13 @@ def prepare_and_audit_elites(
         if cand.geometry is None:
             continue
         elite_dir = cfd_root / f"rank{rank}_{cid}"
-        stl_path, meta_path = export_candidate_to_stl(cand, elite_dir, thickness_m=thickness_m)
+        stl_path, meta_path = export_candidate_to_stl(cand, elite_dir, thickness_m=thickness_m, csg_union=True)
 
         cases: List[Dict[str, Any]] = []
         for u in speeds:
             for a in alphas:
                 solver = "pimpleFoam" if abs(a) >= 12.0 else "simpleFoam"
-                cdir = elite_dir / f"u{u:.0f}_a{a:+.0f}_{solver}"
+                cdir = elite_dir / _format_sweep_case_name(u, a, suffix=solver)
 
                 coeff_file = cdir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
                 if not coeff_file.exists():
@@ -69,7 +78,15 @@ def prepare_and_audit_elites(
                         solver=solver,
                         turbulence_model="kOmegaSSTLM",
                     )
-                parsed = parse_openfoam_force_coeffs(coeff_file) if coeff_file.exists() else None
+                parsed = (
+                    parse_openfoam_force_coeffs(
+                        coeff_file,
+                        ref_chord_m=cand.geometry.chord_m,
+                        ref_span_m=cand.geometry.wingspan_m,
+                    )
+                    if coeff_file.exists()
+                    else None
+                )
                 cases.append(
                     {
                         "speed_mps": u,
