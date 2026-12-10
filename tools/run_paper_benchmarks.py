@@ -472,65 +472,84 @@ def run_paper_benchmarks(
         (output_dir / "paper_benchmarks.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
         )
-        md_lines = [
-            "# Milcy-algorithm Multi-Seed Ablation & Baseline Benchmark",
-            "",
-            (
-                f"Commit: `{report['git_commit']}` | CFD Calibration: `{report['cfd_calibration_version']}` "
-                f"| Seeds: {list(seeds)} | Iterations: {iterations} | Duration: {duration_s}s "
-                f"| Batch: {batch_size} | MCTS: {mcts_iterations} | Grid: {report['grid_bins']}"
-            ),
-            "",
-            "## Variant Comparison (Stage 2 + Stage 4 Robustness)",
-            "",
-            (
-                "| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) "
-                "| QD Score (mean +/- std; med / IQR) | Coverage (mean) "
-                "| Stage 4 Robustness (mean +/- std; med / IQR) "
-                "| p-val vs full (Best / QD / Rob) |"
-            ),
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
-        ]
-        for v in variants:
-            sv = summary[v]
-            if "mannwhitney_p_vs_full_best" in sv:
-                p_str = (
-                    f"{sv['mannwhitney_p_vs_full_best']:.4f} / "
-                    f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
-                    f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
-                )
-            else:
-                p_str = "-"
-            bs = sv["best_score"]
-            qd = sv["qd_score"]
-            rb = sv["top_robustness_score"]
-            md_lines.append(
-                f"| `{v}` | {sv['total_evaluations']['mean']:.1f} "
-                f"| {bs['mean']:.3f} +/- {bs['std']:.3f} ({bs['median']:.3f} / {bs['iqr']:.3f}) "
-                f"| {qd['mean']:.3f} +/- {qd['std']:.3f} ({qd['median']:.3f} / {qd['iqr']:.3f}) "
-                f"| {sv['coverage']['mean']:.3f} "
-                f"| {rb['mean']:.3f} +/- {rb['std']:.3f} ({rb['median']:.3f} / {rb['iqr']:.3f}) "
-                f"| {p_str} |"
-            )
-
-        md_lines.extend(
-            [
-                "",
-                "## Hand-Designed Reference Baselines (Tier-0 Validated)",
-                "",
-                "| Reference Design | Tier 0 Valid | Composite Score | Low Speed Dist (m) | Mid Speed Dist (m) | Stage 4 Robustness |",
-                "| :--- | :---: | :---: | :---: | :---: | :---: |",
-            ]
+        (output_dir / "paper_benchmarks.md").write_text(
+            render_paper_benchmarks_markdown(report), encoding="utf-8"
         )
-        for name, rr in ref_results.items():
-            md_lines.append(
-                f"| `{name}` | {'YES' if rr['valid'] >= 0.5 else 'NO'} "
-                f"| {rr['composite_score']:.4f} | {rr['low_distance_m']:.2f} "
-                f"| {rr['mid_distance_m']:.2f} | {rr['robustness_score']:.4f} |"
-            )
-
-        (output_dir / "paper_benchmarks.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     return report
+
+
+def render_paper_benchmarks_markdown(report: Dict[str, Any]) -> str:
+    """Render deterministic Markdown summary table (including Holm-Bonferroni adjusted p-values) from report JSON."""
+    summary = report["summary"]
+    variants = list(summary.keys())
+    ref_results = report["reference_hand_designs"]
+    md_lines = [
+        "# Milcy-algorithm Multi-Seed Ablation & Baseline Benchmark",
+        "",
+        (
+            f"Commit: `{report['git_commit']}` | CFD Calibration: `{report['cfd_calibration_version']}` "
+            f"| Seeds: {list(report['seeds'])} | Iterations: {report['iterations']} | Duration: {report['duration_s']}s "
+            f"| Batch: {report['batch_size']} | MCTS: {report['mcts_iterations']} | Grid: {report['grid_bins']}"
+        ),
+        "",
+        "## Variant Comparison (Stage 2 + Stage 4 Robustness)",
+        "",
+        (
+            "| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) "
+            "| QD Score (mean +/- std; med / IQR) | Coverage (mean) "
+            "| Stage 4 Robustness (mean +/- std; med / IQR) "
+            "| p-val vs full (Best / QD / Rob; raw) "
+            "| Holm-adj p vs full (Best / QD / Rob) |"
+        ),
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for v in variants:
+        sv = summary[v]
+        if "mannwhitney_p_vs_full_best" in sv:
+            p_str = (
+                f"{sv['mannwhitney_p_vs_full_best']:.4f} / "
+                f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
+                f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
+            )
+            hp_best = sv.get("holm_adjusted_p_vs_full_best", sv.get("mannwhitney_p_holm_vs_full_best"))
+            hp_qd = sv.get("holm_adjusted_p_vs_full_qd", sv.get("mannwhitney_p_holm_vs_full_qd"))
+            hp_rob = sv.get("holm_adjusted_p_vs_full_robustness", sv.get("mannwhitney_p_holm_vs_full_robustness"))
+            if hp_best is not None and hp_qd is not None and hp_rob is not None:
+                holm_str = f"{float(hp_best):.4f} / {float(hp_qd):.4f} / {float(hp_rob):.4f}"
+            else:
+                holm_str = "-"
+        else:
+            p_str = "-"
+            holm_str = "-"
+        bs = sv["best_score"]
+        qd = sv["qd_score"]
+        rb = sv["top_robustness_score"]
+        md_lines.append(
+            f"| `{v}` | {sv['total_evaluations']['mean']:.1f} "
+            f"| {bs['mean']:.3f} +/- {bs['std']:.3f} ({bs['median']:.3f} / {bs['iqr']:.3f}) "
+            f"| {qd['mean']:.3f} +/- {qd['std']:.3f} ({qd['median']:.3f} / {qd['iqr']:.3f}) "
+            f"| {sv['coverage']['mean']:.3f} "
+            f"| {rb['mean']:.3f} +/- {rb['std']:.3f} ({rb['median']:.3f} / {rb['iqr']:.3f}) "
+            f"| {p_str} | {holm_str} |"
+        )
+
+    md_lines.extend(
+        [
+            "",
+            "## Hand-Designed Reference Baselines (Tier-0 Validated)",
+            "",
+            "| Reference Design | Tier 0 Valid | Composite Score | Low Speed Dist (m) | Mid Speed Dist (m) | Stage 4 Robustness |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
+    for name, rr in ref_results.items():
+        md_lines.append(
+            f"| `{name}` | {'YES' if rr['valid'] >= 0.5 else 'NO'} "
+            f"| {rr['composite_score']:.4f} | {rr['low_distance_m']:.2f} "
+            f"| {rr['mid_distance_m']:.2f} | {rr['robustness_score']:.4f} |"
+        )
+
+    return "\n".join(md_lines) + "\n"
 
 
 def main() -> None:

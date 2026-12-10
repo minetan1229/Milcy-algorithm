@@ -403,11 +403,11 @@
       "R": 17.245211793451656,
       "convergence_type": "divergent",
       "p_obs": null,
-      "p_used": 2.0,
+      "p_used": null,
       "Fs": 3.0,
       "rel_diff_med_fine_pct": 3.5781,
-      "extrapolated_fine": 0.031089,
-      "gci_fine_pct": 9.6986
+      "extrapolated_fine": null,
+      "gci_fine_pct": null
     },
     "cm_pitch": {
       "coarse": -0.01746454463492063,
