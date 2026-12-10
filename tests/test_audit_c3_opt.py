@@ -76,3 +76,69 @@ def test_t07_purge_invalid_elites_clears_cell_peak_score() -> None:
     assert len(archive.cells) == 0
     assert len(archive.curiosity) == 0
     assert len(archive._cell_peak_score) == 0
+
+
+def test_t08_bootstrap_random_population_wires_feasible_flag() -> None:
+    """T-08: _bootstrap_random_population must pass feasible=b.valid and observe Tier-0 failures as infeasible."""
+    from milcy.cli import _bootstrap_random_population
+    from milcy.aero.benchmark import _rejected_metric
+    from milcy.interfaces import FlightBenchmarkResult
+    from milcy.search.engine import MAPElitesEngine
+
+    class _InvalidBench:
+        def evaluate_candidate(self, candidate):
+            m = _rejected_metric(6.0, status="crashed")
+            res = FlightBenchmarkResult(low_speed=m, mid_speed=m, composite_score=0.0, valid=False)
+            candidate.benchmark = res
+            return res
+
+    eng = MAPElitesEngine(
+        archive=MAPElitesGridArchive(bins=(6, 6, 6)),
+        adapter=OrigamiAdapter(),
+        benchmark=_InvalidBench(),
+        seed=42,
+    )
+    _bootstrap_random_population(eng, count=2)
+    assert len(eng.surrogate._ys) == 0
+    assert len(eng.surrogate._feas_ys) > 0
+    assert all(y == 0.0 for y in eng.surrogate._feas_ys)
+
+    # Also verify Tier-0 failure is observed with feasible=False
+    class _Tier0FailAdapter(OrigamiAdapter):
+        def compile_candidate(self, config, candidate_id="c", include_macro=True):
+            cand = super().compile_candidate(config, candidate_id=candidate_id, include_macro=False)
+            cand.metadata["tier0_valid"] = False
+            if cand.geometry is not None:
+                cand.geometry = replace(cand.geometry, fold_valid=False)
+            return cand
+
+    eng_t0 = MAPElitesEngine(
+        archive=MAPElitesGridArchive(bins=(6, 6, 6)),
+        adapter=_Tier0FailAdapter(),
+        benchmark=_InvalidBench(),
+        seed=42,
+    )
+    _bootstrap_random_population(eng_t0, count=2)
+    assert len(eng_t0.surrogate._ys) == 0
+    assert len(eng_t0.surrogate._feas_ys) > 0
+    assert all(y == 0.0 for y in eng_t0.surrogate._feas_ys)
+
+
+def test_t08_bootstrap_population_routes_island_updates_via_update_island(monkeypatch) -> None:
+    """T-08: bootstrap_population fallback seeds must route through _update_island to populate island curiosity."""
+    from milcy.origami.mcts import MCTSOrigamiGenerator
+    from milcy.search.engine import MAPElitesEngine
+
+    monkeypatch.setattr(MCTSOrigamiGenerator, "search_valid_candidates", lambda self, iterations=30, top_k=5: [])
+
+    eng = MAPElitesEngine(
+        archive=MAPElitesGridArchive(bins=(6, 6, 6)),
+        adapter=OrigamiAdapter(),
+        benchmark=DeterministicFlightBenchmark(duration_s=2.0, dt=0.002, device="cpu"),
+        seed=42,
+    )
+    eng.bootstrap_population(count=2, mcts_iterations=2)
+    assert len(eng._islands[0]) >= 1
+    for b_idx in eng._islands[0]:
+        assert b_idx in eng._island_curiosity[0]
+        assert eng._island_curiosity[0][b_idx] > 0.0

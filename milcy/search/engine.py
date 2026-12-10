@@ -176,8 +176,7 @@ class MAPElitesEngine:
                 obs_s = stable_cand.benchmark.composite_score if (stable_cand.benchmark and stable_cand.benchmark.valid) else 0.0
                 self.surrogate.observe(stable_cand.config, obs_s, feasible=bench_s_ok)
                 if self.archive.add_candidate(stable_cand) and stable_cand.descriptor is not None:
-                    b_idx = self.archive.get_bin_index(stable_cand.descriptor)
-                    self._islands[0][b_idx] = stable_cand
+                    self._update_island(0, stable_cand)
 
         if not self.archive.cells:
             default_cand = self.adapter.compile_candidate(
@@ -190,8 +189,7 @@ class MAPElitesEngine:
                 obs_d = default_cand.benchmark.composite_score if (default_cand.benchmark and default_cand.benchmark.valid) else 0.0
                 self.surrogate.observe(default_cand.config, obs_d, feasible=bench_d_ok)
                 if self.archive.add_candidate(default_cand) and default_cand.descriptor is not None:
-                    b_idx = self.archive.get_bin_index(default_cand.descriptor)
-                    self._islands[0][b_idx] = default_cand
+                    self._update_island(0, default_cand)
 
     def run_iterations(
         self,
