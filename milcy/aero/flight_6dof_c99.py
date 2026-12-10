@@ -531,6 +531,10 @@ def run_c99_scalar_batch(
     compiler: Optional[str] = None,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Execute the batch of scalar RK4 trajectories in C99; returns (out_f, out_i) or None if unavailable."""
+    lib = get_c99_rk4_kernel(compiler=compiler)
+    if lib is None:
+        return None
+
     if isinstance(B, bool) or not isinstance(B, int) or B <= 0:
         raise ValueError(f"B must be a positive int, got {B!r}")
     if isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
@@ -560,10 +564,6 @@ def run_c99_scalar_batch(
     if noise_np is not None:
         if not isinstance(noise_np, np.ndarray) or noise_np.shape != (steps, B, 4):
             raise ValueError(f"noise_np must have shape ({steps}, {B}, 4), got {getattr(noise_np, 'shape', type(noise_np))!r}")
-
-    lib = get_c99_rk4_kernel(compiler=compiler)
-    if lib is None:
-        return None
 
     isfinite, isnan, fabs, sqrt = math.isfinite, math.isnan, math.fabs, math.sqrt
     params = np.empty((B, 54), dtype=np.float64)
