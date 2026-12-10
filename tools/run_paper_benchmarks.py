@@ -17,6 +17,7 @@ p-values (via scipy.stats) comparing each ablation/baseline against `full_milcy`
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import subprocess
@@ -138,6 +139,36 @@ def _get_git_dirty() -> bool:
         return bool(out)
     except Exception:
         return False
+
+
+def _get_git_diff_sha256() -> str:
+    """Return SHA-256 of current uncommitted working-tree diff + status (empty-diff hash when clean)."""
+    try:
+        status_out = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+        )
+        diff_out = subprocess.check_output(
+            ["git", "diff", "HEAD"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+        )
+        return hashlib.sha256(status_out + b"\n--DIFF--\n" + diff_out).hexdigest()
+    except Exception:
+        return "unknown"
+
+
+def _get_input_hashes() -> Dict[str, str]:
+    """Return SHA-256 hashes of canonical benchmark configuration and CFD calibration inputs."""
+    hashes: Dict[str, str] = {}
+    for rel in ("config/milcy_map_elites.yaml", "config/cfd_calibration.json"):
+        fp = Path(_REPO_ROOT) / rel
+        if fp.exists():
+            hashes[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+        else:
+            hashes[rel] = "missing"
+    return hashes
 
 
 def parse_seed_spec(spec: str) -> List[int]:
@@ -487,6 +518,23 @@ def _holm_bonferroni(pvals: Sequence[float]) -> List[float]:
     return adj
 
 
+def _paired_bootstrap_ci95(
+    x: Sequence[float],
+    y: Sequence[float],
+    n_resamples: int = 2000,
+    seed: int = 0,
+) -> List[float]:
+    """Deterministic paired-bootstrap 95% CI [low, high] for mean(x - y)."""
+    if len(x) != len(y) or len(x) < 2:
+        return [0.0, 0.0]
+    diffs = np.asarray(x, dtype=float) - np.asarray(y, dtype=float)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(diffs), size=(int(n_resamples), len(diffs)))
+    boot_means = np.mean(diffs[idx], axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    return [float(lo), float(hi)]
+
+
 def run_paper_benchmarks(
     seeds: Sequence[int] = (42, 43, 44, 45, 46),
     iterations: int = 24,
@@ -527,8 +575,23 @@ def run_paper_benchmarks(
             "valid": 1.0,
         }
 
+    ref_archive = _make_archive()
+    cal_prof = load_calibration_profile()
+    git_commit = _get_git_commit()
+    git_dirty = _get_git_dirty()
+    git_diff_sha256 = _get_git_diff_sha256()
+    input_hashes = _get_input_hashes()
+    cfd_cal_ver = str(getattr(cal_prof, "version", "unknown"))
+
     budget_mode = "exact_eval_budget" if eval_budget is not None else "iterations"
     config_sig: Dict[str, Any] = {
+        "git_commit": git_commit,
+        "git_dirty": git_dirty,
+        "git_diff_sha256": git_diff_sha256,
+        "cfd_calibration_version": cfd_cal_ver,
+        "input_hashes": input_hashes,
+        "grid_bins": list(ref_archive.bins),
+        "grid_ranges": [list(r) for r in ref_archive.ranges],
         "budget_mode": budget_mode,
         "eval_budget": int(eval_budget) if eval_budget is not None else None,
         "iterations": int(iterations),
@@ -539,6 +602,7 @@ def run_paper_benchmarks(
     }
     ckpt_path: Optional[Path] = (output_dir / "paper_benchmarks_checkpoint.jsonl") if output_dir is not None else None
     cached_runs: Dict[Tuple[str, int], Dict[str, float]] = {}
+    failed_attempts_by_variant: Dict[str, int] = {v: 0 for v in variants}
     if resume and ckpt_path is not None and ckpt_path.exists():
         for line in ckpt_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
@@ -548,8 +612,15 @@ def run_paper_benchmarks(
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if rec.get("config_signature") == config_sig and "variant" in rec and "seed" in rec and "metrics" in rec:
-                cached_runs[(str(rec["variant"]), int(rec["seed"]))] = dict(rec["metrics"])
+            if rec.get("config_signature") != config_sig or "variant" not in rec or "seed" not in rec:
+                continue
+            rec_status = str(rec.get("status", "completed"))
+            v_name = str(rec["variant"])
+            if rec_status == "failed":
+                if v_name in failed_attempts_by_variant:
+                    failed_attempts_by_variant[v_name] += 1
+            elif rec_status == "completed" and "metrics" in rec:
+                cached_runs[(v_name, int(rec["seed"]))] = dict(rec["metrics"])
 
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -573,24 +644,55 @@ def run_paper_benchmarks(
                         flush=True,
                     )
             else:
-                run_metrics = _run_variant(
-                    variant=v,
-                    iterations=iterations,
-                    seed=int(s),
-                    bootstrap_count=bootstrap_count,
-                    mcts_iterations=mcts_iterations,
-                    batch_size=batch_size,
-                    eval_benchmark=eval_bench,
-                    robustness_eval=robustness_eval,
-                    eval_budget=eval_budget,
-                    strict_budget=strict_budget,
-                )
+                t_attempt = time.perf_counter()
+                try:
+                    run_metrics = _run_variant(
+                        variant=v,
+                        iterations=iterations,
+                        seed=int(s),
+                        bootstrap_count=bootstrap_count,
+                        mcts_iterations=mcts_iterations,
+                        batch_size=batch_size,
+                        eval_benchmark=eval_bench,
+                        robustness_eval=robustness_eval,
+                        eval_budget=eval_budget,
+                        strict_budget=strict_budget,
+                    )
+                except Exception as exc:
+                    failed_attempts_by_variant[v] = failed_attempts_by_variant.get(v, 0) + 1
+                    if ckpt_path is not None:
+                        with ckpt_path.open("a", encoding="utf-8") as cf:
+                            cf.write(
+                                json.dumps(
+                                    {
+                                        "status": "failed",
+                                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                                        "config_signature": config_sig,
+                                        "variant": v,
+                                        "seed": int(s),
+                                        "error_type": type(exc).__name__,
+                                        "error_message": str(exc),
+                                        "wall_time_s": round(time.perf_counter() - t_attempt, 4),
+                                    },
+                                    ensure_ascii=False,
+                                )
+                                + "\n"
+                            )
+                            cf.flush()
+                    raise
                 run_metrics["seed"] = float(s)
                 if ckpt_path is not None:
                     with ckpt_path.open("a", encoding="utf-8") as cf:
                         cf.write(
                             json.dumps(
-                                {"config_signature": config_sig, "variant": v, "seed": int(s), "metrics": run_metrics},
+                                {
+                                    "status": "completed",
+                                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                                    "config_signature": config_sig,
+                                    "variant": v,
+                                    "seed": int(s),
+                                    "metrics": run_metrics,
+                                },
                                 ensure_ascii=False,
                             )
                             + "\n"
@@ -627,6 +729,7 @@ def run_paper_benchmarks(
             "total_evaluations": _summarize_values(evals),
             "bootstrap_evaluations": _summarize_values(boot_evals),
             "all_runs_budget_exact": all(r.get("budget_exact", 1.0) >= 0.5 for r in runs),
+            "failed_attempts": int(failed_attempts_by_variant.get(v, 0)),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
             for m_key, ref_vals, alt_vals in (
@@ -639,6 +742,7 @@ def run_paper_benchmarks(
                 entry[f"mannwhitney_p_vs_full_{m_key}"] = float(p_mw)
                 entry[f"wilcoxon_p_vs_full_{m_key}"] = _paired_wilcoxon_p(ref_vals, alt_vals)
                 entry[f"cliffs_delta_vs_full_{m_key}"] = _cliffs_delta(ref_vals, alt_vals)
+                entry[f"paired_bootstrap_ci95_vs_full_{m_key}"] = _paired_bootstrap_ci95(ref_vals, alt_vals)
         summary[v] = entry
 
     mw_keys = [
@@ -655,15 +759,31 @@ def run_paper_benchmarks(
             summary[v][f"mannwhitney_p_holm_vs_full_{m_key}"] = p_mw_adj
             summary[v][f"holm_adjusted_wilcoxon_p_vs_full_{m_key}"] = p_wx_adj
 
-    ref_archive = _make_archive()
-    cal_prof = load_calibration_profile()
+    total_failed_attempts = sum(failed_attempts_by_variant.values())
+    total_completed_runs = sum(len(rs) for rs in per_variant_runs.values())
+    attempt_failure_rate = (
+        float(total_failed_attempts) / float(total_completed_runs + total_failed_attempts)
+        if (total_completed_runs + total_failed_attempts) > 0
+        else 0.0
+    )
     report: Dict[str, Any] = {
-        "git_commit": _get_git_commit(),
-        "git_dirty": _get_git_dirty(),
+        "git_commit": git_commit,
+        "git_dirty": git_dirty,
+        "git_diff_sha256": git_diff_sha256,
+        "input_hashes": input_hashes,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "budget_mode": budget_mode,
         "eval_budget": int(eval_budget) if eval_budget is not None else None,
-        "cfd_calibration_version": str(getattr(cal_prof, "version", "unknown")),
+        "metric_hierarchy": {
+            "primary": ["qd_score", "best_score"],
+            "secondary": ["coverage", "top_robustness_score"],
+        },
+        "failed_attempts": {
+            "by_variant": dict(failed_attempts_by_variant),
+            "total": int(total_failed_attempts),
+            "attempt_failure_rate": round(attempt_failure_rate, 6),
+        },
+        "cfd_calibration_version": cfd_cal_ver,
         "seeds": [int(s) for s in seeds],
         "iterations": int(iterations),
         "bootstrap_count": int(bootstrap_count),
@@ -728,8 +848,10 @@ def run_paper_benchmarks(
                 "",
                 "### Multiplicity-Corrected & Paired Effect Sizes (vs `full_milcy`)",
                 "",
-                "| Variant | Holm-Adj MW p (Best / QD / Rob) | Paired Wilcoxon p (Best / QD / Rob) | Cliff's delta (Best / QD / Rob) |",
-                "| :--- | :---: | :---: | :---: |",
+                "> **Metric Hierarchy:** Primary = `qd_score`, `best_score`; Secondary = `coverage`, `top_robustness_score`.",
+                "",
+                "| Variant | Holm-Adj MW p (Best / QD / Rob) | Paired Wilcoxon p (Best / QD / Rob) | Cliff's delta (Best / QD / Rob) | Coverage (Holm MW p / Wilcoxon p / Cliff's d) |",
+                "| :--- | :---: | :---: | :---: | :---: |",
             ]
         )
         for v in variants:
@@ -750,9 +872,14 @@ def run_paper_benchmarks(
                     f"{sv['cliffs_delta_vs_full_qd']:+.3f} / "
                     f"{sv['cliffs_delta_vs_full_robustness']:+.3f}"
                 )
+                cov_str = (
+                    f"{sv['holm_adjusted_p_vs_full_coverage']:.4f} / "
+                    f"{sv['wilcoxon_p_vs_full_coverage']:.4f} / "
+                    f"{sv['cliffs_delta_vs_full_coverage']:+.3f}"
+                )
             else:
-                hm_str = wx_str = cd_str = "-"
-            md_lines.append(f"| `{v}` | {hm_str} | {wx_str} | {cd_str} |")
+                hm_str = wx_str = cd_str = cov_str = "-"
+            md_lines.append(f"| `{v}` | {hm_str} | {wx_str} | {cd_str} | {cov_str} |")
         if len(seeds) < 6:
             min_wx_p = 2.0 / float(1 << len(seeds))
             md_lines.append("")
