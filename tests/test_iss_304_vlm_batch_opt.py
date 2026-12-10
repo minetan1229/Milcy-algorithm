@@ -134,3 +134,85 @@ def test_batched_4alpha_solve_matches_single_solve_alpha_to_machine_precision() 
     bench = DeterministicFlightBenchmark(device="cpu")
     res = bench.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
     assert pol.valid and res.valid and res.composite_score >= 0.0
+
+
+def test_t009_vlm_explicit_cross_tri_cache_symmetry_and_trefftz_psd() -> None:
+    """T009: Verify winglet-masked single triangulation, explicit 3-comp cross parity, symmetry, and Trefftz PSD."""
+    import math
+    from milcy.aero.vlm import _TRI_CACHE, _estimate_lateral_derivatives_full
+
+    adapter = OrigamiAdapter()
+    solver = VLMSolver(device="cpu")
+    sym_cfgs = [
+        ParametricOrigamiConfig(),
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=False)),
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=True, winglet_angle_deg=80.0)),
+        ParametricOrigamiConfig(wing=ParametricWingSpec(has_winglet=True, winglet_angle_deg=90.0)),
+    ]
+    for idx, cfg in enumerate(sym_cfgs):
+        cand = adapter.compile_candidate(cfg, candidate_id=f"t009-sym-{idx}")
+        faces = cand._folded_cache[1].faces  # type: ignore[attr-defined]
+        g = cand.geometry
+        assert g is not None
+
+        # Single-triangulation cache + skip_winglet mask parity
+        t_ref_all, n_ref_all, m_ref_all = _triangulate_faces(faces, skip_winglet=False)
+        t_ref_nwl, n_ref_nwl, m_ref_nwl = _triangulate_faces(faces, skip_winglet=True)
+        slot = [faces, None]
+        tok = _TRI_CACHE.set(slot)
+        try:
+            t_all, n_all, m_all = _triangulate_faces(faces, skip_winglet=False)
+            assert slot[1] is not None
+            t_hit_nwl, n_hit_nwl, m_hit_nwl = _triangulate_faces(faces, skip_winglet=True)
+            np.testing.assert_array_equal(t_all, t_ref_all)
+            np.testing.assert_array_equal(n_all, n_ref_all)
+            np.testing.assert_array_equal(m_all, m_ref_all)
+            np.testing.assert_array_equal(t_hit_nwl, t_ref_nwl)
+            np.testing.assert_array_equal(n_hit_nwl, n_ref_nwl)
+            np.testing.assert_array_equal(m_hit_nwl, m_ref_nwl)
+            lat_cached = _estimate_lateral_derivatives_full(faces, g.cg_m, g.planform_area_m2, g.wingspan_m)
+        finally:
+            _TRI_CACHE.reset(tok)
+        lat_direct = _estimate_lateral_derivatives_full(faces, g.cg_m, g.planform_area_m2, g.wingspan_m)
+        np.testing.assert_allclose(lat_cached, lat_direct, rtol=1e-12, atol=1e-15)
+
+        for ns, nc in ((10, 5), (12, 6)):
+            pol = solver.evaluate_mesh(faces, g.cg_m, g.planform_area_m2, g.chord_m, g.wingspan_m, speed_mps=8.0, n_span=ns, n_chord=nc)
+            assert pol.valid
+            assert abs(pol.cl_roll0) <= 1.0e-15, f"cfg {idx} {ns}x{nc}: |cl_roll0|={abs(pol.cl_roll0)}"
+            assert abs(pol.cn_yaw0) <= 1.0e-15, f"cfg {idx} {ns}x{nc}: |cn_yaw0|={abs(pol.cn_yaw0)}"
+
+    # Verify explicit 3-component Biot-Savart matches np.cross reference & Trefftz PSD
+    cand0 = adapter.compile_candidate(sym_cfgs[0], candidate_id="t009-psd")
+    faces0 = cand0._folded_cache[1].faces  # type: ignore[attr-defined]
+    panels = extract_vlm_panels_from_faces(faces0, n_span=12, n_chord=6)
+    pts = np.stack([p.collocation for p in panels], axis=0)
+    a_pts = np.stack([p.bound_a for p in panels], axis=0)
+    b_pts = np.stack([p.bound_b for p in panels], axis=0)
+    eps2 = solver._effective_core_eps(a_pts, b_pts) ** 2
+
+    # Reference np.cross bound vortex
+    r1 = pts[:, None, :] - a_pts[None, :, :]
+    r2 = pts[:, None, :] - b_pts[None, :, :]
+    r0 = b_pts[None, :, :] - a_pts[None, :, :]
+    cross_ref = np.cross(r1, r2)
+    csq_ref = np.sum(cross_ref * cross_ref, axis=-1, keepdims=True) + eps2 * np.sum(r0 * r0, axis=-1, keepdims=True)
+    n1_ref = np.sqrt(np.sum(r1 * r1, axis=-1, keepdims=True) + eps2)
+    n2_ref = np.sqrt(np.sum(r2 * r2, axis=-1, keepdims=True) + eps2)
+    v_ref = ((np.sum(r0 * r1, axis=-1, keepdims=True) / n1_ref - np.sum(r0 * r2, axis=-1, keepdims=True) / n2_ref) / (4.0 * math.pi * csq_ref)) * cross_ref
+    v_got = solver._bound_vortex_tensor(pts, a_pts, b_pts, zero_diag=False)
+    np.testing.assert_allclose(v_got, v_ref, rtol=1e-12, atol=1e-12)
+
+    # Trefftz PSD check
+    a_e1, a_e2, b_e1, b_e2 = a_pts[:, 1], a_pts[:, 2], b_pts[:, 1], b_pts[:, 2]
+    ds_e1, ds_e2 = b_e1 - a_e1, b_e2 - a_e2
+    eps_t2 = (0.25 * solver._effective_core_eps(a_pts, b_pts)) ** 2
+    gl = 0.5 / math.sqrt(3.0)
+    t_mat = np.zeros((len(panels), len(panels)), dtype=float)
+    for xi in (0.5 - gl, 0.5 + gl):
+        q1, q2 = a_e1 + xi * ds_e1, a_e2 + xi * ds_e2
+        db1, db2 = q1[:, None] - b_e1[None, :], q2[:, None] - b_e2[None, :]
+        da1, da2 = q1[:, None] - a_e1[None, :], q2[:, None] - a_e2[None, :]
+        rb2, ra2 = db1 * db1 + db2 * db2 + eps_t2, da1 * da1 + da2 * da2 + eps_t2
+        t_mat += (0.5 / (2.0 * math.pi)) * (((db2 / rb2) - (da2 / ra2)) * ds_e2[:, None] - ((-db1 / rb2) + (da1 / ra2)) * ds_e1[:, None])
+    assert float(np.min(np.linalg.eigvalsh(-0.5 * (t_mat + t_mat.T)))) >= -1.0e-12
