@@ -36,6 +36,8 @@ class RobustnessEvaluator:
         device: str = "auto",
         n_span: int = STAGE4_DEFAULT_N_SPAN,
         n_chord: int = STAGE4_DEFAULT_N_CHORD,
+        apply_stiffness_penalty: bool = False,
+        speed_specific_flex: bool = False,
     ) -> None:
         default_dur = 6.0 if duration_s is None else float(duration_s)
         default_dt = 0.002 if dt is None else float(dt)
@@ -45,6 +47,8 @@ class RobustnessEvaluator:
         self.dt = float(self.benchmark.dt) if dt is None else float(dt)
         self.n_span = int(n_span)
         self.n_chord = int(n_chord)
+        self.apply_stiffness_penalty = bool(apply_stiffness_penalty)
+        self.speed_specific_flex = bool(speed_specific_flex)
 
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 16 stress tests in a single vectorized/GPU batch."""
@@ -143,10 +147,19 @@ class RobustnessEvaluator:
         # Batch layout (16 flights):
         # [0..4]=Dryden(5, incl. vertical draft), [5..8]=LaunchJitter(4, incl. speed/pitch spread),
         # [9]=HighPitch(1), [10..11]=FoldAsymmetry(2), [12..13]=CGShift(2), [14..15]=CombinedDisturbance(2)
+        def _flex_for_speed(v_mps: float):
+            tr, fd, _, fe = self.benchmark.compute_aeroelastic_flex_detailed(candidate, polar, speed_mps=v_mps)
+            cb = max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(fd))) if polar.cl_beta is not None else None
+            return replace(polar, dihedral_deg=polar.dihedral_deg + fd, cl_beta=cb, cd0=polar.cd0 + 0.004 * min(tr, 0.5), induced_k=polar.induced_k / max(fe, 0.5))
+
+        polar_flex_60 = _flex_for_speed(6.0) if self.speed_specific_flex else polar
+        polar_flex_105 = _flex_for_speed(10.5) if self.speed_specific_flex else polar_flex
+        polar_flex_80 = _flex_for_speed(8.0) if self.speed_specific_flex else polar_flex
+        polar_flex_90 = _flex_for_speed(9.0) if self.speed_specific_flex else polar_flex
         polars = (
             [polar] * 5
-            + [polar, polar, polar_flex, polar_flex]
-            + [polar_flex]
+            + [polar_flex_60, polar, polar_flex_105, polar_flex_80]
+            + [polar_flex_90]
             + [polar_asym_pos, polar_asym_neg]
             + [polar_cg_aft, polar_cg_fwd]
             + [polar_asym_pos, polar_asym_neg]
@@ -235,12 +248,14 @@ class RobustnessEvaluator:
         real_world_score = 0.35 * fold_asym_score + 0.35 * cg_shift_score + 0.30 * combined_score
 
         stab_gate = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta)
-        overall = (
+        overall_base = (
             0.30 * dryden_rate
             + 0.25 * jitter_score
             + 0.15 * hi_recovery
             + 0.30 * real_world_score
         ) * stab_gate
+        overall_penalized = overall_base * stiff_factor
+        overall = overall_penalized if self.apply_stiffness_penalty else overall_base
         return RobustnessReport(
             candidate_id=candidate.candidate_id,
             dryden_survival_rate=float(dryden_rate),
@@ -254,6 +269,9 @@ class RobustnessEvaluator:
                 "cm_alpha": polar.cm_alpha,
                 "static_stability_factor": stab_gate,
                 "stiffness_factor": stiff_factor,
+                "stiffness_penalty_applied": self.apply_stiffness_penalty,
+                "overall_with_stiffness_penalty": float(overall_penalized),
+                "speed_specific_flex": self.speed_specific_flex,
                 "induced_k_flex": float(polar_flex.induced_k),
                 "fold_asymmetry_score": float(fold_asym_score),
                 "cg_shift_score": float(cg_shift_score),

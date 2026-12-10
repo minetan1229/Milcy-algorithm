@@ -5,7 +5,7 @@
 map_elites:
   bins: [6, 6, 6]
   wing_loading_range: [0.14, 0.24]
-  stability_range: [0.10, 0.65]
+  stability_range: [0.00, 0.30]
   aspect_ratio_range: [0.62, 1.25]
 
 benchmark:

@@ -9,6 +9,7 @@ Physics guardrail:
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -57,17 +58,25 @@ def extract_config_features(
 class RBFSurrogateModel:
     """Fast Gaussian-Process / RBF kernel regressor with UCB acquisition (pure NumPy)."""
 
+    _MLE_LENGTH_SCALE_GRID: Tuple[float, ...] = (0.35, 0.50, 0.65, 0.90, 1.25, 1.75, 2.50)
+    _MLE_NOISE_VAR_GRID: Tuple[float, ...] = (0.02, 0.05, 0.12, 0.25)
+
     def __init__(
         self,
         length_scale: float = 0.65,
         noise_var: float = 0.05,
         min_samples: int = 12,
         max_samples: int = 256,
+        *,
+        tune_hyperparams: bool = False,
+        min_mle_samples: int = 16,
     ) -> None:
         self.length_scale = max(float(length_scale), 1.0e-3)
         self.noise_var = max(float(noise_var), 1.0e-5)
         self.min_samples = max(4, int(min_samples))
         self.max_samples = max(self.min_samples, int(max_samples))
+        self.tune_hyperparams = bool(tune_hyperparams)
+        self.min_mle_samples = max(self.min_samples, int(min_mle_samples))
         self._xs: List[np.ndarray] = []
         self._ys: List[float] = []
         self._feas_xs: List[np.ndarray] = []
@@ -78,6 +87,7 @@ class RBFSurrogateModel:
         self._alpha: np.ndarray = np.empty((0,), dtype=np.float64)
         self._y_mean: float = 0.0
         self._y_std: float = 1.0
+        self._last_lml: Optional[float] = None
 
     @property
     def sample_count(self) -> int:
@@ -86,6 +96,10 @@ class RBFSurrogateModel:
     @property
     def is_ready(self) -> bool:
         return len(self._ys) >= self.min_samples
+
+    @property
+    def log_marginal_likelihood(self) -> Optional[float]:
+        return self._last_lml
 
     def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
         """Record a verified physical evaluation outcome (tracks feasibility separately from score GP)."""
@@ -137,6 +151,9 @@ class RBFSurrogateModel:
         self._y_std = y_std if y_std > 1.0e-6 else 1.0
         y_norm = (y - self._y_mean) / self._y_std
 
+        if self.tune_hyperparams and len(y_norm) >= self.min_mle_samples:
+            self._tune_hyperparams_mle(X, y_norm)
+
         K = self._kernel(X, X)
         K[np.diag_indices_from(K)] += self.noise_var
         try:
@@ -147,11 +164,40 @@ class RBFSurrogateModel:
 
         v = solve_triangular(L, y_norm, lower=True, check_finite=False)
         alpha = solve_triangular(L, v, lower=True, trans="T", check_finite=False)
+        n_obs = len(y_norm)
+        self._last_lml = float(
+            -0.5 * float(np.dot(v, v))
+            - float(np.sum(np.log(np.maximum(np.diag(L), 1.0e-12))))
+            - 0.5 * n_obs * math.log(2.0 * math.pi)
+        )
         self._X_fit = X
         self._L = L
         self._alpha = alpha
         self._dirty = False
         return True
+
+    def _tune_hyperparams_mle(self, X: np.ndarray, y_norm: np.ndarray) -> None:
+        """Bounded GP log-marginal-likelihood grid search for (length_scale, noise_var)."""
+        aa = np.sum(X * X, axis=1, keepdims=True)
+        sq_dist = np.maximum(aa + aa.T - 2.0 * (X @ X.T), 0.0)
+        np.fill_diagonal(sq_dist, 0.0)
+        n_obs, diag_idx = len(y_norm), np.diag_indices(len(y_norm))
+        const_term, best = 0.5 * n_obs * math.log(2.0 * math.pi), (-math.inf, self.length_scale, self.noise_var)
+        for cand_l in self._MLE_LENGTH_SCALE_GRID:
+            k_base = np.exp(-0.5 * sq_dist / (cand_l * cand_l))
+            for cand_nv in self._MLE_NOISE_VAR_GRID:
+                k_mat = k_base.copy()
+                k_mat[diag_idx] += cand_nv
+                try:
+                    L = np.linalg.cholesky(k_mat)
+                except np.linalg.LinAlgError:
+                    continue
+                v = solve_triangular(L, y_norm, lower=True, check_finite=False)
+                lml = -0.5 * float(np.dot(v, v)) - float(np.sum(np.log(np.maximum(np.diag(L), 1.0e-12)))) - const_term
+                if math.isfinite(lml) and lml > best[0]:
+                    best = (lml, cand_l, cand_nv)
+        if math.isfinite(best[0]):
+            self.length_scale, self.noise_var = float(best[1]), float(best[2])
 
     def predict(
         self,

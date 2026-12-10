@@ -53,7 +53,7 @@ def _load_archive_ssot() -> tuple[tuple[int, int, int], tuple[tuple[float, float
         me = (yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("map_elites", {})
         b = [int(x) for x in me.get("bins", [6, 6, 6])]
         wl = [float(x) for x in me.get("wing_loading_range", [0.14, 0.24])]
-        st = [float(x) for x in me.get("stability_range", [0.10, 0.65])]
+        st = [float(x) for x in me.get("stability_range", [0.00, 0.30])]
         ar = [float(x) for x in me.get("aspect_ratio_range", [0.62, 1.25])]
         return (b[0], b[1], b[2]), ((wl[0], wl[1]), (st[0], st[1]), (ar[0], ar[1]))
     default_grid = MAPElitesGridArchive()

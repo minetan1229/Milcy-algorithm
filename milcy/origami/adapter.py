@@ -9,6 +9,7 @@ Navigation Guide:
 from __future__ import annotations
 
 import dataclasses
+from dataclasses import replace
 import math
 import uuid
 import numpy as np
@@ -605,7 +606,7 @@ def extract_airframe_geometry(
             if adj is None:
                 adj = adjacent_panel_pairs(geometry_obj.pattern)
                 setattr(geometry_obj, "_cached_adj_pairs", adj)
-            sep_polys = separated_polygons(geometry_obj, alpha=0.30)
+            sep_polys = separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA)
             strict_hits = detect_strict_self_intersections(faces, adjacency=adj, polygons=sep_polys)
             penetrations_count = len(strict_hits)
             layers_info = getattr(geometry_obj, "layers", None)
@@ -663,6 +664,7 @@ def extract_airframe_geometry(
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
+    strict_v2: Optional[bool] = None,
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
@@ -808,6 +810,10 @@ def validate_tier0(
         reasons.append(
             f"Keel layers {geom.keel_layers} > max allowable {max_gl}"
         )
+    use_v2 = bool(candidate.metadata.get("strict_v2", False)) if strict_v2 is None else bool(strict_v2)
+    max_stack_layers = candidate.metadata.get("max_layers")
+    if use_v2 and isinstance(max_stack_layers, (int, float)) and not isinstance(max_stack_layers, bool) and int(max_stack_layers) > max_gl:
+        reasons.append(f"Max stack layers {int(max_stack_layers)} > max allowable {max_gl}")
     pen_raw = getattr(geom, "penetrations", None)
     pen_count: Optional[int] = None
     pen_invalid = False
@@ -889,7 +895,7 @@ def validate_tier0(
                     if adj is None:
                         adj = adjacent_panel_pairs(genome.pattern)
                         setattr(genome, "_cached_adj_pairs", adj)
-                    sep = separated_polygons(genome)
+                    sep = separated_polygons(genome, alpha=_TIER0_LAYER_ALPHA)
                     hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
                 else:
                     hits = detect_penetrations(genome.faces)
@@ -919,7 +925,7 @@ def validate_tier0(
                     p_hits = detect_penetrations(
                         geometry_obj.faces,
                         adjacency=cached_adj,
-                        polygons=separated_polygons(geometry_obj),
+                        polygons=separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA),
                     )
                     p_raw = len(p_hits)
                     if candidate.geometry is not None:
@@ -960,8 +966,9 @@ def validate_tier0(
 class OrigamiAdapter:
     """Bridges parametric configs to OrigamiGenome and strictly audited folded geometry."""
 
-    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None) -> None:
+    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False) -> None:
         self.compiler = compiler or ParametricOrigamiCompiler()
+        self.strict_v2 = bool(strict_v2)
 
     def compile_candidate(
         self,
@@ -1005,8 +1012,10 @@ class OrigamiAdapter:
         from milcy.origami.domain import SHEET_LENGTH_M
         from milcy.origami.layout import compute_origami_layout_params
 
+        _use_v2 = bool(kwargs.get("strict_v2", self.strict_v2))
         _layout_phys = compute_origami_layout_params(config)
-        _actual_nose_len_m = max(1.0e-4, (1.0 - float(_layout_phys.eff_nose_v)) * SHEET_LENGTH_M)
+        _full_nose_len_m = max(1.0e-4, (1.0 - float(_layout_phys.eff_nose_v)) * SHEET_LENGTH_M)
+        _actual_nose_len_m = max(1.0e-4, _full_nose_len_m / max(1, clamped_nose_fold_count)) if _use_v2 else _full_nose_len_m
         foldability = validate_crease_pattern_physics(
             steps=steps,
             paper_gsm=config.paper_gsm,
@@ -1108,12 +1117,24 @@ class OrigamiAdapter:
                     default=0.0,
                 )
                 candidate.metadata["elevon_slit_gap_mm"] = round(float(_slit_mm), 4)
+        candidate.metadata["strict_v2"] = _use_v2
+        candidate.metadata["gallivan_effective_length_m"] = float(_actual_nose_len_m)
+        if geometry_obj is not None:
+            _layers_obj = getattr(geometry_obj, "layers", None)
+            if _layers_obj is not None:
+                candidate.metadata["max_layers"] = int(getattr(_layers_obj, "max_layers", 0) or 0)
+            if _use_v2 and hasattr(geometry_obj, "pattern") and hasattr(geometry_obj, "faces"):
+                _hinge_hits = detect_hinge_layer_penetrations(geometry_obj.pattern, geometry_obj.faces, _layers_obj)
+                candidate.metadata["hinge_penetrations"] = len(_hinge_hits)
+                if _hinge_hits and geometry is not None:
+                    geometry = replace(geometry, penetrations=int(geometry.penetrations) + len(_hinge_hits))
+                    candidate.geometry = geometry
         candidate.metadata["foldability_reasons"] = list(foldability.reasons)
         if fold_failed:
             candidate.metadata["fold_failed"] = True
             candidate.metadata["fold_error"] = fold_error
 
-        valid, reasons = validate_tier0(candidate)
+        valid, reasons = validate_tier0(candidate, strict_v2=_use_v2)
         if fold_failed:
             valid = False
             reasons.append(f"Fold engine failed for {cid}: {fold_error}")
@@ -1145,6 +1166,7 @@ class OrigamiAdapter:
         self,
         candidate: AircraftCandidate,
         thresholds: Optional[GripThresholds] = None,
+        strict_v2: Optional[bool] = None,
     ) -> Tuple[bool, List[str]]:
         """Validate candidate against Tier 0 filters."""
-        return validate_tier0(candidate, thresholds=thresholds)
+        return validate_tier0(candidate, thresholds=thresholds, strict_v2=self.strict_v2 if strict_v2 is None else strict_v2)
