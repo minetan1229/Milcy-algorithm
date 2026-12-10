@@ -118,28 +118,23 @@ python tools/run_paper_benchmarks.py \
 - **交差検証と外挿限界（Honest Disclosure）**: `fit_parsimonious_cfd_calibration` の既定交差検証は Leave-One-Airframe-Out（LOAO、7 機体で 7-fold Group CV）である。一方、低 AR 領域全体をホールドアウトする Leave-Regime-Out 検証では $C_m$ 符号一致率が **50%**（3/6 符号反転）、$C_m$ RMSE が `+64%`（`0.00820`）へ悪化するため、未学習の AR 領域・形状レジームへの外挿時には $C_m$ バイアスに注意を要する。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` から現行 AR 範囲 `[0.62, 1.25]` へ刷新、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `a9191a9`）上で再実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
+現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `f1b72dd`）上で再実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
 
 | Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Mann-Whitney $p$ vs `full_milcy` (Best / QD / Rob) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `full_milcy` | 153.0 | **0.804 ± 0.044** (0.810 / 0.023) | 4.842 ± 1.353 (4.456 / 1.393) | 0.034 | 0.512 ± 0.132 (0.505 / 0.043) | - |
-| `no_surrogate` | 153.0 | 0.799 ± 0.045 (0.790 / 0.033) | 4.681 ± 1.003 (4.886 / 1.073) | 0.035 | 0.487 ± 0.151 (0.464 / 0.123) | 0.5708 / 0.9097 / 0.4727 |
-| `no_perturbation` | 153.0 | 0.795 ± 0.040 (0.799 / 0.034) | 4.964 ± 0.852 (4.937 / 0.885) | 0.037 | 0.462 ± 0.094 (0.481 / 0.109) | 0.3447 / 0.7337 / 0.2413 |
-| `no_mcts` | 155.1 | 0.810 ± 0.025 (0.812 / 0.009) | 5.151 ± 1.390 (4.652 / 1.465) | 0.038 | 0.550 ± 0.099 (0.538 / 0.130) | 0.2730 / 0.4274 / 0.6776 |
-| `random_search` | 151.4 | 0.697 ± 0.075 (0.683 / 0.055) | 3.071 ± 0.435 (3.062 / 0.596) | 0.050 | 0.650 ± 0.113 (0.668 / 0.156) | **0.0046** / **0.0006** / 0.0211 |
+| `full_milcy` | 153.0 | **0.794 ± 0.030** (0.808 / 0.037) | 6.091 ± 1.036 (5.804 / 1.546) | 0.047 | 0.455 ± 0.110 (0.495 / 0.133) | - |
+| `no_surrogate` | 153.0 | 0.794 ± 0.046 (0.793 / 0.036) | 6.421 ± 0.708 (6.497 / 0.757) | 0.050 | 0.514 ± 0.106 (0.491 / 0.092) | 0.4274 / 0.4727 / 0.4727 |
+| `no_perturbation` | 153.0 | 0.788 ± 0.033 (0.804 / 0.042) | 6.185 ± 1.122 (6.243 / 1.618) | 0.045 | 0.457 ± 0.058 (0.459 / 0.067) | 0.4727 / 0.9698 / 0.7913 |
+| `no_mcts` | 155.1 | 0.827 ± 0.050 (0.815 / 0.063) | 7.089 ± 1.378 (7.118 / 1.770) | 0.057 | 0.572 ± 0.140 (0.578 / 0.186) | 0.1859 / 0.1212 / 0.0539 |
+| `random_search` | 151.4 | 0.697 ± 0.075 (0.683 / 0.055) | 3.515 ± 0.460 (3.511 / 0.434) | 0.065 | 0.650 ± 0.113 (0.668 / 0.156) | **0.0073** / **0.0002** / 0.0022 |
 
 - **手設計参照ベースライン（Tier-0 適合, 80g/m²・無バラスト・無切断）**:
   - `ref_classic_dart`: Composite `0.2509`（Low `5.14 m` / Mid `8.74 m`, Stage 4 Robustness `0.5318`）
   - `ref_balanced_glider`: Composite `0.6459`（Low `9.48 m` / Mid `14.81 m`, Stage 4 Robustness `0.2884`）
   - `ref_wide_glider`: Composite `0.6348`（Low `9.69 m` / Mid `15.57 m`, Stage 4 Robustness `0.2408`）
-- `full_milcy` は `random_search` に対して Best Score（`0.804 ± 0.044` vs `0.697 ± 0.075`, Mann-Whitney $p = 0.0046$, Cliff's $\delta = +0.76$, Holm $p = 0.0505$）および QD Score（`4.842 ± 1.353` vs `3.071 ± 0.435`, Mann-Whitney $p = 0.0006$, Holm $p = 0.0070$, Wilcoxon Holm $p = 0.0469$, Cliff's $\delta = +0.92$）で大きく優位であり、手設計最良機 `ref_balanced_glider`（`0.6459`）を上回る。
-- **VLM 格子収束スイープ (`docs/data/vlm_grid_convergence.json`)**: リファレンス 3 機＋純 A4 エリート 10 機の計 13 機体に対し `8x4 / 12x6 / 16x8 / 20x10 / 24x12` を系統評価した結果、`24x12` 基準の Spearman 順位相関 $
-ho \ge 0.95$ は $C_L$ / $C_D$ が `8x4`（$
-ho \ge 0.98$）、静安定余裕 SM が `16x8`（$
-ho = 0.9725$）、$C_m$ と飛距離が `20x10`（$
-ho = 0.9945 / 0.9615$）、飛距離＋Stage 4 Robustness 同時達成は `24x12`（`20x10` で $
-ho_{	ext{rob}} = 0.9396$）であった。
-- **短予算アブレーション注記**: 本 10 シード × 150 反復の短予算では、`no_surrogate`（$p=0.5708$）・`no_perturbation`（$p=0.3447$）・`no_mcts`（$p=0.2730$）に対する統計的有意差はいずれの指標も未達であり、特に `no_mcts` は Best Score（`0.810` vs `0.804`）・QD Score（`5.151` vs `4.842`）・Stage 4 Robustness（`0.550` vs `0.512`）で数値上 `full_milcy` を上回っている。20〜30 シード × 1,000〜2,000 評価の大規模収束検証は GitHub Issue `#81` にて継続追跡中である。
+- `stability_range` の `[0.10, 0.65] -> [0.00, 0.30]` 再校正により、`full_milcy` の QD Score は `4.842 -> 6.091`（+25.8%）、Coverage は `0.034 -> 0.047`（+38.9%）へ大幅向上した。`full_milcy` は `random_search` に対して QD Score（`6.091 ± 1.036` vs `3.515 ± 0.460`, Mann-Whitney $p = 0.0002$, Holm $p = 0.0030$, Wilcoxon Holm $p = 0.0234$, Cliff's $\delta = +0.98$）および Best Score（`0.794 ± 0.030` vs `0.697 ± 0.075`, Mann-Whitney $p = 0.0073$, Cliff's $\delta = +0.72$, Holm $p = 0.0728$）で優位であり、手設計最良機 `ref_balanced_glider`（`0.6459`）を上回る。
+- **VLM 格子収束スイープ (`docs/data/vlm_grid_convergence.json`)**: リファレンス 3 機＋純 A4 エリート 10 機の計 13 機体に対し `8x4 / 12x6 / 16x8 / 20x10 / 24x12` を系統評価した結果、`24x12` 基準の Spearman 順位相関 $\rho \ge 0.95$ は $C_L$ / $C_D$ が `8x4`（$\rho \ge 0.98$）、静安定余裕 SM が `16x8`（$\rho = 0.9725$）、$C_m$ と飛距離が `20x10`（$\rho = 0.9945 / 0.9615$）、飛距離＋Stage 4 Robustness 同時達成は `24x12`（`20x10` で $\rho_{\text{rob}} = 0.9396$）であった。
+- **短予算アブレーション注記**: 本 10 シード × 150 反復の短予算では、`no_surrogate`（$p=0.4274$）・`no_perturbation`（$p=0.4727$）・`no_mcts`（$p=0.1859$）に対する統計的有意差はいずれの指標も未達であり、特に `no_mcts` は Best Score（`0.827` vs `0.794`）・QD Score（`7.089` vs `6.091`）・Coverage（`0.057` vs `0.047`）・Stage 4 Robustness（`0.572` vs `0.455`）で数値上 `full_milcy` を上回っている。20〜30 シード × 1,000〜2,000 評価の大規模収束検証は GitHub Issue `#81` にて継続追跡中である。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
