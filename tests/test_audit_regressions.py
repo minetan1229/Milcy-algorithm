@@ -1755,3 +1755,42 @@ def test_iss112_componentwise_cd0_re_scaling_and_ref_wide_glider_box() -> None:
     for _ in range(40):
         cfg = _sample_uniform_random_config(rng)
         assert 3 <= cfg.nose.fold_count <= 5
+
+
+def test_iss96_vlm_grid_convergence_artifact_and_stage_grid_ssot() -> None:
+    """#96: docs/data/vlm_grid_convergence.json must archive 8x4..24x12 sweep across 3 refs + 10 elites with rho >= 0.95 threshold identification and Stage 2/4 SSOT."""
+    import json
+    import math
+    from pathlib import Path
+    from milcy.eval.robustness import STAGE4_DEFAULT_N_CHORD, STAGE4_DEFAULT_N_SPAN
+    from tools.run_vlm_grid_convergence import spearman_rho
+
+    repo_root = Path(__file__).resolve().parents[1]
+    artifact = repo_root / "docs" / "data" / "vlm_grid_convergence.json"
+    assert artifact.exists(), "docs/data/vlm_grid_convergence.json is missing"
+    data = json.loads(artifact.read_text(encoding="utf-8"))
+
+    assert data["issue"] == "#96"
+    assert data["grids"] == ["8x4", "12x6", "16x8", "20x10", "24x12"]
+    assert data["reference_grid"] == "24x12"
+    assert data["reference_count"] == 3
+    assert data["elite_count"] == 10
+    assert data["airframe_count"] == 13
+    assert data["stage_grid_ssot"]["stage4_default"] == f"{STAGE4_DEFAULT_N_SPAN}x{STAGE4_DEFAULT_N_CHORD}"
+
+    required_metrics = ("CL", "CD", "Cm", "SM", "distance_m", "robustness_score")
+    for g in data["grids"]:
+        rows = data["results_by_grid"][g]
+        assert len(rows) == 13
+        for row in rows:
+            for k in required_metrics:
+                assert math.isfinite(float(row[k])), f"Non-finite {k} in {g}/{row['airframe_id']}"
+        corrs = data["rank_correlations_vs_reference"][g]
+        for k in required_metrics:
+            assert -1.0 <= float(corrs[k]) <= 1.0 + 1e-9
+
+    assert data["min_resolution_achieving_threshold"]["flight_and_robustness"] in data["grids"]
+    for k in required_metrics:
+        assert data["min_resolution_achieving_threshold"]["per_metric"][k] in data["grids"]
+    # Tie-aware Spearman helper sanity check
+    assert spearman_rho([1.0, 2.0, 2.0, 4.0], [1.0, 2.0, 2.0, 4.0]) == 1.0
