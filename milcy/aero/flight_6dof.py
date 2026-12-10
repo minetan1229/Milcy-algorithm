@@ -232,16 +232,28 @@ class LightweightFlight6DoF:
                 landed=False, crashed=True, diverged=True, status="invalid_input",
             )
 
+        def _is_bool_like(v) -> bool:
+            return isinstance(v, (bool, np.bool_))
+
         valid_idx: List[int] = []
         for i in range(B):
             p_i = polars[i]
-            m_i = float(masses_kg[i])
-            v_i = float(launch_speeds_mps[i])
-            alt_i = float(alts_in[i])
+            raw_m, raw_v, raw_alt, raw_g = masses_kg[i], launch_speeds_mps[i], alts_in[i], gusts_in[i]
             w_i = winds_in[i]
-            g_i = float(gusts_in[i])
             inert_i = inertias_kg_m2[i] if inertias_kg_m2 is not None else None
             prod_i = inertia_products_kg_m2[i] if inertia_products_kg_m2 is not None else None
+            if (
+                not bool(getattr(p_i, "valid", True))
+                or any(_is_bool_like(x) for x in (raw_m, raw_v, raw_alt, raw_g, pitches_in[i], rolls_in[i], yaws_in[i]))
+                or any(_is_bool_like(wc) for wc in w_i)
+                or (inert_i is not None and any(_is_bool_like(iv) for iv in inert_i))
+                or (prod_i is not None and any(_is_bool_like(pv) for pv in prod_i))
+            ):
+                continue
+            m_i = float(raw_m)
+            v_i = float(raw_v)
+            alt_i = float(raw_alt)
+            g_i = float(raw_g)
             ok_i = (
                 math.isfinite(m_i) and m_i > 0.0
                 and math.isfinite(v_i) and 0.0 <= v_i <= 1.0e4
@@ -277,11 +289,20 @@ class LightweightFlight6DoF:
                 and (p_i.cl_beta is None or math.isfinite(float(p_i.cl_beta)))
                 and (getattr(p_i, "cl_p", -0.50) is None or float(getattr(p_i, "cl_p", -0.50)) <= 0.0)
                 and (getattr(p_i, "cm_q", -0.95) is None or float(getattr(p_i, "cm_q", -0.95)) <= 0.0)
+                and (getattr(p_i, "cm_alpha_dot", -0.20) is None or float(getattr(p_i, "cm_alpha_dot", -0.20)) <= 0.0)
                 and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
+                and float(p_i.cy_beta) <= 0.0
                 and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
                 and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
             )
+            if ok_i and inert_i is not None and prod_i is not None:
+                ixx_c, iyy_c, izz_c = float(inert_i[0]), float(inert_i[1]), float(inert_i[2])
+                ixy_c, ixz_c, iyz_c = float(prod_i[0]), float(prod_i[1]), float(prod_i[2])
+                mat_c = np.array([[ixx_c, ixy_c, ixz_c], [ixy_c, iyy_c, iyz_c], [ixz_c, iyz_c, izz_c]], dtype=np.float64)
+                tr_c = ixx_c + iyy_c + izz_c
+                if float(np.min(np.linalg.eigvalsh(mat_c))) <= 1.0e-12 * tr_c:
+                    ok_i = False
             if ok_i:
                 valid_idx.append(i)
 
@@ -671,15 +692,17 @@ class LightweightFlight6DoF:
             y_cur = y
             k1, ld1, alpha1, vx1 = deriv_batch(y_cur, wind_now, roll_gust)
             for sub_idx in range(max_n_sub):
+                sub_mask = active & (n_sub_arr > sub_idx)
+                sub_dt_eff = xp.where(sub_mask, sub_dt_col[:, 0], 0.0)[:, None]
                 if sub_idx > 0:
                     k1, _, _, _ = deriv_batch(y_cur, wind_now, roll_gust)
-                k2, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt_col * k1, wind_now, roll_gust)
-                k3, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt_col * k2, wind_now, roll_gust)
-                k4, _, _, _ = deriv_batch(y_cur + sub_dt_col * k3, wind_now, roll_gust)
-                y_step = y_cur + (sub_dt_col / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+                k2, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt_eff * k1, wind_now, roll_gust)
+                k3, _, _, _ = deriv_batch(y_cur + 0.5 * sub_dt_eff * k2, wind_now, roll_gust)
+                k4, _, _, _ = deriv_batch(y_cur + sub_dt_eff * k3, wind_now, roll_gust)
+                y_step = y_cur + (sub_dt_eff / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
                 q_n = xp.maximum(xp.sqrt(xp.sum(y_step[:, 6:10] ** 2, axis=1, keepdims=True)), 1.0e-12)
                 y_step[:, 6:10] = y_step[:, 6:10] / q_n
-                y_cur = y_step if sub_idx == 0 else xp.where((n_sub_arr > sub_idx)[:, None], y_step, y_cur)
+                y_cur = xp.where(sub_mask[:, None], y_step, y_cur)
             y_next = y_cur
 
             v_norm = xp.sqrt(xp.sum(y_next[:, 3:6] ** 2, axis=1))
