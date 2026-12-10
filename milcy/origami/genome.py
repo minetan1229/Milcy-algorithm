@@ -977,19 +977,23 @@ def fold_genome(
                     )
                     for lk in pf.links
                 ]
-    # ISS-107 Part A: keep left/right elevons strictly on their own side of z=0 symmetry plane
+    # ISS-107 Part A / T001: keep left/right elevons strictly on their own side of the actual keel plane
+    body_zs = [pt[2] for f in faces if f.group in ("body_l", "body_r") for pt in f.poly3d]
+    z_keel = 0.5 * (min(body_zs) + max(body_zs)) if body_zs else 0.0
     z_clear = 1.0e-5
-    if any((f.group == "elevon_l" and any(pt[2] > -z_clear for pt in f.poly3d)) or (f.group == "elevon_r" and any(pt[2] < z_clear for pt in f.poly3d)) for f in faces):
+    z_lim_l = z_keel - z_clear
+    z_lim_r = z_keel + z_clear
+    if any((f.group == "elevon_l" and any(pt[2] > z_lim_l for pt in f.poly3d)) or (f.group == "elevon_r" and any(pt[2] < z_lim_r for pt in f.poly3d)) for f in faces):
         from dataclasses import replace as _dc_replace_el
         from milcy.origami.geometry_utils import area_weighted_centroid_3d as _aw_cent
 
         pf_by_fid = {pf.fid: pf for pf in pattern.faces}
         clipped_faces: List[FoldedFace] = []
         for f in faces:
-            if f.group == "elevon_l" and any(pt[2] > -z_clear for pt in f.poly3d):
-                cp = _clip_poly3d_z(f.poly3d, -z_clear, True)
-            elif f.group == "elevon_r" and any(pt[2] < z_clear for pt in f.poly3d):
-                cp = _clip_poly3d_z(f.poly3d, z_clear, False)
+            if f.group == "elevon_l" and any(pt[2] > z_lim_l for pt in f.poly3d):
+                cp = _clip_poly3d_z(f.poly3d, z_lim_l, True)
+            elif f.group == "elevon_r" and any(pt[2] < z_lim_r for pt in f.poly3d):
+                cp = _clip_poly3d_z(f.poly3d, z_lim_r, False)
             else:
                 clipped_faces.append(f)
                 continue
