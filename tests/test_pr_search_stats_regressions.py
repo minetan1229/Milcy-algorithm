@@ -314,8 +314,8 @@ def test_t7b_nelder_mead_clamped_return_sim_to_real_design_unit_and_benchmarks_m
     assert rep["agreement"]["spearman"]["pseudoreplication_eliminated"] is True
     assert rep["agreement"]["kendall_tau_b"]["design_n"] == 4
 
-    # 3. run_paper_benchmarks dead code removed, MD shows Holm MW p & Cliff's delta, workers=2 matches workers=1
-    assert not hasattr(rpb, "_sample_uniform_config")
+    # 3. run_paper_benchmarks preserves _sample_uniform_config contract, MD shows Holm MW p & Cliff's delta, workers=2 matches workers=1
+    assert callable(rpb._sample_uniform_config)
     out1 = tmp_path / "bm1"
     out2 = tmp_path / "bm2"
     r1 = rpb.run_paper_benchmarks(

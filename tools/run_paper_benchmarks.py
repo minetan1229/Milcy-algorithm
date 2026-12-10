@@ -187,6 +187,30 @@ def _sample_uniform_random_config(rng: random.Random) -> ParametricOrigamiConfig
     )
 
 
+def _sample_uniform_config(rng: random.Random) -> ParametricOrigamiConfig:
+    """Sample uniformly across the full legal pure-A4 80gsm parameter space."""
+    elevon = rng.uniform(-4.0, 8.0)
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=rng.randint(3, 6),
+            taper_ratio=rng.uniform(0.45, 0.85),
+            nose_length_ratio=rng.uniform(0.20, 0.40),
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(keel_depth_ratio=rng.uniform(0.05, 0.14)),
+        wing=ParametricWingSpec(
+            wingspan_ratio=rng.uniform(0.42, 0.90),
+            dihedral_deg=rng.uniform(0.0, 8.0),
+            elevon_left_deg=elevon,
+            elevon_right_deg=elevon,
+            winglet_angle_deg=rng.uniform(20.0, 80.0),
+            has_winglet=rng.random() < 0.75,
+        ),
+        paper_gsm=80.0,
+        grain_angle_deg=0.0,
+    )
+
+
 def _run_random_search(
     iterations: int,
     seed: int,
