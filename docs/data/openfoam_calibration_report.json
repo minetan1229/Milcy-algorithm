@@ -390,10 +390,12 @@
     "ld_spearman_rho": 0.8584415584415584,
     "cm_sign_agreement": 0.7619047619047619,
     "active_bound_count": 0.0,
-    "cv_cl_rmse": 0.01258892787493704,
-    "cv_cd_rmse": 0.004434765693699509,
-    "cv_cm_rmse": 0.004426593246587433,
-    "cv_ld_spearman_rho": 0.8714285714285714
+    "cv_cl_rmse": 0.012624140595407398,
+    "cv_cd_rmse": 0.004262202371475902,
+    "cv_cm_rmse": 0.004553584465393711,
+    "cv_ld_spearman_rho": 0.8324675324675325,
+    "cv_folds": 7.0,
+    "cv_folds_used": 7.0
   },
   "leave_one_airframe_out_holdout": {
     "count": 3.0,
