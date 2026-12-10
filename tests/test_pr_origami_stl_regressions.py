@@ -1,0 +1,140 @@
+"""Regression tests for origami/STL/Tier-0 fixes (T4, T5a, T5b)."""
+
+from __future__ import annotations
+
+import math
+from unittest.mock import patch
+
+import pytest
+
+from milcy.interfaces import (
+    ParametricKeelSpec,
+    ParametricNoseSpec,
+    ParametricOrigamiConfig,
+    ParametricWingSpec,
+)
+from milcy.origami.adapter import (
+    OrigamiAdapter,
+    detect_strict_self_intersections,
+    validate_tier0,
+)
+from milcy.origami.compiler import (
+    gallivan_min_fold_length_m,
+    paper_thickness_m,
+    validate_crease_pattern_physics,
+)
+from milcy.origami.domain import FoldedFace
+from milcy.origami.genome import FoldStep
+
+
+# ---------------------------------------------------------------------------
+# T4: kdr > 0.1433 false self-intersection, Tier-0 bounds, deduplication
+# ---------------------------------------------------------------------------
+
+
+def test_t4_kdr_015_no_false_self_intersection_and_tier0_valid() -> None:
+    """kdr=0.15 (keel_beta=6.0 deg) must have 0 penetrations and pass Tier-0."""
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_depth_ratio=0.15))
+    cand = adapter.compile_candidate(cfg, candidate_id="t4-kdr015", include_macro=False)
+    assert cand.geometry is not None
+    assert cand.geometry.penetrations == 0
+    assert cand.metadata["tier0_valid"] is True, cand.metadata["tier0_reasons"]
+
+
+def test_t4_true_coplanar_cross_still_detected_with_separated_polygons() -> None:
+    """True 3D coplanar '+' crossing must still be detected when polygons are passed."""
+    f1 = FoldedFace(
+        fid=1,
+        poly3d=((0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, 0.02), (0.0, 0.0, 0.02)),
+        normal=(0.0, 1.0, 0.0),
+        front=True,
+        level=0,
+        group="wing_l",
+        role="wing",
+        parent=None,
+        centroid3d=(0.05, 0.0, 0.01),
+        area_m2=0.002,
+    )
+    f2 = FoldedFace(
+        fid=2,
+        poly3d=((0.04, 0.0, -0.04), (0.06, 0.0, -0.04), (0.06, 0.0, 0.06), (0.04, 0.0, 0.06)),
+        normal=(0.0, 1.0, 0.0),
+        front=True,
+        level=0,
+        group="wing_r",
+        role="wing",
+        parent=None,
+        centroid3d=(0.05, 0.0, 0.01),
+        area_m2=0.002,
+    )
+    sep = {1: list(f1.poly3d), 2: list(f2.poly3d)}
+    hits = detect_strict_self_intersections([f1, f2], adjacency=(), polygons=sep)
+    assert len(hits) >= 1
+
+
+def test_t4_validate_tier0_enforces_physical_bounds_without_raising() -> None:
+    """Out-of-bounds physical parameters must return valid=False with reasons (no exception)."""
+    adapter = OrigamiAdapter()
+    bad_configs = [
+        ("dihedral180", ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=180.0))),
+        ("fc100", ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=100))),
+        ("ws_neg", ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=-0.5))),
+        ("kl_neg", ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_layers=-5))),
+    ]
+    for cid, cfg in bad_configs:
+        cand = adapter.compile_candidate(cfg, candidate_id=f"t4-{cid}", include_macro=False)
+        ok, reasons = validate_tier0(cand)
+        assert ok is False, f"{cid} unexpectedly passed Tier-0"
+        assert cand.metadata["tier0_valid"] is False
+        assert len(reasons) >= 1
+
+    # Valid boundary-adjacent configs must pass
+    good_configs = [
+        ("dih146", ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=14.6))),
+        ("fc6", ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=6))),
+        ("dih_m5", ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=-5.0))),
+    ]
+    for cid, cfg in good_configs:
+        cand = adapter.compile_candidate(cfg, candidate_id=f"t4-{cid}", include_macro=False)
+        ok, reasons = validate_tier0(cand)
+        assert ok is True, f"{cid} failed Tier-0: {reasons}"
+
+
+def test_t4_maekawa_violations_not_double_counted() -> None:
+    """Duplicate _collect_vertex_clusters call must not double-count Maekawa violations."""
+    steps = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=1, crease_line=((0.0, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=2, crease_line=((0.25, 0.0), (0.25, 1.0)), fold_angle_deg=180.0, mountain=True),
+    ]
+    res = validate_crease_pattern_physics(steps, paper_gsm=80.0, nose_fold_count=3, nose_length_ratio=0.35)
+    assert res.maekawa_violations >= 1
+    maekawa_reasons = [r for r in res.reasons if "Maekawa" in r]
+    assert len(maekawa_reasons) == len(set(maekawa_reasons)), f"Duplicate Maekawa reasons: {maekawa_reasons}"
+
+
+def test_t4_paper_thickness_and_gallivan_reject_invalid_inputs() -> None:
+    """paper_thickness_m and gallivan_min_fold_length_m must reject non-positive/NaN inputs."""
+    for bad_gsm in (0.0, -80.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            paper_thickness_m(bad_gsm)
+
+    for bad_t in (float("nan"), float("inf"), -1.0e-4):
+        with pytest.raises(ValueError):
+            gallivan_min_fold_length_m(bad_t, 4)
+
+    assert paper_thickness_m(80.0) > 0.0
+    assert math.isfinite(gallivan_min_fold_length_m(paper_thickness_m(80.0), 4))
+
+
+def test_t4_check_uncut_continuity_called_once_per_compile() -> None:
+    """compile_candidate must reuse cached check_uncut_continuity from extract_airframe_geometry."""
+    import milcy.origami.adapter as adapter_mod
+
+    orig_fn = adapter_mod.check_uncut_continuity
+    with patch.object(adapter_mod, "check_uncut_continuity", wraps=orig_fn) as spy:
+        adapter = OrigamiAdapter()
+        cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="t4-cache", include_macro=False)
+        assert cand.metadata["tier0_valid"] is True
+        assert spy.call_count == 1

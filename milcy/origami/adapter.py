@@ -191,6 +191,9 @@ def detect_strict_self_intersections(
                                 break
                         if pierced:
                             break
+                    if pierced and polygons is not None:
+                        raw_pj = fj.poly3d
+                        pierced = any(segments_cross(raw_pi[ki], raw_pi[(ki + 1) % len(raw_pi)], raw_pj[kj], raw_pj[(kj + 1) % len(raw_pj)], edge_eps) for ki in range(len(raw_pi)) for kj in range(len(raw_pj))) or _panels_intersect(fi, fj, raw_pi, raw_pj, tolerance)
 
             if pierced:
                 seen_pairs.add(pair_key)
@@ -614,7 +617,11 @@ def extract_airframe_geometry(
                 or int(getattr(layers_info, "taco_tortilla_violations", 0)) > 0
             ):
                 fold_valid = False
-            if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)[0]:
+            uncut_res = getattr(geometry_obj, "_cached_uncut_continuity", None)
+            if uncut_res is None:
+                uncut_res = check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)
+                setattr(geometry_obj, "_cached_uncut_continuity", uncut_res)
+            if not uncut_res[0]:
                 fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
@@ -660,6 +667,13 @@ def extract_airframe_geometry(
     )
 
 
+_TIER0_CONFIG_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "wing.wingspan_ratio": (0.5, 0.9), "wing.dihedral_deg": (-5.0, 15.0),
+    "wing.elevon_left_deg": (-15.0, 15.0), "wing.elevon_right_deg": (-15.0, 15.0),
+    "nose.nose_length_ratio": (0.22, 0.55), "nose.taper_ratio": (0.40, 0.85), "keel.keel_depth_ratio": (0.05, 0.15),
+}
+
+
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
@@ -685,6 +699,7 @@ def validate_tier0(
             cfg_fields.extend([
                 ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", None)),
                 ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", None)),
+                ("keel.keel_layers", getattr(keel_cfg, "keel_layers", None)),
             ])
         wing_cfg = getattr(cfg, "wing", None)
         if wing_cfg is not None:
@@ -713,8 +728,18 @@ def validate_tier0(
                 reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
             elif fname == "grain_angle_deg" and abs(fnum) > 1.0e-6:
                 reasons.append(f"grain_angle_deg {fnum:.2f} violates standard A4 longitudinal grain policy (must be 0.0)")
-            elif fname == "nose.fold_count" and fnum != int(fnum):
-                reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
+            elif fname == "nose.fold_count":
+                if fnum != int(fnum):
+                    reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
+                elif not (3.0 <= fnum <= 6.0):
+                    reasons.append(f"nose.fold_count {int(fnum)} out of physical bounds [3, 6]")
+            elif fname == "keel.keel_layers":
+                if fnum != int(fnum) or fnum < 1.0:
+                    reasons.append(f"keel.keel_layers {fval!r} must be an integer >= 1")
+            elif fname in _TIER0_CONFIG_BOUNDS:
+                lo, hi = _TIER0_CONFIG_BOUNDS[fname]
+                if not (lo <= fnum <= hi):
+                    reasons.append(f"{fname} {fnum:.4g} out of physical bounds [{lo}, {hi}]")
 
         checked_names = {fname for fname, _ in cfg_fields}
 
@@ -1094,7 +1119,7 @@ class OrigamiAdapter:
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
             if hasattr(geometry_obj, "pattern"):
-                _, _strict_gap_m, _strict_viols = check_uncut_continuity(
+                _, _strict_gap_m, _strict_viols = getattr(geometry_obj, "_cached_uncut_continuity", None) or check_uncut_continuity(
                     geometry_obj.pattern,
                     adjacency=getattr(geometry_obj, "_cached_adj_pairs", None),
                     allow_elevon_slit=False,

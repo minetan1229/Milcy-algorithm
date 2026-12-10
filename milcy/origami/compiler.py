@@ -53,7 +53,10 @@ def _clamp(v: float, low: float, high: float) -> float:
 
 def paper_thickness_m(paper_gsm: float) -> float:
     """Compute physical sheet thickness t = (gsm * 1e-3) / rho in metres."""
-    safe_gsm = max(float(paper_gsm), 20.0)
+    gsm = float(paper_gsm)
+    if not math.isfinite(gsm) or gsm <= 0.0:
+        raise ValueError(f"paper_gsm must be positive and finite, got {paper_gsm!r}")
+    safe_gsm = max(gsm, 20.0)
     return (safe_gsm * 1.0e-3) / PAPER_BULK_DENSITY_KGM3
 
 
@@ -75,11 +78,14 @@ def folded_nose_thickness_m(
 
 def gallivan_min_fold_length_m(thickness_m: float, fold_count: int) -> float:
     """Gallivan's single-direction paper-folding length lower bound."""
+    t_m = float(thickness_m)
+    if not math.isfinite(t_m) or t_m < 0.0:
+        raise ValueError(f"thickness_m must be finite and non-negative, got {thickness_m!r}")
     n = max(0, int(fold_count))
     if n == 0:
         return 0.0
     two_n = float(1 << min(n, 20))
-    return (math.pi * max(thickness_m, 1.0e-6) / 6.0) * (two_n + 4.0) * (two_n - 1.0)
+    return (math.pi * max(t_m, 1.0e-6) / 6.0) * (two_n + 4.0) * (two_n - 1.0)
 
 
 @dataclass(frozen=True)
@@ -155,7 +161,13 @@ def validate_crease_pattern_physics(
 ) -> FoldabilityAuditResult:
     """Audit a fold sequence for physical paper-thickness bend limits and flat-foldability."""
     reasons: List[str] = []
-    thickness = paper_thickness_m(paper_gsm)
+    try:
+        thickness = paper_thickness_m(paper_gsm)
+        gsm_valid = True
+    except (TypeError, ValueError):
+        thickness = paper_thickness_m(80.0)
+        gsm_valid = False
+        reasons.append(f"Invalid paper_gsm {paper_gsm!r}: must be positive and finite")
     n_fc = int(nose_fold_count)
     if n_fc <= 4:
         required_len = gallivan_min_fold_length_m(thickness, n_fc)
@@ -176,8 +188,8 @@ def validate_crease_pattern_physics(
     else:
         # Respect layout.py eff_nose_v >= 0.6465 clamp so nose_length_ratio cannot fabricate phantom space
         available_len = max(1.0e-4, min(float(nose_length_ratio), 1.0 - 0.6465) * SHEET_LENGTH_M)
-    thickness_ok = required_len <= available_len
-    if not thickness_ok:
+    thickness_ok = gsm_valid and (required_len <= available_len)
+    if gsm_valid and not thickness_ok:
         reasons.append(
             f"Paper thickness bend limit exceeded: {nose_fold_count} folds at "
             f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
@@ -522,8 +534,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (
@@ -548,6 +558,14 @@ def validate_crease_pattern_physics(
 
     max_kawasaki_err = 0.0
     maekawa_violations = 0
+    seen_vertex_reasons: set[str] = set()
+    def _add_vreason(msg: str, is_maekawa: bool = False) -> None:
+        nonlocal maekawa_violations
+        if msg not in seen_vertex_reasons:
+            seen_vertex_reasons.add(msg)
+            reasons.append(msg)
+            if is_maekawa:
+                maekawa_violations += 1
     for anchor, rays in vertex_clusters:
         if not rays:
             continue
@@ -568,20 +586,12 @@ def validate_crease_pattern_physics(
         k_ok, m_ok, k_err = check_vertex_kawasaki_maekawa(angles, senses)
         max_kawasaki_err = max(max_kawasaki_err, k_err)
         if len(rays) < 4 or len(rays) % 2 != 0:
-            maekawa_violations += 1
-            reasons.append(
-                f"Invalid interior flat-fold vertex degree {len(rays)} at {vlabel}: "
-                f"must be even and >= 4"
-            )
+            _add_vreason(f"Invalid interior flat-fold vertex degree {len(rays)} at {vlabel}: must be even and >= 4", True)
             continue
         if not k_ok:
-            reasons.append(
-                f"Kawasaki flat-foldability violation at vertex {vlabel}: "
-                f"alternating angle error {k_err:.2f} deg"
-            )
+            _add_vreason(f"Kawasaki flat-foldability violation at vertex {vlabel}: alternating angle error {k_err:.2f} deg")
         if not m_ok:
-            maekawa_violations += 1
-            reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
+            _add_vreason(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2", True)
 
     flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
     return FoldabilityAuditResult(
