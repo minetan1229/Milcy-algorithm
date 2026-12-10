@@ -190,3 +190,84 @@ def test_t02_flight6dof_enforces_inertia_pd_triangle_and_preserves_tiny_pd() -> 
     # Tiny valid PD inertia must preserve off-diagonal Ixy (not zeroed by absolute 1e-9 threshold)
     mat, _ = _safe_symmetric_inertia_inv(5.0e-10, 5.0e-10, 5.0e-10, 2.0e-10, 0.0, 0.0)
     assert abs(float(mat[0, 1]) - 2.0e-10) < 1.0e-15
+
+
+# ---------------------------------------------------------------------------
+# T-03: VLM degenerate panels/vortex cores & unified solve_alpha/batch path
+# ---------------------------------------------------------------------------
+
+
+def test_t03_vlm_zero_span_bound_vortex_no_nan() -> None:
+    import numpy as np
+    from milcy.aero.vlm import VLMPanel, VLMSolver
+
+    solver = VLMSolver(device="cpu")
+    p_degen = VLMPanel(
+        collocation=np.array([0.05, 0.0, 0.02], dtype=float),
+        normal=np.array([0.0, 1.0, 0.0], dtype=float),
+        bound_a=np.array([0.0, 0.0, 0.0], dtype=float),
+        bound_b=np.array([0.0, 0.0, 0.0], dtype=float),
+        area=1.0e-4,
+        chord=0.05,
+    )
+    cl, cdi, cm, cl_r, cn_y = solver.solve_alpha(
+        [p_degen], None, 5.0, 8.0, (0.0, 0.0, 0.0), 0.02, 0.1, 0.1
+    )
+    assert all(math.isfinite(x) for x in (cl, cdi, cm, cl_r, cn_y))
+
+
+def test_t03_vlm_evaluate_mesh_negative_grid_returns_invalid() -> None:
+    from milcy.aero.vlm import VLMSolver
+    from milcy.origami.domain import FoldedFace
+
+    solver = VLMSolver(device="cpu")
+    face = FoldedFace(
+        fid=0,
+        poly3d=[(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.1, 0.0, -0.1), (0.0, 0.0, -0.1)],
+        normal=(0.0, 1.0, 0.0),
+        front=True,
+        level=0,
+        group="wing_l",
+        role="wing",
+        parent=None,
+        centroid3d=(0.05, 0.0, -0.05),
+        area_m2=0.01,
+    )
+    pol_ns = solver.evaluate_mesh([face], (0.05, 0.0, 0.0), 0.01, 0.1, 0.1, n_span=-2, n_chord=3)
+    assert pol_ns.valid is False
+    pol_nc = solver.evaluate_mesh([face], (0.05, 0.0, 0.0), 0.01, 0.1, 0.1, n_span=4, n_chord=-1)
+    assert pol_nc.valid is False
+
+
+def test_t03_vlm_solve_alpha_and_batch_unified_guards_and_scale() -> None:
+    import numpy as np
+    from milcy.aero.vlm import VLMPanel, VLMSolver
+
+    solver = VLMSolver(device="cpu")
+    p_ok = VLMPanel(
+        collocation=np.array([0.005, 0.0, 0.002], dtype=float),
+        normal=np.array([0.0, 1.0, 0.0], dtype=float),
+        bound_a=np.array([0.0, 0.0, 0.0], dtype=float),
+        bound_b=np.array([0.0, 0.0, 0.004], dtype=float),
+        area=1.0e-5,
+        chord=0.0025,
+    )
+    # Empty panels, NaN alpha, non-positive ref dimensions must raise ValueError in both methods
+    with pytest.raises(ValueError):
+        solver.solve_alpha([], None, 4.0, 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    with pytest.raises(ValueError):
+        solver.solve_alphas_batch([], None, [4.0], 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    with pytest.raises(ValueError):
+        solver.solve_alpha([p_ok], None, float("nan"), 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    with pytest.raises(ValueError):
+        solver.solve_alphas_batch([p_ok], None, [float("nan")], 8.0, (0.0, 0.0, 0.0), 0.01, 0.1, 0.1)
+    with pytest.raises(ValueError):
+        solver.solve_alpha([p_ok], None, 4.0, 8.0, (0.0, 0.0, 0.0), 0.0, 0.1, 0.1)
+    with pytest.raises(ValueError):
+        solver.solve_alphas_batch([p_ok], None, [4.0], 8.0, (0.0, 0.0, 0.0), -0.01, 0.1, 0.1)
+
+    # Micro-scale reference dimensions must match between solve_alpha and solve_alphas_batch
+    r_single = solver.solve_alpha([p_ok], None, 5.0, 8.0, (0.0, 0.0, 0.0), 1.0e-5, 2.5e-3, 4.0e-3)
+    r_batch = solver.solve_alphas_batch([p_ok], None, [5.0], 8.0, (0.0, 0.0, 0.0), 1.0e-5, 2.5e-3, 4.0e-3)
+    for k in range(5):
+        assert abs(r_single[k] - r_batch[k][0]) < 1.0e-12
