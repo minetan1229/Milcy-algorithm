@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field, replace
-from typing import Any, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from milcy.interfaces import (
     AircraftCandidate,
@@ -35,6 +35,14 @@ def _config_key(cfg: ParametricOrigamiConfig) -> Tuple[Any, ...]:
         bool(cfg.wing.has_winglet),
         round(float(cfg.paper_gsm), 1),
     )
+
+
+def _behavior_sig(cand: AircraftCandidate) -> Tuple[float, float, float]:
+    geom = cand.geometry
+    if geom is None:
+        return (0.0, 0.0, 0.0)
+    area = max(1.0e-5, geom.planform_area_m2 or geom.wing_area_m2)
+    return (float(geom.mass_kg / area), float(geom.aspect_ratio), float((geom.nose_tip_x_m - geom.cg_m[0]) / max(1.0e-3, geom.chord_m)))
 
 
 @dataclass
@@ -168,12 +176,14 @@ class MCTSOrigamiGenerator:
         self,
         iterations: int = 50,
         top_k: int = 5,
+        novelty_weight: float = 0.25,
     ) -> List[AircraftCandidate]:
-        """Run UCB1-Tuned MCTS search and return diverse Tier-0 compliant candidates."""
+        """Run UCB1-Tuned MCTS search with archive-novelty bonus and return diverse Tier-0 candidates."""
         root_cfg = ParametricOrigamiConfig()
         root = MCTSNode(config=root_cfg)
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
-        best_candidates: List[Tuple[float, AircraftCandidate]] = []
+        best_candidates: List[Tuple[float, AircraftCandidate, Tuple[float, float, float], Tuple[int, int, int]]] = []
+        bin_counts: Dict[Tuple[int, int, int], int] = {}
 
         for _ in range(iterations):
             curr = root
@@ -188,27 +198,56 @@ class MCTSOrigamiGenerator:
             # 3. Simulation / Geometric Rollout
             score, cand = self.evaluate_leaf_geometry(curr.config)
             value = score.total_value
+            backprop_value = value
 
             if score.tier0_passed and cand is not None:
-                best_candidates.append((value, cand))
+                sig = _behavior_sig(cand)
+                b_key = (int(round(sig[0] / 0.015)), int(round(sig[1] / 0.08)), int(round(sig[2] / 0.04)))
+                bin_counts[b_key] = bin_counts.get(b_key, 0) + 1
+                if novelty_weight > 0.0:
+                    backprop_value = min(1.5, value + novelty_weight / math.sqrt(float(bin_counts[b_key])))
+                best_candidates.append((value, cand, sig, b_key))
 
             p: Optional[MCTSNode] = curr
             while p is not None:
                 p.visits += 1
-                p.total_value += value
-                p.total_value_sq += value * value
+                p.total_value += backprop_value
+                p.total_value_sq += backprop_value * backprop_value
                 p = p.parent
 
         best_candidates.sort(key=lambda item: item[0], reverse=True)
-        unique_results: List[AircraftCandidate] = []
+        deduped: List[Tuple[float, AircraftCandidate, Tuple[float, float, float], Tuple[int, int, int]]] = []
         seen_keys: Set[Tuple[Any, ...]] = set()
-        for _, cand in best_candidates:
-            key = _config_key(cand.config)
+        for item in best_candidates:
+            key = _config_key(item[1].config)
             if key not in seen_keys:
                 seen_keys.add(key)
-                unique_results.append(cand)
-            if len(unique_results) >= top_k:
-                break
+                deduped.append(item)
+
+        unique_results: List[AircraftCandidate] = []
+        if novelty_weight > 0.0 and deduped and top_k > 1:
+            selected_sigs: List[Tuple[float, float, float]] = []
+            selected_bins: Set[Tuple[int, int, int]] = set()
+            remaining = list(deduped)
+            while remaining and len(unique_results) < top_k:
+                if not selected_sigs:
+                    best_idx = 0
+                else:
+                    best_idx = 0
+                    best_mmr = -float("inf")
+                    for idx, (val, _c, sig, b_key) in enumerate(remaining):
+                        bin_bonus = 1.0 if b_key not in selected_bins else 0.0
+                        min_dist = min(math.sqrt(((sig[0] - s[0]) / 0.03) ** 2 + ((sig[1] - s[1]) / 0.12) ** 2 + ((sig[2] - s[2]) / 0.06) ** 2) for s in selected_sigs)
+                        mmr = val + novelty_weight * (bin_bonus + 0.5 * min(min_dist, 2.0))
+                        if mmr > best_mmr:
+                            best_mmr = mmr
+                            best_idx = idx
+                _val, chosen_cand, chosen_sig, chosen_bin = remaining.pop(best_idx)
+                unique_results.append(chosen_cand)
+                selected_sigs.append(chosen_sig)
+                selected_bins.add(chosen_bin)
+        else:
+            unique_results = [item[1] for item in deduped[:top_k]]
 
         if not unique_results:
             fallback = self.adapter.compile_candidate(ParametricOrigamiConfig())
