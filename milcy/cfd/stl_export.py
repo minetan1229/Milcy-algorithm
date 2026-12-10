@@ -201,6 +201,7 @@ def export_faces_to_stl(
     nose_thickness_m: Optional[float] = None,
     csg_union: bool = False,
     strict_csg: bool = False,
+    z_keel_ref: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII overlapping thin-shell closed-prism STL (non-single-manifold) with coplanar layer separation."""
     thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
@@ -210,13 +211,15 @@ def export_faces_to_stl(
     # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
     # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,
     # while overlapping stacks (e.g. folded nose/keel) are partitioned symmetrically to nose_thickness_m.
-    body_zs = [
-        float(pt[2])
-        for face in faces
-        if str(getattr(face, "group", "")) in ("body_l", "body_r")
-        for pt in (getattr(face, "poly3d", None) or ())
-    ]
-    z_keel_ref = 0.5 * (min(body_zs) + max(body_zs)) if body_zs else 0.0
+    if z_keel_ref is None:
+        body_zs = [
+            float(pt[2])
+            for face in faces
+            if str(getattr(face, "group", "")) in ("body_l", "body_r")
+            for pt in (getattr(face, "poly3d", None) or ())
+        ]
+        z_keel_ref = 0.5 * (min(body_zs) + max(body_zs)) if body_zs else 0.0
+    z_keel_ref = 0.0 if abs(float(z_keel_ref)) < 1.0e-6 else float(z_keel_ref)
     bucket_entries: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, bool, np.ndarray, np.ndarray]]] = {}
     for face in faces:
         poly = getattr(face, "poly3d", None)
@@ -405,6 +408,13 @@ def export_candidate_to_stl(
         type("_SepFace", (), {"poly3d": sep_map.get(f.fid, f.poly3d), "group": getattr(f, "group", "")})()
         for f in folded.faces
     ]
+    raw_body_zs = [
+        float(pt[2])
+        for f in folded.faces
+        if str(getattr(f, "group", "")) in ("body_l", "body_r")
+        for pt in (getattr(f, "poly3d", None) or ())
+    ]
+    raw_z_keel_ref = 0.5 * (min(raw_body_zs) + max(raw_body_zs)) if raw_body_zs else 0.0
     stl_stats = export_faces_to_stl(
         faces=sep_faces,
         out_stl_path=stl_path,
@@ -413,6 +423,7 @@ def export_candidate_to_stl(
         nose_thickness_m=nose_t,
         csg_union=csg_union,
         strict_csg=strict_csg,
+        z_keel_ref=raw_z_keel_ref,
     )
 
     meta_path = out_root / "case_meta.json"
