@@ -53,7 +53,12 @@ def _clamp(v: float, low: float, high: float) -> float:
 
 def paper_thickness_m(paper_gsm: float) -> float:
     """Compute physical sheet thickness t = (gsm * 1e-3) / rho in metres."""
-    safe_gsm = max(float(paper_gsm), 20.0)
+    if isinstance(paper_gsm, bool):
+        raise ValueError(f"paper_gsm must be a positive finite number, got {paper_gsm!r}")
+    gsm = float(paper_gsm)
+    if not math.isfinite(gsm) or gsm <= 0.0:
+        raise ValueError(f"paper_gsm must be a positive finite number, got {paper_gsm!r}")
+    safe_gsm = max(gsm, 20.0)
     return (safe_gsm * 1.0e-3) / PAPER_BULK_DENSITY_KGM3
 
 
@@ -75,11 +80,20 @@ def folded_nose_thickness_m(
 
 def gallivan_min_fold_length_m(thickness_m: float, fold_count: int) -> float:
     """Gallivan's single-direction paper-folding length lower bound."""
-    n = max(0, int(fold_count))
+    if isinstance(thickness_m, bool) or isinstance(fold_count, bool):
+        raise ValueError("thickness_m and fold_count must not be bool")
+    t_val = float(thickness_m)
+    if not math.isfinite(t_val) or t_val <= 0.0:
+        raise ValueError(f"thickness_m must be positive and finite, got {thickness_m!r}")
+    if isinstance(fold_count, float) and (not math.isfinite(fold_count) or fold_count < 0):
+        raise ValueError(f"fold_count must be a non-negative integer, got {fold_count!r}")
+    n = int(fold_count)
+    if n < 0:
+        raise ValueError(f"fold_count must be non-negative, got {fold_count!r}")
     if n == 0:
         return 0.0
     two_n = float(1 << min(n, 20))
-    return (math.pi * max(thickness_m, 1.0e-6) / 6.0) * (two_n + 4.0) * (two_n - 1.0)
+    return (math.pi * max(t_val, 1.0e-6) / 6.0) * (two_n + 4.0) * (two_n - 1.0)
 
 
 @dataclass(frozen=True)
@@ -522,8 +536,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (
