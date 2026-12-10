@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import math
 
 import numpy as np
@@ -266,3 +268,66 @@ def test_t6c2_aero_model_and_elastica_extreme_boundary_guards() -> None:
     ):
         with pytest.raises(ValueError):
             elastica_cantilever_tip(L, w, ei)
+
+
+def test_t7b_nelder_mead_clamped_return_sim_to_real_design_unit_and_benchmarks_md_parallel(tmp_path: Path) -> None:
+    """T7b: Nelder-Mead returns clamped coords on Tier-0 fail; sim-to-real uses K design units; benchmarks MD & workers=2."""
+    import csv
+
+    import tools.run_paper_benchmarks as rpb
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+    from tools.analyze_sim_to_real import analyze_trials
+
+    # 1. Nelder-Mead returns clamped (elevon, dihedral) when Tier-0 fails
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=1.0, dt=0.005, device="cpu", perturbation_weight=0.0)
+    trimmer = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench)
+    # Invalid wingspan_ratio forces Tier-0 failure while out-of-bounds (99, 99) gets clamped
+    bad_cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=-0.5)),
+        candidate_id="t7b-nm-bad",
+        include_macro=False,
+    )
+    _, pt, _ = trimmer._evaluate_point(99.0, 99.0, bad_cand)
+    assert pt == (trimmer.elevon_bounds[1], trimmer.dihedral_bounds[1])
+
+    # 2. Sim-to-real cross-speed pooling uses K independent design units (not 2K strata)
+    csv_path = tmp_path / "both_speeds.csv"
+    rows = []
+    for idx, (s6, m6, s10, m10) in enumerate(
+        [(6.0, 6.1, 10.0, 10.2), (7.0, 7.2, 11.0, 11.1), (8.0, 7.9, 12.0, 12.3), (9.0, 9.1, 13.0, 13.2)]
+    ):
+        did = f"d_{idx}"
+        for t in (1, 2):
+            rows.append({"design_id": did, "trial_idx": t, "launch_speed_class": "low_6ms", "sim_distance_m": s6, "measured_distance_m": m6, "launch_height_m": 1.5})
+            rows.append({"design_id": did, "trial_idx": t, "launch_speed_class": "mid_10ms", "sim_distance_m": s10, "measured_distance_m": m10, "launch_height_m": 1.5})
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    rep = analyze_trials(csv_path, bootstrap=50, seed=42)
+    assert rep["agreement"]["spearman"]["unit"] == "design"
+    assert rep["agreement"]["spearman"]["design_n"] == 4
+    assert rep["agreement"]["spearman"]["pseudoreplication_eliminated"] is True
+    assert rep["agreement"]["kendall_tau_b"]["design_n"] == 4
+
+    # 3. run_paper_benchmarks dead code removed, MD shows Holm MW p & Cliff's delta, workers=2 matches workers=1
+    assert not hasattr(rpb, "_sample_uniform_config")
+    out1 = tmp_path / "bm1"
+    out2 = tmp_path / "bm2"
+    r1 = rpb.run_paper_benchmarks(
+        seeds=(42, 43), iterations=2, bootstrap_count=1, mcts_iterations=2, batch_size=2,
+        duration_s=1.0, variants=("full_milcy", "random_search"), output_dir=out1, workers=1,
+    )
+    r2 = rpb.run_paper_benchmarks(
+        seeds=(42, 43), iterations=2, bootstrap_count=1, mcts_iterations=2, batch_size=2,
+        duration_s=1.0, variants=("full_milcy", "random_search"), output_dir=out2, workers=2,
+    )
+    md = (out1 / "paper_benchmarks.md").read_text(encoding="utf-8")
+    assert "Holm-adjusted MW p" in md
+    assert "Cliff's delta" in md
+    assert r1["runs"] == r2["runs"]
+    assert r1["summary"] == r2["summary"]

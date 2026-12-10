@@ -591,13 +591,48 @@ def analyze_trials(
             **ag_top["spearman"],
             "simpson_paradox_warning": True,
         }
+        # Aggregate energy-normalized glide ratio to independent design-level units (K designs, not 2K strata)
+        design_ids = sorted(unique_designs)
+        pd_map = top_summary["per_design"]
+        d_sim_egr, d_meas_egr_mean, d_meas_egr_med = [], [], []
+        for did in design_ids:
+            d_entries = [pd_map[f"{did}@{sc}"] for sc in speed_classes if f"{did}@{sc}" in pd_map]
+            d_sim_egr.append(float(np.mean([e["sim_energy_glide_ratio"] for e in d_entries])))
+            d_meas_egr_mean.append(float(np.mean([e["measured_energy_glide_ratio_mean"] for e in d_entries])))
+            d_meas_egr_med.append(float(np.mean([e["measured_energy_glide_ratio_median"] for e in d_entries])))
+        d_sim_v = np.asarray(d_sim_egr, dtype=float)
+        d_mm_v = np.asarray(d_meas_egr_mean, dtype=float)
+        d_md_v = np.asarray(d_meas_egr_med, dtype=float)
+        d_sp = spearmanr(d_sim_v, d_mm_v)
+        d_sp_rho = float(d_sp.statistic) if math.isfinite(float(d_sp.statistic)) else 0.0
+        d_sp_p = float(d_sp.pvalue) if math.isfinite(float(d_sp.pvalue)) else 1.0
+        d_ci_lo, d_ci_hi, d_vboot = _bootstrap_spearman_ci(d_sim_v, d_mm_v, n_bootstrap=bootstrap, seed=seed)
+        d_sp_med = spearmanr(d_sim_v, d_md_v)
+        d_sp_med_rho = float(d_sp_med.statistic) if math.isfinite(float(d_sp_med.statistic)) else 0.0
+        d_kt = kendalltau(d_sim_v, d_mm_v, variant="b")
+        d_kt_tau = float(d_kt.statistic) if math.isfinite(float(d_kt.statistic)) else 0.0
+        d_kt_p = float(d_kt.pvalue) if math.isfinite(float(d_kt.pvalue)) else 1.0
         ag_top["spearman"] = {
-            **ag_top["energy_normalized_spearman"],
+            "metric": "energy_normalized_glide_ratio_R_over_hE",
+            "unit": "design",
+            "design_n": len(design_ids),
+            "rho": d_sp_rho,
+            "p_value": d_sp_p,
+            "ci_95_low": d_ci_lo,
+            "ci_95_high": d_ci_hi,
+            "valid_bootstrap_samples": d_vboot,
+            "median_rho": d_sp_med_rho,
             "simpson_paradox_mitigated": True,
+            "pseudoreplication_eliminated": True,
         }
         ag_top["kendall_tau_b"] = {
-            **ag_top["energy_normalized_kendall_tau_b"],
+            "metric": "energy_normalized_glide_ratio_R_over_hE",
+            "unit": "design",
+            "design_n": len(design_ids),
+            "tau_b": d_kt_tau,
+            "p_value": d_kt_p,
             "simpson_paradox_mitigated": True,
+            "pseudoreplication_eliminated": True,
         }
         per_sc_rho = {
             sc: float(by_speed_class[sc]["agreement"]["spearman"]["rho"])
