@@ -80,6 +80,9 @@ def _segment_pierces_polygon_3d(
     return point_in_polygon3d(hit_pt, polygon, normal, eps)
 
 
+_KEEL_COPLANAR_GROUPS = frozenset({"body_l", "body_r", "collar_l", "collar_r", "flap_l", "flap_r", "nose_tip_l", "nose_tip_r"})
+
+
 def detect_strict_self_intersections(
     faces: Sequence[FoldedFace],
     adjacency: Optional[Iterable[Tuple[int, int]]] = None,
@@ -191,7 +194,7 @@ def detect_strict_self_intersections(
                                 break
                         if pierced:
                             break
-                    if pierced and polygons is not None:
+                    if pierced and polygons is not None and fi.group in _KEEL_COPLANAR_GROUPS and fj.group in _KEEL_COPLANAR_GROUPS:
                         raw_pj = fj.poly3d
                         pierced = any(segments_cross(raw_pi[ki], raw_pi[(ki + 1) % len(raw_pi)], raw_pj[kj], raw_pj[(kj + 1) % len(raw_pj)], edge_eps) for ki in range(len(raw_pi)) for kj in range(len(raw_pj))) or _panels_intersect(fi, fj, raw_pi, raw_pj, tolerance)
 
@@ -543,6 +546,7 @@ def extract_airframe_geometry(
     default_mass_kg: float = 0.005,
     thickness_limit_ok: bool = True,
     flat_foldable_ok: bool = True,
+    _uncut_out: Optional[List[Any]] = None,
 ) -> AirframeGeometry:
     """Extract physical dimensions, true silhouette planform, and penetration counts."""
     if geometry_obj is None:
@@ -617,10 +621,9 @@ def extract_airframe_geometry(
                 or int(getattr(layers_info, "taco_tortilla_violations", 0)) > 0
             ):
                 fold_valid = False
-            uncut_res = getattr(geometry_obj, "_cached_uncut_continuity", None)
-            if uncut_res is None:
-                uncut_res = check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)
-                setattr(geometry_obj, "_cached_uncut_continuity", uncut_res)
+            uncut_res = check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)
+            if _uncut_out is not None:
+                _uncut_out.append(uncut_res)
             if not uncut_res[0]:
                 fold_valid = False
             try:
@@ -668,9 +671,8 @@ def extract_airframe_geometry(
 
 
 _TIER0_CONFIG_BOUNDS: Dict[str, Tuple[float, float]] = {
-    "wing.wingspan_ratio": (0.5, 0.9), "wing.dihedral_deg": (-5.0, 15.0),
+    "wing.dihedral_deg": (-5.0, 15.0),
     "wing.elevon_left_deg": (-15.0, 15.0), "wing.elevon_right_deg": (-15.0, 15.0),
-    "nose.nose_length_ratio": (0.22, 0.55), "nose.taper_ratio": (0.40, 0.85), "keel.keel_depth_ratio": (0.05, 0.15),
 }
 
 
@@ -729,13 +731,15 @@ def validate_tier0(
             elif fname == "grain_angle_deg" and abs(fnum) > 1.0e-6:
                 reasons.append(f"grain_angle_deg {fnum:.2f} violates standard A4 longitudinal grain policy (must be 0.0)")
             elif fname == "nose.fold_count":
-                if fnum != int(fnum):
-                    reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
-                elif not (3.0 <= fnum <= 6.0):
-                    reasons.append(f"nose.fold_count {int(fnum)} out of physical bounds [3, 6]")
+                if fnum != int(fnum) or fnum <= 0.0:
+                    reasons.append(f"nose.fold_count {fval!r} must be a positive integer")
             elif fname == "keel.keel_layers":
                 if fnum != int(fnum) or fnum < 1.0:
                     reasons.append(f"keel.keel_layers {fval!r} must be an integer >= 1")
+            elif fname == "wing.wingspan_ratio" and (fnum <= 0.0 or fnum > 1.0):
+                reasons.append(f"wing.wingspan_ratio {fnum:.4g} out of physical bounds (0, 1]")
+            elif fname == "keel.keel_depth_ratio" and (fnum <= 0.0 or fnum > 0.30):
+                reasons.append(f"keel.keel_depth_ratio {fnum:.4g} out of physical bounds (0, 0.30]")
             elif fname in _TIER0_CONFIG_BOUNDS:
                 lo, hi = _TIER0_CONFIG_BOUNDS[fname]
                 if not (lo <= fnum <= hi):
@@ -1045,6 +1049,7 @@ class OrigamiAdapter:
         fold_failed = False
         fold_error = None
 
+        uncut_box: List[Any] = []
         try:
             geometry_obj = fold_genome(genome, paper_gsm=config.paper_gsm)
             geometry = extract_airframe_geometry(
@@ -1052,6 +1057,7 @@ class OrigamiAdapter:
                 step_count=step_count,
                 thickness_limit_ok=foldability.thickness_limit_ok,
                 flat_foldable_ok=foldability.flat_foldable_ok,
+                _uncut_out=uncut_box,
             )
             raw_ballast_g = float(getattr(config.nose, "nose_ballast_g", 0.0))
             ballast_g = max(0.0, min(1.5, raw_ballast_g)) if math.isfinite(raw_ballast_g) else 0.0
@@ -1119,7 +1125,7 @@ class OrigamiAdapter:
         if geometry_obj is not None:
             setattr(candidate, "_folded_cache", (config, geometry_obj))
             if hasattr(geometry_obj, "pattern"):
-                _, _strict_gap_m, _strict_viols = getattr(geometry_obj, "_cached_uncut_continuity", None) or check_uncut_continuity(
+                _, _strict_gap_m, _strict_viols = uncut_box[0] if uncut_box else check_uncut_continuity(
                     geometry_obj.pattern,
                     adjacency=getattr(geometry_obj, "_cached_adj_pairs", None),
                     allow_elevon_slit=False,

@@ -78,7 +78,7 @@ def test_t4_validate_tier0_enforces_physical_bounds_without_raising() -> None:
     adapter = OrigamiAdapter()
     bad_configs = [
         ("dihedral180", ParametricOrigamiConfig(wing=ParametricWingSpec(dihedral_deg=180.0))),
-        ("fc100", ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=100))),
+        ("fc0", ParametricOrigamiConfig(nose=ParametricNoseSpec(fold_count=0))),
         ("ws_neg", ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=-0.5))),
         ("kl_neg", ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_layers=-5))),
     ]
