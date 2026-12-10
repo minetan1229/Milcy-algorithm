@@ -244,10 +244,10 @@ def test_phase2_calibration_kfold_out_of_sample_metrics() -> None:
         for i in range(6)
     ]
     _, metrics = fit_parsimonious_cfd_calibration(pts)
-    assert "cv_cl_rmse" in metrics and math.isfinite(metrics["cv_cl_rmse"])
-    assert "cv_cd_rmse" in metrics and math.isfinite(metrics["cv_cd_rmse"])
-    assert "cv_cm_rmse" in metrics and math.isfinite(metrics["cv_cm_rmse"])
-    assert "cv_ld_spearman_rho" in metrics and math.isfinite(metrics["cv_ld_spearman_rho"])
+    assert "cv_cl_rmse" in metrics and 0.0 <= metrics["cv_cl_rmse"] < 0.15
+    assert "cv_cd_rmse" in metrics and 0.0 <= metrics["cv_cd_rmse"] < 0.05
+    assert "cv_cm_rmse" in metrics and 0.0 <= metrics["cv_cm_rmse"] < 0.05
+    assert "cv_ld_spearman_rho" in metrics and 0.0 < metrics["cv_ld_spearman_rho"] <= 1.0
 
 
 def test_p1_fold_count_6_passes_tier0_and_symmetric_perturbation() -> None:
@@ -271,7 +271,9 @@ def test_p1_fold_count_6_passes_tier0_and_symmetric_perturbation() -> None:
         candidate_id="asym-r",
     )
     res_l, res_r = bench.evaluate_batch([c_left, c_right])
-    assert abs(res_l.composite_score - res_r.composite_score) < 0.05
+    assert res_l.valid and res_r.valid
+    assert res_l.composite_score > 0.1 and res_r.composite_score > 0.1
+    assert abs(res_l.composite_score - res_r.composite_score) < 1.0e-6
 
 
 def test_p1_surrogate_skips_infeasible_zeros_and_retains_elites() -> None:

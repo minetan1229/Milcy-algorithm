@@ -86,8 +86,10 @@ def test_t04_random_search_is_deterministic_for_same_seed(monkeypatch) -> None:
 
 def test_t04_random_search_end_to_end_produces_valid_evaluations() -> None:
     """Real end-to-end _run_random_search must yield Tier-0-valid physical evaluations."""
-    bench = DeterministicFlightBenchmark(duration_s=1.0, dt=0.002, device="cpu", perturbation_weight=0.25)
-    rob = RobustnessEvaluator(benchmark=bench, duration_s=1.0, dt=0.002, device='cpu')
-    res = rpb._run_random_search(iterations=6, seed=42, eval_benchmark=bench, robustness_eval=rob)
-    assert res["total_evaluations"] >= 1.0
-    assert res["best_score"] >= 0.0
+    bench = DeterministicFlightBenchmark(duration_s=2.0, dt=0.002, device="cpu", perturbation_weight=0.25)
+    rob = RobustnessEvaluator(benchmark=bench, duration_s=2.0, dt=0.002, device='cpu')
+    res = rpb._run_random_search(iterations=15, seed=42, eval_benchmark=bench, robustness_eval=rob)
+    assert res["total_evaluations"] == 15.0
+    assert res["best_score"] > 0.1
+    assert res["qd_score"] > 0.1
+    assert res["coverage"] > 0.0

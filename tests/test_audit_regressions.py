@@ -1523,12 +1523,14 @@ def test_t07_aeroelastic_nonfinite_and_deadload_guard_and_stl_thickness_validati
     from milcy.origami.adapter import OrigamiAdapter
 
     # 1. Dead-load inf/nan and extreme load lambda=2000 must return finite values with z_tip >= 0
-    z_inf, y_inf, th_inf = elastica_cantilever_tip(0.10, 1.0e-4, float("inf"), follower_load=False)
-    assert all(math.isfinite(v) for v in (z_inf, y_inf, th_inf)) and z_inf >= 0.0
+    z_inf, y_inf, th_inf = elastica_cantilever_tip(0.10, float("inf"), 1.0e-4, follower_load=False)
+    assert all(math.isfinite(v) for v in (z_inf, y_inf, th_inf)) and 0.0 <= z_inf <= 1.0e-6
+    assert abs(th_inf - 0.5 * math.pi) < 1.0e-6
     with pytest.raises(ValueError):
-        elastica_cantilever_tip(float("nan"), 1.0e-4, 1.0, follower_load=False)
-    z_hi, y_hi, th_hi = elastica_cantilever_tip(0.10, 1.0e-5, 20.0, follower_load=False)
-    assert all(math.isfinite(v) for v in (z_hi, y_hi, th_hi)) and z_hi >= 0.0
+        elastica_cantilever_tip(float("nan"), 1.0, 1.0e-4, follower_load=False)
+    z_hi, y_hi, th_hi = elastica_cantilever_tip(0.10, 20.0, 1.0e-5, follower_load=False)
+    assert all(math.isfinite(v) for v in (z_hi, y_hi, th_hi)) and 0.0 <= z_hi < 0.02
+    assert th_hi > 1.5 and math.hypot(z_hi, y_hi) < 0.10
 
     # 2. export_faces_to_stl must reject negative/zero/non-finite thickness_m instead of returning false negative metadata
     cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="stl-thick")
@@ -1598,9 +1600,10 @@ def test_t12_cycle2_elastica_root_residual_and_multispeed_design_mwu_guard(tmp_p
     from tools.analyze_sim_to_real import analyze_trials
 
     # 1. Dead-load shooting at w=500 N/m (lambda=500) must satisfy inextensible arc-length envelope
-    z500, y500, th500 = elastica_cantilever_tip(0.10, 1.0e-3, 500.0, follower_load=False)
+    z500, y500, th500 = elastica_cantilever_tip(0.10, 500.0, 1.0e-3, follower_load=False)
     assert all(math.isfinite(v) for v in (z500, y500, th500))
-    assert z500 >= 0.0 and math.hypot(z500, y500) >= 0.90 * 0.10
+    assert 0.0 <= z500 < 0.02 and th500 > 1.5
+    assert 0.90 * 0.10 <= math.hypot(z500, y500) < 0.10
 
     # 2. Multi-speed CSV with 2v2 designs must NOT double-count to 4v4 in top-level design-level MWU
     csv_path = tmp_path / "multi_speed.csv"
