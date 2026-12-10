@@ -19,6 +19,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from milcy.aero._flight_6dof_c99 import simulate_batch_c99
 from milcy.aero.aero_model import evaluate_attached_aero
 from milcy.aero.backend import ComputeBackend, resolve_backend
 from milcy.aero.vlm import VLMPolar
@@ -193,6 +194,7 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
 
 class LightweightFlight6DoF:
     _SCALAR_FASTPATH_MAX_BATCH: int = 128
+    _USE_C99_ACCELERATOR: bool = True
     """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
@@ -450,6 +452,31 @@ class LightweightFlight6DoF:
         else:
             noise_all = None
 
+        if not self.backend.is_gpu and self._SCALAR_FASTPATH_MAX_BATCH > 0 and self._USE_C99_ACCELERATOR:
+            c99_out = simulate_batch_c99(
+                B, steps, dt, self.rho, self.g, polars, masses_kg, cl_beta_list, cd0_comp_resolved,
+                I_mat_np, I_inv_np, y0_np, winds, gusts, alts, rolls, sm_norm,
+                self.backend.to_numpy(gust_s1), self.backend.to_numpy(gust_s2),
+                self.backend.to_numpy(gust_state), self.backend.to_numpy(roll_gust_state),
+                self.backend.to_numpy(noise_all) if noise_all is not None else None,
+            )
+            if c99_out is not None:
+                out_f64, out_flags = c99_out
+                summaries_c99: List[FlightSummary] = []
+                for i in range(B):
+                    s_frac = float(out_f64[i, 4])
+                    m_roll = float(out_f64[i, 5])
+                    raw_s = 0.5 * float(sm_norm[i]) + 0.3 * s_frac + 0.2 * max(0.0, 1.0 - m_roll / 90.0)
+                    stab = max(0.0, min(1.0, raw_s)) if math.isfinite(raw_s) else 0.0
+                    l_f, c_f, d_f = bool(out_flags[i, 0]), bool(out_flags[i, 1]), bool(out_flags[i, 2])
+                    st = "diverged" if d_f else ("crashed" if c_f else ("landed" if l_f else "timeout"))
+                    summaries_c99.append(FlightSummary(
+                        flight_time_s=float(out_f64[i, 0]), distance_m=float(out_f64[i, 1]),
+                        max_altitude_m=float(out_f64[i, 2]), max_ld_ratio=float(out_f64[i, 3]),
+                        steady_glide_fraction=s_frac, stability=stab, max_abs_roll_deg=m_roll,
+                        ground_skim_fraction=float(out_f64[i, 6]), landed=l_f, crashed=c_f, diverged=d_f, status=st,
+                    ))
+                return summaries_c99
         if not self.backend.is_gpu and B <= self._SCALAR_FASTPATH_MAX_BATCH:
             return self._simulate_batch_cpu_scalar(B, steps, dt, polars, masses_kg, cl_beta_list, I_mat_np, I_inv_np, y0_np, winds, gusts, alts, rolls, sm_norm, self.backend.to_numpy(gust_s1), self.backend.to_numpy(gust_s2), self.backend.to_numpy(gust_state), self.backend.to_numpy(roll_gust_state), self.backend.to_numpy(noise_all) if noise_all is not None else None)
         inv_stall_span, x_ac_rel, sm_post = 1.0 / xp.maximum(a_blend - a_stall, 1e-6), cm_alpha / xp.maximum(cl_alpha, 0.2), xp.where(cm_alpha < 0.0, xp.clip(-cm_alpha / xp.maximum(cl_alpha, 0.2) / 0.18, 0.0, 1.0), 0.0)
@@ -642,6 +669,9 @@ class LightweightFlight6DoF:
         zero_roll_gust = xp.zeros(B, dtype=xp.float64)
         q_eff_c = 0.25 * self.rho * s_ref
         lam_dt_coeff_arr = xp.maximum(xp.maximum(xp.maximum(xp.maximum(q_eff_c * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0]), q_eff_c * (c_ref * c_ref) * (xp.abs(cm_q_arr) + xp.abs(cm_adot_arr)) * xp.abs(I_inv[:, 2, 2])), q_eff_c * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])), (0.5 * self.rho * s_ref) * (xp.maximum(xp.abs(cl_alpha), 2.0) + cd0 + 2.0) / m), xp.maximum(xp.sqrt(0.5 * self.rho * s_ref * c_ref * xp.abs(cm_alpha) * xp.abs(I_inv[:, 2, 2])), xp.sqrt(0.5 * self.rho * s_ref * b_ref * xp.abs(cn_beta) * xp.abs(I_inv[:, 1, 1])))) * dt
+        lam_dt_coeff_np = self.backend.to_numpy(lam_dt_coeff_arr)
+        max_possible_lam_dt = float(np.max(lam_dt_coeff_np)) * 80.0 if bool(np.all(np.isfinite(lam_dt_coeff_np))) else float("inf")
+        skip_nsub_sync = self.backend.is_gpu and max_possible_lam_dt <= 1.5
         orig_idx = np.arange(B, dtype=np.intp)
         compacted = False
 
@@ -687,11 +717,15 @@ class LightweightFlight6DoF:
             wind_now = base_wind + gust_state
 
             # Adaptive RK4 sub-stepping using precomputed rotational + translational stiffness coefficient
-            v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
-            lam_dt = xp.where(active, lam_dt_coeff_arr * v_air_now, 0.0)
-            n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
-            max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
-            sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
+            if skip_nsub_sync:
+                max_n_sub = 1
+                sub_dt_col: Any = dt
+            else:
+                v_air_now = xp.sqrt(xp.sum((y[:, 3:6] - wind_now) ** 2, axis=1))
+                lam_dt = xp.where(active, lam_dt_coeff_arr * v_air_now, 0.0)
+                n_sub_arr = _compute_n_sub_vectorized(xp, lam_dt)
+                max_n_sub = int(self.backend.to_numpy(xp.max(n_sub_arr)))
+                sub_dt_col = (dt / n_sub_arr.astype(xp.float64))[:, None]
 
             y_cur = y
             k1, ld1, alpha1, vx1 = deriv_batch(y_cur, wind_now, roll_gust)
