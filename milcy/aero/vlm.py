@@ -70,6 +70,9 @@ class VLMPolar:
     cn_r: float = -0.22              # Yaw damping derivative (CFD-calibrated)
     ref_speed_mps: float = 8.0       # Reference speed at which cd0 was evaluated
     cd0_re_exp: float = 0.35         # Reynolds scaling exponent for dynamic cd0
+    cd0_lam: Optional[float] = None      # Laminar skin-friction cd0 component (Re^-0.5)
+    cd0_re_form: Optional[float] = None  # Re-dependent form/turbulent cd0 component (Re^-cd0_re_exp)
+    cd0_const: Optional[float] = None    # Re-independent pressure/layer/thickness cd0 component (Re^0)
     x_ac_shift_c: float = 0.0        # Calibrated aerodynamic center shift (synced with calibration.py)
     polhamus_cm_coeff: float = 0.08  # Leading-edge vortex pitch-moment coupling dCm/dCL_vortex
     cm_alpha_dot: float = -0.20      # Unsteady downwash-lag pitch damping derivative
@@ -1059,12 +1062,17 @@ class VLMSolver:
         wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5) if panels else 2.0
         cd0_thick = 0.20 * max(0.0, (float(nose_thickness_m) - 0.0020) / c_ref)
 
-        def _cd0_for_speed(spd: float) -> float:
+        def _cd0_components_for_speed(spd: float) -> Tuple[float, float, float, float]:
             re = max(float(spd) * c_ref / self.nu, 1.0e3)
             cf_lam = 1.328 / math.sqrt(re)
             re_ratio = max(cal.cd0_re_ref / re, 0.25) ** cal.cd0_re_exp
-            cd0_form = cal.cd0_form_offset * re_ratio + cal.cd0_layer_drag * max(0, int(layer_count) - 2) + cd0_thick
-            return max(2.0 * cf_lam * wet_ratio + cd0_form, 0.008)
+            cd0_lam = 2.0 * cf_lam * wet_ratio
+            cd0_re_form = cal.cd0_form_offset * re_ratio
+            cd0_const = cal.cd0_layer_drag * max(0, int(layer_count) - 2) + cd0_thick
+            return max(cd0_lam + cd0_re_form + cd0_const, 0.008), cd0_lam, cd0_re_form, cd0_const
+
+        def _cd0_for_speed(spd: float) -> float:
+            return _cd0_components_for_speed(spd)[0]
 
         if len(panels) < 2:
             return [
@@ -1210,7 +1218,7 @@ class VLMSolver:
         cn_r_base_scale = abs(cal.cn_r_base) / 0.22
         out_polars: List[VLMPolar] = []
         for spd in speeds:
-            cd0_s = _cd0_for_speed(spd)
+            cd0_s, cd0_lam_s, cd0_rf_s, cd0_const_s = _cd0_components_for_speed(spd)
             cn_r_geom = float(np.clip(cn_r_phys * cn_r_base_scale - 0.02 * (cd0_s / 0.025), -0.50, -0.015))
             out_polars.append(
                 VLMPolar(
@@ -1223,6 +1231,7 @@ class VLMSolver:
                     cn_beta=cn_beta, cy_beta=cy_beta, cl_beta=cl_beta, polhamus_kv=polhamus_kv,
                     cm_q=float(cm_q_geom), cl_p=float(cl_p_geom), cn_r=cn_r_geom,
                     ref_speed_mps=float(spd), cd0_re_exp=float(cal.cd0_re_exp),
+                    cd0_lam=float(cd0_lam_s), cd0_re_form=float(cd0_rf_s), cd0_const=float(cd0_const_s),
                     x_ac_shift_c=float(cal.x_ac_shift_c), polhamus_cm_coeff=0.08,
                     cm_alpha_dot=float(cm_alpha_dot_geom), valid=True,
                 )

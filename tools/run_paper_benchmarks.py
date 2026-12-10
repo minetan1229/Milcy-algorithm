@@ -93,7 +93,7 @@ def reference_hand_designs() -> Dict[str, ParametricOrigamiConfig]:
             paper_gsm=80.0,
         ),
         "ref_wide_glider": ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=6, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
+            nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.07),
             wing=ParametricWingSpec(
                 wingspan_ratio=0.56,

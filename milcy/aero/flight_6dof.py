@@ -337,6 +337,10 @@ class LightweightFlight6DoF:
         cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
         ref_speed_arr = xp.asarray([max(float(getattr(p, "ref_speed_mps", 8.0)), 1.5) for p in polars], dtype=xp.float64)
         cd0_re_exp_arr = xp.asarray([float(getattr(p, "cd0_re_exp", 0.35)) for p in polars], dtype=xp.float64)
+        has_cd0_comp_arr = xp.asarray([getattr(p, "cd0_lam", None) is not None and getattr(p, "cd0_re_form", None) is not None and getattr(p, "cd0_const", None) is not None for p in polars], dtype=bool)
+        cd0_lam_arr = xp.asarray([float(getattr(p, "cd0_lam", 0.0) or 0.0) for p in polars], dtype=xp.float64)
+        cd0_rf_arr = xp.asarray([float(getattr(p, "cd0_re_form", 0.0) or 0.0) for p in polars], dtype=xp.float64)
+        cd0_const_arr = xp.asarray([float(getattr(p, "cd0_const", 0.0) or 0.0) for p in polars], dtype=xp.float64)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
@@ -483,8 +487,11 @@ class LightweightFlight6DoF:
             w_stall = t_s * t_s * (3.0 - 2.0 * t_s)
 
             sa, ca = xp.sin(alpha), xp.cos(alpha)
-            # Dynamic low-Re cd0 scaling from each polar's reference speed
-            cd0_dyn = cd0 * xp.minimum(xp.maximum((ref_speed_arr / xp.maximum(safe_speed, 1.5)) ** cd0_re_exp_arr, 0.70), 1.85)
+            # Dynamic low-Re cd0 scaling (component-wise Re^-0.5 / Re^-exp / Re^0 when decomposed)
+            v_ratio = ref_speed_arr / xp.maximum(safe_speed, 1.5)
+            s_exp = xp.minimum(xp.maximum(v_ratio ** cd0_re_exp_arr, 0.70), 1.85)
+            s_lam = xp.minimum(xp.maximum(xp.sqrt(v_ratio), 0.70), 1.85)
+            cd0_dyn = xp.where(has_cd0_comp_arr, xp.maximum(cd0_lam_arr * s_lam + cd0_rf_arr * s_exp + cd0_const_arr, 0.008), cd0 * s_exp)
             # SSOT calibrated attached-flow aerodynamics with CG-relative vortex lever arm
             cl_att, cl_vortex, cd_att, cm_att = evaluate_attached_aero(
                 alpha=alpha,
@@ -634,7 +641,7 @@ class LightweightFlight6DoF:
                 k = active
                 orig_idx, y, base_wind, gust_amp, gust_s1, gust_s2, gust_state, roll_gust_state, zero_roll_gust = orig_idx[k], y[k], base_wind[k], gust_amp[k], gust_s1[k], gust_s2[k], gust_state[k], roll_gust_state[k], zero_roll_gust[k]
                 m, s_ref, c_ref, b_ref, cl0, cl_alpha, cm0, cm_alpha, cd0, induced_k, cl_max, a_stall, cl_roll0, cn_yaw0, polhamus_kv, polhamus_cm_arr = m[k], s_ref[k], c_ref[k], b_ref[k], cl0[k], cl_alpha[k], cm0[k], cm_alpha[k], cd0[k], induced_k[k], cl_max[k], a_stall[k], cl_roll0[k], cn_yaw0[k], polhamus_kv[k], polhamus_cm_arr[k]
-                cm_q_arr, cm_adot_arr, cl_p_arr, cn_r_arr, ref_speed_arr, cd0_re_exp_arr, cl_beta, cn_beta, cy_beta, I_mat, I_inv, inv_stall_span, x_ac_rel, sm_post, lam_dt_coeff_arr = cm_q_arr[k], cm_adot_arr[k], cl_p_arr[k], cn_r_arr[k], ref_speed_arr[k], cd0_re_exp_arr[k], cl_beta[k], cn_beta[k], cy_beta[k], I_mat[k], I_inv[k], inv_stall_span[k], x_ac_rel[k], sm_post[k], lam_dt_coeff_arr[k]
+                cm_q_arr, cm_adot_arr, cl_p_arr, cn_r_arr, ref_speed_arr, cd0_re_exp_arr, has_cd0_comp_arr, cd0_lam_arr, cd0_rf_arr, cd0_const_arr, cl_beta, cn_beta, cy_beta, I_mat, I_inv, inv_stall_span, x_ac_rel, sm_post, lam_dt_coeff_arr = cm_q_arr[k], cm_adot_arr[k], cl_p_arr[k], cn_r_arr[k], ref_speed_arr[k], cd0_re_exp_arr[k], has_cd0_comp_arr[k], cd0_lam_arr[k], cd0_rf_arr[k], cd0_const_arr[k], cl_beta[k], cn_beta[k], cy_beta[k], I_mat[k], I_inv[k], inv_stall_span[k], x_ac_rel[k], sm_post[k], lam_dt_coeff_arr[k]
                 flight_t, max_alt, max_roll, steady_steps, steady_ld_sum, skim_steps, total_steps, active, landed, crashed, diverged = flight_t[k], max_alt[k], max_roll[k], steady_steps[k], steady_ld_sum[k], skim_steps[k], total_steps[k], active[k], landed[k], crashed[k], diverged[k]
 
             if noise_all is not None:
@@ -783,6 +790,9 @@ class LightweightFlight6DoF:
             inv_st = 1.0 / max(math.radians(45.0) - a_st, 1e-6)
             pkv, pcm = float(getattr(pol, "polhamus_kv", 0.0)), float(getattr(pol, "polhamus_cm_coeff", 0.08))
             ref_v, cd0_e = max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5), float(getattr(pol, "cd0_re_exp", 0.35))
+            _cl_c, _rf_c, _co_c = getattr(pol, "cd0_lam", None), getattr(pol, "cd0_re_form", None), getattr(pol, "cd0_const", None)
+            has_cd0_c = _cl_c is not None and _rf_c is not None and _co_c is not None
+            cd0_l, cd0_rf, cd0_co = (float(_cl_c), float(_rf_c), float(_co_c)) if (_cl_c is not None and _rf_c is not None and _co_c is not None) else (0.0, 0.0, 0.0)
             cl_p, cm_q, cm_ad, cn_r = float(getattr(pol, "cl_p", -0.50)), float(getattr(pol, "cm_q", -0.95)), float(getattr(pol, "cm_alpha_dot", -0.20)), float(getattr(pol, "cn_r", -0.22))
             cl_b, cn_b, cy_b, cl_r0, cn_y0 = float(cl_beta_list[i]), float(pol.cn_beta), float(pol.cy_beta), float(pol.cl_roll0), float(pol.cn_yaw0)
             x_ac = cm_a / max(cl_a, 0.2)
@@ -832,8 +842,17 @@ class LightweightFlight6DoF:
                 b_arg = vz * inv_s
                 beta = asin(-0.999 if b_arg < -0.999 else (0.999 if b_arg > 0.999 else b_arg))
                 sa, ca = sin(alpha), cos(alpha)
-                re_r = (ref_v / (1.5 if s_spd < 1.5 else s_spd)) ** cd0_e
-                cd0_d = cd0 * (0.70 if re_r < 0.70 else (1.85 if re_r > 1.85 else re_r))
+                v_r = ref_v / (1.5 if s_spd < 1.5 else s_spd)
+                re_r = v_r ** cd0_e
+                s_e = 0.70 if re_r < 0.70 else (1.85 if re_r > 1.85 else re_r)
+                if has_cd0_c:
+                    s_l = sqrt(v_r)
+                    s_l = 0.70 if s_l < 0.70 else (1.85 if s_l > 1.85 else s_l)
+                    cd0_d = cd0_l * s_l + cd0_rf * s_e + cd0_co
+                    if cd0_d < 0.008:
+                        cd0_d = 0.008
+                else:
+                    cd0_d = cd0 * s_e
                 ts = (fabs(alpha) - a_st) * inv_st
                 # Inlined attached/post-stall blend preserving cl_max=NaN propagation & ISS-304/ISS-602 parity
                 if not cl_mx_nan and ts >= 1.0 and isfinite(alpha):

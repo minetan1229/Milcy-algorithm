@@ -1696,3 +1696,62 @@ def test_iss84_elastica_foreshortening_small_large_and_monotonicity() -> None:
         assert inv_f >= prev_inv_f - 1e-9
         prev_dih = dih
         prev_inv_f = inv_f
+
+
+def test_iss112_componentwise_cd0_re_scaling_and_ref_wide_glider_box() -> None:
+    """#112: 6DoF cd0_dyn must scale laminar (Re^-0.5), form (Re^-exp), and pressure (Re^0) components separately with scalar/vec parity, and ref_wide_glider must fit the [3, 5] search box."""
+    import random
+    import pytest
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.aero.vlm import VLMPolar
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+    from tools.run_paper_benchmarks import _sample_uniform_random_config, reference_hand_designs
+
+    # 1. VLM populates component-wise cd0 fields summing to cd0
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss112-vlm")
+    pol = bench.build_polar(cand, speed_mps=8.0)
+    assert pol.cd0_lam is not None and pol.cd0_re_form is not None and pol.cd0_const is not None
+    assert max(pol.cd0_lam + pol.cd0_re_form + pol.cd0_const, 0.008) == pytest.approx(pol.cd0, rel=1e-9, abs=1e-9)
+
+    # 2. Pure laminar (Re^-0.5) vs pure pressure (Re^0) at low launch speed (4 m/s < ref 10 m/s)
+    base_kw = dict(
+        cl0=0.05, cl_alpha=2.2, cm0=0.03, cm_alpha=-0.25, cd0=0.04, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=18.0, panel_count=32, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.25,
+        ref_speed_mps=10.0, cd0_re_exp=0.35,
+    )
+    pol_lam = VLMPolar(**base_kw, cd0_lam=0.04, cd0_re_form=0.0, cd0_const=0.0)
+    pol_const = VLMPolar(**base_kw, cd0_lam=0.0, cd0_re_form=0.0, cd0_const=0.04)
+    sim_vec = LightweightFlight6DoF(device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+    res_vec = sim_vec.simulate_batch(
+        [pol_lam, pol_const], [0.005, 0.005], [4.0, 4.0],
+        duration_s=2.0, dt=0.002,
+    )
+    sim_sca = LightweightFlight6DoF(device="cpu")
+    sim_sca._SCALAR_FASTPATH_MAX_BATCH = 64
+    res_sca = sim_sca.simulate_batch(
+        [pol_lam, pol_const], [0.005, 0.005], [4.0, 4.0],
+        duration_s=2.0, dt=0.002,
+    )
+    # Re^0 pressure-only polar does not suffer Re^-0.5 low-speed drag increase, so it flies farther
+    assert res_sca[1].distance_m > res_sca[0].distance_m + 0.05
+    for r_v, r_s in zip(res_vec, res_sca):
+        assert r_v.distance_m == pytest.approx(r_s.distance_m, abs=1e-9)
+        assert r_v.flight_time_s == pytest.approx(r_s.flight_time_s, abs=1e-9)
+
+    # 3. ref_wide_glider and uniform sampler align with [3, 5] search box
+    designs = reference_hand_designs()
+    rwg = designs["ref_wide_glider"]
+    assert 3 <= rwg.nose.fold_count <= 5
+    cand_rwg = adapter.compile_candidate(rwg, candidate_id="ref_wide_glider")
+    ok, reasons = validate_tier0(cand_rwg)
+    assert ok is True, f"ref_wide_glider failed Tier 0: {reasons}"
+    rng = random.Random(123)
+    for _ in range(40):
+        cfg = _sample_uniform_random_config(rng)
+        assert 3 <= cfg.nose.fold_count <= 5
