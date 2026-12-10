@@ -737,6 +737,9 @@ def parse_openfoam_force_coeffs(
     cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
     cm_pitch_std = math.sqrt(sum((r[2] - cm_pitch_mean) ** 2 for r in tail) * inv)
+    cd_ptp = max(r[0] for r in tail) - min(r[0] for r in tail)
+    cl_ptp = max(r[1] for r in tail) - min(r[1] for r in tail)
+    cm_ptp = max(r[2] for r in tail) - min(r[2] for r in tail)
     converged = (
         1.0
         if (
@@ -747,6 +750,9 @@ def parse_openfoam_force_coeffs(
             and cd_std < 0.005
             and cl_std < 0.02
             and cm_pitch_std < 0.015
+            and cd_ptp < max(0.002, 0.05 * abs(cd_mean))
+            and cl_ptp < 0.02
+            and cm_ptp < 0.015
         )
         else 0.0
     )

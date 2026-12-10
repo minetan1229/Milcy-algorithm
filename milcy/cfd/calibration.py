@@ -233,6 +233,7 @@ def fit_calibration_from_cfd_dataset(
     init_prof = base or CFDCalibrationProfile()
     if not points:
         return init_prof, evaluate_calibration_holdout(points, init_prof)
+    _validate_calibration_points(points)
 
     x0 = np.array(
         [

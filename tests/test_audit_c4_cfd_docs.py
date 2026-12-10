@@ -82,3 +82,78 @@ def test_t10_surrogate_feasibility_caches_arrays_and_matches_exact() -> None:
     p3 = model.predict_feasibility(pool)
     assert model._Xf_fit is not xf_ref
     assert np.all(np.isfinite(p3))
+
+
+def test_t11_openfoam_converged_rejects_monotonic_and_v_drift(tmp_path) -> None:
+    """T-11: parse_openfoam_force_coeffs must reject tail peak-to-peak drift in Cd/Cl/Cm."""
+    from milcy.cfd.openfoam_case import parse_openfoam_force_coeffs
+
+    # 1) Monotonic Cd drift (0.050 -> 0.020, tail 0.0275 -> 0.0200, ptp=0.0075 > max(0.002, 0.05*0.0237))
+    f_cd = tmp_path / "cd_drift.dat"
+    lines = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"]
+    for i in range(200):
+        cd = 0.050 - 0.030 * (i / 199.0)
+        lines.append(f"{i} {cd:.6f} 0.0 0.250000 0.0 -0.010000 0.0\n")
+    f_cd.write_text("".join(lines), encoding="utf-8")
+    res_cd = parse_openfoam_force_coeffs(f_cd, tail_fraction=0.25)
+    assert res_cd["converged"] == 0.0
+
+    # 2) Symmetric V-rebound in Cd (0.036 -> 0.024 -> 0.036)
+    f_v = tmp_path / "cd_v.dat"
+    lines_v = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"]
+    for i in range(200):
+        cd = 0.036 if i < 150 else (0.024 + 0.012 * abs(2.0 * ((i - 150) / 49.0) - 1.0))
+        lines_v.append(f"{i} {cd:.6f} 0.0 0.250000 0.0 -0.010000 0.0\n")
+    f_v.write_text("".join(lines_v), encoding="utf-8")
+    res_v = parse_openfoam_force_coeffs(f_v, tail_fraction=0.25)
+    assert res_v["converged"] == 0.0
+
+    # 3) Monotonic Cm drift (+0.020 -> -0.045, tail ptp > 0.015)
+    f_cm = tmp_path / "cm_drift.dat"
+    lines_cm = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"]
+    for i in range(200):
+        cm = 0.020 - 0.065 * (i / 199.0)
+        lines_cm.append(f"{i} 0.030000 0.0 0.250000 0.0 {cm:.6f} 0.0\n")
+    f_cm.write_text("".join(lines_cm), encoding="utf-8")
+    res_cm = parse_openfoam_force_coeffs(f_cm, tail_fraction=0.25)
+    assert res_cm["converged"] == 0.0
+
+    # 4) Truly converged case must still pass
+    f_ok = tmp_path / "ok.dat"
+    lines_ok = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"]
+    for i in range(200):
+        lines_ok.append(f"{i} {0.030 + 1e-5 * (i % 3):.6f} 0.0 {0.250 + 1e-4 * (i % 2):.6f} 0.0 -0.010000 0.0\n")
+    f_ok.write_text("".join(lines_ok), encoding="utf-8")
+    res_ok = parse_openfoam_force_coeffs(f_ok, tail_fraction=0.25)
+    assert res_ok["converged"] == 1.0
+
+
+def test_t11_fit_calibration_from_cfd_dataset_rejects_nonfinite() -> None:
+    """T-11: fit_calibration_from_cfd_dataset must validate points like fit_parsimonious_cfd_calibration."""
+    import pytest
+    from milcy.cfd.calibration import CFDCalibrationPoint, fit_calibration_from_cfd_dataset
+
+    pt_nan = CFDCalibrationPoint(
+        alpha_deg=4.0,
+        ar=1.0,
+        vlm_cl=float("nan"),
+        vlm_cd=0.025,
+        vlm_cm=-0.01,
+        cfd_cl=0.25,
+        cfd_cd=0.030,
+        cfd_cm=-0.012,
+        candidate_id="bad", speed_mps=8.0,
+    )
+    pt_ok = CFDCalibrationPoint(
+        alpha_deg=6.0,
+        ar=1.0,
+        vlm_cl=0.35,
+        vlm_cd=0.030,
+        vlm_cm=-0.015,
+        cfd_cl=0.36,
+        cfd_cd=0.034,
+        cfd_cm=-0.018,
+        candidate_id="ok", speed_mps=8.0,
+    )
+    with pytest.raises(ValueError, match="Non-finite calibration point field"):
+        fit_calibration_from_cfd_dataset([pt_nan, pt_ok])
