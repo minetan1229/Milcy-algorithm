@@ -16,7 +16,7 @@
    - Stage 2 は無風水平射出（$6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$）＋モデル摂動 3 ワーストケース（低速失速/抗力側 $\Delta C_{m0}=-0.005$、高速ズーム/トリム側 $\Delta C_{m0}=+0.005$ に左右対称ロール・ヨートリム摂動 $\pm 0.0035 / \pm 0.0009$・$\pm 4^\circ$ を組み合わせた 3 ケース、重み $w=0.25$ の CVaR/Minimax ゲート、`TO-004`）を用い、Dryden 乱流・射出ジッター・手折り非対称性・重心ズレは Stage 4（`milcy/eval/robustness.py`）で独立検証します。
    - SAIL 型 RBF/GP サロゲート（`milcy/search/surrogate.py`）は候補事前選別のみに使用し、アーカイブ登録は全件物理シミュレーション実測値のみで行います。
 4. **確定済み数値・探索設計トレードオフ（Option A 固定）**
-   - **VLM 微小面ガード（`TO-02`）**: `milcy/aero/vlm.py` の `3 mm` 絶対最小翼弦・ウィングレット下限を維持し、手折り不能な極小面（例: `0.5 mm`）の不要パネル化を防止します。
+   - **VLM 微小面ガード（`TO-02`）**: `milcy/aero/vlm.py` の微小面フィルタ下限（主翼・ウィングレット平均翼弦 `8 mm`、主翼端翼弦フォールバック `4 mm`、ウィングレットスパン `3 mm`、サブパネル翼弦 `0.1 mm`）を維持し、手折り不能な極小面（例: `0.5 mm`）の不要パネル化を防止します。
    - **失速後ブレンド・空力弾性ゲート（`TO-04`, `TO-05`）**: `milcy/aero/aero_model.py` の OpenFOAM 校正連動 Polhamus＋失速モデル、および `milcy/aero/aeroelastic.py` の一様 `EI`・`tip_ratio <= 0.60` ゲートを維持します。
    - **探索・評価契約（`TO-06`, `TO-07`, `TO-08`）**: 物理評価回数基準のベンチマーク予算・現行 `random_search` 比較・MAP-Elites の `eps` ヒステリシス（`milcy/search/grid.py`）を維持し、V&V 欠損時は全体停止せず `None`/`invalid` を明示返却する契約（`tools/run_openfoam_vv_suite.py`）を採用します。
    - **設計トレードオフ / v1 凍結判断の確定（#90, #104, #111）**: (1) #90: `RBFSurrogateModel` は小標本過適合（`N=40` LOO-CV で無制約 MLE が `l=0.20` へ縮退し $\rho: 0.648 \to 0.522$）を回避するため既定 `l=0.65` を維持しつつ有界 MLE（`tune_hyperparams=True`, `l \in [0.35, 2.50]`）と Stage 2 成分別 $C_{D0}(Re)$（`use_component_re_scaling=True`, 追加 VLM コスト 0）をオプトイン提供; (2) #104: `stability_range` を実到達域 `[0.00, 0.30]` へ再校正（27 機スイープで 6/6 ビン占有・OOB 0.0%・最大ビン集中率 55.6% → 22.2%）し、Stage 4 は `TO-09` Option A 既定維持のうえ `apply_stiffness_penalty=True` / `speed_specific_flex=True` をオプトイン提供; (3) #111: Origami v2 厳格制約（Gallivan 実フラップ長分母・`max_layers <= 20`・`detect_hinge_layer_penetrations` / `_TIER0_LAYER_ALPHA=0.30` 統合）を `strict_v2=True` として実装し、v1 既定互換を保持。
@@ -68,7 +68,7 @@ python tools/run_paper_benchmarks.py \
 - **ASME V&V 20-2009 GCI 評価（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）**:
   - 格子細分化比は $r_{32} = 1.8126 \ge 1.3$、$r_{21} = 1.4515 \ge 1.3$ と ASME 推奨下限を満たす。
   - $C_L$: Medium vs Fine 相対差 **0.3324%**（振動収束 $R = -0.0150$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{0.9011\%}$）
-  - $C_D$: Medium vs Fine 相対差 **3.5781%**（非単調 $R = 17.245$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{9.6986\%}$）
+  - $C_D$: Medium vs Fine 相対差 **3.5781%**（発散 `divergent`, $R = 17.245 > 1$, $F_s = 3.0$, `p_obs = None`, `p_used = None`, `extrapolated_fine = None`, `gci_fine_pct = None` — ASME V&V 20-2009 規約上、発散系列のため Richardson 外挿・GCI 算出は非適用）
   - $C_m$: Medium vs Fine 相対差 **37.1335%**（振動収束 $R = -0.1048$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{100.6516\%}$）。絶対差としては $|\Delta C_m| = 0.00156$（等価空力中心ズレ $|\Delta x_{\text{ac}}/c| \approx 0.96\%$）でありゼロ近傍分母により相対 GCI が増幅しているが、ピッチングモーメントの単調格子収束は未達である。
 - **150 万セル超での失敗原因と実行可能最大解像度**:
   - `grid_fine_asme`（1,515,216 セル）は OOM ではなく、`snappyHexMesh` による薄肉 0.8 mm エッジ近傍への 14 層付加時に負体積セル 2 個（`min = -2.028734e-11`, `max non-orthogonality = 132.86°`, `Failed 9 mesh checks`）が発生し、`simpleFoam` rank 1 が iteration 10 で `SIGFPE`（exit 136）終了した（150 万セル級での単調収束解および厳密な全面 $y^+ \lesssim 1$ 解は未取得）。
@@ -104,21 +104,21 @@ python tools/run_paper_benchmarks.py \
 ### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 既存 5 機体 15 ケース（旧バラスト・旧エレボンジオメトリ仕様で生成し、各ケースに対応ジオメトリの VLM 値を保持）に、現行 80g/m² 無バラスト無切断 Tier-0 適合の低アスペクト比 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施した（旧ジオメトリ 15 ケースと現行無切断 0 g ジオメトリ 6 ケースの混在データセットである点を明示する；`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV, `milcy/cfd/calibration.py` 既定 `k_folds=5`）:
-  - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
-  - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
-  - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）
-  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（5-fold CV: `0.871`）
+- 校正前（Raw VLM）→ 校正後（21 ケース学習・現行 `milcy/cfd/calibration.py` 既定 `k_folds=None` による 7 機体 Leave-One-Airframe-Out [LOAO] グループ CV, `cv_folds = 7`; 参考: 旧 5-fold スナップショットは `cv_cd_rmse = 0.0044`, `cv_cm_rmse = 0.0044`, `cv_ld_spearman_rho = 0.871`）:
+  - $C_L$ RMSE: `0.0185` → **`0.0125`**（LOAO CV: `0.0126`）
+  - $C_D$ RMSE: `0.0174` → **`0.0039`**（LOAO CV: `0.0043`）
+  - $C_m$ RMSE: `0.0040` → **`0.0042`**（LOAO CV: `0.00455`）
+  - $L/D$ Spearman $\rho$: `0.818` → **`0.858`**（LOAO CV: `0.832`）
   - $C_m$ 符号一致率: `76.2%` → **`76.2%`**（ホールドアウトでは `100.0%`）
 - **$C_m$ 校正の未識別性と統計的限界**: 真の 7-fold LOOCV では $C_m$ RMSE が `0.00400` → `0.00454` へ悪化し（Wilcoxon $p = 0.375$、$\text{SNR} = -0.13 < 1.0$）、$L/D$ Spearman $\Delta\rho$ の 95% CI も `[-0.0499, +0.2335]` と 0 を跨ぐため、$C_m$ 校正および順位改善の統計的有意性は未達である。
 - **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
   - `cl_rmse = 0.0115`、`cd_rmse = 0.0043`、`cm_rmse = 0.0021`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 100.0%`。
 - **アスペクト比カバレッジと外挿範囲**: 低 AR 2 機体の追加により校正データの実測 AR 範囲は `[0.995, 1.181]` から **`[0.703, 1.181]`** へと拡張され、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーした（統一 SSOT 後の MAP-Elites 探索範囲は `[0.62, 1.25]` であり、旧探索範囲 `[0.75, 1.85]` の高 AR 側 `[1.21, 1.85]` で生じていた外挿リスクを大幅に低減している）。
 - 同定パラメータ: `polhamus_kv = 1.1696`、`cd0_form_offset = 0.0113`、`oswald_efficiency_cap = 0.5861`、`x_ac_shift_c = +0.0061`。
-- **交差検証と外挿限界（Honest Disclosure）**: `fit_parsimonious_cfd_calibration` の既定交差検証は Leave-One-Airframe-Out（LOAO、7 機体で 7-fold Group CV）である。一方、低 AR 領域全体をホールドアウトする Leave-Regime-Out 検証では $C_m$ 符号一致率が **50%**（3/6 符号反転）、$C_m$ RMSE が `+64%`（`0.00820`）へ悪化するため、未学習の AR 領域・形状レジームへの外挿時には $C_m$ バイアスに注意を要する。
+- **交差検証と外挿限界（Honest Disclosure）**: `fit_parsimonious_cfd_calibration` の既定交差検証は `k_folds=None` による Leave-One-Airframe-Out（LOAO、7 機体で 7-fold Group CV）である。一方、低 AR 領域全体をホールドアウトする Leave-Regime-Out 検証では $C_m$ 符号一致率が **50%**（3/6 符号反転）、$C_m$ RMSE が `+64%`（`0.00820`）へ悪化するため、未学習の AR 領域・形状レジームへの外挿時には $C_m$ バイアスに注意を要する。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `f1b72dd`）上で再実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
+現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、既定 `use_component_re_scaling=False`（成分別 $C_{D0}(Re)$ スケーリングはオプトインであり本実行では無効）、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `f1b72dd`）上で再実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`** の多シード比較・アブレーション実測結果:
 
 | Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Mann-Whitney $p$ vs `full_milcy` (Best / QD / Rob) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -132,7 +132,7 @@ python tools/run_paper_benchmarks.py \
   - `ref_classic_dart`: Composite `0.2509`（Low `5.14 m` / Mid `8.74 m`, Stage 4 Robustness `0.5318`）
   - `ref_balanced_glider`: Composite `0.6459`（Low `9.48 m` / Mid `14.81 m`, Stage 4 Robustness `0.2884`）
   - `ref_wide_glider`: Composite `0.6348`（Low `9.69 m` / Mid `15.57 m`, Stage 4 Robustness `0.2408`）
-- `stability_range` の `[0.10, 0.65] -> [0.00, 0.30]` 再校正により、`full_milcy` の QD Score は `4.842 -> 6.091`（+25.8%）、Coverage は `0.034 -> 0.047`（+38.9%）へ大幅向上した。`full_milcy` は `random_search` に対して QD Score（`6.091 ± 1.036` vs `3.515 ± 0.460`, Mann-Whitney $p = 0.0002$, Holm $p = 0.0030$, Wilcoxon Holm $p = 0.0234$, Cliff's $\delta = +0.98$）および Best Score（`0.794 ± 0.030` vs `0.697 ± 0.075`, Mann-Whitney $p = 0.0073$, Cliff's $\delta = +0.72$, Holm $p = 0.0728$）で優位であり、手設計最良機 `ref_balanced_glider`（`0.6459`）を上回る。
+- `stability_range` の `[0.10, 0.65] -> [0.00, 0.30]` 再校正により、`full_milcy` の QD Score は `4.842 -> 6.091`（+25.8%）、Coverage は `0.034 -> 0.047`（+38.9%）へ大幅向上した。`full_milcy` は `random_search` に対して QD Score（`6.091 ± 1.036` vs `3.515 ± 0.460`, Mann-Whitney $p = 0.0002$, Holm $p = 0.0030$, Wilcoxon Holm $p = 0.0234$, Cliff's $\delta = +0.98$）および Best Score（`0.794 ± 0.030` vs `0.697 ± 0.075`, Mann-Whitney $p = 0.0073$, Cliff's $\delta = +0.72$, Holm $p = 0.0728$）で優位であり、手設計最良機 `ref_balanced_glider`（`0.6459`）を上回る。一方で、Stage 4 Robustness においては `random_search` が `full_milcy` を Holm 補正後も有意に上回っており（`0.650 ± 0.113` vs `0.455 ± 0.110`, Mann-Whitney $p = 0.0022$, Holm $p = 0.0242$, Cliff's $\delta = -0.82$）、短予算での高飛距離特化探索と乱流・摂動ロバスト性のトレードオフが顕在化している。
 - **VLM 格子収束スイープ (`docs/data/vlm_grid_convergence.json`)**: リファレンス 3 機＋純 A4 エリート 10 機の計 13 機体に対し `8x4 / 12x6 / 16x8 / 20x10 / 24x12` を系統評価した結果、`24x12` 基準の Spearman 順位相関 $\rho \ge 0.95$ は $C_L$ / $C_D$ が `8x4`（$\rho \ge 0.98$）、静安定余裕 SM が `16x8`（$\rho = 0.9725$）、$C_m$ と飛距離が `20x10`（$\rho = 0.9945 / 0.9615$）、飛距離＋Stage 4 Robustness 同時達成は `24x12`（`20x10` で $\rho_{\text{rob}} = 0.9396$）であった。
 - **短予算アブレーション注記**: 本 10 シード × 150 反復の短予算では、`no_surrogate`（$p=0.4274$）・`no_perturbation`（$p=0.4727$）・`no_mcts`（$p=0.1859$）に対する統計的有意差はいずれの指標も未達であり、特に `no_mcts` は Best Score（`0.827` vs `0.794`）・QD Score（`7.089` vs `6.091`）・Coverage（`0.057` vs `0.047`）・Stage 4 Robustness（`0.572` vs `0.455`）で数値上 `full_milcy` を上回っている。20〜30 シード × 1,000〜2,000 評価の大規模収束検証は GitHub Issue `#81` にて継続追跡中である。
 
