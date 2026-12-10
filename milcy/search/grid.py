@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Tuple
 
-from milcy.interfaces import AircraftCandidate, BehaviorDescriptor, MAX_FOLD_STEPS, MIN_FOLD_STEPS
+from milcy.interfaces import AircraftCandidate, AirframeGeometry, BehaviorDescriptor, MAX_FOLD_STEPS, MIN_FOLD_STEPS
 
 
 def _clamp(v: float, low: float, high: float) -> float:
@@ -18,6 +18,31 @@ def _clamp(v: float, low: float, high: float) -> float:
     if not math.isfinite(v):
         raise ValueError(f"Non-finite value {v} passed to _clamp")
     return max(low, min(high, v))
+
+
+def is_geometry_valid(geom: Optional[AirframeGeometry]) -> bool:
+    """SSOT geometric validity check shared by MAP-Elites archive and Stage 4 robustness."""
+    if geom is None or not bool(geom.fold_valid):
+        return False
+    try:
+        if isinstance(geom.penetrations, bool):
+            return False
+        pen_val = float(geom.penetrations)
+        if not math.isfinite(pen_val) or not pen_val.is_integer() or pen_val != 0.0:
+            return False
+        for val, min_req in (
+            (geom.keel_height_m, 0.008),
+            (geom.keel_length_m, 0.030),
+            (geom.keel_layers, 2.0),
+        ):
+            if isinstance(val, bool):
+                return False
+            fval = float(val)
+            if not (math.isfinite(fval) and fval >= min_req):
+                return False
+    except (TypeError, ValueError):
+        return False
+    return bool(getattr(geom, "thickness_limit_ok", True)) and bool(getattr(geom, "flat_foldable_ok", True))
 
 
 class MAPElitesGridArchive:
@@ -92,39 +117,7 @@ class MAPElitesGridArchive:
             return False
         if not (MIN_FOLD_STEPS <= candidate.step_count <= MAX_FOLD_STEPS):
             return False
-        geom = candidate.geometry
-        if geom is None:
-            return False
-        if not bool(geom.fold_valid):
-            return False
-        try:
-            if isinstance(geom.penetrations, bool):
-                return False
-            pen_val = float(geom.penetrations)
-            if not math.isfinite(pen_val) or not pen_val.is_integer() or pen_val < 0.0 or pen_val > 0.0:
-                return False
-            if isinstance(geom.keel_height_m, bool):
-                return False
-            keel_h = float(geom.keel_height_m)
-            if not (math.isfinite(keel_h) and keel_h >= 0.008):
-                return False
-            if isinstance(geom.keel_length_m, bool):
-                return False
-            keel_l = float(geom.keel_length_m)
-            if not (math.isfinite(keel_l) and keel_l >= 0.030):
-                return False
-            if isinstance(geom.keel_layers, bool):
-                return False
-            keel_layers = float(geom.keel_layers)
-            if not (math.isfinite(keel_layers) and keel_layers >= 2.0):
-                return False
-        except (TypeError, ValueError):
-            return False
-        if not bool(getattr(geom, "thickness_limit_ok", True)):
-            return False
-        if not bool(getattr(geom, "flat_foldable_ok", True)):
-            return False
-        return True
+        return is_geometry_valid(candidate.geometry)
 
     def add_candidate(self, candidate: AircraftCandidate) -> bool:
         """Add valid candidate to archive if niche is empty or improvement exceeds epsilon."""
@@ -233,6 +226,7 @@ class MAPElitesGridArchive:
         for bin_idx in to_remove:
             del self.cells[bin_idx]
             self.curiosity.pop(bin_idx, None)
+            self._cell_peak_score.pop(bin_idx, None)
         return len(to_remove)
 
     def coverage(self) -> float:

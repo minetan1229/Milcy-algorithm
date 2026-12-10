@@ -9,6 +9,7 @@ from typing import List, Optional
 from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
+from milcy.search.grid import is_geometry_valid
 
 STAGE4_DEFAULT_N_SPAN: int = 12
 STAGE4_DEFAULT_N_CHORD: int = 6
@@ -49,7 +50,7 @@ class RobustnessEvaluator:
     def evaluate(self, candidate: AircraftCandidate, seed: int = 42) -> RobustnessReport:
         """Run all 16 stress tests in a single vectorized/GPU batch."""
         geom = candidate.geometry
-        if candidate.metadata.get("tier0_valid") is False:
+        if candidate.metadata.get("tier0_valid") not in (True, None):
             return RobustnessReport(
                 candidate_id=candidate.candidate_id,
                 dryden_survival_rate=0.0,
@@ -68,6 +69,16 @@ class RobustnessEvaluator:
                 high_pitch_recovery_rate=0.0,
                 overall_robustness_score=0.0,
                 details={"error": "missing_geometry"},
+            )
+        if not is_geometry_valid(geom):
+            return RobustnessReport(
+                candidate_id=candidate.candidate_id,
+                dryden_survival_rate=0.0,
+                dryden_mean_hangtime_s=0.0,
+                jitter_robustness_score=0.0,
+                high_pitch_recovery_rate=0.0,
+                overall_robustness_score=0.0,
+                details={"error": "invalid_geometry"},
             )
 
         try:
