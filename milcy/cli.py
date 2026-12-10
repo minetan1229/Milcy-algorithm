@@ -47,9 +47,10 @@ def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
         cfg = ParametricOrigamiConfig() if idx == max_attempts else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
         cand = engine.adapter.compile_candidate(cfg, candidate_id=f"rand-seed-{idx:03d}", include_macro=True)
         if not validate_tier0(cand)[0]:
+            engine.surrogate.observe(cand.config, 0.0, feasible=False)
             continue
         b = engine.benchmark.evaluate_candidate(cand)
-        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0)
+        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0, feasible=bool(b.valid))
         engine.archive.add_candidate(cand)
         if cand.descriptor is not None and b.valid:
             engine._update_island(seeded % engine.num_islands, cand)
@@ -145,8 +146,7 @@ def run_pipeline(
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             cand.benchmark = benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
     valid_shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
-    if valid_shortlist:
-        shortlist = valid_shortlist
+    shortlist = valid_shortlist
     shortlist.sort(
         key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0,
         reverse=True,

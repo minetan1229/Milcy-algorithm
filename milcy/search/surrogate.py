@@ -72,6 +72,9 @@ class RBFSurrogateModel:
         self._ys: List[float] = []
         self._feas_xs: List[np.ndarray] = []
         self._feas_ys: List[float] = []
+        self._feas_dirty: bool = True
+        self._Xf_cache: np.ndarray = np.empty((0, 14), dtype=np.float64)
+        self._yf_cache: np.ndarray = np.empty((0,), dtype=np.float64)
         self._dirty: bool = False
         self._X_fit: np.ndarray = np.empty((0, 14), dtype=np.float64)
         self._L: np.ndarray = np.empty((0, 0), dtype=np.float64)
@@ -97,6 +100,7 @@ class RBFSurrogateModel:
         if len(self._feas_ys) > self.max_samples:
             self._feas_xs = self._feas_xs[-self.max_samples :]
             self._feas_ys = self._feas_ys[-self.max_samples :]
+        self._feas_dirty = True
         if not feasible or not np.isfinite(score):
             return
         self._xs.append(feat)
@@ -192,8 +196,12 @@ class RBFSurrogateModel:
         Xq = _xq if _xq is not None else np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0)
         finite_mask = np.all(np.isfinite(Xq), axis=1)
         Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
-        Xf = np.stack(self._feas_xs, axis=0)
-        yf = np.asarray(self._feas_ys, dtype=np.float64)
+        if self._feas_dirty or self._Xf_cache.shape[0] != len(self._feas_xs):
+            self._Xf_cache = np.stack(self._feas_xs, axis=0)
+            self._yf_cache = np.asarray(self._feas_ys, dtype=np.float64)
+            self._feas_dirty = False
+        Xf = self._Xf_cache
+        yf = self._yf_cache
         W = self._kernel(Xq_safe, Xf)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
