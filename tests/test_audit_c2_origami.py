@@ -66,3 +66,60 @@ def test_t04_validate_tier0_rejects_bool_keel_layers() -> None:
     ok, reasons = validate_tier0(cand)
     assert ok is False
     assert any("keel.keel_layers" in r for r in reasons), f"Missing keel.keel_layers reason: {reasons}"
+
+
+# ---------------------------------------------------------------------------
+# T-05: Crease audit deduplication, fail-closed replay, NaN thickness, NaN silhouette
+# ---------------------------------------------------------------------------
+
+def test_t05_crease_audit_does_not_triple_count_maekawa_violations() -> None:
+    from milcy.origami.compiler import validate_crease_pattern_physics
+    from milcy.origami.genome import FoldStep
+
+    steps = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=1, crease_line=((0.0, 0.5), (1.0, 0.5)), fold_angle_deg=180.0, mountain=True),
+        FoldStep(step_index=2, crease_line=((0.2, 0.2), (0.8, 0.8)), fold_angle_deg=180.0, mountain=True),
+    ]
+    res = validate_crease_pattern_physics(steps, paper_gsm=80.0, nose_fold_count=3)
+    assert res.flat_foldable_ok is False
+    dup_hits = [r for r in res.reasons if "Maekawa theorem violation at vertex (105.0mm, 148.5mm)" in r]
+    assert len(dup_hits) <= 2, f"Expected deduplicated vertex violations (<=2), got {len(dup_hits)}: {res.reasons}"
+    assert res.maekawa_violations < 5, f"Expected <5 (not triple-counted), got {res.maekawa_violations}"
+
+
+def test_t05_crease_audit_fail_closed_on_replay_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    from milcy.origami import kernel_25d
+    from milcy.origami.compiler import validate_crease_pattern_physics
+    from milcy.origami.genome import FoldStep
+
+    def _boom(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise RuntimeError("simulated replay failure")
+
+    monkeypatch.setattr(kernel_25d.Sequential2DOrigamiKernel, "clip_polygon", _boom)
+    steps = [
+        FoldStep(step_index=0, crease_line=((0.5, 0.0), (0.5, 1.0)), fold_angle_deg=180.0, mountain=True),
+    ]
+    res = validate_crease_pattern_physics(steps, paper_gsm=80.0, nose_fold_count=3)
+    assert res.flat_foldable_ok is False
+    assert any("replay" in r.lower() for r in res.reasons), f"Expected replay failure reason, got: {res.reasons}"
+
+
+def test_t05_folded_nose_thickness_propagates_nan() -> None:
+    import math
+    from milcy.origami.compiler import folded_nose_thickness_m
+
+    val = folded_nose_thickness_m(float("nan"), 4)
+    assert math.isnan(val), f"Expected NaN propagation, got {val!r}"
+
+
+def test_t05_planform_area_silhouette_guards_non_finite_vertices() -> None:
+    from types import SimpleNamespace
+    from milcy.origami.geometry_utils import _planform_area_exact, planform_area_silhouette
+
+    nan_face = SimpleNamespace(poly3d=[(float("nan"), 0.0, 0.0), (0.1, 0.0, 0.0), (0.0, 0.0, 0.1)])
+    inf_face = SimpleNamespace(poly3d=[(float("inf"), 0.0, 0.0), (0.1, 0.0, 0.0), (0.0, 0.0, 0.1)])
+    assert planform_area_silhouette([nan_face]) == 0.0
+    assert planform_area_silhouette([inf_face]) == 0.0
+    assert _planform_area_exact([nan_face]) == 0.0
+    assert _planform_area_exact([inf_face]) == 0.0

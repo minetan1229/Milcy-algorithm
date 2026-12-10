@@ -70,7 +70,11 @@ def folded_nose_thickness_m(
     n_layers = (1 << n_folds) if n_folds <= 4 else 20
     t_sheet = paper_thickness_m(float(paper_gsm))
     t_stack = float(springback_factor) * t_sheet * float(n_layers)
-    return max(float(min_thickness_m), min(float(max_thickness_m), t_stack))
+    min_t = float(min_thickness_m)
+    max_t = float(max_thickness_m)
+    if math.isnan(t_stack) or math.isnan(min_t) or math.isnan(max_t):
+        return float("nan")
+    return max(min_t, min(max_t, t_stack))
 
 
 def gallivan_min_fold_length_m(thickness_m: float, fold_count: int) -> float:
@@ -296,6 +300,7 @@ def validate_crease_pattern_physics(
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
     # (e.g. left-only corner/collar folds) do not cut unrelated opposite-side layers.
+    replay_failed = False
     try:
         from milcy.origami.kernel_25d import FoldedPolygon2D, Sequential2DOrigamiKernel, _matmul3, _matvec3, identity3, make_reflection_matrix
 
@@ -446,8 +451,9 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+    except Exception as exc:
+        replay_failed = True
+        reasons.append(f"2.5D crease replay failed: {type(exc).__name__}: {exc}")
 
     vertex_merge_tol_m = 5.0e-4
 
@@ -522,8 +528,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (
@@ -583,7 +587,7 @@ def validate_crease_pattern_physics(
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
-    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
+    flat_ok = (not replay_failed) and (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
         thickness_limit_ok=thickness_ok,

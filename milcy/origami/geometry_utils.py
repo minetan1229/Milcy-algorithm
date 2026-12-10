@@ -305,6 +305,8 @@ def planform_area_silhouette(faces: Sequence[Any]) -> float:
                 continue
             # Project to XZ plane
             coords = [(float(p[0]), float(p[2])) for p in face.poly3d]
+            if not all(math.isfinite(x) and math.isfinite(z) for x, z in coords):
+                return 0.0
             poly = Polygon(coords)
             if not poly.is_valid:
                 poly = poly.buffer(0)
@@ -343,6 +345,8 @@ def _planform_area_exact(faces: Sequence[Any]) -> float:
         if not poly or len(poly) < 3:
             continue
         pts = [(float(p[0]), float(p[2])) for p in poly]
+        if not all(math.isfinite(x) and math.isfinite(z) for x, z in pts):
+            return 0.0
         edges: List[Tuple[float, float, float, float]] = []
         for i, (x1, y1) in enumerate(pts):
             x2, y2 = pts[(i + 1) % len(pts)]
