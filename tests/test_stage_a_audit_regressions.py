@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from milcy.interfaces import (
@@ -232,3 +234,127 @@ def test_t005_nelder_mead_cli_grid_bool_and_calibration_guards() -> None:
     )
     with pytest.raises(ValueError, match="ar"):
         fit_calibration_from_cfd_dataset([bad_ar], _run_cv=False)
+
+
+def test_t006_openfoam_pitch_axis_orthogonal_and_beta0_exact(tmp_path: Path) -> None:
+    import math
+    import re
+    from milcy.cfd.openfoam_case import generate_openfoam_case
+
+    stl = tmp_path / "dummy.stl"
+    stl.write_text(
+        "solid dummy\n"
+        "  facet normal 0 1 0\n"
+        "    outer loop\n"
+        "      vertex 0 0 0\n"
+        "      vertex 0.1 0 0\n"
+        "      vertex 0 0 0.1\n"
+        "    endloop\n"
+        "  endfacet\n"
+        "endsolid dummy\n",
+        encoding="utf-8",
+    )
+
+    def _extract_vec(text: str, name: str) -> tuple[float, float, float]:
+        m = re.search(rf"{name}\s+\(([-0-9.eE+]+)\s+([-0-9.eE+]+)\s+([-0-9.eE+]+)\);", text)
+        assert m is not None, f"Missing {name} in controlDict"
+        return (float(m.group(1)), float(m.group(2)), float(m.group(3)))
+
+    c0 = generate_openfoam_case(stl, tmp_path / "b0", speed_mps=8.0, alpha_deg=6.0, beta_deg=0.0)
+    t0 = (c0 / "system" / "controlDict").read_text(encoding="utf-8")
+    assert _extract_vec(t0, "pitchAxis") == (0.0, 0.0, 1.0)
+
+    c1 = generate_openfoam_case(stl, tmp_path / "b10", speed_mps=8.0, alpha_deg=6.0, beta_deg=10.0)
+    t1 = (c1 / "system" / "controlDict").read_text(encoding="utf-8")
+    ld = _extract_vec(t1, "liftDir")
+    dd = _extract_vec(t1, "dragDir")
+    pa = _extract_vec(t1, "pitchAxis")
+    assert abs(sum(a * b for a, b in zip(pa, ld))) < 1.0e-5
+    assert abs(sum(a * b for a, b in zip(pa, dd))) < 1.0e-5
+    assert abs(math.sqrt(sum(c * c for c in pa)) - 1.0) < 1.0e-5
+    assert pa != (0.0, 0.0, 1.0)
+
+
+def test_t006_analyze_sim_to_real_speed_flag_and_height_guards(tmp_path: Path) -> None:
+    from tools.analyze_sim_to_real import _parse_flag, _specific_energy_height_m, _speed_mps_for_class, analyze_trials
+
+    assert _speed_mps_for_class("10m/s") == 10.0
+    assert _speed_mps_for_class("6m/s") == 6.0
+    assert _parse_flag("diverged") is True
+
+    with pytest.raises(ValueError, match="launch_height_m"):
+        _specific_energy_height_m(0.0, "6m/s")
+    with pytest.raises(ValueError, match="launch_height_m"):
+        _specific_energy_height_m(-1.5, "10m/s")
+
+    bad_csv = tmp_path / "bad_height.csv"
+    bad_csv.write_text(
+        "design_id,launch_speed_class,sim_distance_m,measured_distance_m,launch_height_m,crash_or_roll_divergence\n"
+        "d1,10m/s,12.0,10.0,0.0,diverged\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="launch_height_m"):
+        analyze_trials(bad_csv)
+
+
+def test_t006_verify_elites_fractional_dirs_and_layers(tmp_path) -> None:
+    import json
+    from milcy.interfaces import ParametricOrigamiConfig
+    from tools.verify_elites_with_cfd import prepare_and_audit_elites
+
+    summary_path = tmp_path / "summary.json"
+    summary_path.write_text(
+        json.dumps({"top_results": [{"candidate_id": "e1", "config": ParametricOrigamiConfig().to_dict()}]}),
+        encoding="utf-8",
+    )
+    rep = prepare_and_audit_elites(
+        summary_json=summary_path,
+        cfd_root=tmp_path / "cfd",
+        top_k=1,
+        alphas_deg=[4.2, 4.4],
+        speeds_mps=[6.2, 6.4],
+    )
+    case_dirs = [c["case_dir"] for c in rep["elites"][0]["cases"]]
+    assert len(set(case_dirs)) == 4
+    snappy = (Path(case_dirs[0]) / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+    assert "nSurfaceLayers 12;" in snappy
+
+
+def test_t006_refit_preserves_recorded_vlm_values(tmp_path: Path) -> None:
+    import json
+    from tools.calibrate_from_openfoam import refit_from_openfoam_report
+
+    # Use a minimal synthetic OpenFOAM report with distinct recorded vlm_cl/vlm_cd/vlm_cm/vlm_x_ac_rel
+    from tools.calibrate_from_openfoam import _default_calibration_suite
+    suite = _default_calibration_suite()
+    cases = []
+    for cid, _cfg, sweeps in suite:
+        for u, a in sweeps:
+            v_cl = 0.05 + 0.04 * a
+            v_cd = 0.03 + 0.002 * (a ** 2)
+            v_cm = -0.01 - 0.005 * a
+            cases.append(
+                {
+                    "candidate_id": cid,
+                    "speed_mps": u,
+                    "alpha_deg": a,
+                    "vlm_cl": round(v_cl, 6),
+                    "vlm_cd": round(v_cd, 6),
+                    "vlm_cm": round(v_cm, 6),
+                    "vlm_x_ac_rel": 0.312345,
+                    "cfd_cl": round(v_cl * 0.92, 6),
+                    "cfd_cd": round(v_cd + 0.025, 6),
+                    "cfd_cm": round(v_cm - 0.004, 6),
+                    "converged": True,
+                }
+            )
+    rep_in = tmp_path / "openfoam_report.json"
+    rep_in.write_text(json.dumps({"cases": cases}), encoding="utf-8")
+    out_rep = tmp_path / "rep_out.json"
+    result = refit_from_openfoam_report(rep_in, output_report_path=out_rep, write_config=False)
+    assert len(result["cases"]) == len(cases)
+    first = result["cases"][0]
+    assert first["vlm_cl"] == cases[0]["vlm_cl"]
+    assert first["vlm_cd"] == cases[0]["vlm_cd"]
+    assert first["vlm_cm"] == cases[0]["vlm_cm"]
+    assert first["vlm_x_ac_rel"] == 0.312345

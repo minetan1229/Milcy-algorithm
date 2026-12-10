@@ -54,10 +54,11 @@ def prepare_and_audit_elites(
         for u in speeds:
             for a in alphas:
                 solver = "pimpleFoam" if abs(a) >= 12.0 else "simpleFoam"
-                cdir = elite_dir / f"u{u:.0f}_a{a:+.0f}_{solver}"
+                cdir = elite_dir / f"u{u:.2f}_a{a:+.2f}_{solver}"
 
                 coeff_file = cdir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
                 if not coeff_file.exists():
+                    turb_model = "kOmegaSSTLM"
                     generate_openfoam_case(
                         stl_path=stl_path,
                         case_dir=cdir,
@@ -67,9 +68,18 @@ def prepare_and_audit_elites(
                         ref_area_m2=cand.geometry.planform_area_m2 or cand.geometry.wing_area_m2,
                         ref_chord_m=cand.geometry.chord_m,
                         solver=solver,
-                        turbulence_model="kOmegaSSTLM",
+                        turbulence_model=turb_model,
+                        n_surface_layers=12 if turb_model == "kOmegaSSTLM" else None,
                     )
-                parsed = parse_openfoam_force_coeffs(coeff_file) if coeff_file.exists() else None
+                parsed = (
+                    parse_openfoam_force_coeffs(
+                        coeff_file,
+                        ref_chord_m=cand.geometry.chord_m,
+                        ref_span_m=cand.geometry.wingspan_m,
+                    )
+                    if coeff_file.exists()
+                    else None
+                )
                 cases.append(
                     {
                         "speed_mps": u,

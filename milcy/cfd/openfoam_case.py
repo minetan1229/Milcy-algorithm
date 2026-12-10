@@ -83,6 +83,11 @@ def generate_openfoam_case(
     lx, ly, lz = l0[0] - dot_ld * drag_dir[0], l0[1] - dot_ld * drag_dir[1], l0[2] - dot_ld * drag_dir[2]
     l_mag = max(math.sqrt(lx * lx + ly * ly + lz * lz), 1.0e-9)
     lift_dir = (lx / l_mag, ly / l_mag, lz / l_mag)
+    px = lift_dir[1] * drag_dir[2] - lift_dir[2] * drag_dir[1]
+    py = lift_dir[2] * drag_dir[0] - lift_dir[0] * drag_dir[2]
+    pz = lift_dir[0] * drag_dir[1] - lift_dir[1] * drag_dir[0]
+    p_mag = max(math.sqrt(px * px + py * py + pz * pz), 1.0e-9)
+    pitch_axis = (px / p_mag, py / p_mag, pz / p_mag)
 
     # Turbulence inflow estimates (I = 1%, length scale = 0.05 * c_ref)
     ti = 0.01
@@ -535,7 +540,7 @@ functions
         liftDir         ({lift_dir[0]:.6f} {lift_dir[1]:.6f} {lift_dir[2]:.6f});
         dragDir         ({drag_dir[0]:.6f} {drag_dir[1]:.6f} {drag_dir[2]:.6f});
         CofR            ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
-        pitchAxis       (0 0 1);
+        pitchAxis       ({pitch_axis[0]:.6f} {pitch_axis[1]:.6f} {pitch_axis[2]:.6f});
         magUInf         {speed_mps:.6f};
         lRef            {ref_chord_m:.6f};
         Aref            {ref_area_m2:.6f};

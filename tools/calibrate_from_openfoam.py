@@ -526,15 +526,40 @@ def refit_from_openfoam_report(
         vert_wetted = raw_vlm._vertical_wetted_area(folded.faces) if hasattr(raw_vlm, "_vertical_wetted_area") else 0.0
         wet_ratio = min(max((sum(pn.area for pn in panels) + vert_wetted) / s_ref, 1.0), 4.5)
 
+        def _rec_finite(row: Dict[str, Any], key: str) -> Optional[float]:
+            val = row.get(key)
+            if val is None or isinstance(val, bool):
+                return None
+            fval = float(val)
+            return fval if math.isfinite(fval) else None
+
         for speed_mps, alpha_deg in sweeps:
             rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
             if rec is None:
                 raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
-            v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
-                panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
-            )
+            rec_v_cl = _rec_finite(rec, "vlm_cl")
+            rec_v_cd = _rec_finite(rec, "vlm_cd")
+            rec_v_cm = _rec_finite(rec, "vlm_cm")
+            rec_v_cd0 = _rec_finite(rec, "vlm_cd0")
+            rec_v_cdi = _rec_finite(rec, "vlm_cdi")
+            rec_x_ac = _rec_finite(rec, "vlm_x_ac_rel")
             re_val = speed_mps * c_ref / raw_vlm.nu
-            v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            v_cd0_est = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            if rec_v_cl is None or rec_v_cm is None or rec_v_cd is None:
+                sol_cl, sol_cdi, sol_cm, _, _ = raw_vlm.solve_alpha(
+                    panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+                )
+            else:
+                sol_cl, sol_cdi, sol_cm = rec_v_cl, 0.0, rec_v_cm
+            v_cl = rec_v_cl if rec_v_cl is not None else sol_cl
+            v_cm = rec_v_cm if rec_v_cm is not None else sol_cm
+            if rec_v_cd is not None:
+                v_cd0_raw = rec_v_cd0 if rec_v_cd0 is not None else min(v_cd0_est, max(rec_v_cd, 0.0))
+                v_cdi = rec_v_cdi if rec_v_cdi is not None else max(rec_v_cd - v_cd0_raw, 0.0)
+            else:
+                v_cd0_raw = rec_v_cd0 if rec_v_cd0 is not None else v_cd0_est
+                v_cdi = rec_v_cdi if rec_v_cdi is not None else sol_cdi
+            case_vlm_x_ac_rel = rec_x_ac if rec_x_ac is not None else vlm_x_ac_rel
             cfd = {
                 "cl": float(rec["cfd_cl"]),
                 "cd": float(rec["cfd_cd"]),
@@ -550,7 +575,7 @@ def refit_from_openfoam_report(
                 v_cd0_raw=v_cd0_raw,
                 v_cdi=v_cdi,
                 v_cm=v_cm,
-                vlm_x_ac_rel=vlm_x_ac_rel,
+                vlm_x_ac_rel=case_vlm_x_ac_rel,
                 cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -571,7 +596,7 @@ def refit_from_openfoam_report(
                     "ar": round(ar, 3),
                     "speed_mps": speed_mps,
                     "alpha_deg": alpha_deg,
-                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 6),
+                    "vlm_x_ac_rel": round(case_vlm_x_ac_rel, 6),
                     "vlm_cl": round(v_cl, 6),
                     "cfd_cl": float(rec["cfd_cl"]),
                     "vlm_cd": round(v_cd0_raw + v_cdi, 6),

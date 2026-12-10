@@ -524,8 +524,6 @@ def validate_crease_pattern_physics(
             if _is_in(ep) and not hit and (has_boundary_crease or (not p0_hit and not p1_hit)):
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
-    if len(uv_segments) > len(raw_uv_segments):
-        vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
     if non_flat_non_3d_steps:
         nf_segs = [
             (

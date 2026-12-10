@@ -87,12 +87,14 @@ _SPEED_CLASS_MPS = {"low_6ms": 6.0, "mid_10ms": 10.0}
 def _speed_mps_for_class(speed_class: str) -> Optional[float]:
     if speed_class in _SPEED_CLASS_MPS:
         return _SPEED_CLASS_MPS[speed_class]
-    m = re.search(r"(\d+(?:\.\d+)?)ms", speed_class.lower())
+    m = re.search(r"(\d+(?:\.\d+)?)\s*m/?s", speed_class.lower())
     return float(m.group(1)) if m else None
 
 
 def _specific_energy_height_m(launch_height_m: float, speed_class: str) -> float:
-    h0 = max(float(launch_height_m), 1.0e-3)
+    h0 = float(launch_height_m)
+    if not (math.isfinite(h0) and h0 > 0.0):
+        raise ValueError(f"launch_height_m must be finite and > 0, got {launch_height_m!r}.")
     v0 = _speed_mps_for_class(speed_class)
     if v0 is None:
         return h0
@@ -279,7 +281,7 @@ def _parse_flag(raw: str) -> Optional[bool]:
     tok = raw.strip().lower()
     if not tok:
         return None
-    if tok in ("1", "true", "yes", "y", "crash", "roll"):
+    if tok in ("1", "true", "yes", "y", "crash", "roll", "diverged"):
         return True
     if tok in ("0", "false", "no", "n", "ok", "none"):
         return False
@@ -314,7 +316,9 @@ def _summarize_stratum(
         recs = by_group[gkey]
         s_arr = [float(r["sim_distance_m"]) for r in recs]
         m_arr = [float(r["measured_distance_m"]) for r in recs]
-        h_arr = [max(float(r.get("launch_height_m", 1.5)), 1.0e-3) for r in recs]
+        h_arr = [float(r.get("launch_height_m", 1.5)) for r in recs]
+        if any(not (math.isfinite(h) and h > 0.0) for h in h_arr):
+            raise ValueError(f"launch_height_m must be finite and > 0 for group '{gkey}'.")
         gr_arr = [m / h for m, h in zip(m_arr, h_arr)]
         m_stats = _summarize_1d(m_arr)
         gr_stats = _summarize_1d(gr_arr)
@@ -537,6 +541,8 @@ def analyze_trials(
             h_val = float((row.get("launch_height_m") or "").strip() or 1.5)
             if not (math.isfinite(sim_val) and math.isfinite(meas_val) and math.isfinite(h_val)):
                 raise ValueError(f"Non-finite numeric value in CSV row for design_id='{did}' ({sc}).")
+            if h_val <= 0.0:
+                raise ValueError(f"launch_height_m must be > 0 in CSV row for design_id='{did}' ({sc}), got {h_val!r}.")
             rec: Dict[str, Any] = {
                 "design_id": did,
                 "launch_speed_class": sc,
