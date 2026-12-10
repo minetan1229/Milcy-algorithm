@@ -218,9 +218,11 @@ def cluster_signed_depth(centroid: Vec3, lead_centroid: Vec3, ref_normal: Vec3) 
 
 
 def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
-    """Compute exact area-weighted 3D centroid and area of a planar polygon.
+    """Compute exact area-weighted 3D centroid and area of a polygon.
 
-    Uses triangle fan from vertex 0, weighting each triangle's centroid by its area.
+    Uses cyclic-invariant signed 2D-projected Green's theorem (exact on convex and
+    concave simple planar polygons) and falls back to 3D triangle fan for non-planar
+    warped or self-intersecting quads.
     """
     n = len(poly)
     if n < 3:
@@ -229,6 +231,44 @@ def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
     p0x = float(p0[0])
     p0y = float(p0[1])
     p0z = float(p0[2])
+    if n >= 4:
+        pts = [(float(pt[0]), float(pt[1]), float(pt[2])) for pt in poly]
+        nx = ny = nz = 0.0
+        for i in range(n):
+            ax, ay, az = pts[i]
+            bx, by, bz = pts[(i + 1) % n]
+            nx += (ay - by) * (az + bz)
+            ny += (az - bz) * (ax + bx)
+            nz += (ax - bx) * (ay + by)
+        nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen > 1.0e-15:
+            ux, uy, uz = nx / nlen, ny / nlen, nz / nlen
+            scale = max(1.0e-6, max(math.sqrt((x - p0x) ** 2 + (y - p0y) ** 2 + (z - p0z) ** 2) for x, y, z in pts))
+            max_dev = max(abs((x - p0x) * ux + (y - p0y) * uy + (z - p0z) * uz) for x, y, z in pts)
+            if max_dev <= 1.0e-6 * scale:
+                # Orthonormal basis (b1, b2) in the polygon plane
+                if abs(ux) < 0.9:
+                    b1x, b1y, b1z = 0.0, -uz, uy
+                else:
+                    b1x, b1y, b1z = uz, 0.0, -ux
+                b1l = math.sqrt(b1x * b1x + b1y * b1y + b1z * b1z)
+                b1x, b1y, b1z = b1x / b1l, b1y / b1l, b1z / b1l
+                b2x = uy * b1z - uz * b1y
+                b2y = uz * b1x - ux * b1z
+                b2z = ux * b1y - uy * b1x
+                pts2d = [((x - p0x) * b1x + (y - p0y) * b1y + (z - p0z) * b1z, (x - p0x) * b2x + (y - p0y) * b2y + (z - p0z) * b2z) for x, y, z in pts]
+                a2 = cx2 = cy2 = 0.0
+                for i in range(n):
+                    x0, y0 = pts2d[i]
+                    x1, y1 = pts2d[(i + 1) % n]
+                    cr = x0 * y1 - x1 * y0
+                    a2 += cr
+                    cx2 += (x0 + x1) * cr
+                    cy2 += (y0 + y1) * cr
+                if abs(a2) > 1.0e-15:
+                    inv6a = 1.0 / (3.0 * a2)
+                    cu, cv = cx2 * inv6a, cy2 * inv6a
+                    return (p0x + cu * b1x + cv * b2x, p0y + cu * b1y + cv * b2y, p0z + cu * b1z + cv * b2z), 0.5 * abs(a2)
     total_a = 0.0
     mx = 0.0
     my = 0.0

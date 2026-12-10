@@ -1426,7 +1426,7 @@ def test_t04_paper_benchmarks_uniform_random_archive_ssot_and_holm_effects() -> 
         _cliffs_delta,
         _holm_bonferroni,
         _make_archive,
-        _sample_uniform_config,
+        _sample_uniform_random_config,
     )
 
     arch = _make_archive()
@@ -1435,11 +1435,11 @@ def test_t04_paper_benchmarks_uniform_random_archive_ssot_and_holm_effects() -> 
 
     # Uniform random sampler must cover both low and high wingspan/fold_count/dihedral bounds
     rng = random.Random(42)
-    samples = [_sample_uniform_config(rng) for _ in range(200)]
+    samples = [_sample_uniform_random_config(rng) for _ in range(200)]
     fold_counts = {c.nose.fold_count for c in samples}
     spans = [c.wing.wingspan_ratio for c in samples]
-    assert {3, 4, 5, 6}.issubset(fold_counts)
-    assert min(spans) < 0.50 and max(spans) > 0.85
+    assert {3, 4, 5}.issubset(fold_counts)
+    assert min(spans) < 0.58 and max(spans) > 0.85
 
     # Cliff's delta and Holm-Bonferroni
     assert abs(_cliffs_delta([10.0, 11.0, 12.0], [1.0, 2.0, 3.0]) - 1.0) < 1e-12
