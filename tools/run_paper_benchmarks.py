@@ -21,8 +21,10 @@ import json
 import random
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -125,23 +127,94 @@ def _get_git_commit() -> str:
         return "unknown"
 
 
-class _CountingBenchmarkProxy:
-    """Thin proxy counting exact physical benchmark evaluations without altering physics."""
+def _get_git_dirty() -> bool:
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=_REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return bool(out)
+    except Exception:
+        return False
 
-    def __init__(self, inner: DeterministicFlightBenchmark) -> None:
+
+def parse_seed_spec(spec: str) -> List[int]:
+    """Parse comma-separated seeds and inclusive ranges like '42..61' or '42-61'."""
+    seeds: List[int] = []
+    for raw_tok in spec.split(","):
+        tok = raw_tok.strip()
+        if not tok:
+            continue
+        sep = ".." if ".." in tok else ("-" if "-" in tok and not tok.startswith("-") else None)
+        if sep is not None:
+            parts = tok.split(sep, 1)
+            lo, hi = int(parts[0].strip()), int(parts[1].strip())
+            if hi < lo:
+                raise ValueError(f"Invalid descending seed range: {tok!r}")
+            seeds.extend(range(lo, hi + 1))
+        else:
+            seeds.append(int(tok))
+    if not seeds:
+        raise ValueError(f"Empty seed specification: {spec!r}")
+    return seeds
+
+
+class BudgetExceededError(RuntimeError):
+    """Raised when a benchmark run attempts to exceed its hard physical evaluation budget."""
+
+
+class _CountingBenchmarkProxy:
+    """Thin proxy counting exact physical benchmark evaluations with optional hard budget guard."""
+
+    def __init__(self, inner: DeterministicFlightBenchmark, max_evaluations: Optional[int] = None) -> None:
         self._inner = inner
         self.eval_count: int = 0
+        self.max_evaluations: Optional[int] = int(max_evaluations) if max_evaluations is not None else None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
+    @property
+    def remaining(self) -> Optional[int]:
+        if self.max_evaluations is None:
+            return None
+        return max(0, self.max_evaluations - self.eval_count)
+
+    def _consume(self, n: int) -> None:
+        if self.max_evaluations is not None and (self.eval_count + n) > self.max_evaluations:
+            raise BudgetExceededError(
+                f"Evaluation budget exceeded: requested +{n} at {self.eval_count}/{self.max_evaluations}"
+            )
+        self.eval_count += n
+
     def evaluate_candidate(self, candidate: Any) -> Any:
-        self.eval_count += 1
+        self._consume(1)
         return self._inner.evaluate_candidate(candidate)
 
     def evaluate_batch(self, candidates: Sequence[Any]) -> Any:
-        self.eval_count += len(candidates)
+        self._consume(len(candidates))
         return self._inner.evaluate_batch(candidates)
+
+
+class _CountingAdapterProxy:
+    """Thin proxy counting candidate compilations and Tier-0 rejections without altering compilation."""
+
+    def __init__(self, inner: OrigamiAdapter) -> None:
+        self._inner = inner
+        self.compile_count: int = 0
+        self.tier0_rejected: int = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def compile_candidate(self, *args: Any, **kwargs: Any) -> Any:
+        cand = self._inner.compile_candidate(*args, **kwargs)
+        self.compile_count += 1
+        if cand.metadata.get("tier0_valid") is False:
+            self.tier0_rejected += 1
+        return cand
 
 
 def _evaluate_top_robustness(
@@ -191,32 +264,65 @@ def _run_random_search(
     seed: int,
     eval_benchmark: DeterministicFlightBenchmark,
     robustness_eval: RobustnessEvaluator,
+    eval_budget: Optional[int] = None,
+    strict_budget: bool = True,
 ) -> Dict[str, float]:
     """Uniform random-search baseline over the declared search box under identical archive and evaluation counting."""
+    t0 = time.perf_counter()
     rng = random.Random(seed)
     adapter = OrigamiAdapter()
     archive = _make_archive()
-    eval_count = 0
-    for idx in range(iterations):
-        cfg = _sample_uniform_random_config(rng)
-        cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
-        ok, _ = validate_tier0(cand)
-        if not ok:
-            continue
-        eval_benchmark.evaluate_candidate(cand)
-        eval_count += 1
-        archive.add_candidate(cand)
+    bench_proxy = _CountingBenchmarkProxy(eval_benchmark, max_evaluations=eval_budget)
+    proposals = 0
+    tier0_rejected = 0
+    if eval_budget is not None:
+        max_attempts = max(int(eval_budget) * 25, 200)
+        while bench_proxy.eval_count < eval_budget and proposals < max_attempts:
+            cfg = _sample_uniform_random_config(rng)
+            cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{proposals:05d}")
+            proposals += 1
+            ok, _ = validate_tier0(cand)
+            if not ok:
+                tier0_rejected += 1
+                continue
+            bench_proxy.evaluate_candidate(cand)
+            archive.add_candidate(cand)
+        if strict_budget and bench_proxy.eval_count != eval_budget:
+            raise RuntimeError(
+                f"random_search seed={seed} reached {bench_proxy.eval_count} != eval_budget={eval_budget}"
+            )
+    else:
+        for idx in range(iterations):
+            cfg = _sample_uniform_random_config(rng)
+            cand = adapter.compile_candidate(cfg, candidate_id=f"rand-{seed}-{idx:04d}")
+            proposals += 1
+            ok, _ = validate_tier0(cand)
+            if not ok:
+                tier0_rejected += 1
+                continue
+            bench_proxy.evaluate_candidate(cand)
+            archive.add_candidate(cand)
     elites = archive.get_elites()
     best = archive.get_global_best()
     best_score = float(best.benchmark.composite_score) if (best and best.benchmark and best.benchmark.valid) else 0.0
     qd_score = float(sum(e.benchmark.composite_score for e in elites if e.benchmark and e.benchmark.valid))
     top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
+    wall_s = time.perf_counter() - t0
+    budget_ok = 1.0 if (eval_budget is None or bench_proxy.eval_count == eval_budget) else 0.0
     return {
         "best_score": best_score,
         "qd_score": qd_score,
         "coverage": float(archive.coverage()),
         "elites": float(len(elites)),
-        "total_evaluations": float(eval_count),
+        "total_evaluations": float(bench_proxy.eval_count),
+        "bootstrap_evaluations": 0.0,
+        "search_evaluations": float(bench_proxy.eval_count),
+        "total_proposals": float(proposals),
+        "tier0_rejected_proposals": float(tier0_rejected),
+        "canonical_re_evals": 0.0,
+        "eval_budget_target": float(eval_budget) if eval_budget is not None else 0.0,
+        "budget_exact": budget_ok,
+        "wall_time_s": round(wall_s, 4),
         "top_robustness_score": top_rob,
     }
 
@@ -230,6 +336,8 @@ def _run_variant(
     batch_size: int,
     eval_benchmark: DeterministicFlightBenchmark,
     robustness_eval: RobustnessEvaluator,
+    eval_budget: Optional[int] = None,
+    strict_budget: bool = True,
 ) -> Dict[str, float]:
     if variant == "random_search":
         return _run_random_search(
@@ -237,8 +345,11 @@ def _run_variant(
             seed=seed,
             eval_benchmark=eval_benchmark,
             robustness_eval=robustness_eval,
+            eval_budget=eval_budget,
+            strict_budget=strict_budget,
         )
 
+    t0 = time.perf_counter()
     use_surrogate = variant != "no_surrogate"
     train_pert = 0.0 if variant == "no_perturbation" else 0.25
     train_bench_raw = DeterministicFlightBenchmark(
@@ -247,27 +358,62 @@ def _run_variant(
         device=eval_benchmark.device,
         perturbation_weight=train_pert,
     )
-    train_bench = _CountingBenchmarkProxy(train_bench_raw)
+    train_bench = _CountingBenchmarkProxy(train_bench_raw, max_evaluations=eval_budget)
+    adapter_proxy = _CountingAdapterProxy(OrigamiAdapter())
     archive = _make_archive()
     engine = MAPElitesEngine(
         archive=archive,
-        adapter=OrigamiAdapter(),
+        adapter=adapter_proxy,  # type: ignore[arg-type]
         benchmark=train_bench,  # type: ignore[arg-type]
         seed=seed,
         use_surrogate=use_surrogate,
     )
-    if variant == "no_mcts":
-        _bootstrap_random_population(engine, count=bootstrap_count)
+    eff_boot = min(int(bootstrap_count), int(eval_budget)) if eval_budget is not None else int(bootstrap_count)
+    try:
+        if eff_boot > 0:
+            if variant == "no_mcts":
+                _bootstrap_random_population(engine, count=eff_boot)
+            else:
+                engine.bootstrap_population(count=eff_boot, mcts_iterations=int(mcts_iterations))
+    except BudgetExceededError:
+        pass
+    bootstrap_evals = train_bench.eval_count
+    boot_compiles = adapter_proxy.compile_count
+    boot_rejected = adapter_proxy.tier0_rejected
+
+    if eval_budget is not None:
+        max_rounds = max(int(eval_budget) * 20, 200)
+        rounds = 0
+        while train_bench.eval_count < eval_budget and rounds < max_rounds:
+            rem = eval_budget - train_bench.eval_count
+            step_n = min(max(1, int(batch_size)), rem)
+            try:
+                if step_n > 1:
+                    engine.run_batch_iterations(step_n, batch_size=step_n)
+                else:
+                    engine.run_iterations(1)
+            except BudgetExceededError:
+                break
+            rounds += 1
+        if strict_budget and train_bench.eval_count != eval_budget:
+            raise RuntimeError(
+                f"Variant {variant} seed={seed} reached {train_bench.eval_count} != eval_budget={eval_budget}"
+            )
     else:
-        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=int(mcts_iterations))
-    if batch_size > 1:
-        engine.run_batch_iterations(iterations, batch_size=batch_size)
-    else:
-        engine.run_iterations(iterations)
+        if batch_size > 1:
+            engine.run_batch_iterations(iterations, batch_size=batch_size)
+        else:
+            engine.run_iterations(iterations)
+
+    search_evals = train_bench.eval_count - bootstrap_evals
+    search_compiles = adapter_proxy.compile_count - boot_compiles
+    search_rejected = adapter_proxy.tier0_rejected - boot_rejected
 
     # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) and purge invalid cells
     elites = archive.get_elites()
+    canonical_re_evals = 0
     if train_pert != eval_benchmark.perturbation_weight and elites:
+        canonical_re_evals = len(elites)
         eval_benchmark.evaluate_batch(elites)
         for cell_key, (_, cand) in list(archive.cells.items()):
             if cand.benchmark is None or not cand.benchmark.valid:
@@ -280,12 +426,22 @@ def _run_variant(
         default=None,
     )
     top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
+    wall_s = time.perf_counter() - t0
+    budget_ok = 1.0 if (eval_budget is None or train_bench.eval_count == eval_budget) else 0.0
     return {
         "best_score": max(scores) if scores else 0.0,
         "qd_score": float(sum(scores)),
         "coverage": float(archive.coverage()),
         "elites": float(len(valid_elites)),
         "total_evaluations": float(train_bench.eval_count),
+        "bootstrap_evaluations": float(bootstrap_evals),
+        "search_evaluations": float(search_evals),
+        "total_proposals": float(search_compiles),
+        "tier0_rejected_proposals": float(search_rejected),
+        "canonical_re_evals": float(canonical_re_evals),
+        "eval_budget_target": float(eval_budget) if eval_budget is not None else 0.0,
+        "budget_exact": budget_ok,
+        "wall_time_s": round(wall_s, 4),
         "top_robustness_score": top_rob,
     }
 
@@ -340,6 +496,11 @@ def run_paper_benchmarks(
     duration_s: float = 6.0,
     variants: Sequence[str] = ("full_milcy", "no_surrogate", "no_perturbation", "no_mcts", "random_search"),
     output_dir: Path | None = None,
+    *,
+    eval_budget: Optional[int] = None,
+    strict_budget: bool = True,
+    resume: bool = False,
+    verbose: bool = False,
 ) -> Dict[str, Any]:
     """Execute multi-seed ablation & reference baseline benchmark suite."""
     from scipy.stats import mannwhitneyu
@@ -366,25 +527,90 @@ def run_paper_benchmarks(
             "valid": 1.0,
         }
 
+    budget_mode = "exact_eval_budget" if eval_budget is not None else "iterations"
+    config_sig: Dict[str, Any] = {
+        "budget_mode": budget_mode,
+        "eval_budget": int(eval_budget) if eval_budget is not None else None,
+        "iterations": int(iterations),
+        "bootstrap_count": int(bootstrap_count),
+        "mcts_iterations": int(mcts_iterations),
+        "batch_size": int(batch_size),
+        "duration_s": float(duration_s),
+    }
+    ckpt_path: Optional[Path] = (output_dir / "paper_benchmarks_checkpoint.jsonl") if output_dir is not None else None
+    cached_runs: Dict[Tuple[str, int], Dict[str, float]] = {}
+    if resume and ckpt_path is not None and ckpt_path.exists():
+        for line in ckpt_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("config_signature") == config_sig and "variant" in rec and "seed" in rec and "metrics" in rec:
+                cached_runs[(str(rec["variant"]), int(rec["seed"]))] = dict(rec["metrics"])
+
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if not resume and ckpt_path is not None and ckpt_path.exists():
+            ckpt_path.unlink()
+
+    total_jobs = len(variants) * len(seeds)
+    job_idx = 0
     per_variant_runs: Dict[str, List[Dict[str, float]]] = {v: [] for v in variants}
     for v in variants:
         for s in seeds:
-            run_metrics = _run_variant(
-                variant=v,
-                iterations=iterations,
-                seed=int(s),
-                bootstrap_count=bootstrap_count,
-                mcts_iterations=mcts_iterations,
-                batch_size=batch_size,
-                eval_benchmark=eval_bench,
-                robustness_eval=robustness_eval,
-            )
-            run_metrics["seed"] = float(s)
+            job_idx += 1
+            key = (v, int(s))
+            if key in cached_runs:
+                run_metrics = dict(cached_runs[key])
+                if verbose:
+                    print(
+                        f"[{job_idx}/{total_jobs}] {v} seed={int(s)} [resumed]: "
+                        f"evals={int(run_metrics['total_evaluations'])} best={run_metrics['best_score']:.3f} "
+                        f"qd={run_metrics['qd_score']:.3f}",
+                        flush=True,
+                    )
+            else:
+                run_metrics = _run_variant(
+                    variant=v,
+                    iterations=iterations,
+                    seed=int(s),
+                    bootstrap_count=bootstrap_count,
+                    mcts_iterations=mcts_iterations,
+                    batch_size=batch_size,
+                    eval_benchmark=eval_bench,
+                    robustness_eval=robustness_eval,
+                    eval_budget=eval_budget,
+                    strict_budget=strict_budget,
+                )
+                run_metrics["seed"] = float(s)
+                if ckpt_path is not None:
+                    with ckpt_path.open("a", encoding="utf-8") as cf:
+                        cf.write(
+                            json.dumps(
+                                {"config_signature": config_sig, "variant": v, "seed": int(s), "metrics": run_metrics},
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+                        cf.flush()
+                if verbose:
+                    print(
+                        f"[{job_idx}/{total_jobs}] {v} seed={int(s)}: "
+                        f"evals={int(run_metrics['total_evaluations'])} "
+                        f"(boot={int(run_metrics['bootstrap_evaluations'])}, search={int(run_metrics['search_evaluations'])}) "
+                        f"best={run_metrics['best_score']:.3f} qd={run_metrics['qd_score']:.3f} "
+                        f"cov={run_metrics['coverage']:.3f} ({run_metrics['wall_time_s']:.1f}s)",
+                        flush=True,
+                    )
             per_variant_runs[v].append(run_metrics)
 
     summary: Dict[str, Any] = {}
     ref_best = [r["best_score"] for r in per_variant_runs.get("full_milcy", [])]
     ref_qd = [r["qd_score"] for r in per_variant_runs.get("full_milcy", [])]
+    ref_cov = [r["coverage"] for r in per_variant_runs.get("full_milcy", [])]
     ref_rob = [r["top_robustness_score"] for r in per_variant_runs.get("full_milcy", [])]
     for v, runs in per_variant_runs.items():
         bests = [r["best_score"] for r in runs]
@@ -392,17 +618,21 @@ def run_paper_benchmarks(
         covs = [r["coverage"] for r in runs]
         robs = [r["top_robustness_score"] for r in runs]
         evals = [r["total_evaluations"] for r in runs]
+        boot_evals = [r.get("bootstrap_evaluations", 0.0) for r in runs]
         entry: Dict[str, Any] = {
             "best_score": _summarize_values(bests),
             "qd_score": _summarize_values(qds),
             "coverage": _summarize_values(covs),
             "top_robustness_score": _summarize_values(robs),
             "total_evaluations": _summarize_values(evals),
+            "bootstrap_evaluations": _summarize_values(boot_evals),
+            "all_runs_budget_exact": all(r.get("budget_exact", 1.0) >= 0.5 for r in runs),
         }
         if v != "full_milcy" and len(ref_best) >= 2 and len(bests) >= 2:
             for m_key, ref_vals, alt_vals in (
                 ("best", ref_best, bests),
                 ("qd", ref_qd, qds),
+                ("coverage", ref_cov, covs),
                 ("robustness", ref_rob, robs),
             ):
                 _, p_mw = mannwhitneyu(ref_vals, alt_vals, alternative="two-sided")
@@ -414,7 +644,7 @@ def run_paper_benchmarks(
     mw_keys = [
         (v, m_key)
         for v, entry in summary.items()
-        for m_key in ("best", "qd", "robustness")
+        for m_key in ("best", "qd", "coverage", "robustness")
         if f"mannwhitney_p_vs_full_{m_key}" in entry
     ]
     if mw_keys:
@@ -429,6 +659,10 @@ def run_paper_benchmarks(
     cal_prof = load_calibration_profile()
     report: Dict[str, Any] = {
         "git_commit": _get_git_commit(),
+        "git_dirty": _get_git_dirty(),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "budget_mode": budget_mode,
+        "eval_budget": int(eval_budget) if eval_budget is not None else None,
         "cfd_calibration_version": str(getattr(cal_prof, "version", "unknown")),
         "seeds": [int(s) for s in seeds],
         "iterations": int(iterations),
@@ -453,7 +687,7 @@ def run_paper_benchmarks(
             "",
             (
                 f"Commit: `{report['git_commit']}` | CFD Calibration: `{report['cfd_calibration_version']}` "
-                f"| Seeds: {list(seeds)} | Iterations: {iterations} | Duration: {duration_s}s "
+                f"| Seeds: {list(seeds)} | "f"{('Eval Budget: ' + str(eval_budget) + ' (bootstrap-inclusive)') if eval_budget is not None else ('Iterations: ' + str(iterations))} "f"| Duration: {duration_s}s "
                 f"| Batch: {batch_size} | MCTS: {mcts_iterations} | Grid: {report['grid_bins']}"
             ),
             "",
@@ -550,8 +784,9 @@ def run_paper_benchmarks(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run multi-seed ablation & baseline benchmarks for paper reporting")
-    parser.add_argument("--seeds", type=str, default="42,43,44,45,46")
-    parser.add_argument("--iterations", type=int, default=24)
+    parser.add_argument("--seeds", type=str, default="42,43,44,45,46", help="Comma-separated seeds or ranges (e.g. 42..61)")
+    parser.add_argument("--iterations", type=int, default=24, help="Legacy proposal iterations (ignored when --eval-budget is set)")
+    parser.add_argument("--eval-budget", type=int, default=None, help="Exact total physical evaluations per run (bootstrap-inclusive)")
     parser.add_argument("--bootstrap-count", type=int, default=3)
     parser.add_argument("--mcts-iterations", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=4)
@@ -562,8 +797,10 @@ def main() -> None:
         default="full_milcy,no_surrogate,no_perturbation,no_mcts,random_search",
     )
     parser.add_argument("--output-dir", type=str, default="output/paper_benchmarks")
+    parser.add_argument("--resume", action="store_true", help="Resume from paper_benchmarks_checkpoint.jsonl in --output-dir")
+    parser.add_argument("--quiet", action="store_true", help="Suppress per-run progress logging")
     args = parser.parse_args()
-    seed_list = [int(tok.strip()) for tok in args.seeds.split(",") if tok.strip()]
+    seed_list = parse_seed_spec(args.seeds)
     variant_list = [tok.strip() for tok in args.variants.split(",") if tok.strip()]
     rep = run_paper_benchmarks(
         seeds=seed_list,
@@ -574,6 +811,9 @@ def main() -> None:
         duration_s=args.duration_s,
         variants=variant_list,
         output_dir=Path(args.output_dir),
+        eval_budget=args.eval_budget,
+        resume=args.resume,
+        verbose=not args.quiet,
     )
     print(json.dumps(rep["summary"], indent=2, ensure_ascii=False))
 
