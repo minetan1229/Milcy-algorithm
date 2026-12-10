@@ -103,7 +103,7 @@ python tools/run_paper_benchmarks.py \
 ### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 既存 5 機体 15 ケース（旧バラスト・旧エレボンジオメトリ仕様で生成し、各ケースに対応ジオメトリの VLM 値を保持）に、現行 80g/m² 無バラスト無切断 Tier-0 適合の低アスペクト比 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施した（旧ジオメトリ 15 ケースと現行無切断 0 g ジオメトリ 6 ケースの混在データセットである点を明示する；`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV, `milcy/cfd/calibration.py` 既定 `k_folds=5`）:
+- 校正前（Raw VLM）→ 校正後（21 ケース学習・当時 JSON スナップショットの 5-fold 機体グループ CV；現行 `milcy/cfd/calibration.py` の既定は `k_folds=None` による 7-fold LOAO であり、現行コードで同一 21 ケースを再計算した 7-fold LOAO では `cv_ld_spearman_rho = 0.8052 < Raw VLM 0.8182`・`cv_cm_rmse = 0.004545` と順位改善は未達であることを誠実に開示する）:
   - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
   - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
   - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）

@@ -273,6 +273,29 @@ def test_benchmark_clamps_fold_count_to_layout_ssot_preventing_stiffness_reward_
     assert c1.metadata["vlm_polar"]["cd0"] == c3.metadata["vlm_polar"]["cd0"]
     assert c1.metadata["vlm_polar"]["stiffness_factor"] == c3.metadata["vlm_polar"]["stiffness_factor"]
 
+    # Non-buckling valid 80g/m^2 lower-bound parity check (avoids hollow 0.0 == 0.0 comparison)
+    c3_ok = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=3),
+            wing=ParametricWingSpec(wingspan_ratio=0.55, dihedral_deg=12.0, has_winglet=True),
+            paper_gsm=80.0,
+        ),
+        candidate_id="ssot-fc3-ok",
+    )
+    c1_ok = adapter.compile_candidate(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=1),
+            wing=ParametricWingSpec(wingspan_ratio=0.55, dihedral_deg=12.0, has_winglet=True),
+            paper_gsm=80.0,
+        ),
+        candidate_id="ssot-fc1-ok",
+    )
+    r3_ok = bench.evaluate(c3_ok)
+    r1_ok = bench.evaluate(c1_ok)
+    assert r3_ok.valid and r1_ok.valid and r3_ok.composite_score > 0.0
+    assert r1_ok.composite_score == r3_ok.composite_score
+    assert c1_ok.metadata["vlm_polar"]["cd0"] == c3_ok.metadata["vlm_polar"]["cd0"]
+
 
 def test_benchmark_clamps_dihedral_to_layout_ssot_in_polar_and_hf() -> None:
     """Out-of-range dihedral_deg (>15 or <-5) must match canonical layout SSOT [-5, 15] in VLM Cl_beta."""
@@ -296,8 +319,30 @@ def test_benchmark_clamps_dihedral_to_layout_ssot_in_polar_and_hf() -> None:
         hf_ref = bench.evaluate_high_fidelity(c_ref, n_span=12, n_chord=6)
         hf_raw = bench.evaluate_high_fidelity(c_raw, n_span=12, n_chord=6)
         assert hf_raw.composite_score == hf_ref.composite_score
-        if "vlm_polar" in c_ref.metadata:
-            assert c_raw.metadata["vlm_polar"]["cl_beta"] == c_ref.metadata["vlm_polar"]["cl_beta"]
+
+        # Non-buckling valid 80g/m^2 HF parity check (unconditional polar & positive score assertions)
+        c_ref_ok = adapter.compile_candidate(
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5),
+                wing=ParametricWingSpec(wingspan_ratio=0.45, dihedral_deg=clamped_deg, has_winglet=False),
+                paper_gsm=80.0,
+            ),
+            candidate_id=f"ssot-dih-ref-ok-{clamped_deg}",
+        )
+        c_raw_ok = adapter.compile_candidate(
+            ParametricOrigamiConfig(
+                nose=ParametricNoseSpec(fold_count=5),
+                wing=ParametricWingSpec(wingspan_ratio=0.45, dihedral_deg=raw_deg, has_winglet=False),
+                paper_gsm=80.0,
+            ),
+            candidate_id=f"ssot-dih-raw-ok-{raw_deg}",
+        )
+        hf_ref_ok = bench.evaluate_high_fidelity(c_ref_ok, n_span=12, n_chord=6)
+        hf_raw_ok = bench.evaluate_high_fidelity(c_raw_ok, n_span=12, n_chord=6)
+        assert hf_ref_ok.valid and hf_raw_ok.valid and hf_ref_ok.composite_score > 0.0
+        assert hf_raw_ok.composite_score == hf_ref_ok.composite_score
+        assert "vlm_polar" in c_ref_ok.metadata and "vlm_polar" in c_raw_ok.metadata
+        assert c_raw_ok.metadata["vlm_polar"]["cl_beta"] == c_ref_ok.metadata["vlm_polar"]["cl_beta"]
 
 
 def test_elastica_follower_load_high_load_never_returns_nan_and_preserves_inextensibility() -> None:

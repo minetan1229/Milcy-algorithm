@@ -128,9 +128,9 @@ milcy が考えたのは、こうだ。
 
 | 軸 | 個性の名前（専門用語） | 物理的な意味 | 範囲（milcy設定） |
 |----|------------------------|--------------|-------------------|
-| **X軸** | **翼面荷重** (Wing Loading) | 重さ ÷ 翼面積。単位面積あたりの重さ | 0.18 〜 0.34 |
+| **X軸** | **翼面荷重** (Wing Loading) | 重さ ÷ 翼面積。単位面積あたりの重さ | 0.14 〜 0.24 |
 | **Y軸** | **静安定余裕** (Static Margin) | 重心が空力中心よりどれだけ前か。安定度の指標 | 0.10 〜 0.65 |
-| **Z軸** | **アスペクト比** (Aspect Ratio) | 翼幅² ÷ 翼面積。翼の細長さ | 0.75 〜 1.85 |
+| **Z軸** | **アスペクト比** (Aspect Ratio) | 翼幅² ÷ 翼面積。翼の細長さ | 0.62 〜 1.25 |
 
 **各マスに「そのタイプで世界一飛ぶ飛行機」を1機ずつ配置する。**
 
@@ -374,7 +374,7 @@ python -m milcy.cli --iterations 20 --top-k 1 --output-dir output/my_plane
   Search Iterations     : 20
   Mutation Rate         : 0.35
   Grid Bins             : (6, 6, 6) (216 niches)
-  Grid Ranges           : ((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
+  Grid Ranges           : ((0.14, 0.24), (0.10, 0.65), (0.62, 1.25))
   Benchmark Duration    : 6.0s
   Trim Optimization     : 15 iterations
   Output Directory      : output/my_plane

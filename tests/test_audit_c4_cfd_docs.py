@@ -157,3 +157,97 @@ def test_t11_fit_calibration_from_cfd_dataset_rejects_nonfinite() -> None:
     )
     with pytest.raises(ValueError, match="Non-finite calibration point field"):
         fit_calibration_from_cfd_dataset([pt_nan, pt_ok])
+
+
+def test_t12_no_mcts_budget_parity_and_markdown_holm_cliffs_power_warning(tmp_path) -> None:
+    """T-12 (S-01, S-03): no_mcts must not exceed total eval budget; Markdown must include Holm p, Cliff's delta, and power warning."""
+    import tools.run_paper_benchmarks as rpb
+
+    rep = rpb.run_paper_benchmarks(
+        seeds=(42, 43),
+        iterations=4,
+        bootstrap_count=2,
+        mcts_iterations=4,
+        batch_size=2,
+        duration_s=1.0,
+        variants=("full_milcy", "no_mcts"),
+        output_dir=tmp_path,
+    )
+    budget = 4 + 2
+    for run in rep["runs"]["no_mcts"]:
+        # Allow at most bootstrap overshoot if bootstrap itself exceeded budget, otherwise <= budget
+        assert run["total_evaluations"] <= budget, (
+            f"no_mcts exceeded total eval budget {budget}: got {run['total_evaluations']}"
+        )
+
+    md = (tmp_path / "paper_benchmarks.md").read_text(encoding="utf-8")
+    assert "Holm" in md
+    assert "Cliff" in md
+    assert "p_min" in md or "underpowered" in md.lower() or "検出力" in md
+
+
+def test_t12_refit_from_openfoam_report_rejects_geometry_mismatch(tmp_path) -> None:
+    """T-12 (P-06): refit_from_openfoam_report must refuse pairing legacy ballast CFD with current 0g uncut VLM."""
+    from pathlib import Path
+    import pytest
+    from tools.calibrate_from_openfoam import refit_from_openfoam_report
+
+    repo_root = Path(__file__).resolve().parents[1]
+    report_path = repo_root / "docs" / "data" / "openfoam_calibration_report.json"
+    with pytest.raises(ValueError, match="Geometry mismatch"):
+        refit_from_openfoam_report(
+            report_path,
+            output_report_path=tmp_path / "refit_out.json",
+            write_config=False,
+        )
+
+
+def test_t12_tools_wire_ref_chord_and_span_into_parse_openfoam_force_coeffs() -> None:
+    """T-12 (W-07): All 7 parse_openfoam_force_coeffs call sites in tools/ must pass ref_chord_m and ref_span_m."""
+    import ast
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    tool_files = [
+        repo_root / "tools" / "calibrate_from_openfoam.py",
+        repo_root / "tools" / "run_openfoam_vv_suite.py",
+        repo_root / "tools" / "verify_elites_with_cfd.py",
+    ]
+    call_count = 0
+    for path in tool_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                if name == "parse_openfoam_force_coeffs":
+                    call_count += 1
+                    kw_names = {kw.arg for kw in node.keywords if kw.arg is not None}
+                    assert "ref_chord_m" in kw_names, f"Missing ref_chord_m at {path.name}:{node.lineno}"
+                    assert "ref_span_m" in kw_names, f"Missing ref_span_m at {path.name}:{node.lineno}"
+    assert call_count == 7
+
+
+def test_t12_docs_cv_parity_and_ssot_grid_ranges() -> None:
+    """T-12 (P-05, W-04): PAPER_VERIFICATION_AND_LIMITATIONS.md must not claim k_folds=5 default and must disclose 0.8052 LOAO; guide docs must use SSOT grid ranges."""
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    paper_doc = (repo_root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
+    assert "既定 `k_folds=5`" not in paper_doc
+    assert "0.8052" in paper_doc or "0.805" in paper_doc
+
+    for rel in (
+        "docs/ARCHITECTURE_AND_ROADMAP.md",
+        "docs/MILCY_PROJECT_GUIDE.md",
+        "docs/MILCY_FOR_HIGH_SCHOOL.md",
+    ):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        assert "[0.18, 0.34]" not in text, f"Legacy wing loading range remains in {rel}"
+        assert "[0.18,0.34]" not in text, f"Legacy wing loading range remains in {rel}"
+        assert "(0.18, 0.34)" not in text, f"Legacy wing loading range remains in {rel}"
+        assert "0.18 〜 0.34" not in text, f"Legacy wing loading range remains in {rel}"
+        assert "[0.75, 1.85]" not in text, f"Legacy AR range remains in {rel}"
+        assert "[0.75,1.85]" not in text, f"Legacy AR range remains in {rel}"
+        assert "(0.75, 1.85)" not in text, f"Legacy AR range remains in {rel}"
+        assert "0.75 〜 1.85" not in text, f"Legacy AR range remains in {rel}"

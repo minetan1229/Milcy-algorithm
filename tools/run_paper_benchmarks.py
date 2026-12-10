@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import subprocess
 import sys
@@ -280,14 +281,17 @@ def _run_variant(
         seed=seed,
         use_surrogate=use_surrogate,
     )
+    rem_iters = int(iterations)
     if variant == "no_mcts":
         _bootstrap_random_population(engine, count=bootstrap_count)
+        rem_iters = max(0, int(iterations) + int(bootstrap_count) - int(train_bench.eval_count))
     else:
         engine.bootstrap_population(count=bootstrap_count, mcts_iterations=int(mcts_iterations))
-    if batch_size > 1:
-        engine.run_batch_iterations(iterations, batch_size=batch_size)
-    else:
-        engine.run_iterations(iterations)
+    if rem_iters > 0:
+        if batch_size > 1:
+            engine.run_batch_iterations(rem_iters, batch_size=batch_size)
+        else:
+            engine.run_iterations(rem_iters)
 
     # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) and purge invalid cells
     elites = archive.get_elites()
@@ -487,20 +491,27 @@ def run_paper_benchmarks(
                 "| Variant | Evals (mean) | Best Score (mean +/- std; med / IQR) "
                 "| QD Score (mean +/- std; med / IQR) | Coverage (mean) "
                 "| Stage 4 Robustness (mean +/- std; med / IQR) "
-                "| p-val vs full (Best / QD / Rob) |"
+                "| Holm-adj MWU p vs full (Best / QD / Rob) "
+                "| Cliff's delta vs full (Best / QD / Rob) |"
             ),
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
         for v in variants:
             sv = summary[v]
-            if "mannwhitney_p_vs_full_best" in sv:
+            if "holm_adjusted_p_vs_full_best" in sv:
                 p_str = (
-                    f"{sv['mannwhitney_p_vs_full_best']:.4f} / "
-                    f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
-                    f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
+                    f"{sv['holm_adjusted_p_vs_full_best']:.4f} / "
+                    f"{sv['holm_adjusted_p_vs_full_qd']:.4f} / "
+                    f"{sv['holm_adjusted_p_vs_full_robustness']:.4f}"
+                )
+                d_str = (
+                    f"{sv['cliffs_delta_vs_full_best']:+.3f} / "
+                    f"{sv['cliffs_delta_vs_full_qd']:+.3f} / "
+                    f"{sv['cliffs_delta_vs_full_robustness']:+.3f}"
                 )
             else:
                 p_str = "-"
+                d_str = "-"
             bs = sv["best_score"]
             qd = sv["qd_score"]
             rb = sv["top_robustness_score"]
@@ -510,8 +521,24 @@ def run_paper_benchmarks(
                 f"| {qd['mean']:.3f} +/- {qd['std']:.3f} ({qd['median']:.3f} / {qd['iqr']:.3f}) "
                 f"| {sv['coverage']['mean']:.3f} "
                 f"| {rb['mean']:.3f} +/- {rb['std']:.3f} ({rb['median']:.3f} / {rb['iqr']:.3f}) "
-                f"| {p_str} |"
+                f"| {p_str} | {d_str} |"
             )
+
+        n_seeds = len(seeds)
+        m_tests = (sum(1 for v in variants if v != "full_milcy") * 3) if "full_milcy" in summary else 0
+        if n_seeds >= 1 and m_tests >= 1:
+            p_min = min(1.0, m_tests * (2.0 / float(math.comb(2 * n_seeds, n_seeds))))
+            if p_min >= 0.05:
+                md_lines.extend(
+                    [
+                        "",
+                        (
+                            f"> **Power Warning (検出力不足)**: With N={n_seeds} seeds and m={m_tests} comparisons, "
+                            f"the minimum achievable Holm-Bonferroni adjusted Mann-Whitney U p-value is "
+                            f"`p_min = {p_min:.4f} >= 0.05` (cannot reach alpha=0.05)."
+                        ),
+                    ]
+                )
 
         md_lines.extend(
             [

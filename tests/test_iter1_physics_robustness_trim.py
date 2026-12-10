@@ -125,9 +125,13 @@ def test_stage4_robustness_penalizes_buckled_thin_paper_and_applies_foreshorteni
     rr_thin = rob.evaluate(c_thin, seed=42)
     rr_stiff = rob.evaluate(c_stiff, seed=42)
 
+    pol_stiff = bench.build_polar(c_stiff, speed_mps=8.0, n_span=10, n_chord=5)
+    _, _, _, f_eff_stiff = bench.compute_aeroelastic_flex_detailed(c_stiff, pol_stiff, speed_mps=10.0)
+
     assert stiff_expected < 0.2
     assert rr_thin.details["stiffness_factor"] == pytest.approx(stiff_expected, rel=1.0e-12)
-    if "induced_k_flex" in rr_thin.details:
-        assert rr_thin.details["induced_k_flex"] == pytest.approx(pol_thin.induced_k / f_eff, rel=1.0e-12)
+    assert rr_thin.overall_robustness_score == 0.0
+    assert "induced_k_flex" in rr_stiff.details
+    assert rr_stiff.details["induced_k_flex"] == pytest.approx(pol_stiff.induced_k / f_eff_stiff, rel=1.0e-12)
     assert rr_thin.overall_robustness_score <= stiff_expected + 1.0e-12
     assert rr_thin.overall_robustness_score < 0.35 * rr_stiff.overall_robustness_score

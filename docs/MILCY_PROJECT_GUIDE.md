@@ -133,9 +133,9 @@ class BehaviorDescriptor:
 
 | 次元 | ビン数 | 範囲 | 物理的意味 |
 |------|--------|------|------------|
-| Wing Loading | 6 | [0.18, 0.34] kg/m² | 軽量機〜重量機のスペクトル |
+| Wing Loading | 6 | [0.14, 0.24] kg/m² | 軽量機〜重量機のスペクトル |
 | Static Stability | 6 | [0.10, 0.65] | わずかに不安定〜強安定 |
-| Aspect Ratio | 6 | [0.75, 1.85] | 低アスペクト比〜高アスペクト比 |
+| Aspect Ratio | 6 | [0.62, 1.25] | 低アスペクト比〜高アスペクト比 |
 
 総ニッチ数 = **6 × 6 × 6 = 216**。各ニッチには「そのニッチで最高の composite_score を持つ機体」が 1 つだけ保存されます。
 
@@ -294,7 +294,7 @@ python -m milcy.cli \
   Search Iterations     : 5
   Mutation Rate         : 0.35
   Grid Bins             : (6, 6, 6) (216 niches)
-  Grid Ranges           : ((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
+  Grid Ranges           : ((0.14, 0.24), (0.10, 0.65), (0.62, 1.25))
   Benchmark Duration    : 6.0s
   Trim Optimization     : 5 iterations
   Output Directory      : /path/to/output/smoke
@@ -336,9 +336,9 @@ python -m milcy.cli \
 # Milcy-algorithm 3D MAP-Elites & VLM+6DoF configuration
 map_elites:
   bins: [6, 6, 6]
-  wing_loading_range: [0.18, 0.34]
+  wing_loading_range: [0.14, 0.24]
   stability_range: [0.10, 0.65]
-  aspect_ratio_range: [0.75, 1.85]
+  aspect_ratio_range: [0.62, 1.25]
 
 benchmark:
   duration_s: 6.0
@@ -376,7 +376,7 @@ surrogate:
 
 | 目的 | wing_loading_range | stability_range | aspect_ratio_range |
 |------|-------------------|-----------------|-------------------|
-| **デフォルト (バランス)** | [0.18, 0.34] | [0.10, 0.65] | [0.75, 1.85] |
+| **デフォルト (バランス)** | [0.14, 0.24] | [0.10, 0.65] | [0.62, 1.25] |
 | **長距離滑空重視** | [0.08, 0.15] (広め) | [0.65, 0.85] (やや不安定許容) | [0.25, 0.35] (高AR重視) |
 | **室内・低速飛行重視** | [0.10, 0.18] (軽量寄り) | [0.75, 0.95] (安定重視) | [0.15, 0.25] (低AR許容) |
 | **高機動・曲技重視** | [0.12, 0.20] (重量寄り) | [0.60, 0.80] (不安定許容) | [0.20, 0.30] |
@@ -499,9 +499,9 @@ BASE_CONFIG = {
     "trim_iterations": 25,
     "grid_bins": (6, 6, 6),
     "grid_ranges": (
-        (0.18, 0.34),
+        (0.14, 0.24),
         (0.10, 0.65),
-        (0.75, 1.85),
+        (0.62, 1.25),
     ),
     "benchmark_duration_s": 6.0,
     "bootstrap_count": 8,
@@ -565,7 +565,7 @@ adapter = OrigamiAdapter()
 benchmark = DeterministicFlightBenchmark(duration_s=6.0)
 grid = MAPElitesGridArchive(
     bins=(6, 6, 6),
-    ranges=((0.18, 0.34), (0.10, 0.65), (0.75, 1.85))
+    ranges=((0.14, 0.24), (0.10, 0.65), (0.62, 1.25))
 )
 
 # 2. MCTS で初期骨格生成 (カスタムパラメータで)
@@ -932,9 +932,9 @@ search:
   mutation_rate: 0.3
 grid:
   bins: [6, 6, 6]
-  wing_loading_range: [0.18, 0.34]
+  wing_loading_range: [0.14, 0.24]
   stability_range: [0.10, 0.65]
-  aspect_ratio_range: [0.75, 1.85]
+  aspect_ratio_range: [0.62, 1.25]
 benchmark:
   low_speed_mps: 6.0
   mid_speed_mps: 10.0

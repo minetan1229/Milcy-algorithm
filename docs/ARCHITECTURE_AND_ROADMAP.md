@@ -22,7 +22,7 @@
   VLMSolver (構造化スパン×コード格子, 馬蹄渦 AIC + 後流ダウンウォッシュ, CPU/CUDA)
     -> VLMPolar キャッシュ (CL, CDi, Cm, Cl0, Cn0, 静安定余裕)
     -> LightweightFlight6DoF.simulate_batch (エネルギー受動 RK4, dt<=0.002s, 低速6m/s・中速10m/s)
-    -> 3D MAP-Elites (翼面荷重 [0.18,0.34] × 静安定余裕 [0.10,0.65] × アスペクト比 [0.75,1.85], 6×6×6 = 216 ニッチ)
+    -> 3D MAP-Elites (翼面荷重 [0.14,0.24] × 静安定余裕 [0.10,0.65] × アスペクト比 [0.62,1.25], 6×6×6 = 216 ニッチ)
         |
         v
 [Stage 3: milcy/trim/]

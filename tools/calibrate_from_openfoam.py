@@ -374,7 +374,7 @@ def run_openfoam_calibration(
         for speed_mps, alpha_deg, case_dir in completed_sweeps:
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
-            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
+            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25, ref_chord_m=c_ref, ref_span_m=b_ref)
 
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
@@ -479,6 +479,7 @@ def refit_from_openfoam_report(
     report_path: Path,
     output_report_path: Optional[Path] = None,
     write_config: bool = True,
+    allow_geometry_mismatch: bool = False,
 ) -> Dict[str, Any]:
     """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths using current HEAD VLM."""
     existing = json.loads(report_path.read_text(encoding="utf-8"))
@@ -530,6 +531,17 @@ def refit_from_openfoam_report(
             rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
             if rec is None:
                 raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
+            if not allow_geometry_mismatch:
+                rec_ar = rec.get("ar")
+                rec_xac = rec.get("vlm_x_ac_rel")
+                if rec_ar is not None and abs(ar - float(rec_ar)) > 0.02:
+                    raise ValueError(
+                        f"Geometry mismatch for {cid}: HEAD AR={ar:.4f} vs report AR={float(rec_ar):.4f}"
+                    )
+                if rec_xac is not None and abs(vlm_x_ac_rel - float(rec_xac)) > 0.02:
+                    raise ValueError(
+                        f"Geometry mismatch for {cid}: HEAD x_ac={vlm_x_ac_rel:.4f} vs report x_ac={float(rec_xac):.4f}"
+                    )
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
             )
