@@ -54,6 +54,11 @@ def stall_and_zoom_factor(
     launch_alt_m: float = 1.5,
 ) -> float:
     """Penalize pitch-up zoom-climb stall on level throws and narrow trim-to-stall margins."""
+    if not all(
+        math.isfinite(float(v))
+        for v in (low_max_alt_m, mid_max_alt_m, launch_alt_m, polar.cm0, polar.cm_alpha, polar.stall_alpha_deg)
+    ):
+        return 0.0
     # Level-throw zoom-climb penalty (climbing >0.35m at 6 m/s or >0.55m at 10 m/s induces phugoid stall)
     zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
     zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
@@ -85,13 +90,15 @@ def static_pitch_stability_factor(
     """
     cma = float(cm_alpha)
     if not math.isfinite(cma):
-        return 0.02
+        return 0.0
+    if any(opt is not None and not math.isfinite(float(opt)) for opt in (cl_alpha, cn_beta, cl_beta)):
+        return 0.0
     if cma >= 0.0:
         if cl_alpha is None:
             pitch_f = max(0.05, 0.45 * math.exp(-8.0 * cma))
         else:
             pitch_f = max(0.02, 0.15 * math.exp(-15.0 * cma))
-    elif cl_alpha is not None and math.isfinite(float(cl_alpha)):
+    elif cl_alpha is not None:
         sm = -cma / max(float(cl_alpha), 0.3)
         if sm >= 0.05:
             pitch_f = 1.0
@@ -106,11 +113,11 @@ def static_pitch_stability_factor(
             pitch_f = 0.20 + 0.80 * frac
 
     lat_f = 1.0
-    if cn_beta is not None and math.isfinite(float(cn_beta)):
+    if cn_beta is not None:
         cnb = float(cn_beta)
         if cnb > 0.0:
             lat_f *= max(0.55, math.exp(-6.0 * cnb))
-    if cl_beta is not None and math.isfinite(float(cl_beta)):
+    if cl_beta is not None:
         clb = float(cl_beta)
         if clb > 0.005:
             lat_f *= max(0.55, math.exp(-6.0 * (clb - 0.005)))
@@ -158,7 +165,10 @@ class DeterministicFlightBenchmark:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
-        self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
+        pw = float(perturbation_weight)
+        if not math.isfinite(pw):
+            raise ValueError(f"perturbation_weight must be finite, got {perturbation_weight!r}")
+        self.perturbation_weight = max(0.0, min(1.0, pw))
         self.use_component_re_scaling = bool(use_component_re_scaling)
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)

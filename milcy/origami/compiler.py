@@ -48,6 +48,8 @@ def _clip_uv_point(pt: Tuple[float, float]) -> Tuple[float, float]:
 
 
 def _clamp(v: float, low: float, high: float) -> float:
+    if not math.isfinite(v):
+        return v
     return max(low, min(high, v))
 
 

@@ -130,3 +130,46 @@ def test_t003_6dof_polar_guards_and_vlm_nonfinite_vertices() -> None:
     vlm = VLMSolver()
     pol = vlm.evaluate_mesh([bad_face], cg_m=(0.05, 0.0, 0.0), ref_area_m2=0.02, ref_chord_m=0.15, ref_span_m=0.15)
     assert pol.valid is False
+
+
+def test_t004_nonfinite_benchmark_and_clamp_propagation() -> None:
+    """T004: Explicit NaN/Inf fail closed in benchmark factors and propagate through _clamp/behavior descriptor."""
+    import math
+    from milcy.aero.benchmark import (
+        DeterministicFlightBenchmark,
+        stall_and_zoom_factor,
+        static_pitch_stability_factor,
+    )
+    from milcy.aero.vlm import VLMPolar
+    from milcy.interfaces import AirframeGeometry
+    from milcy.origami.compiler import _clamp as comp_clamp
+    from milcy.origami.layout import _clamp as lay_clamp
+    from milcy.search.mutation import _clamp as mut_clamp
+
+    pol = VLMPolar(
+        cl0=0.1, cl_alpha=2.5, cm0=0.02, cm_alpha=-0.3, cd0=0.05, induced_k=0.2,
+        cl_max=0.9, stall_alpha_deg=18.0, panel_count=16,
+        ref_area_m2=0.02, ref_chord_m=0.15, ref_span_m=0.15,
+        static_margin_norm=0.1, dihedral_deg=4.0, elevon_deg=2.0, valid=True,
+    )
+    assert stall_and_zoom_factor(pol, float("nan"), 2.0, 1.5) == 0.0
+    assert stall_and_zoom_factor(pol, 1.6, float("inf"), 1.5) == 0.0
+    assert static_pitch_stability_factor(float("nan")) == 0.0
+    assert static_pitch_stability_factor(-0.025, cl_alpha=float("nan")) == 0.0
+    assert static_pitch_stability_factor(-0.025, cl_alpha=2.5, cn_beta=float("nan")) == 0.0
+    assert static_pitch_stability_factor(-0.025, cl_alpha=2.5, cl_beta=float("inf")) == 0.0
+    # Valid cl_alpha is None fallback preserved
+    assert static_pitch_stability_factor(-0.025, cl_alpha=None) == 1.0
+
+    with pytest.raises(ValueError, match="perturbation_weight"):
+        DeterministicFlightBenchmark(perturbation_weight=float("nan"))
+
+    geom = AirframeGeometry(
+        mass_kg=0.005, wing_area_m2=0.02, wingspan_m=0.16, chord_m=0.18, aspect_ratio=1.28,
+        cg_m=(0.05, 0.0, 0.0), keel_height_m=0.015, keel_length_m=0.15, keel_layers=4, step_count=16,
+    )
+    bd = geom.compute_behavior_descriptor(stability=float("nan"))
+    assert bd.is_finite() is False
+
+    for fn in (comp_clamp, lay_clamp, mut_clamp):
+        assert math.isnan(fn(float("nan"), 0.0, 1.0))

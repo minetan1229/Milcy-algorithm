@@ -13,6 +13,8 @@ from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M, collar_crease, c
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
+    if not math.isfinite(val):
+        return val
     return max(lo, min(hi, val))
 
 

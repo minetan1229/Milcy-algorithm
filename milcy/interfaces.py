@@ -235,7 +235,7 @@ class AirframeGeometry:
         loading = self.mass_kg / area
         return BehaviorDescriptor(
             wing_loading_kg_m2=loading,
-            static_stability=max(0.0, min(1.0, float(stability))),
+            static_stability=(float(stability) if not math.isfinite(float(stability)) else max(0.0, min(1.0, float(stability)))),
             aspect_ratio=ar,
         )
 
