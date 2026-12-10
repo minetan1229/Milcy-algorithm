@@ -180,18 +180,14 @@ def export_faces_to_stl(
         )
         grp = str(getattr(face, "group", ""))
         is_nose_keel = nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
-        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.005:
-            # Unify slightly V-tilted left/right center-keel layers into one symmetric z=0 stack
+        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.008:
+            # Unify slightly V-tilted left/right center-keel layers into one stack around actual keel z
             key = (0, 0, 20, 0)
             n_canon = np.array([0.0, 0.0, 1.0], dtype=float)
         bmin = np.min(pts, axis=0)
         bmax = np.max(pts, axis=0)
         bucket_entries.setdefault(key, []).append((pts, n_canon, is_nose_keel, bmin, bmax))
 
-    if not math.isfinite(float(thickness_m)) or float(thickness_m) <= 0.0:
-        raise ValueError(f"thickness_m must be finite and > 0, got {thickness_m!r}")
-    if nose_thickness_m is not None and (not math.isfinite(float(nose_thickness_m)) or float(nose_thickness_m) <= 0.0):
-        raise ValueError(f"nose_thickness_m must be finite and > 0, got {nose_thickness_m!r}")
     base_t = max(float(thickness_m), 1.0e-4)
     layer_sep = max(1.05 * base_t, 0.00018)
     for bkey, raw_entries in bucket_entries.items():
@@ -245,7 +241,7 @@ def export_faces_to_stl(
                     face_t = max(base_t, total_t / max(1.0, 0.9 * float(n_stack - 1) + 1.0))
                     stride = max(0.0, min(0.9 * face_t, (total_t - face_t) / float(n_stack - 1)))
                     n_ref = entries[0][1]
-                    mid_d = 0.0 if bkey == (0, 0, 20, 0) else float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
+                    mid_d = float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
                     for idx, (pts_k, n_canon, _) in enumerate(entries):
                         cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
                         target_offset = (idx - 0.5 * (n_stack - 1)) * stride

@@ -138,3 +138,55 @@ def test_t4_check_uncut_continuity_called_once_per_compile() -> None:
         cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="t4-cache", include_macro=False)
         assert cand.metadata["tier0_valid"] is True
         assert spy.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# T5a: Asymmetric keel A4 area preservation + STL keel-wing continuity
+# ---------------------------------------------------------------------------
+
+
+def test_t5a_asymmetric_keel_a4_area_preserved() -> None:
+    """kou=0.48 with el=-8 deg must preserve full A4 area (rel error < 1e-4)."""
+    from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig(
+        keel=ParametricKeelSpec(crease_offset_u=0.48),
+        wing=ParametricWingSpec(elevon_left_deg=-8.0, elevon_right_deg=-8.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="t5a-kou048-area", include_macro=False)
+    assert cand.metadata["tier0_valid"] is True, cand.metadata["tier0_reasons"]
+    _, folded = cand._folded_cache
+    a4_area = SHEET_WIDTH_M * SHEET_LENGTH_M
+    total_area = sum(f.area_m2 for f in folded.faces)
+    rel_err = abs(total_area - a4_area) / a4_area
+    assert rel_err < 1.0e-4, f"A4 area error too large: {rel_err:.6%}"
+
+
+def test_t5a_asymmetric_keel_stl_no_keel_wing_gap(tmp_path) -> None:
+    """kou=0.48 STL export must center the keel stack at actual keel z (gap < 0.5 mm)."""
+    import numpy as np
+
+    from milcy.cfd.stl_export import export_faces_to_stl
+
+    adapter = OrigamiAdapter()
+    cfg = ParametricOrigamiConfig(
+        keel=ParametricKeelSpec(crease_offset_u=0.48),
+        wing=ParametricWingSpec(elevon_left_deg=-8.0, elevon_right_deg=-8.0),
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="t5a-kou048-stl", include_macro=False)
+    _, folded = cand._folded_cache
+    stl_path = tmp_path / "kou048.stl"
+    export_faces_to_stl(folded.faces, stl_path, thickness_m=0.0012, nose_thickness_m=0.0030)
+
+    verts = [
+        tuple(float(v) for v in line.split()[1:4])
+        for line in stl_path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("vertex ")
+    ]
+    arr = np.asarray(verts, dtype=float)
+    keel_v = arr[arr[:, 1] < -0.005]
+    wing_l_v = arr[(arr[:, 2] < -0.0045) & (np.abs(arr[:, 1]) < 0.003)]
+    assert len(keel_v) > 0 and len(wing_l_v) > 0
+    gap_mm = max(0.0, (float(keel_v[:, 2].min()) - float(wing_l_v[:, 2].max())) * 1000.0)
+    assert gap_mm < 0.5, f"Keel-to-left-wing STL gap too large: {gap_mm:.3f} mm"
