@@ -165,7 +165,8 @@ def test_iss406_stratified_both_speed_classes_and_section4_metrics(tmp_path: Pat
     # 2. Zero-error synthetic trials across both speed classes must have measured_std_m == 0.0 (no cross-speed pooling)
     csv_both = tmp_path / "both_classes.csv"
     init_template(csv_both, trials_per_design=2, speed_class="both", duration_s=2.0, include_stage4=False)
-    rows = list(csv.DictReader(csv_both.open("r", encoding="utf-8", newline="")))
+    with csv_both.open("r", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
     for r in rows:
         r["measured_distance_m"] = r["sim_distance_m"]
     with csv_both.open("w", encoding="utf-8", newline="") as fh:

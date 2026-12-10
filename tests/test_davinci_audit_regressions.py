@@ -434,17 +434,18 @@ def test_high_fidelity_symmetric_perturbation_and_failure_update() -> None:
     adapter = OrigamiAdapter()
     bench = DeterministicFlightBenchmark(duration_s=1.5, device="cpu")
     cfg_l = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(nose_ballast_g=1.2),
+        nose=ParametricNoseSpec(nose_ballast_g=0.0),
         wing=ParametricWingSpec(elevon_left_deg=4.0, elevon_right_deg=2.0),
     )
     cfg_r = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(nose_ballast_g=1.2),
+        nose=ParametricNoseSpec(nose_ballast_g=0.0),
         wing=ParametricWingSpec(elevon_left_deg=2.0, elevon_right_deg=4.0),
     )
     cl = adapter.compile_candidate(cfg_l, candidate_id="hf-sym-l")
     cr = adapter.compile_candidate(cfg_r, candidate_id="hf-sym-r")
     rl = bench.evaluate_high_fidelity(cl, n_span=8, n_chord=4)
     rr = bench.evaluate_high_fidelity(cr, n_span=8, n_chord=4)
+    assert rl.valid and rr.valid and rl.composite_score > 0.0
     assert abs(rl.composite_score - rr.composite_score) < 1e-4
 
     # Failure path must overwrite stale candidate.benchmark

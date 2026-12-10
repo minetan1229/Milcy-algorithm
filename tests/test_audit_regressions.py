@@ -117,7 +117,7 @@ def test_p0_trim_invalidates_folded_cache_for_stage4() -> None:
     bench = DeterministicFlightBenchmark(device="cpu")
     ev = RobustnessEvaluator(benchmark=bench)
     cfg = ParametricOrigamiConfig(
-        nose=ParametricNoseSpec(nose_length_ratio=0.45, nose_ballast_g=1.0),
+        nose=ParametricNoseSpec(nose_length_ratio=0.45, nose_ballast_g=0.0),
         wing=ParametricWingSpec(elevon_left_deg=-3.0, elevon_right_deg=-3.0, dihedral_deg=1.0),
     )
     cand = adapter.compile_candidate(cfg, candidate_id="trim_cache_repro")
@@ -634,20 +634,21 @@ def test_audit_stage25_high_fidelity_roll_perturbation_is_symmetric() -> None:
     bench = DeterministicFlightBenchmark()
     c_pos = adapter.compile_candidate(
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(nose_ballast_g=1.2),
+            nose=ParametricNoseSpec(nose_ballast_g=0.0),
             wing=ParametricWingSpec(elevon_left_deg=1.0, elevon_right_deg=3.0),
         ),
         candidate_id="hf-sym-pos",
     )
     c_neg = adapter.compile_candidate(
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(nose_ballast_g=1.2),
+            nose=ParametricNoseSpec(nose_ballast_g=0.0),
             wing=ParametricWingSpec(elevon_left_deg=3.0, elevon_right_deg=1.0),
         ),
         candidate_id="hf-sym-neg",
     )
     r_pos = bench.evaluate_high_fidelity(c_pos, n_span=12, n_chord=6)
     r_neg = bench.evaluate_high_fidelity(c_neg, n_span=12, n_chord=6)
+    assert r_pos.valid and r_neg.valid and r_pos.composite_score > 0.0
     assert abs(r_pos.composite_score - r_neg.composite_score) < 1.0e-6
 
 
@@ -1571,7 +1572,8 @@ def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp
     kit_dir, manifest = shared_field_test_kit
     pred_by_id = {p["plane_id"]: float(p["pred_distance_m"]) for p in manifest["planes"]}
     csv_in = kit_dir / "field_test_log_template.csv"
-    rows = list(csv.DictReader(csv_in.open("r", encoding="utf-8", newline="")))
+    with csv_in.open("r", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
     for r in rows:
         d = pred_by_id[r["plane_id"]]
         r["distance_m"] = f"{d + 0.2:.3f}"

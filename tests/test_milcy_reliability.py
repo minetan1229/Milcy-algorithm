@@ -123,11 +123,11 @@ def test_high_fidelity_trim_and_pipeline_stage_consistency(tmp_path: Path) -> No
         n_chord=6,
     )
     cand = adapter.compile_candidate(
-        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.4)),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=0.0)),
         candidate_id="hf-trim-01",
     )
     res = trimmer.optimize_trim(cand)
-    assert res.optimized_score >= 0.0
+    assert res.optimized_score > 0.0
 
     summary = run_pipeline(
         iterations=4,
