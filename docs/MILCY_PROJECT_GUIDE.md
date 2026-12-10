@@ -337,7 +337,7 @@ python -m milcy.cli \
 map_elites:
   bins: [6, 6, 6]
   wing_loading_range: [0.18, 0.34]
-  stability_range: [0.10, 0.65]
+  stability_range: [0.00, 0.30]
   aspect_ratio_range: [0.75, 1.85]
 
 benchmark:
@@ -933,7 +933,7 @@ search:
 grid:
   bins: [6, 6, 6]
   wing_loading_range: [0.18, 0.34]
-  stability_range: [0.10, 0.65]
+  stability_range: [0.00, 0.30]
   aspect_ratio_range: [0.75, 1.85]
 benchmark:
   low_speed_mps: 6.0

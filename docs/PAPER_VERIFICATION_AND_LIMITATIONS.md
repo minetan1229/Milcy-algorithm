@@ -19,6 +19,7 @@
    - **VLM 微小面ガード（`TO-02`）**: `milcy/aero/vlm.py` の `3 mm` 絶対最小翼弦・ウィングレット下限を維持し、手折り不能な極小面（例: `0.5 mm`）の不要パネル化を防止します。
    - **失速後ブレンド・空力弾性ゲート（`TO-04`, `TO-05`）**: `milcy/aero/aero_model.py` の OpenFOAM 校正連動 Polhamus＋失速モデル、および `milcy/aero/aeroelastic.py` の一様 `EI`・`tip_ratio <= 0.60` ゲートを維持します。
    - **探索・評価契約（`TO-06`, `TO-07`, `TO-08`）**: 物理評価回数基準のベンチマーク予算・現行 `random_search` 比較・MAP-Elites の `eps` ヒステリシス（`milcy/search/grid.py`）を維持し、V&V 欠損時は全体停止せず `None`/`invalid` を明示返却する契約（`tools/run_openfoam_vv_suite.py`）を採用します。
+   - **設計トレードオフ / v1 凍結判断の確定（#90, #104, #111）**: (1) #90: `RBFSurrogateModel` は小標本過適合（`N=40` LOO-CV で無制約 MLE が `l=0.20` へ縮退し $\rho: 0.648 \to 0.522$）を回避するため既定 `l=0.65` を維持しつつ有界 MLE（`tune_hyperparams=True`, `l \in [0.35, 2.50]`）と Stage 2 成分別 $C_{D0}(Re)$（`use_component_re_scaling=True`, 追加 VLM コスト 0）をオプトイン提供; (2) #104: `stability_range` を実到達域 `[0.00, 0.30]` へ再校正（27 機スイープで 6/6 ビン占有・OOB 0.0%・最大ビン集中率 55.6% → 22.2%）し、Stage 4 は `TO-09` Option A 既定維持のうえ `apply_stiffness_penalty=True` / `speed_specific_flex=True` をオプトイン提供; (3) #111: Origami v2 厳格制約（Gallivan 実フラップ長分母・`max_layers <= 20`・`detect_hinge_layer_penetrations` / `_TIER0_LAYER_ALPHA=0.30` 統合）を `strict_v2=True` として実装し、v1 既定互換を保持。
 
 ## 2. CFD 数値検証（Verification）チェックリスト
 
