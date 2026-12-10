@@ -14,7 +14,6 @@ from milcy.aero.flight_6dof import (
     euler_rates_from_body_omega,
 )
 from milcy.aero.vlm import VLMPolar, VLMSolver
-from milcy.cli import run_pipeline
 from milcy.eval.robustness import RobustnessEvaluator
 from milcy.interfaces import AircraftCandidate, ParametricOrigamiConfig, ParametricWingSpec
 from milcy.origami.adapter import OrigamiAdapter
@@ -102,19 +101,11 @@ def test_p1_non_flying_brick_cannot_exploit_robustness() -> None:
     assert rob.overall_robustness_score < 0.20
 
 
-def test_p1_cli_exports_sorted_elites_and_individual_json(tmp_path: Path) -> None:
-    res = run_pipeline(
-        iterations=6,
-        seed=42,
-        output_dir=str(tmp_path),
-        top_k=2,
-        trim_iterations=4,
-        bootstrap_count=3,
-        mcts_iterations=8,
-    )
+def test_p1_cli_exports_sorted_elites_and_individual_json(shared_cli_pipeline_run) -> None:
+    out_dir, res = shared_cli_pipeline_run
     scores = [e["composite_score"] for e in res["top_results"]]
     assert scores == sorted(scores, reverse=True)
-    elite_files = list(tmp_path.glob("elite_rank*.json"))
+    elite_files = list(out_dir.glob("elite_rank*.json"))
     assert len(elite_files) == len(res["top_results"])
 
 
@@ -224,14 +215,11 @@ def test_p1_batch_iterations_respects_mutation_rate_and_updates_islands() -> Non
     assert eng.archive.curiosity != before_curiosity
 
 
-def test_p1_cli_elite_json_matches_tools_schema(tmp_path: Path) -> None:
+def test_p1_cli_elite_json_matches_tools_schema(shared_cli_pipeline_run) -> None:
     import json
 
-    run_pipeline(
-        iterations=4, seed=42, output_dir=str(tmp_path), top_k=1,
-        trim_iterations=2, bootstrap_count=2, mcts_iterations=4, device="cpu",
-    )
-    elite_file = next(tmp_path.glob("elite_rank1_*.json"))
+    out_dir, _ = shared_cli_pipeline_run
+    elite_file = next(out_dir.glob("elite_rank1_*.json"))
     data = json.loads(elite_file.read_text(encoding="utf-8"))
     assert "benchmark" in data and "composite_score" in data["benchmark"]
     assert "geometry" in data
@@ -1569,19 +1557,18 @@ def test_t08_openfoam_cm_tail_std_convergence_gate_and_stl_cli_default(tmp_path:
     assert "default=0.8" in src
 
 
-def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp_path: Path) -> None:
+def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp_path: Path, shared_field_test_kit) -> None:
     """T-09: prepare_field_test_kit --analyze must emit median/IQR/Q25/CVaR20, median Spearman, and design-level MWU; nose_reinforce clipping must not cross main wing."""
     import csv
     from tools.generate_printable_a4 import _clip_nose_crease_segment
-    from tools.prepare_field_test_kit import analyze_field_test_results, prepare_field_test_kit
+    from tools.prepare_field_test_kit import analyze_field_test_results
 
     # 1. Nose reinforce crease clipping must stay within nose band (v >= 1 - nose_length_ratio - 0.05), never crossing down to v=0
     p0, p1 = _clip_nose_crease_segment((0.35, 0.85), (0.20, 0.65), is_left=True, nose_length_ratio=0.30)
     assert min(p0[1], p1[1]) >= 0.60 - 1e-6
 
     # 2. Field test kit analysis must report median/IQR/Q25/CVaR20, median Spearman, and design-level MWU
-    kit_dir = tmp_path / "kit"
-    manifest = prepare_field_test_kit(kit_dir, iterations=2, seed=42, dpi=72)
+    kit_dir, manifest = shared_field_test_kit
     pred_by_id = {p["plane_id"]: float(p["pred_distance_m"]) for p in manifest["planes"]}
     csv_in = kit_dir / "field_test_log_template.csv"
     rows = list(csv.DictReader(csv_in.open("r", encoding="utf-8", newline="")))
@@ -1590,7 +1577,7 @@ def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp
         r["distance_m"] = f"{d + 0.2:.3f}"
         r["flight_time_s"] = "1.50"
         r["crashed"] = "0"
-    filled = kit_dir / "filled.csv"
+    filled = tmp_path / "filled.csv"
     with filled.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         w.writeheader()
@@ -1794,3 +1781,13 @@ def test_iss96_vlm_grid_convergence_artifact_and_stage_grid_ssot() -> None:
         assert data["min_resolution_achieving_threshold"]["per_metric"][k] in data["grids"]
     # Tie-aware Spearman helper sanity check
     assert spearman_rho([1.0, 2.0, 2.0, 4.0], [1.0, 2.0, 2.0, 4.0]) == 1.0
+
+
+def test_iss113_shared_e2e_fixtures_preserve_artifacts(shared_cli_pipeline_run, shared_field_test_kit) -> None:
+    """#113: session-scoped E2E fixtures must expose complete CLI pipeline and field-test-kit outputs without duplication."""
+    out_dir, res = shared_cli_pipeline_run
+    kit_dir, manifest = shared_field_test_kit
+    assert (out_dir / "summary.json").exists()
+    assert len(res["top_results"]) >= 1
+    assert (kit_dir / "manifest.json").exists()
+    assert len(manifest["planes"]) == 5
