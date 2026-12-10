@@ -157,7 +157,10 @@ class DeterministicFlightBenchmark:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
-        self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
+        raw_pw = float(perturbation_weight)
+        if not math.isfinite(raw_pw):
+            raise ValueError(f"perturbation_weight must be finite, got {perturbation_weight!r}")
+        self.perturbation_weight = max(0.0, min(1.0, raw_pw))
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
 

@@ -867,10 +867,10 @@ class VLMSolver:
             gamma_all, *_ = np.linalg.lstsq(aic_eff, rhs_all, rcond=None)
 
         q_dyn = 0.5 * self.rho * v_solve * v_solve
-        s_ref = max(float(ref_area_m2), 1e-4)
-        c_ref = max(float(ref_chord_m), 1e-3)
-        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)
-        b_ref = max(span_eff, 1e-3)
+        s_ref = max(float(ref_area_m2), 1e-12)
+        c_ref = max(float(ref_chord_m), 1e-9)
+        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-9)
+        b_ref = max(span_eff, 1e-9)
         ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
 
         # Precompute alpha-independent 2-point Gauss-Legendre Trefftz operator K_T (N, N) once

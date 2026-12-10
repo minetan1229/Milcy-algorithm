@@ -23,15 +23,23 @@ def low_ar_cl_scale(ar: float, low_ar_cl_alpha_blend: float) -> float:
 
 def polhamus_kv_effective(ar: float, polhamus_kv: float) -> float:
     """Effective Polhamus leading-edge suction-analogy coefficient K_v(AR)."""
-    ar_safe = max(float(ar), 0.2)
+    ar_f = float(ar)
+    if math.isnan(ar_f):
+        return float("nan")
+    ar_safe = max(ar_f, 0.2)
     return float(polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
 
 
 def induced_k_effective(ar: float, oswald_efficiency_cap: float, e_vlm: float) -> float:
     """Effective induced drag factor k = 1 / (pi * e_cap * min(e_vlm, 1.15) * AR)."""
-    ar_safe = max(float(ar), 0.2)
-    e_cap = max(0.45, min(0.95, float(oswald_efficiency_cap)))
-    e_inviscid = max(0.35, min(1.15, float(e_vlm)))
+    ar_f = float(ar)
+    cap_f = float(oswald_efficiency_cap)
+    ev_f = float(e_vlm)
+    if math.isnan(ar_f) or math.isnan(cap_f) or math.isnan(ev_f):
+        return float("nan")
+    ar_safe = max(ar_f, 0.2)
+    e_cap = max(0.45, min(0.95, cap_f))
+    e_inviscid = max(0.35, min(1.15, ev_f))
     return 1.0 / (math.pi * e_cap * e_inviscid * ar_safe)
 
 
@@ -87,6 +95,9 @@ def evaluate_attached_aero(
     return cl_att, cl_vortex, cd_att, cm_att
 def evaluate_attached_aero_scalar(alpha: float, cl_lin: float, cm_lin: float, cd0: float, induced_k: float, polhamus_kv: float, x_ac_rel: float, polhamus_cm_coeff: float = 0.08, cl_max: Optional[float] = None, sa: Optional[float] = None, ca: Optional[float] = None) -> Tuple[float, float, float, float]:
     """NaN-preserving scalar SSOT mirror of evaluate_attached_aero for CPU 6DoF fastpath."""
+    if not math.isfinite(alpha):
+        nan = float("nan")
+        return nan, nan, nan, nan
     s_a, c_a = (math.sin(alpha) if sa is None else sa), (math.cos(alpha) if ca is None else ca)
     cl_cap = (float("nan") if math.isnan(cl_max) else (0.0 if cl_max < 0.0 else cl_max)) if cl_max is not None else None
     cl_lin_eff, cl_v_raw = ((float("nan") if math.isnan(cl_cap) else (-cl_cap if cl_lin < -cl_cap else (cl_cap if cl_lin > cl_cap else cl_lin))) if cl_cap is not None else cl_lin), polhamus_kv * (s_a * s_a) * abs(c_a) * (1.0 if alpha >= 0.0 else -1.0)
