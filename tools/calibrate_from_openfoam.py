@@ -385,6 +385,11 @@ def run_openfoam_calibration(
             wet_ratio = min(max((sum(p.area for p in panels) + vert_wetted) / s_ref, 1.0), 4.5)
             v_cd0_raw = 2.0 * cf_lam * wet_ratio
 
+            nose_thick_m = folded_nose_thickness_m(
+                paper_gsm=float(cfg.paper_gsm),
+                fold_count=int(cfg.nose.fold_count),
+                min_thickness_m=thickness_m,
+            )
             pt = build_calibration_point_from_vlm_cfd(
                 candidate_id=cid,
                 ar=ar,
@@ -398,11 +403,7 @@ def run_openfoam_calibration(
                 cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
-                nose_thickness_m=folded_nose_thickness_m(
-                    paper_gsm=float(cfg.paper_gsm),
-                    fold_count=int(cfg.nose.fold_count),
-                    min_thickness_m=thickness_m,
-                ),
+                nose_thickness_m=nose_thick_m,
                 ref_chord_m=c_ref,
                 require_converged=require_converged,
             )
@@ -411,6 +412,7 @@ def run_openfoam_calibration(
                 "ar": round(ar, 3),
                 "speed_mps": speed_mps,
                 "alpha_deg": alpha_deg,
+                "nose_thickness_m": round(float(nose_thick_m), 6),
                 "vlm_x_ac_rel": round(vlm_x_ac_rel, 4),
                 "vlm_cl": round(v_cl, 4),
                 "cfd_cl": round(cfd["cl"], 4),
@@ -421,6 +423,7 @@ def run_openfoam_calibration(
                 "converged": bool(cfd.get("converged", 0.0) >= 0.5),
                 "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 5),
                 "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 5),
+                "cm_tail_std": round(float(cfd.get("cm_tail_std", 0.0)), 5),
             }
             if pt is None:
                 skipped_unconverged.append(log_entry)
@@ -479,6 +482,7 @@ def refit_from_openfoam_report(
     report_path: Path,
     output_report_path: Optional[Path] = None,
     write_config: bool = True,
+    preserve_stored_vlm: bool = False,
 ) -> Dict[str, Any]:
     """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths using current HEAD VLM."""
     existing = json.loads(report_path.read_text(encoding="utf-8"))
@@ -535,6 +539,35 @@ def refit_from_openfoam_report(
             )
             re_val = speed_mps * c_ref / raw_vlm.nu
             v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            nose_thick_m = folded_nose_thickness_m(
+                paper_gsm=float(cfg.paper_gsm),
+                fold_count=int(cfg.nose.fold_count),
+                min_thickness_m=thickness_m,
+            )
+            if preserve_stored_vlm:
+                ar_eff = float(rec.get("ar", ar))
+                x_ac_eff = float(rec.get("vlm_x_ac_rel", vlm_x_ac_rel))
+                v_cl_eff = float(rec["vlm_cl"])
+                v_cm_eff = float(rec["vlm_cm"])
+                v_cd_stored = float(rec["vlm_cd"])
+                v_cd0_eff = min(v_cd0_raw, v_cd_stored)
+                v_cdi_eff = max(v_cd_stored - v_cd0_eff, 0.0)
+                nose_thick_eff = float(rec.get("nose_thickness_m", nose_thick_m))
+            else:
+                if "ar" in rec and abs(ar - float(rec["ar"])) > 0.01:
+                    raise ValueError(
+                        f"Geometry drift for {cid}: current AR={ar:.4f} vs stored AR={float(rec['ar']):.4f} "
+                        f"(|dAR|={abs(ar - float(rec['ar'])):.4f} > 0.01). Re-run OpenFOAM or pass --preserve-stored-vlm."
+                    )
+                if "vlm_x_ac_rel" in rec and abs(vlm_x_ac_rel - float(rec["vlm_x_ac_rel"])) > 0.01:
+                    raise ValueError(
+                        f"Geometry drift for {cid}: current vlm_x_ac_rel={vlm_x_ac_rel:.4f} vs stored "
+                        f"{float(rec['vlm_x_ac_rel']):.4f} (|dx_ac|={abs(vlm_x_ac_rel - float(rec['vlm_x_ac_rel'])):.4f} > 0.01). "
+                        "Re-run OpenFOAM or pass --preserve-stored-vlm."
+                    )
+                ar_eff, x_ac_eff = ar, vlm_x_ac_rel
+                v_cl_eff, v_cd0_eff, v_cdi_eff, v_cm_eff = v_cl, v_cd0_raw, v_cdi, v_cm
+                nose_thick_eff = nose_thick_m
             cfd = {
                 "cl": float(rec["cfd_cl"]),
                 "cd": float(rec["cfd_cd"]),
@@ -543,22 +576,18 @@ def refit_from_openfoam_report(
             }
             pt = build_calibration_point_from_vlm_cfd(
                 candidate_id=cid,
-                ar=ar,
+                ar=ar_eff,
                 speed_mps=speed_mps,
                 alpha_deg=alpha_deg,
-                v_cl=v_cl,
-                v_cd0_raw=v_cd0_raw,
-                v_cdi=v_cdi,
-                v_cm=v_cm,
-                vlm_x_ac_rel=vlm_x_ac_rel,
+                v_cl=v_cl_eff,
+                v_cd0_raw=v_cd0_eff,
+                v_cdi=v_cdi_eff,
+                v_cm=v_cm_eff,
+                vlm_x_ac_rel=x_ac_eff,
                 cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
-                nose_thickness_m=folded_nose_thickness_m(
-                    paper_gsm=float(cfg.paper_gsm),
-                    fold_count=int(cfg.nose.fold_count),
-                    min_thickness_m=thickness_m,
-                ),
+                nose_thickness_m=nose_thick_eff,
                 ref_chord_m=c_ref,
                 require_converged=True,
             )
@@ -568,19 +597,21 @@ def refit_from_openfoam_report(
             case_logs.append(
                 {
                     "candidate_id": cid,
-                    "ar": round(ar, 3),
+                    "ar": round(ar_eff, 3),
                     "speed_mps": speed_mps,
                     "alpha_deg": alpha_deg,
-                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 6),
-                    "vlm_cl": round(v_cl, 6),
+                    "nose_thickness_m": round(float(nose_thick_eff), 6),
+                    "vlm_x_ac_rel": round(x_ac_eff, 6),
+                    "vlm_cl": round(v_cl_eff, 6),
                     "cfd_cl": float(rec["cfd_cl"]),
-                    "vlm_cd": round(v_cd0_raw + v_cdi, 6),
+                    "vlm_cd": round(v_cd0_eff + v_cdi_eff, 6),
                     "cfd_cd": float(rec["cfd_cd"]),
-                    "vlm_cm": round(v_cm, 6),
+                    "vlm_cm": round(v_cm_eff, 6),
                     "cfd_cm": float(rec["cfd_cm"]),
                     "converged": bool(rec.get("converged", True)),
                     "cd_tail_std": float(rec.get("cd_tail_std", 0.0)),
                     "cl_tail_std": float(rec.get("cl_tail_std", 0.0)),
+                    "cm_tail_std": float(rec.get("cm_tail_std", 0.0)),
                 }
             )
 
@@ -616,7 +647,7 @@ def refit_from_openfoam_report(
         "thickness_m": thickness_m,
         "end_time": end_time,
         "turbulence_model": turbulence_model,
-        "refit_mode": "offline_refit_from_openfoam_truths",
+        "refit_mode": "offline_refit_preserve_stored_vlm" if preserve_stored_vlm else "offline_refit_from_openfoam_truths",
         "cases": case_logs,
         "before_raw_vlm": before_metrics,
         "after_cfd_fitted": after_metrics,
@@ -639,12 +670,14 @@ def main() -> None:
     parser.add_argument("--no-write-config", action="store_true")
     parser.add_argument("--refit-from-report", type=str, default=None, help="Offline refit using stored OpenFOAM CFD truths in report JSON")
     parser.add_argument("--output-report", type=str, default=None, help="Optional output path for refitted calibration report JSON")
+    parser.add_argument("--preserve-stored-vlm", action="store_true", help="Keep stored same-geometry VLM predictions during offline refit")
     args = parser.parse_args()
     if args.refit_from_report:
         rep = refit_from_openfoam_report(
             report_path=Path(args.refit_from_report),
             output_report_path=Path(args.output_report) if args.output_report else None,
             write_config=not args.no_write_config,
+            preserve_stored_vlm=args.preserve_stored_vlm,
         )
     else:
         rep = run_openfoam_calibration(

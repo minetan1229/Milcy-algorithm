@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -13,6 +14,8 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from typing import Any, Dict, List
 
+from milcy.aero.aero_model import evaluate_attached_aero
+from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.cfd.openfoam_case import generate_openfoam_case, parse_openfoam_force_coeffs
 from milcy.cfd.stl_export import export_candidate_to_stl
 from milcy.interfaces import (
@@ -40,6 +43,7 @@ def prepare_and_audit_elites(
     speeds = speeds_mps or [6.0, 10.0]
 
     adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
     report_items: List[Dict[str, Any]] = []
     for rank, entry in enumerate(elites, start=1):
         cid = str(entry["candidate_id"])
@@ -51,6 +55,7 @@ def prepare_and_audit_elites(
         stl_path, meta_path = export_candidate_to_stl(cand, elite_dir, thickness_m=thickness_m)
 
         cases: List[Dict[str, Any]] = []
+        polar_cache: Dict[float, Any] = {}
         for u in speeds:
             for a in alphas:
                 solver = "pimpleFoam" if abs(a) >= 12.0 else "simpleFoam"
@@ -68,17 +73,40 @@ def prepare_and_audit_elites(
                         ref_chord_m=cand.geometry.chord_m,
                         solver=solver,
                         turbulence_model="kOmegaSSTLM",
+                        n_surface_layers=12,
                     )
-                parsed = parse_openfoam_force_coeffs(coeff_file) if coeff_file.exists() else None
-                cases.append(
-                    {
-                        "speed_mps": u,
-                        "alpha_deg": a,
-                        "solver": solver,
-                        "case_dir": str(cdir),
-                        "cfd_result": parsed,
-                    }
-                )
+                tail_frac = 0.50 if solver == "pimpleFoam" else 0.25
+                parsed = parse_openfoam_force_coeffs(coeff_file, tail_fraction=tail_frac) if coeff_file.exists() else None
+                case_entry: Dict[str, Any] = {
+                    "speed_mps": u,
+                    "alpha_deg": a,
+                    "solver": solver,
+                    "case_dir": str(cdir),
+                    "cfd_result": parsed,
+                }
+                if parsed is not None:
+                    if u not in polar_cache:
+                        polar_cache[u] = bench.build_polar(cand, speed_mps=u, n_span=12, n_chord=6)
+                    pol = polar_cache[u]
+                    a_rad = math.radians(float(a))
+                    cl_lin = float(pol.cl0 + pol.cl_alpha * a_rad)
+                    cm_lin = float(pol.cm0 + pol.cm_alpha * a_rad)
+                    x_ac_rel = float(pol.cm_alpha / max(abs(pol.cl_alpha), 0.2))
+                    v_cl, _, v_cd, v_cm = evaluate_attached_aero(
+                        alpha=a_rad,
+                        cl_lin=cl_lin,
+                        cm_lin=cm_lin,
+                        cd0=float(pol.cd0),
+                        induced_k=float(pol.induced_k),
+                        polhamus_kv=float(pol.polhamus_kv),
+                        x_ac_rel=x_ac_rel,
+                        polhamus_cm_coeff=float(pol.polhamus_cm_coeff),
+                        cl_max=float(pol.cl_max),
+                    )
+                    case_entry["d_cl"] = round(float(v_cl) - float(parsed["cl"]), 6)
+                    case_entry["d_cd"] = round(float(v_cd) - float(parsed["cd"]), 6)
+                    case_entry["d_cm"] = round(float(v_cm) - float(parsed["cm_pitch"]), 6)
+                cases.append(case_entry)
         report_items.append(
             {
                 "rank": rank,

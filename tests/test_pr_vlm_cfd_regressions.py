@@ -190,3 +190,90 @@ def test_cfd_calibration_profile_rejects_unphysical_and_malformed_values(tmp_pat
     bad_json.write_text("[1, 2, 3]", encoding="utf-8")
     with pytest.raises(ValueError):
         load_calibration_profile(bad_json)
+
+
+def test_refit_from_openfoam_report_guards_geometry_drift_and_supports_preserve(tmp_path) -> None:
+    """refit_from_openfoam_report must raise ValueError on AR/x_ac drift unless preserve_stored_vlm=True."""
+    import json
+    from pathlib import Path
+
+    import pytest
+
+    from tools.calibrate_from_openfoam import refit_from_openfoam_report
+
+    repo_root = Path(__file__).resolve().parents[1]
+    base_report = json.loads((repo_root / "docs" / "data" / "openfoam_calibration_report.json").read_text(encoding="utf-8"))
+
+    # Inject intentional AR drift (> 0.01) into first case
+    drifted = json.loads(json.dumps(base_report))
+    drifted["cases"][0]["ar"] = float(drifted["cases"][0]["ar"]) + 0.05
+    drifted_path = tmp_path / "drifted_report.json"
+    drifted_path.write_text(json.dumps(drifted, indent=2), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Geometry drift"):
+        refit_from_openfoam_report(
+            report_path=drifted_path,
+            output_report_path=tmp_path / "out_fail.json",
+            write_config=False,
+            preserve_stored_vlm=False,
+        )
+
+    # With preserve_stored_vlm=True, refit succeeds using stored same-geometry VLM values
+    out_ok = tmp_path / "out_preserved.json"
+    rep = refit_from_openfoam_report(
+        report_path=drifted_path,
+        output_report_path=out_ok,
+        write_config=False,
+        preserve_stored_vlm=True,
+    )
+    assert rep["refit_mode"] == "offline_refit_preserve_stored_vlm"
+    assert rep["total_cfd_cases"] == len(base_report["cases"])
+    assert "cm_tail_std" in rep["cases"][0]
+    assert "nose_thickness_m" in rep["cases"][0]
+
+
+def test_vlm_grid_convergence_includes_10x5_and_elite_cfd_verify_residuals(tmp_path) -> None:
+    """DEFAULT_GRIDS must include (10, 5) and verify_elites_with_cfd must output d_cl/d_cd/d_cm & 12 layers."""
+    import json
+
+    from tools.run_vlm_grid_convergence import DEFAULT_GRIDS
+    from tools.verify_elites_with_cfd import prepare_and_audit_elites
+
+    assert (10, 5) in DEFAULT_GRIDS
+    assert DEFAULT_GRIDS == ((8, 4), (10, 5), (12, 6), (16, 8), (20, 10), (24, 12))
+
+    # Test verify_elites_with_cfd with one prepared case + one pre-populated pimpleFoam coefficient.dat
+    cfg_dict = ParametricOrigamiConfig().to_dict()
+    summary_path = tmp_path / "summary.json"
+    summary_path.write_text(
+        json.dumps({"top_results": [{"candidate_id": "elite_t7a", "config": cfg_dict}]}),
+        encoding="utf-8",
+    )
+    cfd_root = tmp_path / "cfd_audit"
+    pimple_coeff = cfd_root / "rank1_elite_t7a" / "u8_a+14_pimpleFoam" / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
+    pimple_coeff.parent.mkdir(parents=True, exist_ok=True)
+    pimple_coeff.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.200 0.000 0.500 0.000 -0.050 0.000\n"
+        "200 0.160 0.000 0.600 0.000 -0.040 0.000\n"
+        "300 0.140 0.000 0.620 0.000 -0.036 0.000\n"
+        "400 0.140 0.000 0.620 0.000 -0.036 0.000\n",
+        encoding="utf-8",
+    )
+    rep = prepare_and_audit_elites(
+        summary_json=summary_path,
+        cfd_root=cfd_root,
+        top_k=1,
+        alphas_deg=[4.0, 14.0],
+        speeds_mps=[8.0],
+    )
+    cases = rep["elites"][0]["cases"]
+    # alpha=4.0 generated simpleFoam case with nSurfaceLayers 12
+    snappy_text = (cfd_root / "rank1_elite_t7a" / "u8_a+4_simpleFoam" / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+    assert "nSurfaceLayers 12;" in snappy_text
+    # alpha=14.0 pimpleFoam parsed with tail_fraction=0.50 (last 2 of 4 rows) and includes d_cl/d_cd/d_cm
+    pimple_case = [c for c in cases if c["solver"] == "pimpleFoam"][0]
+    assert pimple_case["cfd_result"] is not None
+    assert pimple_case["cfd_result"]["samples"] == 2.0
+    for k in ("d_cl", "d_cd", "d_cm"):
+        assert k in pimple_case and math.isfinite(float(pimple_case[k]))

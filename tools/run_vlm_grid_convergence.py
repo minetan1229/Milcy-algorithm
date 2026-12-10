@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from milcy.aero.aero_model import evaluate_attached_aero
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 import inspect
 from milcy.eval.robustness import (
@@ -36,6 +37,7 @@ from tools.run_paper_benchmarks import (
 
 DEFAULT_GRIDS: Tuple[Tuple[int, int], ...] = (
     (8, 4),
+    (10, 5),
     (12, 6),
     (16, 8),
     (20, 10),
@@ -188,9 +190,21 @@ def run_vlm_grid_convergence(
         grid_rows: List[Dict[str, Any]] = []
         for aid, group, cand in compiled:
             pol = bench.build_polar(cand, speed_mps=8.0, n_span=ns, n_chord=nc)
-            cl_ref = float(pol.cl0 + pol.cl_alpha * alpha_ref_rad)
-            cd_ref = float(pol.cd0 + pol.induced_k * (cl_ref ** 2))
-            cm_ref = float(pol.cm0 + pol.cm_alpha * alpha_ref_rad)
+            cl_lin = float(pol.cl0 + pol.cl_alpha * alpha_ref_rad)
+            cm_lin = float(pol.cm0 + pol.cm_alpha * alpha_ref_rad)
+            x_ac_rel = float(pol.cm_alpha / max(abs(pol.cl_alpha), 0.2))
+            cl_v, _, cd_v, cm_v = evaluate_attached_aero(
+                alpha=alpha_ref_rad,
+                cl_lin=cl_lin,
+                cm_lin=cm_lin,
+                cd0=float(pol.cd0),
+                induced_k=float(pol.induced_k),
+                polhamus_kv=float(pol.polhamus_kv),
+                x_ac_rel=x_ac_rel,
+                polhamus_cm_coeff=float(pol.polhamus_cm_coeff),
+                cl_max=float(pol.cl_max),
+            )
+            cl_ref, cd_ref, cm_ref = float(cl_v), float(cd_v), float(cm_v)
             sm = float(pol.static_margin_norm)
 
             res = bench.evaluate_high_fidelity(cand, n_span=ns, n_chord=nc)

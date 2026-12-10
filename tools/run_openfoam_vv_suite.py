@@ -912,6 +912,7 @@ def run_task_low_ar(
                     "converged": bool(cfd.get("converged", 0.0) >= 0.5),
                     "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 5),
                     "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 5),
+                    "cm_tail_std": round(float(cfd.get("cm_tail_std", 0.0)), 5),
                 }
             )
 
@@ -1036,6 +1037,7 @@ def run_task_low_ar(
                     "converged": bool(rec.get("converged", True)),
                     "cd_tail_std": float(rec.get("cd_tail_std", 0.0)),
                     "cl_tail_std": float(rec.get("cl_tail_std", 0.0)),
+                    "cm_tail_std": float(rec.get("cm_tail_std", 0.0)),
                 }
             )
 
