@@ -226,17 +226,30 @@ class AirframeGeometry:
         stability: float = 0.5,
         use_planform: bool = False,
     ) -> BehaviorDescriptor:
-        if use_planform and self.planform_area_m2 > 1.0e-5:
-            area = self.planform_area_m2
-            ar = self.planform_aspect_ratio if self.planform_aspect_ratio > 0.0 else (self.wingspan_m ** 2) / area
+        stab_f = float(stability)
+        static_stability = max(0.0, min(1.0, stab_f)) if math.isfinite(stab_f) else float("nan")
+        chord_ok = math.isfinite(self.chord_m) and self.chord_m > 0.0
+        if use_planform:
+            if not math.isfinite(self.planform_area_m2) or self.planform_area_m2 < 0.0:
+                return BehaviorDescriptor(wing_loading_kg_m2=float("nan"), static_stability=static_stability, aspect_ratio=float("nan"))
+            if self.planform_area_m2 > 1.0e-5:
+                area = self.planform_area_m2
+                ar = self.planform_aspect_ratio if (math.isfinite(self.planform_aspect_ratio) and self.planform_aspect_ratio > 0.0) else (self.wingspan_m ** 2) / area
+            elif math.isfinite(self.wing_area_m2) and self.wing_area_m2 > 0.0:
+                area = max(1.0e-5, self.wing_area_m2)
+                ar = self.aspect_ratio
+            else:
+                return BehaviorDescriptor(wing_loading_kg_m2=float("nan"), static_stability=static_stability, aspect_ratio=float("nan"))
         else:
+            if not (math.isfinite(self.wing_area_m2) and self.wing_area_m2 > 0.0):
+                return BehaviorDescriptor(wing_loading_kg_m2=float("nan"), static_stability=static_stability, aspect_ratio=float("nan"))
             area = max(1.0e-5, self.wing_area_m2)
             ar = self.aspect_ratio
-        loading = self.mass_kg / area
+        loading = (self.mass_kg / area) if chord_ok else float("nan")
         return BehaviorDescriptor(
             wing_loading_kg_m2=loading,
-            static_stability=max(0.0, min(1.0, float(stability))),
-            aspect_ratio=ar,
+            static_stability=static_stability,
+            aspect_ratio=ar if chord_ok else float("nan"),
         )
 
     def to_dict(self) -> Dict[str, Any]:

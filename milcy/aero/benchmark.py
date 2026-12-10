@@ -54,6 +54,9 @@ def stall_and_zoom_factor(
     launch_alt_m: float = 1.5,
 ) -> float:
     """Penalize pitch-up zoom-climb stall on level throws and narrow trim-to-stall margins."""
+    vals = (low_max_alt_m, mid_max_alt_m, launch_alt_m, polar.cm0, polar.cm_alpha, polar.stall_alpha_deg)
+    if not all(math.isfinite(float(v)) for v in vals):
+        return 0.0
     # Level-throw zoom-climb penalty (climbing >0.35m at 6 m/s or >0.55m at 10 m/s induces phugoid stall)
     zoom_low = max(0.0, float(low_max_alt_m) - (launch_alt_m + 0.35))
     zoom_mid = max(0.0, float(mid_max_alt_m) - (launch_alt_m + 0.55))
@@ -68,7 +71,10 @@ def stall_and_zoom_factor(
     else:
         # Neutral or statically unstable pitch slope has no valid positive trim equilibrium
         trim_f = 0.05
-    return float(max(0.05, min(1.0, zoom_f * trim_f)))
+    prod = zoom_f * trim_f
+    if not math.isfinite(prod):
+        return 0.0
+    return float(max(0.05, min(1.0, prod)))
 
 
 def static_pitch_stability_factor(
@@ -623,6 +629,8 @@ class DeterministicFlightBenchmark:
                 ),
             )
             candidate.benchmark = res_flex_fail
+            if isinstance(candidate.metadata.get("vlm_polar"), dict):
+                candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_flex_fail
         cl_beta_hf_flex = (
             max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
