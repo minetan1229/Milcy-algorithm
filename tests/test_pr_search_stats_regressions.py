@@ -1,0 +1,205 @@
+"""Regression tests for search, optimization, statistics, and boundary guards (T6a, T6b, T6c-1, T6c-2, T7b)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from milcy.interfaces import (
+    ParametricNoseSpec,
+    ParametricOrigamiConfig,
+    ParametricWingSpec,
+)
+from milcy.origami.mcts import MCTSNode, MCTSOrigamiGenerator
+from milcy.search.surrogate import RBFSurrogateModel, extract_config_features
+
+
+# ---------------------------------------------------------------------------
+# T6a: MCTS diversity & actions + SAIL RBF surrogate length_scale & features
+# ---------------------------------------------------------------------------
+
+
+def test_t6a_mcts_actions_include_elevon_winglet_and_cap_nose_length() -> None:
+    """_expand_node must cap nose_length_ratio at 0.42 and include elevon/winglet actions."""
+    gen = MCTSOrigamiGenerator(seed=7)
+    base = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=0.41))
+    node = MCTSNode(config=base)
+    gen._expand_node(node)
+    descs = {c.action_desc for c in node.children}
+    assert "elevon_up" in descs and "elevon_down" in descs
+    assert "winglet_toggle" in descs
+    for child in node.children:
+        assert child.config.nose.nose_length_ratio <= 0.42 + 1.0e-12
+
+
+def test_t6a_mcts_search_safe_on_small_iterations_and_diverse_top_k() -> None:
+    """search_valid_candidates must work safely for iterations<=1 and return diverse top_k."""
+    gen = MCTSOrigamiGenerator(seed=11)
+    res0 = gen.search_valid_candidates(iterations=0, top_k=3)
+    assert len(res0) >= 1
+    res1 = gen.search_valid_candidates(iterations=1, top_k=3)
+    assert len(res1) >= 1
+    res15 = gen.search_valid_candidates(iterations=15, top_k=4)
+    assert len(res15) >= 2
+    coarse = {
+        (
+            int(c.config.nose.fold_count),
+            round(c.config.wing.wingspan_ratio, 2),
+            round(c.config.nose.nose_length_ratio, 2),
+            round(c.config.wing.elevon_left_deg, 1),
+            bool(c.config.wing.has_winglet),
+        )
+        for c in res15
+    }
+    assert len(coarse) >= 2
+
+
+def test_t6a_surrogate_feature_no_taper_double_count_and_adaptive_length_scale() -> None:
+    """idx 2 must depend only on nose_length_ratio, and length_scale must default to 1.5 with safe adaptive median."""
+    c1 = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=0.30, taper_ratio=0.50))
+    c2 = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=0.30, taper_ratio=0.80))
+    f1 = extract_config_features(c1, include_extended=True)
+    f2 = extract_config_features(c2, include_extended=True)
+    assert f1[2] == pytest.approx(f2[2], abs=1.0e-12)
+    assert f1[12] != pytest.approx(f2[12], abs=1.0e-6)
+
+    surr = RBFSurrogateModel(min_samples=4)
+    assert surr.length_scale == pytest.approx(1.5)
+    for _ in range(5):
+        surr.observe(c1, 0.5, feasible=True)
+    mu, std = surr.predict([c1, c2])
+    assert np.all(np.isfinite(mu)) and np.all(np.isfinite(std))
+    assert surr.length_scale == pytest.approx(1.5)
+
+    surr2 = RBFSurrogateModel(min_samples=4)
+    for idx, (ws, el, fc) in enumerate([(0.55, -4.0, 3), (0.65, 0.0, 4), (0.78, 4.0, 5), (0.88, 8.0, 6)]):
+        cfg = ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=fc),
+            wing=ParametricWingSpec(wingspan_ratio=ws, elevon_left_deg=el, elevon_right_deg=el),
+        )
+        surr2.observe(cfg, 0.2 + 0.15 * idx, feasible=True)
+    mu2, std2 = surr2.predict([c1, c2])
+    assert np.all(np.isfinite(mu2)) and np.all(np.isfinite(std2))
+    assert surr2.length_scale >= 0.25 and math.isfinite(surr2.length_scale)
+
+
+# ---------------------------------------------------------------------------
+# T6b: cli.py feasibility wiring, eval budget, CLI validation + batch stagnation
+# ---------------------------------------------------------------------------
+
+
+def test_t6b_bootstrap_random_population_feasibility_and_budget() -> None:
+    """_bootstrap_random_population must pass feasible=b.valid and never exceed count physical evaluations."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from milcy.cli import _bootstrap_random_population
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    eval_count = 0
+
+    def fake_eval(cand):
+        nonlocal eval_count
+        eval_count += 1
+        res = SimpleNamespace(composite_score=0.0, valid=False)
+        cand.benchmark = res
+        return res
+
+    bench = MagicMock()
+    bench.evaluate_candidate.side_effect = fake_eval
+    engine = MAPElitesEngine(
+        archive=MAPElitesGridArchive(bins=(4, 4, 4)),
+        benchmark=bench,
+        adapter=OrigamiAdapter(),
+        seed=19,
+        use_surrogate=True,
+    )
+    _bootstrap_random_population(engine, count=4)
+    assert eval_count <= 4
+    assert engine.surrogate.sample_count == 0
+    assert len(engine.surrogate._feas_ys) >= 1
+    assert all(v == 0.0 for v in engine.surrogate._feas_ys)
+
+
+def test_t6b_cli_rejects_invalid_args(tmp_path, monkeypatch) -> None:
+    """run_pipeline and main must reject invalid perturbation_weight, batch_size, iterations, bootstrap_count."""
+    import sys
+
+    from milcy.cli import main, run_pipeline
+
+    with pytest.raises(ValueError, match="perturbation_weight"):
+        run_pipeline(output_dir=str(tmp_path), perturbation_weight=float("nan"))
+    with pytest.raises(ValueError, match="perturbation_weight"):
+        run_pipeline(output_dir=str(tmp_path), perturbation_weight=-0.1)
+    with pytest.raises(ValueError, match="batch_size"):
+        run_pipeline(output_dir=str(tmp_path), batch_size=0)
+    with pytest.raises(ValueError, match="iterations"):
+        run_pipeline(output_dir=str(tmp_path), iterations=-1)
+    with pytest.raises(ValueError, match="bootstrap_count"):
+        run_pipeline(output_dir=str(tmp_path), bootstrap_count=-1)
+
+    for bad_argv in (
+        ["milcy", "--perturbation-weight", "1.5"],
+        ["milcy", "--batch-size", "0"],
+        ["milcy", "--iterations", "-2"],
+        ["milcy", "--bootstrap-count", "-1"],
+    ):
+        monkeypatch.setattr(sys, "argv", bad_argv)
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code != 0
+
+
+def test_t6b_batch_stagnation_scales_with_selected_proposals() -> None:
+    """run_batch_iterations must increment stagnation_steps by len(selected_proposals), not +1."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import milcy.search.engine as eng_mod
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.search.engine import MAPElitesEngine
+    from milcy.search.grid import MAPElitesGridArchive
+
+    seen_rates: list[float] = []
+
+    from milcy.interfaces import BehaviorDescriptor, EvaluationMetric, FlightBenchmarkResult
+
+    def fake_eval_batch(cands):
+        for c in cands:
+            c.benchmark = SimpleNamespace(composite_score=0.0, valid=False)
+
+    bench = MagicMock()
+    bench.evaluate_batch.side_effect = fake_eval_batch
+    adapter = OrigamiAdapter()
+    engine = MAPElitesEngine(
+        archive=MAPElitesGridArchive(bins=(4, 4, 4)),
+        benchmark=bench,
+        adapter=adapter,
+        seed=23,
+        use_surrogate=False,
+    )
+    seed_cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="seed-0", include_macro=False)
+    seed_cand.descriptor = BehaviorDescriptor(0.19, 0.25, 0.95)
+    m_ok = EvaluationMetric(6.0, 2.0, 5.0, 0.8, 0.8, 10.0, 1.5, True, False, False, 'landed')
+    seed_cand.benchmark = FlightBenchmarkResult(m_ok, m_ok, composite_score=1.0, valid=True)
+    assert engine.archive.add_candidate(seed_cand)
+
+    orig_mut = eng_mod.mutate_parametric_config
+
+    def spy_mut(cfg, mutation_rate=0.3, rng=None, **kw):
+        seen_rates.append(float(mutation_rate))
+        return orig_mut(cfg, mutation_rate=mutation_rate, rng=rng, **kw)
+
+    eng_mod.mutate_parametric_config = spy_mut
+    try:
+        engine.run_batch_iterations(iterations=16, batch_size=8)
+    finally:
+        eng_mod.mutate_parametric_config = orig_mut
+
+    assert len(seen_rates) >= 16
+    # After 8 failed proposals in batch 1, stagnation_steps == 8 -> adaptive_rate == 1.40x base (vs 1.05x if +1)
+    assert seen_rates[8] >= seen_rates[0] * 1.35

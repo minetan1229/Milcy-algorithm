@@ -394,7 +394,7 @@ class MAPElitesEngine:
                     self._update_island(island_idx, c)
                     if improved:
                         batch_improved = True
-            stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
+            stagnation_steps = 0 if batch_improved else (stagnation_steps + len(selected_proposals))
 
             prev_bucket = done // self.migration_interval
             done += step_n

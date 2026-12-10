@@ -40,16 +40,18 @@ def _load_yaml_config(config_path: Optional[str]) -> Dict[str, Any]:
 
 def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
     """Seed archive/islands via deterministic random parametric sampling without invoking MCTS."""
-    target_n, seeded, max_attempts = max(1, int(count)), 0, max(max(1, int(count)) * 3, 6)
-    for idx in range(max_attempts + 1):
-        if seeded >= target_n or (idx == max_attempts and engine.archive.cells):
+    target_n, seeded, evaluated = max(1, int(count)), 0, 0
+    for idx in range(target_n):
+        if evaluated >= target_n:
             break
-        cfg = ParametricOrigamiConfig() if idx == max_attempts else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
+        cfg = ParametricOrigamiConfig() if (idx == target_n - 1 and not engine.archive.cells) else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
         cand = engine.adapter.compile_candidate(cfg, candidate_id=f"rand-seed-{idx:03d}", include_macro=True)
         if not validate_tier0(cand)[0]:
+            engine.surrogate.observe(cand.config, 0.0, feasible=False)
             continue
         b = engine.benchmark.evaluate_candidate(cand)
-        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0)
+        evaluated += 1
+        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0, feasible=b.valid)
         engine.archive.add_candidate(cand)
         if cand.descriptor is not None and b.valid:
             engine._update_island(seeded % engine.num_islands, cand)
@@ -75,6 +77,12 @@ def run_pipeline(
     use_trim: bool = True,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
+    if int(batch_size) < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size!r}")
+    if int(iterations) < 0:
+        raise ValueError(f"iterations must be >= 0, got {iterations!r}")
+    if int(bootstrap_count) < 0:
+        raise ValueError(f"bootstrap_count must be >= 0, got {bootstrap_count!r}")
     cfg = _load_yaml_config(config_path)
     me_cfg = cfg.get("map_elites", {})
     bench_cfg = cfg.get("benchmark", {})
@@ -103,6 +111,9 @@ def run_pipeline(
 
     adapter = OrigamiAdapter()
     eff_pert_weight = float(bench_cfg.get("perturbation_weight", 0.25)) if perturbation_weight is None else float(perturbation_weight)
+    if not math.isfinite(eff_pert_weight) or eff_pert_weight < 0.0:
+        raise ValueError(f"perturbation_weight must be finite and >= 0.0, got {eff_pert_weight!r}")
+    eff_pert_weight = min(1.0, eff_pert_weight)
     eff_use_surrogate = bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate)
     benchmark = DeterministicFlightBenchmark(
         duration_s=float(bench_cfg.get("duration_s", 6.0)),
@@ -247,6 +258,14 @@ def main() -> None:
     parser.add_argument("--no-trim", action="store_true", help="Disable Stage 3 Nelder-Mead trim optimization")
     parser.add_argument("--perturbation-weight", type=float, default=None, help="Override launch/aero perturbation weight")
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error(f"--batch-size must be >= 1, got {args.batch_size}")
+    if args.iterations < 0:
+        parser.error(f"--iterations must be >= 0, got {args.iterations}")
+    if args.bootstrap_count < 0:
+        parser.error(f"--bootstrap-count must be >= 0, got {args.bootstrap_count}")
+    if args.perturbation_weight is not None and (not math.isfinite(args.perturbation_weight) or not (0.0 <= args.perturbation_weight <= 1.0)):
+        parser.error(f"--perturbation-weight must be finite and in [0.0, 1.0], got {args.perturbation_weight}")
 
     res = run_pipeline(
         iterations=args.iterations,
