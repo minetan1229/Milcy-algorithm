@@ -160,7 +160,7 @@ static inline void deriv_scalar(
         double sn = sqrt(sx * sx + sy * sy + sz * sz);
         inv_sn = 1.0 / (sn < 1.0e-9 ? 1.0e-9 : sn);
     } else {
-        lx = 0.0; ly = 1.0; sx = 0.0; sy = 0.0; sz = 1.0; inv_sn = 1.0;
+        lx = 0.0; ly = 1.0; sx = 0.0; sy = 0.0; sz = 0.0; inv_sn = 1.0;
     }
 
     double cy_s = tp->cy_b * beta * inv_sn;
@@ -211,7 +211,7 @@ static inline void deriv_scalar(
 
 MILCY_EXPORT void simulate_batch_rk4_c99(
     int B,
-    int steps,
+    int64_t steps,
     double dt,
     double g,
     const double *params_flat,
@@ -269,7 +269,7 @@ MILCY_EXPORT void simulate_batch_rk4_c99(
 
         double k1[16], k2[16], k3[16], k4[16];
 
-        for (int step_idx = 0; step_idx < steps; ++step_idx) {
+        for (int64_t step_idx = 0; step_idx < steps; ++step_idx) {
             double rg = 0.0;
             if (noise_flat != NULL) {
                 const double *ni = noise_flat + ((size_t)step_idx * (size_t)B + (size_t)i) * 4;
@@ -447,15 +447,14 @@ def get_c99_rk4_kernel(
     """Build (on demand) and load the optional C99 6DoF RK4 shared library, or return None on fallback."""
     if os.environ.get("MILCY_DISABLE_C99_6DOF") == "1":
         return None
-    cache_key = compiler or "__default__"
+    env_cc = os.environ.get("MILCY_C99_CC") or os.environ.get("CC") or ""
+    cc_path = _find_compiler(compiler)
+    if not cc_path:
+        return None
+    cache_key = f"{compiler or '__default__'}|{env_cc}|{cc_path}"
     with _KERNEL_LOCK:
         if not force_rebuild and cache_key in _KERNEL_CACHE:
             return _KERNEL_CACHE[cache_key]
-
-        cc_path = _find_compiler(compiler)
-        if not cc_path:
-            _KERNEL_CACHE[cache_key] = None
-            return None
 
         digest = hashlib.sha256(
             f"{sys.platform}|{cc_path}|{' '.join(C99_COMPILE_FLAGS)}|{_C99_RK4_SOURCE}".encode("utf-8")
@@ -480,7 +479,6 @@ def get_c99_rk4_kernel(
                         tmp_lib.unlink(missing_ok=True)
                     except OSError:
                         pass
-                    _KERNEL_CACHE[cache_key] = None
                     return None
                 os.replace(tmp_lib, lib_path)
 
@@ -490,7 +488,7 @@ def get_c99_rk4_kernel(
             fn = lib.simulate_batch_rk4_c99
             fn.argtypes = [
                 ctypes.c_int,
-                ctypes.c_int,
+                ctypes.c_int64,
                 ctypes.c_double,
                 ctypes.c_double,
                 c_d_ptr,
@@ -505,7 +503,6 @@ def get_c99_rk4_kernel(
             _KERNEL_CACHE[cache_key] = lib
             return lib
         except Exception:
-            _KERNEL_CACHE[cache_key] = None
             return None
 
 
@@ -534,6 +531,36 @@ def run_c99_scalar_batch(
     compiler: Optional[str] = None,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Execute the batch of scalar RK4 trajectories in C99; returns (out_f, out_i) or None if unavailable."""
+    if isinstance(B, bool) or not isinstance(B, int) or B <= 0:
+        raise ValueError(f"B must be a positive int, got {B!r}")
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
+        raise ValueError(f"steps must be a non-negative int, got {steps!r}")
+    for seq_name, seq_val in (
+        ("polars", polars),
+        ("masses_kg", masses_kg),
+        ("cl_beta_list", cl_beta_list),
+        ("winds", winds),
+        ("gusts", gusts),
+        ("alts", alts),
+        ("rolls", rolls),
+    ):
+        if len(seq_val) != B:
+            raise ValueError(f"{seq_name} length must equal B={B}, got {len(seq_val)}")
+    for arr_name, arr_val, expected_shape in (
+        ("I_mat_np", I_mat_np, (B, 3, 3)),
+        ("I_inv_np", I_inv_np, (B, 3, 3)),
+        ("y0_np", y0_np, (B, 13)),
+        ("gs1_np", gs1_np, (B, 3)),
+        ("gs2_np", gs2_np, (B, 3)),
+        ("gst_np", gst_np, (B, 3)),
+        ("rg_np", rg_np, (B,)),
+    ):
+        if not isinstance(arr_val, np.ndarray) or arr_val.shape != expected_shape:
+            raise ValueError(f"{arr_name} must be an ndarray of shape {expected_shape}, got {getattr(arr_val, 'shape', type(arr_val))!r}")
+    if noise_np is not None:
+        if not isinstance(noise_np, np.ndarray) or noise_np.shape != (steps, B, 4):
+            raise ValueError(f"noise_np must have shape ({steps}, {B}, 4), got {getattr(noise_np, 'shape', type(noise_np))!r}")
+
     lib = get_c99_rk4_kernel(compiler=compiler)
     if lib is None:
         return None

@@ -273,6 +273,8 @@ class LightweightFlight6DoF:
                         getattr(p_i, "cd0_re_exp", 0.35),
                     )
                 )
+                and bool(getattr(p_i, "valid", True))
+                and float(p_i.cy_beta) <= 0.0
                 and float(p_i.cd0) >= 0.0
                 and float(p_i.induced_k) >= 0.0
                 and abs(float(p_i.static_margin_norm)) <= 5.0
@@ -549,7 +551,7 @@ class LightweightFlight6DoF:
             sy_norm = xp.maximum(xp.sqrt(sy_x * sy_x + sy_y * sy_y + sy_z * sy_z), 1.0e-9)
             sy_x = xp.where(has_xy, sy_x / sy_norm, 0.0)
             sy_y = xp.where(has_xy, sy_y / sy_norm, 0.0)
-            sy_z = xp.where(has_xy, sy_z / sy_norm, 1.0)
+            sy_z = xp.where(has_xy, sy_z / sy_norm, 0.0)
 
             fbx = -drag_n * vhx + lift_n * lx + side_n * sy_x
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
@@ -920,7 +922,7 @@ class LightweightFlight6DoF:
                     sn = sqrt(sx * sx + sy * sy + sz * sz)
                     inv_sn = 1.0 / (1e-9 if sn < 1e-9 else sn)
                 else:
-                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 1.0, 1.0
+                    lx, ly, sx, sy, sz, inv_sn = 0.0, 1.0, 0.0, 0.0, 0.0, 1.0
                 cy_s = cy_b * beta * inv_sn
                 fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
                 fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)
