@@ -27,7 +27,7 @@ _NOSE_KEEL_GROUP_PREFIXES: Tuple[str, ...] = ("body_", "flap_", "collar_", "nose
 def _unit_normal(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> np.ndarray:
     n = np.cross(v1 - v0, v2 - v0)
     mag = float(np.linalg.norm(n))
-    if mag < 1.0e-12 or not math.isfinite(mag):
+    if mag < 1.0e-18 or not math.isfinite(mag):
         return np.array([0.0, 0.0, 0.0], dtype=float)
     return n / mag
 
@@ -177,6 +177,10 @@ def _csg_union_prisms(
     union = m3d.Manifold.batch_boolean(manifolds, m3d.OpType.Add)
     if union.status() != m3d.Error.NoError or union.is_empty():
         return None
+    if hasattr(union, "simplify"):
+        simplified = union.simplify(1.0e-5)
+        if simplified.status() == m3d.Error.NoError and not simplified.is_empty():
+            union = simplified
     mesh = union.to_mesh()
     vp = np.asarray(mesh.vert_properties, dtype=float)[:, :3]
     tv = np.asarray(mesh.tri_verts, dtype=int)
