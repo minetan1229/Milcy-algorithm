@@ -654,9 +654,10 @@ def refit_from_openfoam_report(
         "leave_one_airframe_out_holdout": holdout_metrics,
         "fitted_profile": fitted_profile.to_dict(),
     }
-    dst = output_report_path or report_path
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if output_report_path is not None or write_config:
+        dst = output_report_path or report_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return report
 
 

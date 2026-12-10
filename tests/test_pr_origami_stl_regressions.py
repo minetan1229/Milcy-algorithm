@@ -225,3 +225,20 @@ def test_t5b_asymmetric_elevon_gusset_metadata_and_crease_style() -> None:
     assert is_mtn_r is True
     assert badge_l == bmap["elevon_gusset"]
     assert badge_r == bmap["elevon_gusset"]
+
+
+def test_tier0_rejects_out_of_bounds_nose_taper_crease_winglet_keel() -> None:
+    """Tier-0 must reject out-of-bounds nose_length_ratio, taper_ratio, crease_offset_u, winglet_angle_deg, keel_depth_ratio."""
+    adapter = OrigamiAdapter()
+    bad_configs = [
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_length_ratio=5.0)),
+        ParametricOrigamiConfig(nose=ParametricNoseSpec(taper_ratio=-2.0)),
+        ParametricOrigamiConfig(keel=ParametricKeelSpec(crease_offset_u=0.05)),
+        ParametricOrigamiConfig(keel=ParametricKeelSpec(keel_depth_ratio=0.25)),
+        ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=180.0)),
+    ]
+    for i, cfg in enumerate(bad_configs):
+        cand = adapter.compile_candidate(cfg, candidate_id=f"bad_t0_{i}", include_macro=False)
+        ok, reasons = validate_tier0(cand)
+        assert not ok, f"Expected bad_configs[{i}] to fail Tier-0"
+        assert reasons

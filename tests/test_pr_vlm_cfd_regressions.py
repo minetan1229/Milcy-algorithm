@@ -277,3 +277,28 @@ def test_vlm_grid_convergence_includes_10x5_and_elite_cfd_verify_residuals(tmp_p
     assert pimple_case["cfd_result"]["samples"] == 2.0
     for k in ("d_cl", "d_cd", "d_cm"):
         assert k in pimple_case and math.isfinite(float(pimple_case[k]))
+
+
+def test_refit_preserve_stored_vlm_dry_run_no_overwrite_and_low_drift(tmp_path) -> None:
+    """refit_from_openfoam_report(write_config=False, output_report_path=None) must not overwrite report_path."""
+    import json
+    import shutil
+    from pathlib import Path
+    from tools.calibrate_from_openfoam import refit_from_openfoam_report
+
+    repo_root = Path(__file__).resolve().parents[1]
+    src_report = repo_root / "docs" / "data" / "openfoam_calibration_report.json"
+    cal_json = json.loads((repo_root / "config" / "cfd_calibration.json").read_text(encoding="utf-8"))
+    dst_report = tmp_path / "cal_report.json"
+    shutil.copy2(src_report, dst_report)
+    before_bytes = dst_report.read_bytes()
+
+    report = refit_from_openfoam_report(
+        report_path=dst_report,
+        write_config=False,
+        preserve_stored_vlm=True,
+        output_report_path=None,
+    )
+    assert dst_report.read_bytes() == before_bytes, "Dry-run refit must not overwrite report_path"
+    fitted = report["fitted_profile"]
+    assert abs(float(fitted["cd0_form_offset"]) - float(cal_json["cd0_form_offset"])) < 0.0015

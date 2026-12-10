@@ -671,8 +671,12 @@ def extract_airframe_geometry(
 
 
 _TIER0_CONFIG_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "nose.nose_length_ratio": (0.20, 0.60),
+    "nose.taper_ratio": (0.35, 0.90),
+    "keel.crease_offset_u": (0.45, 0.55),
     "wing.dihedral_deg": (-5.0, 15.0),
     "wing.elevon_left_deg": (-15.0, 15.0), "wing.elevon_right_deg": (-15.0, 15.0),
+    "wing.winglet_angle_deg": (0.0, 90.0),
 }
 
 
@@ -731,6 +735,7 @@ def validate_tier0(
             elif fname == "grain_angle_deg" and abs(fnum) > 1.0e-6:
                 reasons.append(f"grain_angle_deg {fnum:.2f} violates standard A4 longitudinal grain policy (must be 0.0)")
             elif fname == "nose.fold_count":
+                # Upper clamping to [3, 6] is handled by layout SSOT (contract locked by test_iss302 & test_milcy_reliability)
                 if fnum != int(fnum) or fnum <= 0.0:
                     reasons.append(f"nose.fold_count {fval!r} must be a positive integer")
             elif fname == "keel.keel_layers":
@@ -738,8 +743,8 @@ def validate_tier0(
                     reasons.append(f"keel.keel_layers {fval!r} must be an integer >= 1")
             elif fname == "wing.wingspan_ratio" and (fnum <= 0.0 or fnum > 1.0):
                 reasons.append(f"wing.wingspan_ratio {fnum:.4g} out of physical bounds (0, 1]")
-            elif fname == "keel.keel_depth_ratio" and (fnum <= 0.0 or fnum > 0.30):
-                reasons.append(f"keel.keel_depth_ratio {fnum:.4g} out of physical bounds (0, 0.30]")
+            elif fname == "keel.keel_depth_ratio" and not (0.04 <= fnum <= 0.16):
+                reasons.append(f"keel.keel_depth_ratio {fnum:.4g} out of physical bounds [0.04, 0.16]")
             elif fname in _TIER0_CONFIG_BOUNDS:
                 lo, hi = _TIER0_CONFIG_BOUNDS[fname]
                 if not (lo <= fnum <= hi):

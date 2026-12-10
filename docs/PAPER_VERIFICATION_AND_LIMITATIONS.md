@@ -119,7 +119,7 @@ python tools/run_paper_benchmarks.py \
 - **交差検証と外挿限界（Honest Disclosure）**: `fit_parsimonious_cfd_calibration` の既定交差検証は Leave-One-Airframe-Out（LOAO、7 機体で 7-fold Group CV）である。一方、低 AR 領域全体をホールドアウトする Leave-Regime-Out 検証では $C_m$ 符号一致率が **50%**（3/6 符号反転）、$C_m$ RMSE が `+64%`（`0.00820`）へ悪化するため、未学習の AR 領域・形状レジームへの外挿時には $C_m$ バイアスに注意を要する。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）、`cd0` 3 成分不変量・C99 6DoF 高速化・MCTS 多様化・サロゲート適応スケール・厳密予算統一適用後（コミット `c92ebb5`）の純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`・`grid_ranges = [[0.14, 0.24], [0.10, 0.65], [0.62, 1.25]]`（旧 AR 範囲 `[0.75, 1.85]` から更新）** の多シード比較・アブレーション実測結果（全探索変種で物理評価予算 `153.0 ± 0.0` に厳密統一）:
+21 ケース再校正後の `config/cfd_calibration.json`（`1.3-openfoam-4param-map`）、`cd0` 3 成分不変量・C99 6DoF 高速化・MCTS 多様化・サロゲート適応スケール・厳密予算統一適用後（コミット `c92ebb5`）の純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット物理上で実行した **10 シード（42–51）・150 反復・`duration_s = 6.0`・`grid_ranges = [[0.14, 0.24], [0.10, 0.65], [0.62, 1.25]]`（旧 AR 範囲 `[0.75, 1.85]` から更新）** の多シード比較・アブレーション実測結果（MAP-Elites 系 4 変種は物理評価予算 `153.0 ± 0.0` に厳密統一（`random_search` は Tier-0 棄却により `151.4 ± 1.2`））:
 
 | Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Holm-adjusted MW $p$ vs `full_milcy` (Best / QD / Rob) | Cliff's $\delta$ vs `full_milcy` (Best / QD / Rob) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
