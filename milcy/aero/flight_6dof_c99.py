@@ -559,15 +559,9 @@ def run_c99_scalar_batch(
         pcm = float(getattr(pol, "polhamus_cm_coeff", 0.08))
         ref_v = max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5)
         cd0_e = float(getattr(pol, "cd0_re_exp", 0.35))
-        _cl_c = getattr(pol, "cd0_lam", None)
-        _rf_c = getattr(pol, "cd0_re_form", None)
-        _co_c = getattr(pol, "cd0_const", None)
-        has_cd0_c = _cl_c is not None and _rf_c is not None and _co_c is not None
-        cd0_l, cd0_rf, cd0_co = (
-            (float(_cl_c), float(_rf_c), float(_co_c))
-            if (_cl_c is not None and _rf_c is not None and _co_c is not None)
-            else (0.0, 0.0, 0.0)
-        )
+        from milcy.aero.flight_6dof import _resolve_cd0_components
+
+        has_cd0_c, cd0_l, cd0_rf, cd0_co = _resolve_cd0_components(pol)
         cl_p = float(getattr(pol, "cl_p", -0.50))
         cm_q = float(getattr(pol, "cm_q", -0.95))
         cm_ad = float(getattr(pol, "cm_alpha_dot", -0.20))
