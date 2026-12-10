@@ -170,6 +170,17 @@ def quaternion_rates_from_body_omega(
     return dqw, dqx, dqy, dqz
 
 
+def _resolve_cd0_components(p: VLMPolar) -> Tuple[bool, float, float, float]:
+    c_lam, c_rf, c_co = getattr(p, "cd0_lam", None), getattr(p, "cd0_re_form", None), getattr(p, "cd0_const", None)
+    if c_lam is None or c_rf is None or c_co is None:
+        return False, 0.0, 0.0, 0.0
+    lam_v, rf_v, co_v, cd0_v = float(c_lam), float(c_rf), float(c_co), float(p.cd0)
+    c_sum = lam_v + rf_v + co_v
+    if abs(c_sum - cd0_v) > 1.0e-6:
+        return (True, lam_v * (cd0_v / c_sum), rf_v * (cd0_v / c_sum), co_v * (cd0_v / c_sum)) if c_sum > 1.0e-12 else (False, 0.0, 0.0, 0.0)
+    return True, lam_v, rf_v, co_v
+
+
 def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
     """Compute RK4 sub-step counts matching CPU scalar path without NaN/inf int64 casts."""
     finite_mid = xp.where(xp.isfinite(lam_dt), xp.minimum(xp.maximum(lam_dt, 0.0), 192.0), 3.0)
@@ -187,6 +198,10 @@ class LightweightFlight6DoF:
     """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
+        if isinstance(rho, (bool, np.bool_)) or not (math.isfinite(float(rho)) and float(rho) > 0.0):
+            raise ValueError(f"Invalid rho={rho!r}: must be finite non-bool and > 0")
+        if isinstance(gravity, (bool, np.bool_)) or not (math.isfinite(float(gravity)) and float(gravity) > 0.0):
+            raise ValueError(f"Invalid gravity={gravity!r}: must be finite non-bool and > 0")
         self.rho = float(rho)
         self.g = float(gravity)
         self.backend: ComputeBackend = resolve_backend(device)
@@ -285,6 +300,8 @@ class LightweightFlight6DoF:
                         getattr(p_i, "cd0_re_exp", 0.35),
                     )
                 )
+                and bool(getattr(p_i, "valid", True)) and float(p_i.stall_alpha_deg) > 0.0 and float(p_i.cl_max) > 0.0
+                and all(cv is None or (math.isfinite(float(cv)) and float(cv) >= 0.0) for cv in (getattr(p_i, "cd0_lam", None), getattr(p_i, "cd0_re_form", None), getattr(p_i, "cd0_const", None)))
                 and float(p_i.cd0) >= 0.0
                 and float(p_i.induced_k) >= 0.0
                 and abs(float(p_i.static_margin_norm)) <= 5.0
@@ -360,10 +377,11 @@ class LightweightFlight6DoF:
         cn_r_arr = xp.asarray([float(getattr(p, "cn_r", -0.22)) for p in polars], dtype=xp.float64)
         ref_speed_arr = xp.asarray([max(float(getattr(p, "ref_speed_mps", 8.0)), 1.5) for p in polars], dtype=xp.float64)
         cd0_re_exp_arr = xp.asarray([float(getattr(p, "cd0_re_exp", 0.35)) for p in polars], dtype=xp.float64)
-        has_cd0_comp_arr = xp.asarray([getattr(p, "cd0_lam", None) is not None and getattr(p, "cd0_re_form", None) is not None and getattr(p, "cd0_const", None) is not None for p in polars], dtype=bool)
-        cd0_lam_arr = xp.asarray([float(getattr(p, "cd0_lam", 0.0) or 0.0) for p in polars], dtype=xp.float64)
-        cd0_rf_arr = xp.asarray([float(getattr(p, "cd0_re_form", 0.0) or 0.0) for p in polars], dtype=xp.float64)
-        cd0_const_arr = xp.asarray([float(getattr(p, "cd0_const", 0.0) or 0.0) for p in polars], dtype=xp.float64)
+        cd0_comp_resolved = [_resolve_cd0_components(p) for p in polars]
+        has_cd0_comp_arr = xp.asarray([c[0] for c in cd0_comp_resolved], dtype=bool)
+        cd0_lam_arr = xp.asarray([c[1] for c in cd0_comp_resolved], dtype=xp.float64)
+        cd0_rf_arr = xp.asarray([c[2] for c in cd0_comp_resolved], dtype=xp.float64)
+        cd0_const_arr = xp.asarray([c[3] for c in cd0_comp_resolved], dtype=xp.float64)
         sm_norm = np.asarray([p.static_margin_norm for p in polars], dtype=np.float64)
 
         dihedral_rad_np = np.radians(np.asarray([p.dihedral_deg for p in polars], dtype=np.float64))
@@ -840,9 +858,7 @@ class LightweightFlight6DoF:
             inv_st = 1.0 / max(math.radians(45.0) - a_st, 1e-6)
             pkv, pcm = float(getattr(pol, "polhamus_kv", 0.0)), float(getattr(pol, "polhamus_cm_coeff", 0.08))
             ref_v, cd0_e = max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5), float(getattr(pol, "cd0_re_exp", 0.35))
-            _cl_c, _rf_c, _co_c = getattr(pol, "cd0_lam", None), getattr(pol, "cd0_re_form", None), getattr(pol, "cd0_const", None)
-            has_cd0_c = _cl_c is not None and _rf_c is not None and _co_c is not None
-            cd0_l, cd0_rf, cd0_co = (float(_cl_c), float(_rf_c), float(_co_c)) if (_cl_c is not None and _rf_c is not None and _co_c is not None) else (0.0, 0.0, 0.0)
+            has_cd0_c, cd0_l, cd0_rf, cd0_co = _resolve_cd0_components(pol)
             cl_p, cm_q, cm_ad, cn_r = float(getattr(pol, "cl_p", -0.50)), float(getattr(pol, "cm_q", -0.95)), float(getattr(pol, "cm_alpha_dot", -0.20)), float(getattr(pol, "cn_r", -0.22))
             cl_b, cn_b, cy_b, cl_r0, cn_y0 = float(cl_beta_list[i]), float(pol.cn_beta), float(pol.cy_beta), float(pol.cl_roll0), float(pol.cn_yaw0)
             x_ac = cm_a / max(cl_a, 0.2)
