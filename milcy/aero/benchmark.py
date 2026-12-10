@@ -157,9 +157,25 @@ class DeterministicFlightBenchmark:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
-        self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
+        if isinstance(perturbation_weight, bool) or not (math.isfinite(float(perturbation_weight)) and float(perturbation_weight) >= 0.0):
+            raise ValueError(f"Invalid perturbation_weight={perturbation_weight!r}: must be finite non-bool and >= 0")
+        self.perturbation_weight = min(1.0, float(perturbation_weight))
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
+
+    @staticmethod
+    def _validate_geometry(geom: object) -> int:
+        for name in ("mass_kg", "wing_area_m2"):
+            v = getattr(geom, name, None)
+            if isinstance(v, bool) or v is None or not (math.isfinite(float(v)) and float(v) > 0.0):
+                raise ValueError(f"Invalid geometry {name}={v!r}: must be finite and > 0")
+        pa = getattr(geom, "planform_area_m2", None)
+        if pa is not None and (isinstance(pa, bool) or not math.isfinite(float(pa)) or float(pa) < 0.0):
+            raise ValueError(f"Invalid geometry planform_area_m2={pa!r}: must be finite and >= 0")
+        kl = getattr(geom, "keel_layers", None)
+        if isinstance(kl, bool) or kl is None or not math.isfinite(float(kl)) or float(kl) != int(kl) or int(kl) < 1:
+            raise ValueError(f"Invalid geometry keel_layers={kl!r}: must be an integer >= 1")
+        return int(kl)
 
     def build_polar(
         self,
@@ -173,6 +189,7 @@ class DeterministicFlightBenchmark:
         geom = candidate.geometry
         if geom is None:
             raise ValueError("Candidate has no compiled AirframeGeometry")
+        keel_layers = self._validate_geometry(geom)
 
         layout_params = layout if layout is not None else compute_origami_layout_params(candidate.config)
         geom_key = (
@@ -195,7 +212,7 @@ class DeterministicFlightBenchmark:
             float(geom.planform_area_m2 or geom.wing_area_m2),
             float(geom.chord_m),
             float(geom.wingspan_m),
-            int(getattr(geom, "keel_layers", 4) or 4),
+            keel_layers,
         )
         cached = getattr(candidate, "_vlm_polar_cache", None)
         if cached is not None and cached[0] == cache_key:
@@ -225,7 +242,7 @@ class DeterministicFlightBenchmark:
             dihedral_deg=float(layout_params.dihedral),
             n_span=n_span,
             n_chord=n_chord,
-            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            layer_count=keel_layers,
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
                 fold_count=int(layout_params.fold_count),
@@ -318,7 +335,14 @@ class DeterministicFlightBenchmark:
 
         for idx, cand in enumerate(candidates):
             geom = cand.geometry
-            if geom is None or not cand.metadata.get("tier0_valid", False):
+            geom_ok = False
+            if geom is not None and cand.metadata.get("tier0_valid", False):
+                try:
+                    self._validate_geometry(geom)
+                    geom_ok = True
+                except ValueError:
+                    geom_ok = False
+            if geom is None or not geom_ok:
                 res_fail = FlightBenchmarkResult(
                     low_speed=_rejected_metric(self.LOW_SPEED_MPS),
                     mid_speed=_rejected_metric(self.MID_SPEED_MPS),
@@ -544,7 +568,13 @@ class DeterministicFlightBenchmark:
     ) -> FlightBenchmarkResult:
         """Stage 2.5 high-fidelity re-evaluation with finer VLM lattice & speed-specific Re polars."""
         geom = candidate.geometry
-        if geom is None or not candidate.metadata.get("tier0_valid", False):
+        keel_layers_hf = 0
+        if geom is not None and candidate.metadata.get("tier0_valid", False):
+            try:
+                keel_layers_hf = self._validate_geometry(geom)
+            except ValueError:
+                keel_layers_hf = 0
+        if geom is None or keel_layers_hf < 1:
             res_fail = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS),
                 mid_speed=_rejected_metric(self.MID_SPEED_MPS),
@@ -578,7 +608,7 @@ class DeterministicFlightBenchmark:
             speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
             elevon_deg=0.0, dihedral_deg=float(layout_params.dihedral),
             n_span=n_span, n_chord=n_chord,
-            layer_count=int(getattr(geom, "keel_layers", 4) or 4),
+            layer_count=keel_layers_hf,
             nose_thickness_m=folded_nose_thickness_m(
                 paper_gsm=float(candidate.config.paper_gsm),
                 fold_count=int(layout_params.fold_count),

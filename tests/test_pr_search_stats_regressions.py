@@ -203,3 +203,42 @@ def test_t6b_batch_stagnation_scales_with_selected_proposals() -> None:
     assert len(seen_rates) >= 16
     # After 8 failed proposals in batch 1, stagnation_steps == 8 -> adaptive_rate == 1.40x base (vs 1.05x if +1)
     assert seen_rates[8] >= seen_rates[0] * 1.35
+
+
+def test_t6c1_benchmark_and_grid_geometry_and_weight_guards() -> None:
+    """T6c-1: Benchmark rejects invalid perturbation_weight/geometry (no keel_layers or 4); grid rejects non-positive mass/area."""
+    from dataclasses import replace
+
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.search.grid import MAPElitesGridArchive
+
+    for bad_w in (float("nan"), float("inf"), -5.0, True, False):
+        with pytest.raises(ValueError, match="perturbation_weight"):
+            DeterministicFlightBenchmark(device="cpu", perturbation_weight=bad_w)
+    # >1.0 still clamps to 1.0 for ISS-404 compatibility
+    assert DeterministicFlightBenchmark(device="cpu", perturbation_weight=1.5).perturbation_weight == 1.0
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="t6c1-base", include_macro=False)
+    assert cand.geometry is not None
+    res_ok = bench.evaluate(cand)
+    assert res_ok.valid
+
+    for bad_geom in (
+        replace(cand.geometry, mass_kg=0.0),
+        replace(cand.geometry, mass_kg=-0.005),
+        replace(cand.geometry, wing_area_m2=0.0),
+        replace(cand.geometry, wing_area_m2=float("nan")),
+        replace(cand.geometry, planform_area_m2=-0.01),
+        replace(cand.geometry, keel_layers=0),
+        replace(cand.geometry, keel_layers=-2),
+    ):
+        bad_cand = replace(cand, geometry=bad_geom)
+        with pytest.raises(ValueError):
+            bench.build_polar(bad_cand)
+        res_bad = bench.evaluate(bad_cand)
+        assert not res_bad.valid
+        assert MAPElitesGridArchive._is_candidate_valid(replace(cand, geometry=bad_geom)) is False

@@ -118,6 +118,12 @@ class MAPElitesGridArchive:
             keel_layers = float(geom.keel_layers)
             if not (math.isfinite(keel_layers) and keel_layers >= 2.0):
                 return False
+            for _a in (geom.mass_kg, geom.wing_area_m2):
+                if isinstance(_a, bool) or not (math.isfinite(float(_a)) and float(_a) > 0.0):
+                    return False
+            _pa = getattr(geom, "planform_area_m2", None)
+            if _pa is not None and (isinstance(_pa, bool) or not math.isfinite(float(_pa)) or float(_pa) < 0.0):
+                return False
         except (TypeError, ValueError):
             return False
         if not bool(getattr(geom, "thickness_limit_ok", True)):
