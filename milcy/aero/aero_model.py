@@ -15,7 +15,10 @@ import numpy as np
 
 def low_ar_cl_scale(ar: float, low_ar_cl_alpha_blend: float) -> float:
     """Low-AR viscous lift-slope scaling factor matching Helmbold/CFD trend."""
-    ar_safe = max(float(ar), 0.2)
+    ar_f = float(ar)
+    if not math.isfinite(ar_f) or ar_f <= 0.0:
+        return float("nan")
+    ar_safe = max(ar_f, 0.2)
     ratio = 1.0 / (1.0 + 0.34 / (1.0 + (ar_safe / 0.85) ** 2))
     blend = float(low_ar_cl_alpha_blend)
     return (1.0 - blend) + blend * ratio
@@ -23,13 +26,19 @@ def low_ar_cl_scale(ar: float, low_ar_cl_alpha_blend: float) -> float:
 
 def polhamus_kv_effective(ar: float, polhamus_kv: float) -> float:
     """Effective Polhamus leading-edge suction-analogy coefficient K_v(AR)."""
-    ar_safe = max(float(ar), 0.2)
+    ar_f = float(ar)
+    if not math.isfinite(ar_f) or ar_f <= 0.0:
+        return float("nan")
+    ar_safe = max(ar_f, 0.2)
     return float(polhamus_kv) * max(0.0, 1.0 - ar_safe / 3.0)
 
 
 def induced_k_effective(ar: float, oswald_efficiency_cap: float, e_vlm: float) -> float:
     """Effective induced drag factor k = 1 / (pi * e_cap * min(e_vlm, 1.15) * AR)."""
-    ar_safe = max(float(ar), 0.2)
+    ar_f = float(ar)
+    if not math.isfinite(ar_f) or ar_f <= 0.0:
+        return float("nan")
+    ar_safe = max(ar_f, 0.2)
     e_cap = max(0.45, min(0.95, float(oswald_efficiency_cap)))
     e_inviscid = max(0.35, min(1.15, float(e_vlm)))
     return 1.0 / (math.pi * e_cap * e_inviscid * ar_safe)

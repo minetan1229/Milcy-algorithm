@@ -97,8 +97,8 @@ def elastica_cantilever_tip(
         and y is the out-of-plane deflection. z_tip < L due to foreshortening.
     """
     raw_L, raw_ei, w = float(semispan_m), float(ei_nm2), float(uniform_line_load_npm)
-    if not math.isfinite(raw_L) or math.isnan(raw_ei) or math.isnan(w) or raw_ei == float("-inf"):
-        raise ValueError("elastica_cantilever_tip requires finite semispan_m, valid ei_nm2, and non-NaN load")
+    if not math.isfinite(raw_L) or raw_L <= 0.0 or math.isnan(raw_ei) or raw_ei <= 0.0 or math.isnan(w):
+        raise ValueError("elastica_cantilever_tip requires finite positive semispan_m, positive ei_nm2, and finite load")
     L = max(raw_L, 1.0e-6)
     if math.isinf(raw_ei) and raw_ei > 0.0:
         return L, 0.0, 0.0

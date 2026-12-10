@@ -242,3 +242,27 @@ def test_t6c1_benchmark_and_grid_geometry_and_weight_guards() -> None:
         res_bad = bench.evaluate(bad_cand)
         assert not res_bad.valid
         assert MAPElitesGridArchive._is_candidate_valid(replace(cand, geometry=bad_geom)) is False
+
+
+def test_t6c2_aero_model_and_elastica_extreme_boundary_guards() -> None:
+    """T6c-2: aero_model returns NaN on non-positive/non-finite AR; elastica_cantilever_tip rejects <=0 or non-finite inputs."""
+    import math
+
+    from milcy.aero.aero_model import induced_k_effective, low_ar_cl_scale, polhamus_kv_effective
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
+
+    for bad_ar in (0.0, -1.5, float("nan"), float("inf"), float("-inf")):
+        assert math.isnan(low_ar_cl_scale(bad_ar, 0.5))
+        assert math.isnan(polhamus_kv_effective(bad_ar, 1.0))
+        assert math.isnan(induced_k_effective(bad_ar, 0.85, 0.9))
+
+    for L, w, ei in (
+        (0.0, 1.0, 1.0e-3),
+        (-0.1, 1.0, 1.0e-3),
+        (float("inf"), 1.0, 1.0e-3),
+        (0.1, 1.0, 0.0),
+        (0.1, 1.0, -1.0e-3),
+        (0.1, float("nan"), 1.0e-3),
+    ):
+        with pytest.raises(ValueError):
+            elastica_cantilever_tip(L, w, ei)
