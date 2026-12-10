@@ -49,7 +49,7 @@ def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
         if not validate_tier0(cand)[0]:
             continue
         b = engine.benchmark.evaluate_candidate(cand)
-        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0)
+        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0, feasible=b.valid)
         engine.archive.add_candidate(cand)
         if cand.descriptor is not None and b.valid:
             engine._update_island(seeded % engine.num_islands, cand)
@@ -76,10 +76,10 @@ def run_pipeline(
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     cfg = _load_yaml_config(config_path)
-    me_cfg = cfg.get("map_elites", {})
-    bench_cfg = cfg.get("benchmark", {})
-    trim_cfg = cfg.get("trim", {})
-    surr_cfg = cfg.get("surrogate", {})
+    me_cfg = cfg.get("map_elites") or {}
+    bench_cfg = cfg.get("benchmark") or {}
+    trim_cfg = cfg.get("trim") or {}
+    surr_cfg = cfg.get("surrogate") or {}
 
     if grid_bins is not None:
         bins: Tuple[int, int, int] = grid_bins

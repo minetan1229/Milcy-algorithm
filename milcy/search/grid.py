@@ -35,8 +35,18 @@ class MAPElitesGridArchive:
         reject_out_of_bounds: bool = False,
         use_planform_bd: bool = True,
     ) -> None:
-        self.bins = bins
-        self.ranges = ranges
+        if len(bins) != 3 or any(isinstance(b, bool) or int(b) <= 0 for b in bins):
+            raise ValueError(f"bins must be 3 positive integers, got {bins!r}")
+        if len(ranges) != 3:
+            raise ValueError(f"ranges must be 3 (low, high) pairs, got {ranges!r}")
+        norm_ranges = []
+        for low, high in ranges:
+            lo_f, hi_f = float(low), float(high)
+            if not (math.isfinite(lo_f) and math.isfinite(hi_f) and lo_f < hi_f):
+                raise ValueError(f"Each grid range must be finite with low < high, got ({low!r}, {high!r})")
+            norm_ranges.append((lo_f, hi_f))
+        self.bins = (int(bins[0]), int(bins[1]), int(bins[2]))
+        self.ranges = (norm_ranges[0], norm_ranges[1], norm_ranges[2])
         self.min_improvement_eps = float(min_improvement_eps)
         self.reject_out_of_bounds = bool(reject_out_of_bounds)
         self.use_planform_bd = bool(use_planform_bd)

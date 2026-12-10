@@ -61,19 +61,20 @@ class EvaluationMetric:
         """Deterministic hang-time & glide efficiency score with continuous anti-cheat penalties."""
         if self.crashed or self.diverged or self.status not in ("landed", "timeout", "ok", "valid"):
             return 0.0
-        if not (
-            math.isfinite(self.flight_time_s)
-            and math.isfinite(self.max_ld_ratio)
-            and math.isfinite(self.steady_glide_fraction)
-            and math.isfinite(self.stability)
-            and math.isfinite(self.distance_m)
-            and math.isfinite(self.max_altitude_m)
-            and math.isfinite(self.max_abs_roll_deg)
-            and math.isfinite(self.ground_skim_fraction)
-            and math.isfinite(self.speed_mps)
-            and math.isfinite(self.launch_altitude_m)
-            and math.isfinite(self.bounce_count)
-        ):
+        numeric_fields = (
+            self.flight_time_s,
+            self.max_ld_ratio,
+            self.steady_glide_fraction,
+            self.stability,
+            self.distance_m,
+            self.max_altitude_m,
+            self.max_abs_roll_deg,
+            self.ground_skim_fraction,
+            self.speed_mps,
+            self.launch_altitude_m,
+            self.bounce_count,
+        )
+        if any(isinstance(x, bool) or not math.isfinite(x) for x in numeric_fields):
             return 0.0
         if (
             self.flight_time_s <= 0.0
@@ -349,20 +350,39 @@ class ParametricOrigamiConfig:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ParametricOrigamiConfig":
         """Deserialize a ParametricOrigamiConfig from a dict/JSON payload."""
+        def _reject_bool_numerics(section: Mapping[str, Any], bool_fields: frozenset[str], prefix: str) -> None:
+            for k, v in section.items():
+                if k not in bool_fields and isinstance(v, bool):
+                    raise ValueError(f"Numeric field '{prefix}{k}' must not be bool, got {v!r}")
+
         nose_raw = dict(data.get("nose") or {})
+        _reject_bool_numerics(nose_raw, frozenset(), "nose.")
         angles = nose_raw.get("fold_angles_deg")
         if angles is not None:
-            nose_raw["fold_angles_deg"] = tuple(float(x) for x in angles)
+            parsed_angles = []
+            for x in angles:
+                if isinstance(x, bool):
+                    raise ValueError(f"Numeric field 'nose.fold_angles_deg' element must not be bool, got {x!r}")
+                parsed_angles.append(float(x))
+            nose_raw["fold_angles_deg"] = tuple(parsed_angles)
         elif "fold_angles_deg" in nose_raw:
             nose_raw.pop("fold_angles_deg")
         keel_raw = dict(data.get("keel") or {})
+        _reject_bool_numerics(keel_raw, frozenset({"has_lock_fold"}), "keel.")
         wing_raw = dict(data.get("wing") or {})
+        _reject_bool_numerics(wing_raw, frozenset({"has_winglet"}), "wing.")
+        raw_gsm = data.get("paper_gsm", 80.0)
+        raw_grain = data.get("grain_angle_deg", 0.0)
+        if isinstance(raw_gsm, bool):
+            raise ValueError(f"Numeric field 'paper_gsm' must not be bool, got {raw_gsm!r}")
+        if isinstance(raw_grain, bool):
+            raise ValueError(f"Numeric field 'grain_angle_deg' must not be bool, got {raw_grain!r}")
         return cls(
             nose=ParametricNoseSpec(**nose_raw),
             keel=ParametricKeelSpec(**keel_raw),
             wing=ParametricWingSpec(**wing_raw),
-            paper_gsm=float(data.get("paper_gsm", 80.0)),
-            grain_angle_deg=float(data.get("grain_angle_deg", 0.0)),
+            paper_gsm=float(raw_gsm),
+            grain_angle_deg=float(raw_grain),
         )
 
 

@@ -32,15 +32,37 @@ def estimate_analytical_trim_elevon_deg(
     gravity: float = 9.80665,
 ) -> float:
     """Analytically invert Cm(alpha_trim) = 0 at steady-glide CL with CL_delta_e coupling."""
-    s_ref = max(float(getattr(polar, "ref_area_m2", 0.02)), 1.0e-4)
-    cl_alpha = max(float(getattr(polar, "cl_alpha", 2.0)), 0.3)
+    s_ref_raw = float(getattr(polar, "ref_area_m2", 0.02))
+    cl_alpha_raw = float(getattr(polar, "cl_alpha", 2.0))
     cl0 = float(getattr(polar, "cl0", 0.0))
-    cl_max = max(float(getattr(polar, "cl_max", 0.9)), 0.2)
+    cl_max_raw = float(getattr(polar, "cl_max", 0.9))
     cm0 = float(getattr(polar, "cm0", 0.0))
     cm_alpha = float(getattr(polar, "cm_alpha", -0.2))
+    m_val = float(mass_kg)
+    v_val = float(speed_mps)
+    cur_e = float(current_elevon_deg)
+    e_lo, e_hi = float(elevon_bounds[0]), float(elevon_bounds[1])
+    if not (
+        math.isfinite(m_val) and m_val > 0.0
+        and math.isfinite(v_val) and v_val > 0.0
+        and math.isfinite(cur_e)
+        and math.isfinite(e_lo) and math.isfinite(e_hi) and e_lo <= e_hi
+        and math.isfinite(s_ref_raw) and s_ref_raw > 0.0
+        and math.isfinite(cl_alpha_raw) and math.isfinite(cl0)
+        and math.isfinite(cl_max_raw) and math.isfinite(cm0) and math.isfinite(cm_alpha)
+        and math.isfinite(cm_delta_e_per_deg) and math.isfinite(cl_delta_e_per_deg)
+        and math.isfinite(rho) and rho > 0.0
+        and math.isfinite(gravity) and gravity > 0.0
+    ):
+        raise ValueError(
+            "estimate_analytical_trim_elevon_deg requires finite positive mass_kg, speed_mps, and finite polar/control inputs"
+        )
+    s_ref = max(s_ref_raw, 1.0e-4)
+    cl_alpha = max(cl_alpha_raw, 0.3)
+    cl_max = max(cl_max_raw, 0.2)
 
-    q_dyn = 0.5 * rho * max(speed_mps, 1.0) ** 2
-    cl_req = _clamp((max(mass_kg, 1.0e-4) * gravity) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
+    q_dyn = 0.5 * rho * max(v_val, 1.0) ** 2
+    cl_req = _clamp((max(m_val, 1.0e-4) * gravity) / (q_dyn * s_ref), 0.05, 0.85 * cl_max)
     alpha_trim_rad = (cl_req - cl0) / cl_alpha
     cm_at_trim = cm0 + cm_alpha * alpha_trim_rad
     # Coupled control effectiveness accounting for CL_delta_e shift of alpha_trim
@@ -48,7 +70,7 @@ def estimate_analytical_trim_elevon_deg(
     if eff_cm_de < 1.0e-4:
         eff_cm_de = max(cm_delta_e_per_deg, 1.0e-4)
     delta_e = -cm_at_trim / eff_cm_de
-    return _clamp(current_elevon_deg + delta_e, elevon_bounds[0], elevon_bounds[1])
+    return _clamp(cur_e + delta_e, e_lo, e_hi)
 
 
 class NelderMeadTrimOptimizer:
@@ -59,8 +81,8 @@ class NelderMeadTrimOptimizer:
         adapter: Optional[OrigamiAdapter] = None,
         benchmark: Optional[DeterministicFlightBenchmark] = None,
         max_iter: int = 20,
-        elevon_bounds: Tuple[float, float] = (-5.0, 10.0),
-        dihedral_bounds: Tuple[float, float] = (0.0, 10.0),
+        elevon_bounds: Tuple[float, float] = (-4.0, 8.0),
+        dihedral_bounds: Tuple[float, float] = (0.0, 8.0),
         max_restarts: int = 2,
         cost_tol: float = 1.0e-4,
         param_tol: float = 5.0e-2,
@@ -92,8 +114,8 @@ class NelderMeadTrimOptimizer:
         d_lo, d_hi = self.dihedral_bounds
         clamped_e = _clamp(elevon, e_lo, e_hi)
         clamped_d = _clamp(dihedral, d_lo, d_hi)
-        e_viol = abs(elevon - clamped_e) / max(1.0e-6, e_hi - e_lo)
-        d_viol = abs(dihedral - clamped_d) / max(1.0e-6, d_hi - d_lo)
+        e_viol = (abs(elevon - clamped_e) / max(1.0e-6, e_hi - e_lo)) if math.isfinite(elevon) else 10.0
+        d_viol = (abs(dihedral - clamped_d) / max(1.0e-6, d_hi - d_lo)) if math.isfinite(dihedral) else 10.0
         barrier_penalty = 0.05 * (e_viol * e_viol + d_viol * d_viol)
         return clamped_e, clamped_d, barrier_penalty
 
@@ -143,7 +165,7 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
-            return (1.0 + barrier_penalty, (float(elevon), float(dihedral)), cand)
+            return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
         else:

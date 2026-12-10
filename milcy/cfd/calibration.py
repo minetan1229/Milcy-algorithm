@@ -52,8 +52,24 @@ class CFDCalibrationProfile:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "CFDCalibrationProfile":
-        valid_keys = set(cls.__dataclass_fields__.keys())
-        filtered = {k: v for k, v in data.items() if k in valid_keys}
+        if not isinstance(data, dict):
+            raise ValueError(f"CFDCalibrationProfile.from_dict expects a dict, got {type(data).__name__}")
+        str_fields = {"version", "source"}
+        filtered: Dict[str, Any] = {}
+        for k, v in data.items():
+            if k not in cls.__dataclass_fields__:
+                continue
+            if k in str_fields:
+                if not isinstance(v, str):
+                    raise ValueError(f"Field '{k}' must be str, got {type(v).__name__}")
+                filtered[k] = v
+            else:
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"Field '{k}' must be a finite number, got {v!r}")
+                fv = float(v)
+                if not math.isfinite(fv):
+                    raise ValueError(f"Field '{k}' must be finite, got {v!r}")
+                filtered[k] = fv
         return cls(**filtered)
 
 
@@ -82,11 +98,18 @@ class CFDCalibrationPoint:
 
 def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
     """Load CFDCalibrationProfile from JSON, falling back to physics-grounded defaults."""
-    target = Path(path) if path is not None else DEFAULT_CALIBRATION_PATH
-    if not target.exists():
-        return CFDCalibrationProfile()
+    if path is not None:
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"Calibration profile not found: {target}")
+    else:
+        target = DEFAULT_CALIBRATION_PATH
+        if not target.exists():
+            return CFDCalibrationProfile()
     raw = json.loads(target.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
+        if path is not None:
+            raise ValueError(f"Calibration profile JSON must be an object: {target}")
         return CFDCalibrationProfile()
     return CFDCalibrationProfile.from_dict(raw)
 
