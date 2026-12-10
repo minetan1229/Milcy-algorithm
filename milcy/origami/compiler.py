@@ -169,7 +169,18 @@ def validate_crease_pattern_physics(
 ) -> FoldabilityAuditResult:
     """Audit a fold sequence for physical paper-thickness bend limits and flat-foldability."""
     reasons: List[str] = []
-    thickness = paper_thickness_m(paper_gsm)
+    try:
+        thickness = paper_thickness_m(paper_gsm)
+    except ValueError as exc:
+        return FoldabilityAuditResult(
+            flat_foldable_ok=False,
+            thickness_limit_ok=False,
+            kawasaki_max_error_deg=180.0,
+            maekawa_violations=0,
+            required_length_m=float("inf"),
+            available_length_m=0.0,
+            reasons=(str(exc),),
+        )
     n_fc = int(nose_fold_count)
     if n_fc <= 4:
         required_len = gallivan_min_fold_length_m(thickness, n_fc)
