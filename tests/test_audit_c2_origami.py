@@ -123,3 +123,63 @@ def test_t05_planform_area_silhouette_guards_non_finite_vertices() -> None:
     assert planform_area_silhouette([inf_face]) == 0.0
     assert _planform_area_exact([nan_face]) == 0.0
     assert _planform_area_exact([inf_face]) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# T-06: 2.5D kernel asymmetric & negative elevon alignment with 3D mesh
+# ---------------------------------------------------------------------------
+
+def test_t06_asymmetric_opposite_elevon_emits_independent_steps_and_gussets() -> None:
+    from milcy.origami.kernel_25d import compile_macro_origami
+
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+        wing=ParametricWingSpec(elevon_left_deg=6.0, elevon_right_deg=-6.0, has_winglet=True),
+    )
+    macros, fold_steps = compile_macro_origami(cfg)
+    by_name = {m.name: m for m in macros}
+    step_by_label = {str(s.label): s for s in fold_steps}
+
+    # Independent left/right elevon steps matching 3D crease lines and signs
+    assert "elevon_reflex_trim_l" in by_name
+    assert "elevon_reflex_trim_r" in by_name
+    el_l = by_name["elevon_reflex_trim_l"]
+    el_r = by_name["elevon_reflex_trim_r"]
+    assert el_l.fold_type == "asymmetric" and el_r.fold_type == "asymmetric"
+    assert el_l.angle_deg == pytest.approx(6.0) and el_l.mountain is True
+    assert el_r.angle_deg == pytest.approx(6.0) and el_r.mountain is False
+    assert (el_l.line_p0, el_l.line_p1) == step_by_label["elevon_l"].crease_line
+    assert (el_r.line_p0, el_r.line_p1) == step_by_label["elevon_r"].crease_line
+
+    # Independent left (winglet) and right (keel/body_r) gusset steps
+    assert "elevon_gusset_fold_l" in by_name
+    assert "elevon_gusset_fold_r" in by_name
+    gl = by_name["elevon_gusset_fold_l"]
+    gr = by_name["elevon_gusset_fold_r"]
+    assert gl.fold_type == "asymmetric" and gr.fold_type == "asymmetric"
+    assert "ウィングレット後端ガセット" in gl.desc
+    assert "キール後端ガセット" in gr.desc
+    assert gr.mountain is False and gr.angle_deg > 100.0
+
+
+def test_t06_symmetric_negative_elevon_uses_keel_gusset_and_valley_desc() -> None:
+    from milcy.origami.kernel_25d import compile_macro_origami
+
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=4),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.08),
+        wing=ParametricWingSpec(elevon_left_deg=-5.0, elevon_right_deg=-5.0, has_winglet=True),
+    )
+    macros, _ = compile_macro_origami(cfg)
+    by_name = {m.name: m for m in macros}
+    el = by_name["elevon_reflex_trim"]
+    assert el.fold_type == "bilateral_symmetric"
+    assert el.angle_deg == pytest.approx(5.0)
+    assert el.mountain is False
+    assert "下向き" in el.desc or "谷折り" in el.desc
+
+    g = by_name["elevon_gusset_fold"]
+    assert g.fold_type == "bilateral_symmetric"
+    assert "キール後端ガセット" in g.desc
+    assert "ウィングレット後端ガセット" not in g.desc
