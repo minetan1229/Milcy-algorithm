@@ -530,11 +530,27 @@ def refit_from_openfoam_report(
             rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
             if rec is None:
                 raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
-            v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
-                panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
-            )
-            re_val = speed_mps * c_ref / raw_vlm.nu
-            v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            if all(k in rec and rec[k] is not None for k in ("vlm_cl", "vlm_cd", "vlm_cm", "vlm_x_ac_rel")):
+                # Preserve matched-geometry VLM values recorded alongside historical OpenFOAM runs
+                v_cl = float(rec["vlm_cl"])
+                v_cm = float(rec["vlm_cm"])
+                vlm_x_ac_case = float(rec["vlm_x_ac_rel"])
+                ar_raw = rec.get("aspect_ratio", rec.get("ar", ar))
+                ar_case = float(ar_raw) if ar_raw is not None else ar
+                c_ref_raw = rec.get("ref_chord_m", c_ref)
+                c_ref_case = float(c_ref_raw) if c_ref_raw is not None else c_ref
+                re_val = speed_mps * c_ref_case / raw_vlm.nu
+                v_cdi = (v_cl * v_cl) / (math.pi * max(ar_case, 0.2) * 0.95)
+                v_cd0_raw = max(float(rec["vlm_cd"]) - v_cdi, 0.004)
+            else:
+                v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
+                    panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+                )
+                vlm_x_ac_case = vlm_x_ac_rel
+                ar_case = ar
+                c_ref_case = c_ref
+                re_val = speed_mps * c_ref_case / raw_vlm.nu
+                v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
             cfd = {
                 "cl": float(rec["cfd_cl"]),
                 "cd": float(rec["cfd_cd"]),
@@ -543,14 +559,14 @@ def refit_from_openfoam_report(
             }
             pt = build_calibration_point_from_vlm_cfd(
                 candidate_id=cid,
-                ar=ar,
+                ar=ar_case,
                 speed_mps=speed_mps,
                 alpha_deg=alpha_deg,
                 v_cl=v_cl,
                 v_cd0_raw=v_cd0_raw,
                 v_cdi=v_cdi,
                 v_cm=v_cm,
-                vlm_x_ac_rel=vlm_x_ac_rel,
+                vlm_x_ac_rel=vlm_x_ac_case,
                 cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -559,7 +575,7 @@ def refit_from_openfoam_report(
                     fold_count=int(cfg.nose.fold_count),
                     min_thickness_m=thickness_m,
                 ),
-                ref_chord_m=c_ref,
+                ref_chord_m=c_ref_case,
                 require_converged=True,
             )
             if pt is None:
@@ -568,10 +584,10 @@ def refit_from_openfoam_report(
             case_logs.append(
                 {
                     "candidate_id": cid,
-                    "ar": round(ar, 3),
+                    "ar": round(ar_case, 3),
                     "speed_mps": speed_mps,
                     "alpha_deg": alpha_deg,
-                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 6),
+                    "vlm_x_ac_rel": round(vlm_x_ac_case, 6),
                     "vlm_cl": round(v_cl, 6),
                     "cfd_cl": float(rec["cfd_cl"]),
                     "vlm_cd": round(v_cd0_raw + v_cdi, 6),
