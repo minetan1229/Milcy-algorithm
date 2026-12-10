@@ -47,6 +47,33 @@ class CFDCalibrationProfile:
     cl_p_base: float = -0.50
     cn_r_base: float = -0.22
 
+    def __post_init__(self) -> None:
+        numeric_fields = (
+            "low_ar_cl_alpha_blend", "polhamus_kv", "cd0_form_offset", "cd0_layer_drag",
+            "cd0_re_ref", "cd0_re_exp", "oswald_efficiency_cap", "cl0_bias", "cm0_bias",
+            "x_ac_shift_c", "stall_alpha_offset_deg", "cm_q_base", "cl_p_base", "cn_r_base",
+        )
+        for fname in numeric_fields:
+            val = getattr(self, fname)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                raise ValueError(f"CFDCalibrationProfile.{fname} must be a finite number, got {val!r}")
+        if not (0.0 <= self.low_ar_cl_alpha_blend <= 1.0):
+            raise ValueError(f"low_ar_cl_alpha_blend must be in [0, 1], got {self.low_ar_cl_alpha_blend}")
+        if self.polhamus_kv < 0.0:
+            raise ValueError(f"polhamus_kv must be >= 0, got {self.polhamus_kv}")
+        if self.cd0_form_offset < -0.05:
+            raise ValueError(f"cd0_form_offset must be >= -0.05, got {self.cd0_form_offset}")
+        if self.cd0_layer_drag < 0.0:
+            raise ValueError(f"cd0_layer_drag must be >= 0, got {self.cd0_layer_drag}")
+        if self.cd0_re_ref <= 0.0:
+            raise ValueError(f"cd0_re_ref must be > 0, got {self.cd0_re_ref}")
+        if not (0.0 < self.oswald_efficiency_cap <= 1.5):
+            raise ValueError(f"oswald_efficiency_cap must be in (0, 1.5], got {self.oswald_efficiency_cap}")
+        if self.cm_q_base >= 0.0 or self.cl_p_base >= 0.0 or self.cn_r_base >= 0.0:
+            raise ValueError(
+                f"Damping baselines must be negative (cm_q={self.cm_q_base}, cl_p={self.cl_p_base}, cn_r={self.cn_r_base})"
+            )
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -87,7 +114,7 @@ def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfi
         return CFDCalibrationProfile()
     raw = json.loads(target.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        return CFDCalibrationProfile()
+        raise ValueError(f"Malformed CFD calibration JSON in {target}: expected object, got {type(raw).__name__}")
     return CFDCalibrationProfile.from_dict(raw)
 
 

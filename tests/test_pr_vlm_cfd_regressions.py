@@ -152,3 +152,41 @@ def test_vlm_aic_wake_lossless_and_batch_matches_single_alpha() -> None:
         solver._build_wake_matrix(panels_12x6)
     avg_ms = (time.perf_counter() - t0) / 5.0 * 1000.0
     assert avg_ms < 50.0, f"12x6 AIC+wake unexpectedly slow: {avg_ms:.2f}ms"
+
+
+def test_cfd_calibration_profile_rejects_unphysical_and_malformed_values(tmp_path) -> None:
+    """CFDCalibrationProfile and load_calibration_profile must raise ValueError on invalid inputs."""
+    import pytest
+
+    from milcy.cfd.calibration import CFDCalibrationProfile, load_calibration_profile
+
+    # Valid default and repo config must load cleanly
+    assert CFDCalibrationProfile().cm_q_base < 0.0
+    assert load_calibration_profile().oswald_efficiency_cap > 0.0
+
+    # Missing file keeps default fallback
+    assert load_calibration_profile(tmp_path / "does_not_exist.json") == CFDCalibrationProfile()
+
+    # Unphysical bounds, NaN, bool, and string values must raise ValueError
+    invalid_kwargs = [
+        {"cd0_form_offset": -10.0},
+        {"cm_q_base": 100.0},
+        {"cl_p_base": 0.0},
+        {"cn_r_base": 0.5},
+        {"oswald_efficiency_cap": -5.0},
+        {"cd0_re_ref": 0.0},
+        {"polhamus_kv": -0.1},
+        {"polhamus_kv": float("nan")},
+        {"cd0_form_offset": float("inf")},
+        {"polhamus_kv": True},
+        {"cd0_form_offset": "0.02"},
+    ]
+    for kw in invalid_kwargs:
+        with pytest.raises(ValueError):
+            CFDCalibrationProfile(**kw)  # type: ignore[arg-type]
+
+    # Malformed non-dict JSON must raise ValueError instead of silent fallback
+    bad_json = tmp_path / "bad_cal.json"
+    bad_json.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_calibration_profile(bad_json)
