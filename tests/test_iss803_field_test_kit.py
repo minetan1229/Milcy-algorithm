@@ -10,22 +10,12 @@ from pathlib import Path
 from tools.prepare_field_test_kit import (
     CSV_COLUMNS,
     analyze_field_test_results,
-    prepare_field_test_kit,
 )
 
 
-def test_iss803_prepare_field_test_kit_exports_5_pure_80gsm_planes_and_50_rows(tmp_path: Path) -> None:
+def test_iss803_prepare_field_test_kit_exports_5_pure_80gsm_planes_and_50_rows(shared_field_test_kit) -> None:
     """--prepare must export 5 valid pure-80gsm 0g-ballast uncut planes, PNGs, 50-row CSV, and protocol."""
-    kit_dir = tmp_path / "kit"
-    manifest = prepare_field_test_kit(
-        output_dir=kit_dir,
-        iterations=2,
-        seed=42,
-        duration_s=2.0,
-        throws_per_plane=10,
-        dpi=72,
-        render_sheets=True,
-    )
+    kit_dir, manifest = shared_field_test_kit
 
     assert manifest["paper_gsm"] == 80.0
     assert manifest["nose_ballast_g"] == 0.0
@@ -58,20 +48,12 @@ def test_iss803_prepare_field_test_kit_exports_5_pure_80gsm_planes_and_50_rows(t
     assert "100%" in proto
 
 
-def test_iss803_analyze_field_test_results_spearman_mae_rmse_and_dirty_csv_resilience(tmp_path: Path) -> None:
+def test_iss803_analyze_field_test_results_spearman_mae_rmse_and_dirty_csv_resilience(tmp_path: Path, shared_field_test_kit) -> None:
     """--analyze must compute exact Spearman rho / MAE / RMSE and gracefully skip missing or malformed rows."""
-    kit_dir = tmp_path / "kit_analyze"
-    manifest = prepare_field_test_kit(
-        output_dir=kit_dir,
-        iterations=0,
-        seed=42,
-        duration_s=2.0,
-        throws_per_plane=4,
-        render_sheets=False,
-    )
+    kit_dir, manifest = shared_field_test_kit
 
     # Create synthetic CSV with known constant offset (+0.50m distance, +0.20s time) + 3 corrupted rows
-    filled_csv = kit_dir / "filled.csv"
+    filled_csv = tmp_path / "filled.csv"
     with filled_csv.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(list(CSV_COLUMNS))

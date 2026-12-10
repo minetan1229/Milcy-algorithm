@@ -14,7 +14,6 @@ from milcy.aero.flight_6dof import (
     euler_rates_from_body_omega,
 )
 from milcy.aero.vlm import VLMPolar, VLMSolver
-from milcy.cli import run_pipeline
 from milcy.eval.robustness import RobustnessEvaluator
 from milcy.interfaces import AircraftCandidate, ParametricOrigamiConfig, ParametricWingSpec
 from milcy.origami.adapter import OrigamiAdapter
@@ -102,19 +101,11 @@ def test_p1_non_flying_brick_cannot_exploit_robustness() -> None:
     assert rob.overall_robustness_score < 0.20
 
 
-def test_p1_cli_exports_sorted_elites_and_individual_json(tmp_path: Path) -> None:
-    res = run_pipeline(
-        iterations=6,
-        seed=42,
-        output_dir=str(tmp_path),
-        top_k=2,
-        trim_iterations=4,
-        bootstrap_count=3,
-        mcts_iterations=8,
-    )
+def test_p1_cli_exports_sorted_elites_and_individual_json(shared_cli_pipeline_run) -> None:
+    out_dir, res = shared_cli_pipeline_run
     scores = [e["composite_score"] for e in res["top_results"]]
     assert scores == sorted(scores, reverse=True)
-    elite_files = list(tmp_path.glob("elite_rank*.json"))
+    elite_files = list(out_dir.glob("elite_rank*.json"))
     assert len(elite_files) == len(res["top_results"])
 
 
@@ -224,14 +215,11 @@ def test_p1_batch_iterations_respects_mutation_rate_and_updates_islands() -> Non
     assert eng.archive.curiosity != before_curiosity
 
 
-def test_p1_cli_elite_json_matches_tools_schema(tmp_path: Path) -> None:
+def test_p1_cli_elite_json_matches_tools_schema(shared_cli_pipeline_run) -> None:
     import json
 
-    run_pipeline(
-        iterations=4, seed=42, output_dir=str(tmp_path), top_k=1,
-        trim_iterations=2, bootstrap_count=2, mcts_iterations=4, device="cpu",
-    )
-    elite_file = next(tmp_path.glob("elite_rank1_*.json"))
+    out_dir, _ = shared_cli_pipeline_run
+    elite_file = next(out_dir.glob("elite_rank1_*.json"))
     data = json.loads(elite_file.read_text(encoding="utf-8"))
     assert "benchmark" in data and "composite_score" in data["benchmark"]
     assert "geometry" in data
@@ -1569,19 +1557,18 @@ def test_t08_openfoam_cm_tail_std_convergence_gate_and_stl_cli_default(tmp_path:
     assert "default=0.8" in src
 
 
-def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp_path: Path) -> None:
+def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp_path: Path, shared_field_test_kit) -> None:
     """T-09: prepare_field_test_kit --analyze must emit median/IQR/Q25/CVaR20, median Spearman, and design-level MWU; nose_reinforce clipping must not cross main wing."""
     import csv
     from tools.generate_printable_a4 import _clip_nose_crease_segment
-    from tools.prepare_field_test_kit import analyze_field_test_results, prepare_field_test_kit
+    from tools.prepare_field_test_kit import analyze_field_test_results
 
     # 1. Nose reinforce crease clipping must stay within nose band (v >= 1 - nose_length_ratio - 0.05), never crossing down to v=0
     p0, p1 = _clip_nose_crease_segment((0.35, 0.85), (0.20, 0.65), is_left=True, nose_length_ratio=0.30)
     assert min(p0[1], p1[1]) >= 0.60 - 1e-6
 
     # 2. Field test kit analysis must report median/IQR/Q25/CVaR20, median Spearman, and design-level MWU
-    kit_dir = tmp_path / "kit"
-    manifest = prepare_field_test_kit(kit_dir, iterations=2, seed=42, dpi=72)
+    kit_dir, manifest = shared_field_test_kit
     pred_by_id = {p["plane_id"]: float(p["pred_distance_m"]) for p in manifest["planes"]}
     csv_in = kit_dir / "field_test_log_template.csv"
     rows = list(csv.DictReader(csv_in.open("r", encoding="utf-8", newline="")))
@@ -1590,7 +1577,7 @@ def test_t09_field_test_kit_median_quantiles_design_mwu_and_nose_crease_clip(tmp
         r["distance_m"] = f"{d + 0.2:.3f}"
         r["flight_time_s"] = "1.50"
         r["crashed"] = "0"
-    filled = kit_dir / "filled.csv"
+    filled = tmp_path / "filled.csv"
     with filled.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         w.writeheader()
@@ -1648,3 +1635,159 @@ def test_to_g07_exact_inextensible_elastica_foreshortening_z_tip_sq() -> None:
     assert 0.55 <= f_eff < 1.0
     linear_approx = max(0.55, 1.0 - 0.5 * (min(tip_r, 0.9) ** 2))
     assert f_eff < linear_approx
+
+
+def test_iss84_elastica_foreshortening_small_large_and_monotonicity() -> None:
+    """#84: confirm small-deflection (z_tip/L)^2 scaling, bounded large-deflection projection, and monotonic flex scaling."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.interfaces import ParametricOrigamiConfig, ParametricWingSpec
+    from milcy.origami.adapter import OrigamiAdapter
+
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+
+    # 1. Small deflection (stiff wing, low speed): second-order foreshortening close to 1.0
+    stiff_cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.60, has_winglet=False), paper_gsm=160.0),
+        candidate_id="iss84-small",
+    )
+    stiff_pol = bench.build_polar(stiff_cand, speed_mps=4.0)
+    tip_s, dih_s, _, f_small = bench.compute_aeroelastic_flex_detailed(stiff_cand, stiff_pol, speed_mps=4.0)
+    assert 0.0 <= tip_s < 0.10
+    assert 0.98 < f_small <= 1.0
+
+    # 2. Large deflection / buckling (thin wing, high speed): bounded projection at floor 0.55
+    flex_cand = adapter.compile_candidate(
+        ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.80, has_winglet=False), paper_gsm=45.0),
+        candidate_id="iss84-large",
+    )
+    flex_pol = bench.build_polar(flex_cand, speed_mps=10.0)
+    tip_l, dih_l, _, f_large = bench.compute_aeroelastic_flex_detailed(flex_cand, flex_pol, speed_mps=16.0)
+    assert tip_l > tip_s
+    assert dih_l >= dih_s
+    assert 0.55 <= f_large < f_small
+
+    # 3. Monotonic induced-drag scaling (1/f_eff) and effective dihedral shift across decreasing paper stiffness
+    prev_dih = -1.0
+    prev_inv_f = 0.0
+    for gsm in (160.0, 100.0, 80.0, 60.0):
+        cand = adapter.compile_candidate(
+            ParametricOrigamiConfig(wing=ParametricWingSpec(wingspan_ratio=0.72, has_winglet=False), paper_gsm=gsm),
+            candidate_id=f"iss84-gsm-{int(gsm)}",
+        )
+        pol = bench.build_polar(cand, speed_mps=8.0)
+        _, dih, _, f_eff = bench.compute_aeroelastic_flex_detailed(cand, pol, speed_mps=10.0)
+        assert 0.55 <= f_eff <= 1.0
+        inv_f = 1.0 / f_eff
+        assert dih >= prev_dih - 1e-9
+        assert inv_f >= prev_inv_f - 1e-9
+        prev_dih = dih
+        prev_inv_f = inv_f
+
+
+def test_iss112_componentwise_cd0_re_scaling_and_ref_wide_glider_box() -> None:
+    """#112: 6DoF cd0_dyn must scale laminar (Re^-0.5), form (Re^-exp), and pressure (Re^0) components separately with scalar/vec parity, and ref_wide_glider must fit the [3, 5] search box."""
+    import random
+    import pytest
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+    from milcy.aero.vlm import VLMPolar
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+    from tools.run_paper_benchmarks import _sample_uniform_random_config, reference_hand_designs
+
+    # 1. VLM populates component-wise cd0 fields summing to cd0
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss112-vlm")
+    pol = bench.build_polar(cand, speed_mps=8.0)
+    assert pol.cd0_lam is not None and pol.cd0_re_form is not None and pol.cd0_const is not None
+    assert max(pol.cd0_lam + pol.cd0_re_form + pol.cd0_const, 0.008) == pytest.approx(pol.cd0, rel=1e-9, abs=1e-9)
+
+    # 2. Pure laminar (Re^-0.5) vs pure pressure (Re^0) at low launch speed (4 m/s < ref 10 m/s)
+    base_kw = dict(
+        cl0=0.05, cl_alpha=2.2, cm0=0.03, cm_alpha=-0.25, cd0=0.04, induced_k=0.35,
+        cl_max=0.95, stall_alpha_deg=18.0, panel_count=32, ref_area_m2=0.025,
+        ref_chord_m=0.14, ref_span_m=0.18, static_margin_norm=0.25,
+        ref_speed_mps=10.0, cd0_re_exp=0.35,
+    )
+    pol_lam = VLMPolar(**base_kw, cd0_lam=0.04, cd0_re_form=0.0, cd0_const=0.0)
+    pol_const = VLMPolar(**base_kw, cd0_lam=0.0, cd0_re_form=0.0, cd0_const=0.04)
+    sim_vec = LightweightFlight6DoF(device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+    res_vec = sim_vec.simulate_batch(
+        [pol_lam, pol_const], [0.005, 0.005], [4.0, 4.0],
+        duration_s=2.0, dt=0.002,
+    )
+    sim_sca = LightweightFlight6DoF(device="cpu")
+    sim_sca._SCALAR_FASTPATH_MAX_BATCH = 64
+    res_sca = sim_sca.simulate_batch(
+        [pol_lam, pol_const], [0.005, 0.005], [4.0, 4.0],
+        duration_s=2.0, dt=0.002,
+    )
+    # Re^0 pressure-only polar does not suffer Re^-0.5 low-speed drag increase, so it flies farther
+    assert res_sca[1].distance_m > res_sca[0].distance_m + 0.05
+    for r_v, r_s in zip(res_vec, res_sca):
+        assert r_v.distance_m == pytest.approx(r_s.distance_m, abs=1e-9)
+        assert r_v.flight_time_s == pytest.approx(r_s.flight_time_s, abs=1e-9)
+
+    # 3. ref_wide_glider and uniform sampler align with [3, 5] search box
+    designs = reference_hand_designs()
+    rwg = designs["ref_wide_glider"]
+    assert 3 <= rwg.nose.fold_count <= 5
+    cand_rwg = adapter.compile_candidate(rwg, candidate_id="ref_wide_glider")
+    ok, reasons = validate_tier0(cand_rwg)
+    assert ok is True, f"ref_wide_glider failed Tier 0: {reasons}"
+    rng = random.Random(123)
+    for _ in range(40):
+        cfg = _sample_uniform_random_config(rng)
+        assert 3 <= cfg.nose.fold_count <= 5
+
+
+def test_iss96_vlm_grid_convergence_artifact_and_stage_grid_ssot() -> None:
+    """#96: docs/data/vlm_grid_convergence.json must archive 8x4..24x12 sweep across 3 refs + 10 elites with rho >= 0.95 threshold identification and Stage 2/4 SSOT."""
+    import json
+    import math
+    from pathlib import Path
+    from milcy.eval.robustness import STAGE4_DEFAULT_N_CHORD, STAGE4_DEFAULT_N_SPAN
+    from tools.run_vlm_grid_convergence import spearman_rho
+
+    repo_root = Path(__file__).resolve().parents[1]
+    artifact = repo_root / "docs" / "data" / "vlm_grid_convergence.json"
+    assert artifact.exists(), "docs/data/vlm_grid_convergence.json is missing"
+    data = json.loads(artifact.read_text(encoding="utf-8"))
+
+    assert data["issue"] == "#96"
+    assert data["grids"] == ["8x4", "12x6", "16x8", "20x10", "24x12"]
+    assert data["reference_grid"] == "24x12"
+    assert data["reference_count"] == 3
+    assert data["elite_count"] == 10
+    assert data["airframe_count"] == 13
+    assert data["stage_grid_ssot"]["stage4_default"] == f"{STAGE4_DEFAULT_N_SPAN}x{STAGE4_DEFAULT_N_CHORD}"
+
+    required_metrics = ("CL", "CD", "Cm", "SM", "distance_m", "robustness_score")
+    for g in data["grids"]:
+        rows = data["results_by_grid"][g]
+        assert len(rows) == 13
+        for row in rows:
+            for k in required_metrics:
+                assert math.isfinite(float(row[k])), f"Non-finite {k} in {g}/{row['airframe_id']}"
+        corrs = data["rank_correlations_vs_reference"][g]
+        for k in required_metrics:
+            assert -1.0 <= float(corrs[k]) <= 1.0 + 1e-9
+
+    assert data["min_resolution_achieving_threshold"]["flight_and_robustness"] in data["grids"]
+    for k in required_metrics:
+        assert data["min_resolution_achieving_threshold"]["per_metric"][k] in data["grids"]
+    # Tie-aware Spearman helper sanity check
+    assert spearman_rho([1.0, 2.0, 2.0, 4.0], [1.0, 2.0, 2.0, 4.0]) == 1.0
+
+
+def test_iss113_shared_e2e_fixtures_preserve_artifacts(shared_cli_pipeline_run, shared_field_test_kit) -> None:
+    """#113: session-scoped E2E fixtures must expose complete CLI pipeline and field-test-kit outputs without duplication."""
+    out_dir, res = shared_cli_pipeline_run
+    kit_dir, manifest = shared_field_test_kit
+    assert (out_dir / "summary.json").exists()
+    assert len(res["top_results"]) >= 1
+    assert (kit_dir / "manifest.json").exists()
+    assert len(manifest["planes"]) == 5

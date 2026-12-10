@@ -2,22 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-from milcy.cli import run_pipeline
 
 
-def test_end_to_end_milcy_pipeline(tmp_path: Path) -> None:
-    out_dir = tmp_path / "milcy_out"
-    res = run_pipeline(
-        iterations=6,
-        seed=42,
-        output_dir=str(out_dir),
-        top_k=2,
-        trim_iterations=4,
-        bootstrap_count=3,
-        mcts_iterations=8,
-    )
+def test_end_to_end_milcy_pipeline(shared_cli_pipeline_run) -> None:
+    out_dir, res = shared_cli_pipeline_run
     assert res["archive_elites"] >= 1
     assert len(res["top_results"]) >= 1
     top0 = res["top_results"][0]
