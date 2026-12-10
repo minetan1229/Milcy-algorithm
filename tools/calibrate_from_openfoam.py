@@ -479,8 +479,17 @@ def refit_from_openfoam_report(
     report_path: Path,
     output_report_path: Optional[Path] = None,
     write_config: bool = True,
+    *,
+    preserve_recorded_vlm: bool = True,
+    allow_mixed_geometry_overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths using current HEAD VLM."""
+    """Deterministically refit CFDCalibrationProfile against stored OpenFOAM CFD truths.
+
+    By default (`preserve_recorded_vlm=True`), preserves each recorded case's historical VLM
+    predictions so legacy geometries are never paired with mismatched current-HEAD 0g VLM, and
+    blocks overwriting `config/cfd_calibration.json` when mixed-geometry drift is detected unless
+    `allow_mixed_geometry_overwrite=True`.
+    """
     existing = json.loads(report_path.read_text(encoding="utf-8"))
     thickness_m = float(existing.get("thickness_m", 0.0008))
     end_time = int(existing.get("end_time", 250))
@@ -530,11 +539,28 @@ def refit_from_openfoam_report(
             rec = case_lookup.get((cid, float(speed_mps), float(alpha_deg)))
             if rec is None:
                 raise KeyError(f"Missing OpenFOAM case ({cid}, {speed_mps}, {alpha_deg}) in {report_path}")
-            v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
-                panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
-            )
+            rec_ar = float(rec.get("ar", ar))
+            if abs(rec_ar - ar) > 0.02 and write_config and not allow_mixed_geometry_overwrite:
+                raise ValueError(
+                    f"Mixed-geometry drift detected for {cid} (recorded AR={rec_ar:.3f} vs current AR={ar:.3f}); "
+                    "refusing to overwrite production config/cfd_calibration.json without allow_mixed_geometry_overwrite=True."
+                )
             re_val = speed_mps * c_ref / raw_vlm.nu
-            v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+            if preserve_recorded_vlm and all(k in rec for k in ("vlm_cl", "vlm_cd", "vlm_cm")):
+                v_cl = float(rec["vlm_cl"])
+                v_cm = float(rec["vlm_cm"])
+                v_cd_rec = float(rec["vlm_cd"])
+                v_cdi = (v_cl * v_cl) / max(math.pi * max(rec_ar, 0.2) * 0.95, 1.0e-6)
+                v_cd0_raw = max(v_cd_rec - v_cdi, 0.0)
+                case_x_ac_rel = float(rec.get("vlm_x_ac_rel", vlm_x_ac_rel))
+                case_ar = rec_ar
+            else:
+                v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
+                    panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
+                )
+                v_cd0_raw = 2.0 * (1.328 / (re_val ** 0.5)) * wet_ratio
+                case_x_ac_rel = vlm_x_ac_rel
+                case_ar = ar
             cfd = {
                 "cl": float(rec["cfd_cl"]),
                 "cd": float(rec["cfd_cd"]),
@@ -543,14 +569,14 @@ def refit_from_openfoam_report(
             }
             pt = build_calibration_point_from_vlm_cfd(
                 candidate_id=cid,
-                ar=ar,
+                ar=case_ar,
                 speed_mps=speed_mps,
                 alpha_deg=alpha_deg,
                 v_cl=v_cl,
                 v_cd0_raw=v_cd0_raw,
                 v_cdi=v_cdi,
                 v_cm=v_cm,
-                vlm_x_ac_rel=vlm_x_ac_rel,
+                vlm_x_ac_rel=case_x_ac_rel,
                 cfd=cfd,
                 reynolds=re_val,
                 layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -568,10 +594,10 @@ def refit_from_openfoam_report(
             case_logs.append(
                 {
                     "candidate_id": cid,
-                    "ar": round(ar, 3),
+                    "ar": round(case_ar, 3),
                     "speed_mps": speed_mps,
                     "alpha_deg": alpha_deg,
-                    "vlm_x_ac_rel": round(vlm_x_ac_rel, 6),
+                    "vlm_x_ac_rel": round(case_x_ac_rel, 6),
                     "vlm_cl": round(v_cl, 6),
                     "cfd_cl": float(rec["cfd_cl"]),
                     "vlm_cd": round(v_cd0_raw + v_cdi, 6),

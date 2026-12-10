@@ -406,8 +406,8 @@
       "p_used": 2.0,
       "Fs": 3.0,
       "rel_diff_med_fine_pct": 3.5781,
-      "extrapolated_fine": 0.031089,
-      "gci_fine_pct": 9.6986
+      "extrapolated_fine": null,
+      "gci_fine_pct": null
     },
     "cm_pitch": {
       "coarse": -0.01746454463492063,
