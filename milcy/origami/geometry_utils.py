@@ -496,15 +496,3 @@ def _planform_area_grid(faces: Sequence[Any], grid_size: int = 600) -> float:
         sub_cov |= inside
     return float(np.count_nonzero(covered)) * dx * dz
 
-
-def _point_in_polygon_2d(x: float, y: float, poly: Sequence[Tuple[float, float]]) -> bool:
-    """Even-odd rule point-in-polygon test."""
-    inside = False
-    n = len(poly)
-    for i in range(n):
-        x1, y1 = poly[i]
-        x2, y2 = poly[(i + 1) % n]
-        if ((y1 > y) != (y2 > y)) and (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1):
-            inside = not inside
-    return inside
-
