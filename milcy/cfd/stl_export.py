@@ -242,6 +242,8 @@ def export_faces_to_stl(
                     stride = max(0.0, min(0.9 * face_t, (total_t - face_t) / float(n_stack - 1)))
                     n_ref = entries[0][1]
                     mid_d = float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
+                    if bkey == (0, 0, 20, 0) and abs(mid_d) < 0.001:
+                        mid_d = 0.0
                     for idx, (pts_k, n_canon, _) in enumerate(entries):
                         cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
                         target_offset = (idx - 0.5 * (n_stack - 1)) * stride

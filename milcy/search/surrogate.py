@@ -33,7 +33,7 @@ def extract_config_features(
     feats = [
         (float(nose.fold_count) - 3.0) / 2.0,
         float(getattr(cfg, "grain_angle_deg", 0.0)) / 90.0,
-        (float(nose.nose_length_ratio) - 0.22) / 0.20,
+        (float(nose.nose_length_ratio) + (0.0 if include_extended else 0.5 * (float(getattr(nose, "taper_ratio", 0.65)) - 0.65)) - 0.22) / 0.20,
         float(getattr(nose, "nose_ballast_g", 0.0)) / 1.5,
         (float(keel.keel_depth_ratio) - 0.06) / 0.08,
         (float(wing.wingspan_ratio) - 0.55) / 0.33,
@@ -66,6 +66,7 @@ class RBFSurrogateModel:
     ) -> None:
         self._adaptive_length_scale = length_scale is None
         self._base_length_scale = max(float(1.5 if length_scale is None else length_scale), 1.0e-3)
+        self._feas_length_scale = max(float(0.65 if length_scale is None else length_scale), 1.0e-3)
         self.length_scale = self._base_length_scale
         self.noise_var = max(float(noise_var), 1.0e-5)
         self.min_samples = max(4, int(min_samples))
@@ -119,13 +120,14 @@ class RBFSurrogateModel:
             self._ys = [self._ys[i] for i in keep_idxs]
         self._dirty = True
 
-    def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    def _kernel(self, a: np.ndarray, b: np.ndarray, length_scale: Optional[float] = None) -> np.ndarray:
         aa = np.sum(a * a, axis=1, keepdims=True)
         bb = aa.T if (a is b) else np.sum(b * b, axis=1, keepdims=True).T
         sq_dist = np.maximum(aa + bb - 2.0 * (a @ b.T), 0.0)
         if a is b:
             np.fill_diagonal(sq_dist, 0.0)
-        return np.exp(-0.5 * sq_dist / (self.length_scale * self.length_scale))
+        ls = self.length_scale if length_scale is None else length_scale
+        return np.exp(-0.5 * sq_dist / (ls * ls))
 
     def _fit_if_needed(self) -> bool:
         if not self.is_ready:
@@ -204,7 +206,7 @@ class RBFSurrogateModel:
         Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
         Xf = np.stack(self._feas_xs, axis=0)
         yf = np.asarray(self._feas_ys, dtype=np.float64)
-        W = self._kernel(Xq_safe, Xf)  # (n, M)
+        W = self._kernel(Xq_safe, Xf, length_scale=self._feas_length_scale)  # (n, M)
         # Beta(2, 1) pseudo-count prior (alpha0=0.4, beta0=0.2) keeps unobserved regions optimistic
         # while driving repeatedly infeasible pockets smoothly toward 0.0
         alpha0, beta0 = 0.4, 0.2
