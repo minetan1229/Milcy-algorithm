@@ -36,6 +36,7 @@ def main() -> None:
     parser.add_argument("--alpha", type=float, default=4.0)
     parser.add_argument("--beta", type=float, default=0.0)
     parser.add_argument("--solver", type=str, default="simpleFoam", choices=["simpleFoam", "pimpleFoam"])
+    parser.add_argument("--csg-union", action="store_true", help="Boolean-union prisms into a single watertight 2-manifold STL via manifold3d")
     args = parser.parse_args()
 
     if args.elite_json:
@@ -47,7 +48,7 @@ def main() -> None:
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
     assert cand.geometry is not None
     out_dir = Path(args.output_dir)
-    stl_path, meta_path = export_candidate_to_stl(cand, out_dir, thickness_m=args.thickness_mm * 1.0e-3)
+    stl_path, meta_path = export_candidate_to_stl(cand, out_dir, thickness_m=args.thickness_mm * 1.0e-3, csg_union=bool(args.csg_union))
     case_dir = generate_openfoam_case(
         stl_path=stl_path,
         case_dir=out_dir / f"of_{args.solver}_a{args.alpha:+.1f}_u{args.speed:.1f}",

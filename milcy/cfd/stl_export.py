@@ -136,18 +136,72 @@ def _coplanar_2d_overlap(pts_a: np.ndarray, pts_b: np.ndarray, n: np.ndarray, ep
     return True
 
 
+
+def _csg_union_prisms(
+    prism_groups: Sequence[List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]],
+) -> Optional[Tuple[List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]], Dict[str, Any]]]:
+    """Boolean-union closed thin-shell prisms into a single watertight 2-manifold via optional manifold3d."""
+    try:
+        import manifold3d as m3d  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+
+    manifolds: List[Any] = []
+    for tris in prism_groups:
+        if not tris:
+            continue
+        vmap: Dict[Tuple[int, int, int], int] = {}
+        verts: List[List[float]] = []
+        f_idx: List[List[int]] = []
+        for _, v0, v1, v2 in tris:
+            idx3: List[int] = []
+            for v in (v0, v1, v2):
+                k = (round(float(v[0]) * 1e7), round(float(v[1]) * 1e7), round(float(v[2]) * 1e7))
+                if k not in vmap:
+                    vmap[k] = len(verts)
+                    verts.append([float(v[0]), float(v[1]), float(v[2])])
+                idx3.append(vmap[k])
+            if len(set(idx3)) == 3:
+                f_idx.append(idx3)
+        if not f_idx:
+            continue
+        v_arr = np.asarray(verts, dtype=np.float32)
+        f_arr = np.asarray(f_idx, dtype=np.uint32)
+        m = m3d.Manifold(m3d.Mesh(vert_properties=v_arr, tri_verts=f_arr))
+        if m.status() == m3d.Error.NoError and not m.is_empty():
+            if float(m.volume()) < 0.0:
+                m = m3d.Manifold(m3d.Mesh(vert_properties=v_arr, tri_verts=f_arr[:, [0, 2, 1]]))
+            manifolds.append(m)
+    if not manifolds:
+        return None
+    union = m3d.Manifold.batch_boolean(manifolds, m3d.OpType.Add)
+    if union.status() != m3d.Error.NoError or union.is_empty():
+        return None
+    mesh = union.to_mesh()
+    vp = np.asarray(mesh.vert_properties, dtype=float)[:, :3]
+    tv = np.asarray(mesh.tri_verts, dtype=int)
+    out_tris = [(_unit_normal(vp[i0], vp[i1], vp[i2]), vp[i0], vp[i1], vp[i2]) for i0, i1, i2 in tv]
+    return out_tris, {
+        "csg_union_used": True, "watertight_2manifold": True,
+        "manifold_genus": int(union.genus()), "volume_m3": float(union.volume()),
+        "surface_area_m2": float(union.surface_area()), "component_count": int(len(union.decompose())),
+    }
+
+
 def export_faces_to_stl(
     faces: Sequence[object],
     out_stl_path: Path,
     thickness_m: float = 0.0012,
     solid_name: str = "milcy_origami",
     nose_thickness_m: Optional[float] = None,
+    csg_union: bool = False,
+    strict_csg: bool = False,
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII overlapping thin-shell closed-prism STL (non-single-manifold) with coplanar layer separation."""
     thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
     if nose_thickness_m is not None:
         nose_thickness_m = _validate_positive_thickness(nose_thickness_m, "nose_thickness_m")
-    all_tris: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    prism_groups: List[List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = []
     # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
     # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,
     # while overlapping stacks (e.g. folded nose/keel) are partitioned symmetrically to nose_thickness_m.
@@ -193,7 +247,7 @@ def export_faces_to_stl(
     if nose_thickness_m is not None and (not math.isfinite(float(nose_thickness_m)) or float(nose_thickness_m) <= 0.0):
         raise ValueError(f"nose_thickness_m must be finite and > 0, got {nose_thickness_m!r}")
     base_t = max(float(thickness_m), 1.0e-4)
-    layer_sep = max(1.05 * base_t, 0.00018)
+    layer_sep = (0.85 * base_t) if csg_union else max(1.05 * base_t, 0.00018)
     for bkey, raw_entries in bucket_entries.items():
         if bkey == (0, 0, 20, 0):
             clusters = [[(e[0], e[1], e[2]) for e in raw_entries]]
@@ -238,7 +292,7 @@ def export_faces_to_stl(
                 total_t = max(base_t, float(nose_thickness_m))
                 if n_stack == 1:
                     pts_0, _, _ = entries[0]
-                    all_tris.extend(_polygon_to_shell_triangles(pts_0.tolist(), thickness_m=total_t))
+                    prism_groups.append(_polygon_to_shell_triangles(pts_0.tolist(), thickness_m=total_t))
                 else:
                     # Partition total physical stack thickness continuously (stride <= 0.9*face_t)
                     # so stacked nose/keel layers form a gap-free solid envelope for snappyHexMesh
@@ -251,15 +305,24 @@ def export_faces_to_stl(
                         target_offset = (idx - 0.5 * (n_stack - 1)) * stride
                         shift = (mid_d - cur_d) + target_offset
                         pts_shifted = pts_k + shift * n_canon[None, :]
-                        all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=face_t))
+                        prism_groups.append(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=face_t))
             else:
                 for idx, (pts_k, n_canon, _) in enumerate(entries):
                     offset = (idx - 0.5 * (n_stack - 1)) * layer_sep if n_stack > 1 else 0.0
                     pts_shifted = pts_k + offset * n_canon[None, :] if offset != 0.0 else pts_k
-                    all_tris.extend(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=base_t))
+                    prism_groups.append(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=base_t))
 
+    all_tris = [tri for grp in prism_groups for tri in grp]
     if not all_tris:
         raise ValueError("No valid folded faces available to export to STL")
+
+    csg_meta: Dict[str, Any] = {"csg_union_used": False, "watertight_2manifold": False}
+    if csg_union:
+        csg_res = _csg_union_prisms(prism_groups)
+        if csg_res is not None:
+            all_tris, csg_meta = csg_res
+        elif strict_csg:
+            raise RuntimeError("CSG boolean union requested with strict_csg=True, but manifold3d union failed or is unavailable")
 
     out_path = Path(out_stl_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -287,6 +350,7 @@ def export_faces_to_stl(
         "nose_thickness_m": max(base_t, float(nose_thickness_m)) if nose_thickness_m is not None else float(base_t),
         "bbox_min_m": [float(x) for x in bbox_min],
         "bbox_max_m": [float(x) for x in bbox_max],
+        **csg_meta,
     }
 
 
@@ -294,6 +358,8 @@ def export_candidate_to_stl(
     candidate: AircraftCandidate,
     out_dir: Path,
     thickness_m: float = 0.0008,
+    csg_union: bool = False,
+    strict_csg: bool = False,
 ) -> Tuple[Path, Path]:
     """Export an AircraftCandidate to `<cid>.stl` and `case_meta.json` for CFD."""
     thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
@@ -332,6 +398,8 @@ def export_candidate_to_stl(
         thickness_m=thickness_m,
         solid_name=candidate.candidate_id.replace("-", "_"),
         nose_thickness_m=nose_t,
+        csg_union=csg_union,
+        strict_csg=strict_csg,
     )
 
     meta_path = out_root / "case_meta.json"
