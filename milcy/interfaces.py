@@ -88,6 +88,9 @@ class EvaluationMetric:
             return 0.0
         if self.max_altitude_m > (float(self.launch_altitude_m) + (float(self.speed_mps) ** 2) / (2.0 * 9.80665) + 0.5):
             return 0.0
+        v_max_windless = math.sqrt(float(self.speed_mps) ** 2 + 2.0 * 9.80665 * float(self.launch_altitude_m)) + 0.5
+        if (float(self.distance_m) / float(self.flight_time_s)) > v_max_windless:
+            return 0.0
 
         ld_clamped = max(0.0, min(self.max_ld_ratio, 40.0))
         # Total specific energy height h_E = h0 + v0^2 / (2g) prevents launch-KE L/D inflation
