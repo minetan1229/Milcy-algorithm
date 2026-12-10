@@ -21,6 +21,7 @@ import numpy as np
 
 from milcy.aero.aero_model import evaluate_attached_aero
 from milcy.aero.backend import ComputeBackend, resolve_backend
+from milcy.aero.flight_6dof_c99 import run_c99_scalar_batch
 from milcy.aero.vlm import VLMPolar
 
 
@@ -182,6 +183,7 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
 
 class LightweightFlight6DoF:
     _SCALAR_FASTPATH_MAX_BATCH: int = 128
+    _USE_C99_KERNEL: bool = True
     """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
@@ -775,6 +777,31 @@ class LightweightFlight6DoF:
         return summaries
 
     def _simulate_batch_cpu_scalar(self, B: int, steps: int, dt: float, polars: Sequence[VLMPolar], masses_kg: Sequence[float], cl_beta_list: Sequence[float], I_mat_np: np.ndarray, I_inv_np: np.ndarray, y0_np: np.ndarray, winds: Sequence[Tuple[float, float, float]], gusts: Sequence[float], alts: Sequence[float], rolls: Sequence[float], sm_norm: np.ndarray, gs1_np: np.ndarray, gs2_np: np.ndarray, gst_np: np.ndarray, rg_np: np.ndarray, noise_np: Optional[np.ndarray]) -> List[FlightSummary]:
+        if self._USE_C99_KERNEL:
+            c99_out = run_c99_scalar_batch(
+                B=B, steps=steps, dt=dt, rho=self.rho, g=self.g,
+                polars=polars, masses_kg=masses_kg, cl_beta_list=cl_beta_list,
+                I_mat_np=I_mat_np, I_inv_np=I_inv_np, y0_np=y0_np,
+                winds=winds, gusts=gusts, alts=alts, rolls=rolls,
+                gs1_np=gs1_np, gs2_np=gs2_np, gst_np=gst_np, rg_np=rg_np, noise_np=noise_np,
+            )
+            if c99_out is not None:
+                out_f, out_i = c99_out
+                c99_summaries: List[FlightSummary] = []
+                for i in range(B):
+                    ft, px_f, pz_f, m_alt, m_roll, s_ld = (float(out_f[i, j]) for j in range(6))
+                    st_s, sk_s, tot_s_i, lnd, crs, div = (int(out_i[i, j]) for j in range(6))
+                    s_frac = st_s / float(tot_s_i or 1)
+                    raw_s = 0.5 * float(sm_norm[i]) + 0.3 * s_frac + 0.2 * max(0.0, 1.0 - m_roll / 90.0)
+                    c99_summaries.append(FlightSummary(
+                        flight_time_s=ft, distance_m=math.hypot(px_f, pz_f), max_altitude_m=m_alt,
+                        max_ld_ratio=(s_ld / st_s if st_s > 0 else 0.0), steady_glide_fraction=s_frac,
+                        stability=(max(0.0, min(1.0, raw_s)) if math.isfinite(raw_s) else 0.0),
+                        max_abs_roll_deg=m_roll, ground_skim_fraction=sk_s / float(tot_s_i or 1),
+                        landed=bool(lnd), crashed=bool(crs), diverged=bool(div),
+                        status=("diverged" if div else ("crashed" if crs else ("landed" if lnd else "timeout"))),
+                    ))
+                return c99_summaries
         sqrt, sin, cos, tan, atan2, asin, exp, ceil, isfinite, isnan, fabs = math.sqrt, math.sin, math.cos, math.tan, math.atan2, math.asin, math.exp, math.ceil, math.isfinite, math.isnan, math.fabs
         rho, g, deg_per_rad, d_c1, d_c2 = self.rho, self.g, 180.0 / math.pi, math.sqrt(1.5), (1.0 - math.sqrt(3.0)) / math.sqrt(2.0)
         summaries: List[FlightSummary] = []
