@@ -18,7 +18,7 @@ Navigation Guide:
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -77,6 +77,38 @@ class VLMPolar:
     polhamus_cm_coeff: float = 0.08  # Leading-edge vortex pitch-moment coupling dCm/dCL_vortex
     cm_alpha_dot: float = -0.20      # Unsteady downwash-lag pitch damping derivative
     valid: bool = True         # False for degenerate non-lifting meshes
+
+    def _cd0_floored(self, lam: float, rf: float, co: float, ref_speed_mps: Optional[float] = None) -> "VLMPolar":
+        s = lam + rf + co
+        if s < 0.008:
+            lam, rf, co = ((lam * (0.008 / s), rf * (0.008 / s), co * (0.008 / s)) if s > 1.0e-12 else (0.0, 0.0, 0.008))
+            s = 0.008
+        spd = self.ref_speed_mps if ref_speed_mps is None else ref_speed_mps
+        return replace(self, cd0=s, cd0_lam=lam, cd0_re_form=rf, cd0_const=co, ref_speed_mps=spd)
+
+    def with_speed_rescaled_cd0(self, target_speed_mps: float) -> "VLMPolar":
+        v_tgt = max(float(target_speed_mps), 1.0)
+        ratio = max(float(self.ref_speed_mps), 1.0) / v_tgt
+        re_exp = float(self.cd0_re_exp)
+        if self.cd0_lam is not None and self.cd0_re_form is not None and self.cd0_const is not None:
+            return self._cd0_floored(float(self.cd0_lam) * math.sqrt(ratio), float(self.cd0_re_form) * (ratio ** re_exp), float(self.cd0_const), ref_speed_mps=v_tgt)
+        return replace(self, cd0=max(float(self.cd0) * (ratio ** re_exp), 0.008), ref_speed_mps=v_tgt)
+
+    def with_cd0_delta(self, delta_const: float) -> "VLMPolar":
+        d = float(delta_const)
+        if self.cd0_lam is not None and self.cd0_re_form is not None and self.cd0_const is not None:
+            lam, rf, co = float(self.cd0_lam), float(self.cd0_re_form), max(0.0, float(self.cd0_const) + d)
+            s = lam + rf + co
+            if s < 0.008:
+                co, s = co + (0.008 - s), 0.008
+            return replace(self, cd0=s, cd0_lam=lam, cd0_re_form=rf, cd0_const=co)
+        return replace(self, cd0=max(float(self.cd0) + d, 0.008), cd0_const=(None if self.cd0_const is None else max(0.0, float(self.cd0_const) + d)))
+
+    def with_cd0_scale(self, mult: float) -> "VLMPolar":
+        m = max(float(mult), 0.0)
+        if self.cd0_lam is not None and self.cd0_re_form is not None and self.cd0_const is not None:
+            return self._cd0_floored(float(self.cd0_lam) * m, float(self.cd0_re_form) * m, float(self.cd0_const) * m)
+        return replace(self, cd0=max(float(self.cd0) * m, 0.008), cd0_lam=(None if self.cd0_lam is None else float(self.cd0_lam) * m), cd0_re_form=(None if self.cd0_re_form is None else float(self.cd0_re_form) * m), cd0_const=(None if self.cd0_const is None else float(self.cd0_const) * m))
 
 
 def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[float, float, float]]:
