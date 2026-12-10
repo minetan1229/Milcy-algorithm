@@ -167,15 +167,26 @@ def test_t02_flight6dof_enforces_inertia_pd_triangle_and_preserves_tiny_pd() -> 
     )
     assert res_nonpd.status == "invalid_input"
 
-    # PD but violates rigid-body triangle inequality (Ixx + Iyy < Izz)
-    res_tri = sim.simulate(
+    # Synthetic PD diagonal inertia (ISS-205 stiffness compatibility) must be accepted
+    res_pd_syn = sim.simulate(
         p_base,
         mass_kg=0.005,
         launch_speed_mps=8.0,
         duration_s=1.0,
-        inertia_kg_m2=(1.0e-5, 1.0e-5, 1.0e-3),
+        inertia_kg_m2=(1.0e-6, 1.5e-7, 1.5e-7),
     )
-    assert res_tri.status == "invalid_input"
+    assert res_pd_syn.status != "invalid_input"
+
+    # Non-PD 3D inertia where 2x2 minor > 0 but det(I) <= 0 must be rejected
+    res_det3 = sim.simulate(
+        p_base,
+        mass_kg=0.005,
+        launch_speed_mps=8.0,
+        duration_s=1.0,
+        inertia_kg_m2=(1.0e-5, 1.0e-5, 1.0e-5),
+        inertia_products_kg_m2=(0.0, 8.0e-6, 8.0e-6),
+    )
+    assert res_det3.status == "invalid_input"
 
     # Bool inside inertia tuple
     res_bool = sim.simulate(

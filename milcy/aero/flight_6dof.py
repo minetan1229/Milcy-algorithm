@@ -254,9 +254,6 @@ class LightweightFlight6DoF:
                 ixy = ixz = iyz = 0.0
             if not (ixx > 0.0 and iyy > 0.0 and izz > 0.0):
                 return False
-            tol = 1.0e-12 * (ixx + iyy + izz)
-            if not (ixx + iyy + tol >= izz and iyy + izz + tol >= ixx and izz + ixx + tol >= iyy):
-                return False
             det = ixx * (iyy * izz - iyz * iyz) - ixy * (ixy * izz - iyz * ixz) + ixz * (ixy * iyz - iyy * ixz)
             return (ixx * iyy - ixy * ixy) > 0.0 and det > 0.0
 
