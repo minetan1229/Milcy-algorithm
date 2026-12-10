@@ -204,3 +204,74 @@ def test_iss109_small_batch_c99_speedup() -> None:
 
         assert r_c99[0].distance_m == pytest.approx(r_py[0].distance_m, rel=1e-10, abs=1e-10)
         assert dt_c99 < dt_py * 0.25, f"Expected >=4x speedup for B={b}, got {dt_py / max(dt_c99, 1e-9):.2f}x"
+
+
+def test_t008_large_batch_c99_dispatch_parity_and_speedup() -> None:
+    """T008: CPU simulate_batch must dispatch C99 for B >= 129 with rtol <= 1e-12 and >= 1.3x speedup."""
+    if get_c99_rk4_kernel() is None:
+        return
+
+    sim_default = LightweightFlight6DoF(device="cpu")
+    sim_vec = LightweightFlight6DoF(device="cpu")
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+
+    # Warm up C99 library load
+    sim_default.simulate_batch([_make_polar()], [0.005], [8.0], duration_s=0.2, dt=0.002)
+
+    float_fields = (
+        "flight_time_s",
+        "distance_m",
+        "max_altitude_m",
+        "max_ld_ratio",
+        "steady_glide_fraction",
+        "stability",
+        "max_abs_roll_deg",
+        "ground_skim_fraction",
+    )
+    for b in (129, 256):
+        pols = [_make_polar(cm0=0.02 + 0.002 * (i % 10)) for i in range(b)]
+        masses = [0.0045 + 0.0002 * (i % 6) for i in range(b)]
+        speeds = [6.0 + 0.6 * (i % 8) for i in range(b)]
+        pitches = [-2.0 + 1.0 * (i % 5) for i in range(b)]
+        rolls = [(-4.0 if i % 2 else 4.0) if i % 3 == 0 else 0.0 for i in range(b)]
+        alts = [0.5 + 0.15 * (i % 10) for i in range(b)]
+        gusts = [0.35 if i % 4 == 0 else 0.0 for i in range(b)]
+        seeds = [500 + i for i in range(b)]
+
+        t0 = time.perf_counter()
+        res_c99 = sim_default.simulate_batch(
+            pols, masses, speeds,
+            launch_pitches_deg=pitches, launch_rolls_deg=rolls, launch_altitudes_m=alts,
+            gust_intensities=gusts, seeds=seeds, duration_s=4.0, dt=0.002,
+        )
+        dt_c99 = time.perf_counter() - t0
+
+        t1 = time.perf_counter()
+        res_vec = sim_vec.simulate_batch(
+            pols, masses, speeds,
+            launch_pitches_deg=pitches, launch_rolls_deg=rolls, launch_altitudes_m=alts,
+            gust_intensities=gusts, seeds=seeds, duration_s=4.0, dt=0.002,
+        )
+        dt_vec = time.perf_counter() - t1
+
+        assert dt_vec / max(dt_c99, 1e-9) >= 1.3, f"B={b}: expected >=1.3x speedup, got {dt_vec / max(dt_c99, 1e-9):.2f}x"
+        for idx, (rc, rv) in enumerate(zip(res_c99, res_vec)):
+            assert rc.status == rv.status, f"B={b} idx={idx}: {rc.status} vs {rv.status}"
+            for field in float_fields:
+                vc, vv = getattr(rc, field), getattr(rv, field)
+                assert vc == pytest.approx(vv, rel=1e-12, abs=1e-12), f"B={b} idx={idx} {field}: {vc} vs {vv}"
+
+
+def test_t008_large_batch_c99_disabled_falls_back_to_vectorized_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T008: When MILCY_DISABLE_C99_6DOF=1, B >= 129 must fall back to Vectorized NumPy (not Python scalar)."""
+    monkeypatch.setenv("MILCY_DISABLE_C99_6DOF", "1")
+    sim = LightweightFlight6DoF(device="cpu")
+
+    def _forbid_python_scalar(*args: object, **kwargs: object) -> List[object]:
+        raise AssertionError("B=129 with C99 disabled must not enter Pure Python scalar loop")
+
+    monkeypatch.setattr(sim, "_simulate_batch_cpu_scalar", _forbid_python_scalar)
+    pols = [_make_polar()] * 129
+    res = sim.simulate_batch(pols, [0.005] * 129, [8.0] * 129, duration_s=0.1, dt=0.002)
+    assert len(res) == 129
+    assert all(r.distance_m > 0.0 for r in res)
