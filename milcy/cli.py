@@ -83,6 +83,12 @@ def run_pipeline(
         raise ValueError(f"iterations must be >= 0, got {iterations!r}")
     if int(bootstrap_count) < 0:
         raise ValueError(f"bootstrap_count must be >= 0, got {bootstrap_count!r}")
+    if int(top_k) < 1:
+        raise ValueError(f"top_k must be >= 1, got {top_k!r}")
+    if int(mcts_iterations) < 0:
+        raise ValueError(f"mcts_iterations must be >= 0, got {mcts_iterations!r}")
+    if int(trim_iterations) < 0:
+        raise ValueError(f"trim_iterations must be >= 0, got {trim_iterations!r}")
     cfg = _load_yaml_config(config_path)
     me_cfg = cfg.get("map_elites", {})
     bench_cfg = cfg.get("benchmark", {})

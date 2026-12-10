@@ -331,3 +331,41 @@ def test_t7b_nelder_mead_clamped_return_sim_to_real_design_unit_and_benchmarks_m
     assert "Cliff's delta" in md
     assert r1["runs"] == r2["runs"]
     assert r1["summary"] == r2["summary"]
+
+
+def test_grid_cli_and_sim_to_real_p2_guards(tmp_path) -> None:
+    """Grid must reject planform_area_m2<=0 when use_planform_bd=True, CLI must reject invalid counts, and sim-to-real must use design units."""
+    import csv
+    import pytest
+    from milcy.cli import run_pipeline
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+    from milcy.search.grid import MAPElitesGridArchive
+    from tools.analyze_sim_to_real import analyze_trials
+
+    # 1. Grid planform_area_m2 <= 0.0
+    from dataclasses import replace
+    arch = MAPElitesGridArchive()
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="pa0", include_macro=False)
+    bad_cand = replace(cand, geometry=replace(cand.geometry, planform_area_m2=0.0))
+    assert arch._is_candidate_valid(bad_cand) is False
+
+    # 2. CLI validation for top_k, mcts_iterations, trim_iterations
+    with pytest.raises(ValueError, match="top_k"):
+        run_pipeline(iterations=0, output_dir=str(tmp_path / "o1"), top_k=0)
+    with pytest.raises(ValueError, match="mcts_iterations"):
+        run_pipeline(iterations=0, output_dir=str(tmp_path / "o2"), mcts_iterations=-1)
+    with pytest.raises(ValueError, match="trim_iterations"):
+        run_pipeline(iterations=0, output_dir=str(tmp_path / "o3"), trim_iterations=-1)
+
+    # 3. analyze_trials energy_normalized_spearman design_n == K
+    csv_path = tmp_path / "trials.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["design_id", "launch_speed_class", "launch_speed_mps", "launch_height_m", "sim_distance_m", "measured_distance_m"])
+        for i in range(4):
+            for sc, sp in [("low", 6.0), ("mid", 9.0)]:
+                w.writerow([f"d{i}", sc, sp, 1.5, 5.0 + i, 5.0 + i])
+    rep = analyze_trials(csv_path, bootstrap=50, seed=42)
+    assert rep["agreement"]["energy_normalized_spearman"]["design_n"] == 4
+    assert rep["agreement"]["energy_normalized_kendall_tau_b"]["design_n"] == 4

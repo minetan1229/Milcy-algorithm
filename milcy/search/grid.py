@@ -122,7 +122,7 @@ class MAPElitesGridArchive:
                 if isinstance(_a, bool) or not (math.isfinite(float(_a)) and float(_a) > 0.0):
                     return False
             _pa = getattr(geom, "planform_area_m2", None)
-            if _pa is not None and (isinstance(_pa, bool) or not math.isfinite(float(_pa)) or float(_pa) < 0.0):
+            if _pa is not None and (isinstance(_pa, bool) or not math.isfinite(float(_pa)) or float(_pa) <= 0.0):
                 return False
         except (TypeError, ValueError):
             return False

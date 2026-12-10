@@ -242,3 +242,12 @@ def test_tier0_rejects_out_of_bounds_nose_taper_crease_winglet_keel() -> None:
         ok, reasons = validate_tier0(cand)
         assert not ok, f"Expected bad_configs[{i}] to fail Tier-0"
         assert reasons
+
+
+def test_clip_nose_crease_segment_does_not_extrapolate_internal_segment() -> None:
+    """_clip_nose_crease_segment must clip without extrapolating short internal segments like nose_lock_l."""
+    from tools.generate_printable_a4 import _clip_nose_crease_segment
+
+    q0, q1 = _clip_nose_crease_segment((0.4352, 0.9200), (0.5000, 0.9200), is_left=True, nose_length_ratio=0.32)
+    assert abs(q0[0] - 0.4352) < 1e-6 and abs(q1[0] - 0.5000) < 1e-6
+    assert abs(q0[1] - 0.9200) < 1e-6 and abs(q1[1] - 0.9200) < 1e-6

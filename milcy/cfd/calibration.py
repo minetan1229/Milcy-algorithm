@@ -67,6 +67,8 @@ class CFDCalibrationProfile:
             raise ValueError(f"cd0_layer_drag must be >= 0, got {self.cd0_layer_drag}")
         if self.cd0_re_ref <= 0.0:
             raise ValueError(f"cd0_re_ref must be > 0, got {self.cd0_re_ref}")
+        if not (0.0 <= self.cd0_re_exp <= 2.0):
+            raise ValueError(f"cd0_re_exp must be in [0, 2], got {self.cd0_re_exp}")
         if not (0.0 < self.oswald_efficiency_cap <= 1.5):
             raise ValueError(f"oswald_efficiency_cap must be in (0, 1.5], got {self.oswald_efficiency_cap}")
         if self.cm_q_base >= 0.0 or self.cl_p_base >= 0.0 or self.cn_r_base >= 0.0:

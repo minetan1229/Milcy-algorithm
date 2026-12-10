@@ -634,6 +634,8 @@ def analyze_trials(
             "simpson_paradox_mitigated": True,
             "pseudoreplication_eliminated": True,
         }
+        ag_top["energy_normalized_spearman"] = dict(ag_top["spearman"])
+        ag_top["energy_normalized_kendall_tau_b"] = dict(ag_top["kendall_tau_b"])
         per_sc_rho = {
             sc: float(by_speed_class[sc]["agreement"]["spearman"]["rho"])
             for sc in speed_classes

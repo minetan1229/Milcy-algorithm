@@ -302,3 +302,14 @@ def test_refit_preserve_stored_vlm_dry_run_no_overwrite_and_low_drift(tmp_path) 
     assert dst_report.read_bytes() == before_bytes, "Dry-run refit must not overwrite report_path"
     fitted = report["fitted_profile"]
     assert abs(float(fitted["cd0_form_offset"]) - float(cal_json["cd0_form_offset"])) < 0.0015
+
+
+def test_calibration_profile_rejects_out_of_range_cd0_re_exp() -> None:
+    """CFDCalibrationProfile must reject cd0_re_exp outside [0, 2]."""
+    import pytest
+    from milcy.cfd.calibration import CFDCalibrationProfile
+
+    with pytest.raises(ValueError, match="cd0_re_exp"):
+        CFDCalibrationProfile(cd0_re_exp=100.0)
+    with pytest.raises(ValueError, match="cd0_re_exp"):
+        CFDCalibrationProfile(cd0_re_exp=-0.1)

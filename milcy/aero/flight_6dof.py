@@ -670,7 +670,8 @@ class LightweightFlight6DoF:
         q_eff_c = 0.25 * self.rho * s_ref
         lam_dt_coeff_arr = xp.maximum(xp.maximum(xp.maximum(xp.maximum(q_eff_c * (b_ref * b_ref) * xp.abs(cl_p_arr) * xp.abs(I_inv[:, 0, 0]), q_eff_c * (c_ref * c_ref) * (xp.abs(cm_q_arr) + xp.abs(cm_adot_arr)) * xp.abs(I_inv[:, 2, 2])), q_eff_c * (b_ref * b_ref) * xp.abs(cn_r_arr) * xp.abs(I_inv[:, 1, 1])), (0.5 * self.rho * s_ref) * (xp.maximum(xp.abs(cl_alpha), 2.0) + cd0 + 2.0) / m), xp.maximum(xp.sqrt(0.5 * self.rho * s_ref * c_ref * xp.abs(cm_alpha) * xp.abs(I_inv[:, 2, 2])), xp.sqrt(0.5 * self.rho * s_ref * b_ref * xp.abs(cn_beta) * xp.abs(I_inv[:, 1, 1])))) * dt
         lam_dt_coeff_np = self.backend.to_numpy(lam_dt_coeff_arr)
-        max_possible_lam_dt = float(np.max(lam_dt_coeff_np)) * 80.0 if bool(np.all(np.isfinite(lam_dt_coeff_np))) else float("inf")
+        wind_margin_np = float(np.max(np.linalg.norm(self.backend.to_numpy(base_wind), axis=1) + 6.0 * self.backend.to_numpy(gust_amp))) if B > 0 else 0.0
+        max_possible_lam_dt = float(np.max(lam_dt_coeff_np)) * (80.0 + wind_margin_np) if bool(np.all(np.isfinite(lam_dt_coeff_np))) else float("inf")
         skip_nsub_sync = self.backend.is_gpu and max_possible_lam_dt <= 1.5
         orig_idx = np.arange(B, dtype=np.intp)
         compacted = False

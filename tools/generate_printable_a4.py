@@ -93,10 +93,12 @@ def _clip_nose_crease_segment(
             if u_min - 1.0e-6 <= xv <= u_max + 1.0e-6:
                 t_hits.append(t_v)
     if len(t_hits) >= 2:
-        t_lo, t_hi = min(t_hits), max(t_hits)
-        q0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(v_min, min(v_max, p0[1] + t_lo * dy_n)))
-        q1 = (max(0.0, min(1.0, p0[0] + t_hi * dx_n)), max(v_min, min(v_max, p0[1] + t_hi * dy_n)))
-        return q0, q1
+        t_lo = max(0.0, min(t_hits))
+        t_hi = min(1.0, max(t_hits))
+        if t_lo <= t_hi:
+            q0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(v_min, min(v_max, p0[1] + t_lo * dy_n)))
+            q1 = (max(0.0, min(1.0, p0[0] + t_hi * dx_n)), max(v_min, min(v_max, p0[1] + t_hi * dy_n)))
+            return q0, q1
     return p0, p1
 
 
