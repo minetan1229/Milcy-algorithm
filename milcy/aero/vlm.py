@@ -143,7 +143,7 @@ def _estimate_lateral_derivatives_full(
         valid_m = 0.5 * n_mags >= 1.0e-6
         nz_abs = np.where(valid_m, np.abs(n_vecs[:, 2]) / np.where(valid_m, n_mags, 1.0), 0.0)
         w_verts = np.clip((nz_abs - 0.55) / 0.25, 0.0, 1.0)
-        z_means = np.mean(tris[:, :, 2], axis=1)
+        z_means = np.mean(tris[:, :, 2], axis=1) - float(cg_m[2])
         for idx in np.flatnonzero(valid_m & (w_verts > 1.0e-6)):
             zm = float(z_means[idx])
             key = "left" if zm < -0.01 else ("right" if zm > 0.01 else "center")
@@ -261,11 +261,14 @@ def extract_vlm_panels_from_faces(
 
     tris, n_vecs, n_mags = _triangulate_faces(faces)
     if len(tris) > 0:
+        if not np.all(np.isfinite(tris)):
+            return []
         valid_m = 0.5 * n_mags >= min_panel_area
         norms = n_vecs / np.where(valid_m, n_mags, 1.0)[:, None]
         flip = norms[:, 1] < 0.0
         norms[flip] = -norms[flip]
-        z_means = np.mean(tris[:, :, 2], axis=1)
+        z_center = 0.5 * (float(np.min(tris[:, :, 2])) + float(np.max(tris[:, :, 2])))
+        z_means = np.mean(tris[:, :, 2], axis=1) - z_center
         # Per-half-wing area-weighted inboard reference normal prevents high-dihedral (>=25 deg) wings
         # from being misclassified as steep winglets while keeping low-angle winglets unified (ISS-205).
         area_all = 0.5 * n_mags
@@ -642,7 +645,11 @@ class VLMSolver:
         def _semi_inf(origin):
             r = P - origin
             r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
-            cross = xp.cross(wake, r)
+            cross = xp.stack((
+                wake[..., 1] * r[..., 2] - wake[..., 2] * r[..., 1],
+                wake[..., 2] * r[..., 0] - wake[..., 0] * r[..., 2],
+                wake[..., 0] * r[..., 1] - wake[..., 1] * r[..., 0],
+            ), axis=-1)
             dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
             denom = r_norm * (r_norm - dot_wr) + eps2
             return cross / (4.0 * math.pi * denom)
@@ -671,7 +678,11 @@ class VLMSolver:
         r1 = P - A
         r2 = P - B
         r0 = B - A
-        cross = xp.cross(r1, r2)
+        cross = xp.stack((
+            r1[..., 1] * r2[..., 2] - r1[..., 2] * r2[..., 1],
+            r1[..., 2] * r2[..., 0] - r1[..., 0] * r2[..., 2],
+            r1[..., 0] * r2[..., 1] - r1[..., 1] * r2[..., 0],
+        ), axis=-1)
         r0_sq = xp.sum(r0 * r0, axis=-1, keepdims=True)
         cross_sq = xp.sum(cross * cross, axis=-1, keepdims=True) + eps2 * r0_sq
         n1 = xp.sqrt(xp.sum(r1 * r1, axis=-1, keepdims=True) + eps2)
@@ -863,11 +874,17 @@ class VLMSolver:
         except np.linalg.LinAlgError:
             gamma_all, *_ = np.linalg.lstsq(aic_eff, rhs_all, rcond=None)
 
+        if (
+            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
+            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
+            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
+        ):
+            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
         q_dyn = 0.5 * self.rho * v_solve * v_solve
-        s_ref = max(float(ref_area_m2), 1e-4)
-        c_ref = max(float(ref_chord_m), 1e-3)
-        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-3)
-        b_ref = max(span_eff, 1e-3)
+        s_ref = max(float(ref_area_m2), 1e-12)
+        c_ref = max(float(ref_chord_m), 1e-9)
+        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-9)
+        b_ref = max(span_eff, 1e-9)
         ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
 
         # Precompute alpha-independent 2-point Gauss-Legendre Trefftz operator K_T (N, N) once
@@ -942,10 +959,11 @@ class VLMSolver:
         """Deduplicated vertical keel/non-lifting surface projected area per span zone (SSOT with CFD calibration)."""
         vert_zones: dict[str, list[np.ndarray]] = {"center": [], "left": [], "right": []}
         _tris, _ns, _mags = _triangulate_faces(faces, skip_winglet=True)
-        if len(_tris) > 0:
+        if len(_tris) > 0 and np.all(np.isfinite(_tris)):
             _ok_m = _mags > 1.0e-10
             _ny = np.where(_ok_m, np.abs(_ns[:, 1]) / np.where(_ok_m, _mags, 1.0), 1.0)
-            _zcs = np.mean(_tris[:, :, 2], axis=1)
+            _z0 = 0.5 * (float(np.min(_tris[:, :, 2])) + float(np.max(_tris[:, :, 2])))
+            _zcs = np.mean(_tris[:, :, 2], axis=1) - _z0
             for _idx in np.flatnonzero(_ok_m & (_ny < 0.25) & (np.abs(_zcs) <= 0.015)):
                 vert_zones["center"].append(_tris[_idx])
         vert_wetted = 0.0
