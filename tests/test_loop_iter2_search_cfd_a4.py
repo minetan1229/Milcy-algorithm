@@ -96,6 +96,7 @@ def test_iss106_kernel25d_macro_order_matches_3d_compiler_and_a4_badges_all_fold
         "wing": "主翼",
         "winglet": "ウィングレット",
         "elevon": "エレボン",
+        "elevon_gusset": "ガセット",
     }
 
     adapter = OrigamiAdapter()

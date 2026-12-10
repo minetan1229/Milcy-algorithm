@@ -44,6 +44,8 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "winglet" in key:
         # With flaps tucked inside keel (Valley Step ④), printed side is wing bottom -> upward winglet is Mountain on printed face
         return (True, "⑦", "翼端ウィングレット")
+    elif "elevon_gusset" in key:
+        return (bool(raw_mountain), "⑨", "エレボンガセット折り")
     elif "elevon" in key:
         # Preserve actual elevon deflection sense (mountain vs valley) from genome
         return (bool(raw_mountain), "⑧", "エレボントリム反り")
@@ -78,6 +80,8 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
             g = "wing"
         elif "winglet" in k:
             g = "winglet"
+        elif "elevon_gusset" in k:
+            g = "elevon_gusset"
         elif "elevon" in k:
             g = "elevon"
         else:
@@ -95,6 +99,7 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
         "wing",
         "winglet",
         "elevon",
+        "elevon_gusset",
     )
     ordered_groups = [g for g in canonical_order if g in present_groups] + [
         g for g in present_groups if g not in canonical_order
@@ -121,15 +126,17 @@ def resolve_step_crease_style(
     """Resolve crease style for a FoldStep, aligning badges & elevon sense 1-to-1 with Page 2."""
     raw_mtn = step_mountain
     key = str(step_label).lower()
-    if "elevon" in key:
+    if "elevon" in key and "elevon_gusset" not in key:
         if key.endswith("_r"):
             raw_mtn = float(wing_cfg.elevon_right_deg) >= 0.0
         else:
             raw_mtn = float(wing_cfg.elevon_left_deg) >= 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon_gusset", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
+                continue
+            if grp == "elevon" and "elevon_gusset" in key:
                 continue
             if grp in key and grp in badge_map:
                 badge = badge_map[grp]

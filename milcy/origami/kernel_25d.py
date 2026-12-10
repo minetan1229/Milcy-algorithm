@@ -420,7 +420,8 @@ def compile_macro_origami(
             )
         )
 
-    if abs(p.elevon_left - p.elevon_right) > 0.25:
+    el_asym = abs(p.elevon_left - p.elevon_right) > 0.25
+    if el_asym:
         el_desc = (
             f"後縁斜めリフレックス折り（無切断・左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
         )
@@ -430,10 +431,10 @@ def compile_macro_origami(
         MacroFoldStep(
             step_index=len(macro_steps) + 1,
             name="elevon_reflex_trim",
-            fold_type="bilateral_symmetric",
+            fold_type="asymmetric" if el_asym else "bilateral_symmetric",
             line_p0=p.elevon_l_crease[0],
             line_p1=p.elevon_l_crease[1],
-            angle_deg=abs(elevon),
+            angle_deg=max(abs(p.elevon_left), abs(p.elevon_right)) if el_asym else abs(elevon),
             mountain=(elevon >= 0.0),
             desc=el_desc,
         )
@@ -497,21 +498,31 @@ def compile_macro_origami(
         )
 
     if p.elevon_gusset_l_crease is not None or p.elevon_gusset_r_crease is not None:
-        has_both = p.elevon_gusset_l_crease is not None and p.elevon_gusset_r_crease is not None
-        g_crease = p.elevon_gusset_l_crease if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_crease
-        g_angle = p.elevon_gusset_l_angle_deg if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_angle_deg
-        g_up = p.elevon_gusset_l_up if p.elevon_gusset_l_crease is not None else p.elevon_gusset_r_up
+        has_l, has_r = p.elevon_gusset_l_crease is not None, p.elevon_gusset_r_crease is not None
+        has_both = has_l and has_r
+        g_asym = (not has_both) or abs(p.elevon_gusset_l_angle_deg - p.elevon_gusset_r_angle_deg) > 0.25 or (p.elevon_gusset_l_up != p.elevon_gusset_r_up)
+        g_crease = p.elevon_gusset_l_crease if has_l else p.elevon_gusset_r_crease
+        g_angle = p.elevon_gusset_l_angle_deg if has_l else p.elevon_gusset_r_angle_deg
+        g_up = p.elevon_gusset_l_up if has_l else p.elevon_gusset_r_up
         assert g_crease is not None
+        if has_both and g_asym:
+            l_mv, r_mv = ("山" if p.elevon_gusset_l_up else "谷"), ("山" if p.elevon_gusset_r_up else "谷")
+            g_desc = f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・非対称：左 {p.elevon_gusset_l_angle_deg:.1f}°({l_mv}) / 右 {p.elevon_gusset_r_angle_deg:.1f}°({r_mv})）"
+        elif not has_both:
+            side_lbl, s_mv = ("左のみ" if has_l else "右のみ"), ("山" if g_up else "谷")
+            g_desc = f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{side_lbl} {g_angle:.1f}°({s_mv})）"
+        else:
+            g_desc = f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）"
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="elevon_gusset_fold",
-                fold_type="bilateral_symmetric" if has_both else "asymmetric",
+                fold_type="asymmetric" if g_asym else "bilateral_symmetric",
                 line_p0=g_crease[0],
                 line_p1=g_crease[1],
                 angle_deg=g_angle,
                 mountain=g_up,
-                desc=f"ウィングレット後端ガセット折り（無切断 4-valent 頂点閉包・{g_angle:.1f}°）",
+                desc=g_desc,
             )
         )
 

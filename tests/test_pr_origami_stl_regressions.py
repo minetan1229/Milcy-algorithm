@@ -190,3 +190,38 @@ def test_t5a_asymmetric_keel_stl_no_keel_wing_gap(tmp_path) -> None:
     assert len(keel_v) > 0 and len(wing_l_v) > 0
     gap_mm = max(0.0, (float(keel_v[:, 2].min()) - float(wing_l_v[:, 2].max())) * 1000.0)
     assert gap_mm < 0.5, f"Keel-to-left-wing STL gap too large: {gap_mm:.3f} mm"
+
+
+# ---------------------------------------------------------------------------
+# T5b: Separate elevon_gusset crease styling & asymmetric gusset metadata
+# ---------------------------------------------------------------------------
+
+
+def test_t5b_asymmetric_elevon_gusset_metadata_and_crease_style() -> None:
+    """el=+8, er=-8, wl=True must record asymmetric gusset L/R info and preserve independent badge & M/V polarity."""
+    from milcy.origami.kernel_25d import compile_macro_origami
+    from tools._crease_style import build_dynamic_badge_map, resolve_step_crease_style
+
+    cfg = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(elevon_left_deg=8.0, elevon_right_deg=-8.0, has_winglet=True),
+    )
+    macros, steps = compile_macro_origami(cfg)
+
+    gusset_macros = [m for m in macros if m.name == "elevon_gusset_fold"]
+    assert len(gusset_macros) == 1
+    gm = gusset_macros[0]
+    assert gm.fold_type == "asymmetric"
+    assert "左" in gm.desc and "右" in gm.desc
+    assert "山" in gm.desc and "谷" in gm.desc
+
+    bmap = build_dynamic_badge_map(steps)
+    assert "elevon" in bmap and "elevon_gusset" in bmap
+    assert bmap["elevon_gusset"] != bmap["elevon"]
+
+    # elevon_gusset must NOT have its step_mountain overwritten by elevon_deg >= 0
+    is_mtn_l, badge_l, _ = resolve_step_crease_style("elevon_gusset_l", False, cfg.wing, bmap)
+    is_mtn_r, badge_r, _ = resolve_step_crease_style("elevon_gusset_r", True, cfg.wing, bmap)
+    assert is_mtn_l is False
+    assert is_mtn_r is True
+    assert badge_l == bmap["elevon_gusset"]
+    assert badge_r == bmap["elevon_gusset"]
