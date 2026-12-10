@@ -1535,11 +1535,11 @@ def test_t07_aeroelastic_nonfinite_and_deadload_guard_and_stl_thickness_validati
     from milcy.origami.adapter import OrigamiAdapter
 
     # 1. Dead-load inf/nan and extreme load lambda=2000 must return finite values with z_tip >= 0
-    z_inf, y_inf, th_inf = elastica_cantilever_tip(0.10, 1.0e-4, float("inf"), follower_load=False)
+    z_inf, y_inf, th_inf = elastica_cantilever_tip(semispan_m=0.10, uniform_line_load_npm=float("inf"), ei_nm2=1.0e-4, follower_load=False)
     assert all(math.isfinite(v) for v in (z_inf, y_inf, th_inf)) and z_inf >= 0.0
     with pytest.raises(ValueError):
         elastica_cantilever_tip(float("nan"), 1.0e-4, 1.0, follower_load=False)
-    z_hi, y_hi, th_hi = elastica_cantilever_tip(0.10, 1.0e-5, 20.0, follower_load=False)
+    z_hi, y_hi, th_hi = elastica_cantilever_tip(semispan_m=0.10, uniform_line_load_npm=20.0, ei_nm2=1.0e-5, follower_load=False)
     assert all(math.isfinite(v) for v in (z_hi, y_hi, th_hi)) and z_hi >= 0.0
 
     # 2. export_faces_to_stl must reject negative/zero/non-finite thickness_m instead of returning false negative metadata
@@ -1611,7 +1611,7 @@ def test_t12_cycle2_elastica_root_residual_and_multispeed_design_mwu_guard(tmp_p
     from tools.analyze_sim_to_real import analyze_trials
 
     # 1. Dead-load shooting at w=500 N/m (lambda=500) must satisfy inextensible arc-length envelope
-    z500, y500, th500 = elastica_cantilever_tip(0.10, 1.0e-3, 500.0, follower_load=False)
+    z500, y500, th500 = elastica_cantilever_tip(semispan_m=0.10, uniform_line_load_npm=500.0, ei_nm2=1.0e-3, follower_load=False)
     assert all(math.isfinite(v) for v in (z500, y500, th500))
     assert z500 >= 0.0 and math.hypot(z500, y500) >= 0.90 * 0.10
 
