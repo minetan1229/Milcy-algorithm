@@ -118,3 +118,114 @@ def test_iss81_checkpoint_resume_skips_completed_runs(tmp_path: Path, monkeypatc
     assert call_count == 0
     assert rep2["summary"]["full_milcy"]["best_score"] == rep1["summary"]["full_milcy"]["best_score"]
     assert rep2["summary"]["random_search"]["qd_score"] == rep1["summary"]["random_search"]["qd_score"]
+
+
+def test_iss81_resume_rejects_stale_git_or_input_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resume must not reuse checkpoint entries when git_commit, git_dirty, diff hash, or input_hashes change."""
+    out_dir = tmp_path / "iss81_stale"
+    run_paper_benchmarks(
+        seeds=(42,),
+        bootstrap_count=2,
+        mcts_iterations=4,
+        batch_size=2,
+        duration_s=1.0,
+        variants=("random_search",),
+        output_dir=out_dir,
+        eval_budget=4,
+    )
+
+    calls = 0
+    orig_run = rpb._run_variant
+
+    def _spy(*args: Any, **kwargs: Any) -> dict[str, float]:
+        nonlocal calls
+        calls += 1
+        return orig_run(*args, **kwargs)
+
+    monkeypatch.setattr(rpb, "_run_variant", _spy)
+    monkeypatch.setattr(rpb, "_get_git_commit", lambda: "deadbee")
+    run_paper_benchmarks(
+        seeds=(42,),
+        bootstrap_count=2,
+        mcts_iterations=4,
+        batch_size=2,
+        duration_s=1.0,
+        variants=("random_search",),
+        output_dir=out_dir,
+        eval_budget=4,
+        resume=True,
+    )
+    assert calls == 1
+
+
+def test_iss81_failed_attempt_logged_and_counted_with_ci_and_md_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-run failure must be persisted to checkpoint JSONL and aggregated into failed_attempts on resume."""
+    import json
+
+    out_dir = tmp_path / "iss81_fail_log"
+    orig_run = rpb._run_variant
+    fail_once = {"triggered": False}
+
+    def _flaky_run(*args: Any, **kwargs: Any) -> dict[str, float]:
+        if kwargs.get("variant") == "random_search" and kwargs.get("seed") == 43 and not fail_once["triggered"]:
+            fail_once["triggered"] = True
+            raise RuntimeError("simulated mid-run crash")
+        return orig_run(*args, **kwargs)
+
+    monkeypatch.setattr(rpb, "_run_variant", _flaky_run)
+    with pytest.raises(RuntimeError, match="simulated mid-run crash"):
+        run_paper_benchmarks(
+            seeds=(42, 43),
+            bootstrap_count=2,
+            mcts_iterations=4,
+            batch_size=2,
+            duration_s=1.0,
+            variants=("full_milcy", "random_search"),
+            output_dir=out_dir,
+            eval_budget=6,
+        )
+
+    ckpt_lines = [
+        json.loads(line)
+        for line in (out_dir / "paper_benchmarks_checkpoint.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    failed_recs = [r for r in ckpt_recs_filter(ckpt_lines, "failed")]
+    assert len(failed_recs) == 1
+    assert failed_recs[0]["variant"] == "random_search"
+    assert failed_recs[0]["seed"] == 43
+    assert failed_recs[0]["error_type"] == "RuntimeError"
+
+    # Resume completes remaining seed and aggregates failed_attempts + paired-bootstrap CI + Markdown coverage
+    rep = run_paper_benchmarks(
+        seeds=(42, 43),
+        bootstrap_count=2,
+        mcts_iterations=4,
+        batch_size=2,
+        duration_s=1.0,
+        variants=("full_milcy", "random_search"),
+        output_dir=out_dir,
+        eval_budget=6,
+        resume=True,
+    )
+    assert rep["failed_attempts"]["total"] == 1
+    assert rep["failed_attempts"]["by_variant"]["random_search"] == 1
+    assert rep["failed_attempts"]["attempt_failure_rate"] == pytest.approx(1.0 / 5.0, abs=1.0e-6)
+    assert rep["summary"]["random_search"]["failed_attempts"] == 1
+    assert rep["metric_hierarchy"] == {
+        "primary": ["qd_score", "best_score"],
+        "secondary": ["coverage", "top_robustness_score"],
+    }
+    for m_key in ("best", "qd", "coverage", "robustness"):
+        ci = rep["summary"]["random_search"][f"paired_bootstrap_ci95_vs_full_{m_key}"]
+        assert len(ci) == 2 and ci[0] <= ci[1]
+
+    md = (out_dir / "paper_benchmarks.md").read_text(encoding="utf-8")
+    assert "Metric Hierarchy:" in md
+    assert "Coverage (Holm MW p / Wilcoxon p / Cliff's d)" in md
+
+
+def ckpt_recs_filter(recs: list[dict[str, Any]], status: str) -> list[dict[str, Any]]:
+    return [r for r in recs if r.get("status") == status]
