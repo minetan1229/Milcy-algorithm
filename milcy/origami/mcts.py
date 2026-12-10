@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field, replace
-from typing import Any, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from milcy.interfaces import (
     AircraftCandidate,
@@ -174,6 +174,7 @@ class MCTSOrigamiGenerator:
         root = MCTSNode(config=root_cfg)
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
         best_candidates: List[Tuple[float, AircraftCandidate]] = []
+        eval_cache: Dict[Tuple[Any, ...], Tuple[GeometricStaticScore, Optional[AircraftCandidate]]] = {}
 
         for _ in range(iterations):
             curr = root
@@ -185,8 +186,14 @@ class MCTSOrigamiGenerator:
                 if curr.children:
                     curr = self.rng.choice(curr.children)
 
-            # 3. Simulation / Geometric Rollout
-            score, cand = self.evaluate_leaf_geometry(curr.config)
+            # 3. Simulation / Geometric Rollout (deterministic leaf memoization)
+            curr_key = _config_key(curr.config)
+            cached = eval_cache.get(curr_key)
+            if cached is None:
+                score, cand = self.evaluate_leaf_geometry(curr.config)
+                eval_cache[curr_key] = (score, cand)
+            else:
+                score, cand = cached
             value = score.total_value
 
             if score.tier0_passed and cand is not None:
