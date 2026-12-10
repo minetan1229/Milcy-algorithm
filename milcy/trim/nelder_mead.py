@@ -32,6 +32,19 @@ def estimate_analytical_trim_elevon_deg(
     gravity: float = 9.80665,
 ) -> float:
     """Analytically invert Cm(alpha_trim) = 0 at steady-glide CL with CL_delta_e coupling."""
+    for name, val in (
+        ("mass_kg", mass_kg),
+        ("speed_mps", speed_mps),
+        ("rho", rho),
+        ("gravity", gravity),
+    ):
+        if isinstance(val, bool) or not math.isfinite(float(val)) or float(val) <= 0.0:
+            raise ValueError(f"{name} must be positive and finite, got {val!r}")
+    if isinstance(current_elevon_deg, bool) or not math.isfinite(float(current_elevon_deg)):
+        raise ValueError(f"current_elevon_deg must be finite, got {current_elevon_deg!r}")
+    e_lo, e_hi = float(elevon_bounds[0]), float(elevon_bounds[1])
+    if not (math.isfinite(e_lo) and math.isfinite(e_hi) and e_lo <= e_hi):
+        raise ValueError(f"Invalid elevon_bounds: {elevon_bounds!r}")
     s_ref = max(float(getattr(polar, "ref_area_m2", 0.02)), 1.0e-4)
     cl_alpha = max(float(getattr(polar, "cl_alpha", 2.0)), 0.3)
     cl0 = float(getattr(polar, "cl0", 0.0))
@@ -143,7 +156,7 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
-            return (1.0 + barrier_penalty, (float(elevon), float(dihedral)), cand)
+            return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
         else:

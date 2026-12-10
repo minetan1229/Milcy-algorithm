@@ -44,6 +44,9 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
     elif "winglet" in key:
         # With flaps tucked inside keel (Valley Step ④), printed side is wing bottom -> upward winglet is Mountain on printed face
         return (True, "⑦", "翼端ウィングレット")
+    elif "gusset" in key:
+        # Preserve actual 4-valent gusset M/V polarity from compiler/kernel_25d
+        return (bool(raw_mountain), "⑨", "エレボンガセット折り")
     elif "elevon" in key:
         # Preserve actual elevon deflection sense (mountain vs valley) from genome
         return (bool(raw_mountain), "⑧", "エレボントリム反り")
@@ -121,14 +124,14 @@ def resolve_step_crease_style(
     """Resolve crease style for a FoldStep, aligning badges & elevon sense 1-to-1 with Page 2."""
     raw_mtn = step_mountain
     key = str(step_label).lower()
-    if "elevon" in key:
+    if "elevon" in key and "gusset" not in key:
         if key.endswith("_r"):
             raw_mtn = float(wing_cfg.elevon_right_deg) >= 0.0
         else:
             raw_mtn = float(wing_cfg.elevon_left_deg) >= 0.0
     is_mtn, badge, name = resolve_canonical_crease_style(step_label, raw_mtn)
     if badge_map:
-        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "elevon", "wing"):
+        for grp in ("body", "corner", "collar", "nose_lock", "nose_reinforce", "nose_tuck", "winglet", "gusset", "elevon", "wing"):
             if grp == "wing" and "winglet" in key:
                 continue
             if grp in key and grp in badge_map:

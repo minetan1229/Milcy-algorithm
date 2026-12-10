@@ -68,7 +68,7 @@ python tools/run_paper_benchmarks.py \
 - **ASME V&V 20-2009 GCI 評価（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）**:
   - 格子細分化比は $r_{32} = 1.8126 \ge 1.3$、$r_{21} = 1.4515 \ge 1.3$ と ASME 推奨下限を満たす。
   - $C_L$: Medium vs Fine 相対差 **0.3324%**（振動収束 $R = -0.0150$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{0.9011\%}$）
-  - $C_D$: Medium vs Fine 相対差 **3.5781%**（非単調 $R = 17.245$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{9.6986\%}$）
+  - $C_D$: Medium vs Fine 相対差 **3.5781%**（発散型 $R = 17.245 \ge 1$, ASME V&V 20-2009 により Richardson 外挿および $\text{GCI}_{\text{fine}}$ は定義不能 `null` / N/A）
   - $C_m$: Medium vs Fine 相対差 **37.1335%**（振動収束 $R = -0.1048$, $F_s = 3.0$, $\text{GCI}_{\text{fine}} = \mathbf{100.6516\%}$）。絶対差としては $|\Delta C_m| = 0.00156$（等価空力中心ズレ $|\Delta x_{\text{ac}}/c| \approx 0.96\%$）でありゼロ近傍分母により相対 GCI が増幅しているが、ピッチングモーメントの単調格子収束は未達である。
 - **150 万セル超での失敗原因と実行可能最大解像度**:
   - `grid_fine_asme`（1,515,216 セル）は OOM ではなく、`snappyHexMesh` による薄肉 0.8 mm エッジ近傍への 14 層付加時に負体積セル 2 個（`min = -2.028734e-11`, `max non-orthogonality = 132.86°`, `Failed 9 mesh checks`）が発生し、`simpleFoam` rank 1 が iteration 10 で `SIGFPE`（exit 136）終了した（150 万セル級での単調収束解および厳密な全面 $y^+ \lesssim 1$ 解は未取得）。
@@ -104,7 +104,7 @@ python tools/run_paper_benchmarks.py \
 ### 5.3 7 機体 21 ケース OpenFOAM 再校正（低 AR 拡張込み）(`docs/data/openfoam_calibration_report.json`, `config/cfd_calibration.json`)
 - 既存 5 機体 15 ケース（旧バラスト・旧エレボンジオメトリ仕様で生成し、各ケースに対応ジオメトリの VLM 値を保持）に、現行 80g/m² 無バラスト無切断 Tier-0 適合の低アスペクト比 2 機体（`cal_low_ar_dart_070`: $\text{AR}=0.703$, `cal_low_ar_dart_080`: $\text{AR}=0.796$）× 3 条件（計 6 ケース）の Live OpenFOAM v1912 実行結果を追加し、計 **7 機体 21 ケース**で再校正を実施した（旧ジオメトリ 15 ケースと現行無切断 0 g ジオメトリ 6 ケースの混在データセットである点を明示する；`skipped_unconverged_count = 0`, `end_time = 250`, `refit_mode = live_low_ar_expansion_21case_refit`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を完全に解消。
-- 校正前（Raw VLM）→ 校正後（21 ケース学習・5-fold 機体グループ CV, `milcy/cfd/calibration.py` 既定 `k_folds=5`）:
+- 校正前（Raw VLM）→ 校正後（21 ケース・7 機体グループ；既定の真の 7-fold Leave-One-Airframe-Out CV では `cv_ld_spearman_rho = 0.818` で Raw VLM `0.818` に対し順位改善ゼロ、参考の旧 5-fold Group CV 集計は以下）:
   - $C_L$ RMSE: `0.0185` → **`0.0125`**（5-fold CV: `0.0126`）
   - $C_D$ RMSE: `0.0174` → **`0.0039`**（5-fold CV: `0.0044`）
   - $C_m$ RMSE: `0.0040` → **`0.0042`**（5-fold CV: `0.0044`）
@@ -152,3 +152,11 @@ python tools/run_paper_benchmarks.py \
 - **解像度・$y^+$ に関する誠実な制約開示（VM-Constrained Mesh Caveat）**:
   - 本スポット検証は VM 計算資源制約（2 コア / 6.6 GiB RAM / 3.9 GiB `/tmp`）下で `block_res = (32, 22, 22)`・`surf_levels = (4, 5)`・`n_layers = 6`（約 5.1 万〜5.2 万セル）の粗〜中解像度メッシュにより実行している。
   - 壁面 $y^+$ は平均 `23.3–24.7`・最大 `48.3–49.7` であり、`kOmegaSSTLM` 遷移モデルの厳密な壁面解像要件（$y^+ \lesssim 1$）を大きく超過している（特に $\alpha = 4^\circ$ での CFD $C_D$ 低下と VLM $C_D$ との乖離には粗格子・高 $y^+$ による摩擦抗力過小評価が寄与し得る）。したがって本データは精密な壁面解像ベンチマークではなく、新 80g/m²・無切断 4-Valent 機体に対する方向性・静安定符号の実機スポット検証として位置付ける（精密な $y^+ \lesssim 1$ / GCI / `pimpleFoam` 検証には `tools/run_openfoam_vv_suite.py` を多コア計算機上で実行すること）。
+
+### 5.6 監査で特定されたモデル限界・ネガティブ結果の誠実な開示（Scope & Negative Results）
+
+論文本文では、本フレームワークを **「純粋 A4 無切断 4-valent 折紙表現 + 決定論的 6DoF MAP-Elites 探索基盤」** として誠実に位置付け、以下の未達・ネガティブ結果を明示します。
+
+- **CFD 格子非相似性・壁面モデル限界**: ASME 3 格子（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）は境界層数 `n_layers` や精細化比（$r_{21}=1.451, r_{32}=1.813$）が一様相似ではなく、`nutLowReWallFunction` 境界条件に対して最大 $y^+ > 1$ が残存するため、漸近格子収束（特に発散型 $C_D$・振動型 $C_m$）は未証明である。
+- **VLM 解像度振動（Stage 2 `8x4` / `build_polar` 単体既定 `10x5` vs Stage 2.5・4 `12x6`）と垂直尾翼デッドゾーン**: 探索段 Stage 2 の `8x4` VLM（なお `build_polar` 単体既定解像度は `10x5`）と高忠実度 Stage 2.5・4 の `12x6` VLM 間に系統的な解像度差が存在し、Stage 2.5 再評価で順位逆転を抑止している。また VLM 横方向安定微係数の垂直パネル寄与は $|n_z| \in [0.55, 0.80]$ のランプ関数（意図的トレードオフ `TO-A2`）に依存するため、$|n_z| \le 0.55$ に相当する浅いウィングレット／上反角領域（`winglet_angle_deg <= 33.37°`, $\arcsin(0.55) \approx 33.37^\circ$）は不感帯となる。
+- **LOAO 順位改善ゼロ・MCTS 1-bin 縮退・GP サロゲート負の $R^2$**: 真の 7-fold LOAO では $L/D$ Spearman $\rho = 0.818$（Raw VLM と同等で順位改善ゼロ）であり、既定予算下での MCTS ブートストラップは単一行動ビンへ縮退し得る点、および RBF/GP サロゲートのアウトオブサンプル決定係数 $R^2 = -0.22$（順位フィルタ補助に留まる点）を負の結果として隠さず記載する。

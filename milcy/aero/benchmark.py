@@ -589,11 +589,11 @@ class DeterministicFlightBenchmark:
                 raise ValueError("Candidate has no compiled raw_genome")
             folded = fold_genome(candidate.raw_genome, paper_gsm=float(candidate.config.paper_gsm))
             setattr(candidate, "_folded_cache", (geom_key, folded))
-        polar_low, polar_mid = self.vlm.evaluate_mesh_multi_speed(
+        polar_low, polar_mid, polar_stage4 = self.vlm.evaluate_mesh_multi_speed(
             faces=folded.faces, cg_m=geom.cg_m,
             ref_area_m2=geom.planform_area_m2 or geom.wing_area_m2,
             ref_chord_m=geom.chord_m, ref_span_m=geom.wingspan_m,
-            speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS),
+            speeds=(self.LOW_SPEED_MPS, self.MID_SPEED_MPS, 8.0),
             elevon_deg=0.0, dihedral_deg=float(layout_params.dihedral),
             n_span=n_span, n_chord=n_chord,
             layer_count=int(getattr(geom, "keel_layers", 4) or 4),
@@ -602,6 +602,23 @@ class DeterministicFlightBenchmark:
                 fold_count=int(layout_params.fold_count),
             ),
         )
+        stage4_cache_key = (
+            geom_key,
+            8.0,
+            int(n_span),
+            int(n_chord),
+            self.vlm.calibration,
+            float(self.vlm.rho),
+            float(self.vlm.nu),
+            float(self.vlm.core_eps),
+            float(self.vlm.tikhonov_reg),
+            tuple(float(v) for v in geom.cg_m),
+            float(geom.planform_area_m2 or geom.wing_area_m2),
+            float(geom.chord_m),
+            float(geom.wingspan_m),
+            int(getattr(geom, "keel_layers", 4) or 4),
+        )
+        setattr(candidate, "_vlm_polar_cache", (stage4_cache_key, polar_stage4))
         if not polar_low.valid or not polar_mid.valid:
             res_degen = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="degenerate_mesh"),

@@ -583,7 +583,7 @@ def run_task_yplus(
     cm_stats = _build_mesh_in_case(case_dir, np_ranks, env, decomp_method=decomp_method)
     wall_s = _run_solver(case_dir, "simpleFoam", np_ranks, env, decomp_method=decomp_method)
     yplus = _compute_yplus(case_dir, "simpleFoam", env)
-    cfd = parse_openfoam_force_coeffs(case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat")
+    cfd = parse_openfoam_force_coeffs(case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat", ref_chord_m=info["c_ref"], ref_span_m=info["b_ref"])
 
     entry: Dict[str, Any] = {
         "thickness_m": 0.0008,
@@ -666,7 +666,7 @@ def run_task_gci(
         cm_stats = _build_mesh_in_case(c_dir, np_ranks, env, decomp_method=decomp_method)
         wall_s = _run_solver(c_dir, "simpleFoam", np_ranks, env, decomp_method=decomp_method)
         yplus = _compute_yplus(c_dir, "simpleFoam", env)
-        cfd = parse_openfoam_force_coeffs(c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat")
+        cfd = parse_openfoam_force_coeffs(c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat", ref_chord_m=info["c_ref"], ref_span_m=info["b_ref"])
         entry = {
             "thickness_m": 0.0008,
             "alpha_deg": 6.0,
@@ -778,6 +778,8 @@ def run_task_pimple(
     steady_cfd = parse_openfoam_force_coeffs(
         steady_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat",
         tail_fraction=0.25,
+        ref_chord_m=info["c_ref"],
+        ref_span_m=info["b_ref"],
     )
 
     # Reuse polyMesh and warm-start 0/ fields from steady_dir latest time
@@ -798,6 +800,8 @@ def run_task_pimple(
     pimple_cfd = parse_openfoam_force_coeffs(
         pimple_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat",
         tail_fraction=0.50,
+        ref_chord_m=info["c_ref"],
+        ref_span_m=info["b_ref"],
     )
 
     vv_report.setdefault("cases", {})["a12_steady_vv"] = {
@@ -899,6 +903,8 @@ def run_task_low_ar(
             cfd = parse_openfoam_force_coeffs(
                 c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat",
                 tail_fraction=0.25,
+                ref_chord_m=info["c_ref"],
+                ref_span_m=info["b_ref"],
             )
             new_case_records.append(
                 {

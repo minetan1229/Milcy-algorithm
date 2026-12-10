@@ -516,6 +516,45 @@ def run_paper_benchmarks(
         md_lines.extend(
             [
                 "",
+                "### Multiplicity-Corrected & Paired Effect Sizes (vs `full_milcy`)",
+                "",
+                "| Variant | Holm-Adj MW p (Best / QD / Rob) | Paired Wilcoxon p (Best / QD / Rob) | Cliff's delta (Best / QD / Rob) |",
+                "| :--- | :---: | :---: | :---: |",
+            ]
+        )
+        for v in variants:
+            sv = summary[v]
+            if "holm_adjusted_p_vs_full_best" in sv:
+                hm_str = (
+                    f"{sv['holm_adjusted_p_vs_full_best']:.4f} / "
+                    f"{sv['holm_adjusted_p_vs_full_qd']:.4f} / "
+                    f"{sv['holm_adjusted_p_vs_full_robustness']:.4f}"
+                )
+                wx_str = (
+                    f"{sv['wilcoxon_p_vs_full_best']:.4f} / "
+                    f"{sv['wilcoxon_p_vs_full_qd']:.4f} / "
+                    f"{sv['wilcoxon_p_vs_full_robustness']:.4f}"
+                )
+                cd_str = (
+                    f"{sv['cliffs_delta_vs_full_best']:+.3f} / "
+                    f"{sv['cliffs_delta_vs_full_qd']:+.3f} / "
+                    f"{sv['cliffs_delta_vs_full_robustness']:+.3f}"
+                )
+            else:
+                hm_str = wx_str = cd_str = "-"
+            md_lines.append(f"| `{v}` | {hm_str} | {wx_str} | {cd_str} |")
+        if len(seeds) < 6:
+            min_wx_p = 2.0 / float(1 << len(seeds))
+            md_lines.append("")
+            md_lines.append(
+                f"> **Low-Seed Power Warning:** `n = {len(seeds)}` seeds (< 6); the minimum attainable two-sided "
+                f"paired Wilcoxon p-value is `{min_wx_p:.4f}` (> 0.05 for n <= 5), so non-significant p-values "
+                "cannot rule out real differences; interpret together with Cliff's delta effect sizes."
+            )
+
+        md_lines.extend(
+            [
+                "",
                 "## Hand-Designed Reference Baselines (Tier-0 Validated)",
                 "",
                 "| Reference Design | Tier 0 Valid | Composite Score | Low Speed Dist (m) | Mid Speed Dist (m) | Stage 4 Robustness |",

@@ -537,6 +537,10 @@ def analyze_trials(
             h_val = float((row.get("launch_height_m") or "").strip() or 1.5)
             if not (math.isfinite(sim_val) and math.isfinite(meas_val) and math.isfinite(h_val)):
                 raise ValueError(f"Non-finite numeric value in CSV row for design_id='{did}' ({sc}).")
+            if sim_val < 0.0 or meas_val < 0.0:
+                raise ValueError(f"Negative distance in CSV row for design_id='{did}' ({sc}): sim={sim_val}, meas={meas_val}.")
+            if h_val <= 0.0:
+                raise ValueError(f"Non-positive launch_height_m in CSV row for design_id='{did}' ({sc}): {h_val}.")
             rec: Dict[str, Any] = {
                 "design_id": did,
                 "launch_speed_class": sc,
@@ -556,8 +560,8 @@ def analyze_trials(
             ft_raw = (row.get("flight_time_s") or "").strip()
             if ft_raw:
                 v = float(ft_raw)
-                if not math.isfinite(v):
-                    raise ValueError(f"Non-finite flight_time_s for design_id='{did}'.")
+                if not math.isfinite(v) or v <= 0.0:
+                    raise ValueError(f"Invalid flight_time_s (must be positive and finite) for design_id='{did}': {v}.")
                 rec["flight_time_s"] = v
             lat_raw = (row.get("lateral_deviation_m") or "").strip()
             if lat_raw:
@@ -672,9 +676,21 @@ def analyze_trials(
                 f"- **Kendall's $\\tau_b$:** $\\tau_b = {kt_tau:.4f}$ ($p = {kt_p:.4g}$)",
                 f"- **Bland-Altman Systematic Bias (Measured - Sim):** `{ba_design['mean_diff_m']:+.4f} m` ± `1.96 × {ba_design['std_diff_m']:.4f} m` (95% LoA `[{ba_design['loa_low_m']:+.4f}, {ba_design['loa_high_m']:+.4f}] m`)",
                 f"- **Prediction Errors:** MAE = `{err_design['mae_m']:.4f} m`, RMSE = `{err_design['rmse_m']:.4f} m`, MAPE = `{err_design['mape_pct']:.2f}%`",
-                "",
             ]
         )
+        if "stratified_spearman_summary" in agreement:
+            ss = agreement["stratified_spearman_summary"]
+            sc_parts = ", ".join(f"`{k}`: $\\rho={v:.4f}$" for k, v in ss["per_speed_class_rho"].items())
+            md_lines.append(
+                f"- **Speed-Stratified Within-Stratum Spearman (Simpson's paradox guard):** {sc_parts} "
+                f"(mean $\\rho = {ss['mean_within_stratum_rho']:.4f}$)"
+            )
+        if report["design_count"] < 5:
+            md_lines.append(
+                f"- **Statistical Power Warning:** Only `N = {report['design_count']}` unique designs (< 5); "
+                "rank-correlation p-values and bootstrap CIs have low statistical power and should be interpreted cautiously."
+            )
+        md_lines.append("")
         output_md.parent.mkdir(parents=True, exist_ok=True)
         output_md.write_text("\n".join(md_lines), encoding="utf-8")
 

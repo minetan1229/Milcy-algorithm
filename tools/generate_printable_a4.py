@@ -71,33 +71,42 @@ def _clip_nose_crease_segment(
     *,
     is_left: bool,
     nose_length_ratio: float,
+    keel_offset_u: float = 0.5,
 ) -> tuple[tuple[float, float], tuple[float, float]]:
-    """Clip nose_reinforce/nose_tuck/nose_lock creases to the nose half-sheet band so they never cross the main wing."""
+    """Clip nose_reinforce/nose_tuck/nose_lock creases to the nose half-sheet band without extending endpoints."""
     dx_n, dy_n = p1[0] - p0[0], p1[1] - p0[1]
     if abs(dx_n) <= 1.0e-9 and abs(dy_n) <= 1.0e-9:
         return p0, p1
-    u_min, u_max = (0.0, 0.5) if is_left else (0.5, 1.0)
+    u_k = max(0.05, min(0.95, float(keel_offset_u)))
+    u_min, u_max = (0.0, u_k) if is_left else (u_k, 1.0)
     v_min = max(0.0, 1.0 - float(nose_length_ratio) - 0.05)
     v_max = 1.0
-    t_hits: list[float] = []
-    if abs(dx_n) > 1.0e-9:
-        for ub in (u_min, u_max):
-            t_v = (ub - p0[0]) / dx_n
-            yv = p0[1] + t_v * dy_n
-            if v_min - 1.0e-6 <= yv <= v_max + 1.0e-6:
-                t_hits.append(t_v)
-    if abs(dy_n) > 1.0e-9:
-        for vb in (v_min, v_max):
-            t_v = (vb - p0[1]) / dy_n
-            xv = p0[0] + t_v * dx_n
-            if u_min - 1.0e-6 <= xv <= u_max + 1.0e-6:
-                t_hits.append(t_v)
-    if len(t_hits) >= 2:
-        t_lo, t_hi = min(t_hits), max(t_hits)
-        q0 = (max(0.0, min(1.0, p0[0] + t_lo * dx_n)), max(v_min, min(v_max, p0[1] + t_lo * dy_n)))
-        q1 = (max(0.0, min(1.0, p0[0] + t_hi * dx_n)), max(v_min, min(v_max, p0[1] + t_hi * dy_n)))
-        return q0, q1
-    return p0, p1
+    # Liang-Barsky clip strictly within t in [0.0, 1.0]
+    t0, t1 = 0.0, 1.0
+    for p_val, q_val in (
+        (-dx_n, p0[0] - u_min),
+        (dx_n, u_max - p0[0]),
+        (-dy_n, p0[1] - v_min),
+        (dy_n, v_max - p0[1]),
+    ):
+        if abs(p_val) <= 1.0e-12:
+            if q_val < -1.0e-9:
+                return p0, p1
+            continue
+        r = q_val / p_val
+        if p_val < 0.0:
+            if r > t1:
+                return p0, p1
+            if r > t0:
+                t0 = r
+        else:
+            if r < t0:
+                return p0, p1
+            if r < t1:
+                t1 = r
+    q0 = (max(u_min, min(u_max, p0[0] + t0 * dx_n)), max(v_min, min(v_max, p0[1] + t0 * dy_n)))
+    q1 = (max(u_min, min(u_max, p0[0] + t1 * dx_n)), max(v_min, min(v_max, p0[1] + t1 * dy_n)))
+    return q0, q1
 
 
 def _clip_segment_below_collar(

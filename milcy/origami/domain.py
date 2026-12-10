@@ -551,12 +551,26 @@ def _clip_segment_to_poly_edges_3d(
     seg_len = _len3(seg)
     if seg_len <= 1.0e-6 or len(poly) < 2:
         return None
+    # Epsilon-padded 3D AABB quick-reject before per-edge collinearity projection
+    eps = 2.0e-4
+    sx0 = (p0[0] if p0[0] < p1[0] else p1[0]) - eps
+    sx1 = (p0[0] if p0[0] > p1[0] else p1[0]) + eps
+    sy0 = (p0[1] if p0[1] < p1[1] else p1[1]) - eps
+    sy1 = (p0[1] if p0[1] > p1[1] else p1[1]) + eps
+    sz0 = (p0[2] if p0[2] < p1[2] else p1[2]) - eps
+    sz1 = (p0[2] if p0[2] > p1[2] else p1[2]) + eps
     u = _scale3(seg, 1.0 / seg_len)
     best: Optional[Tuple[Vec3, Vec3]] = None
     best_len = 1.0e-6
     n = len(poly)
     for i in range(n):
         e0, e1 = poly[i], poly[(i + 1) % n]
+        if (e0[0] > sx1 and e1[0] > sx1) or (e0[0] < sx0 and e1[0] < sx0):
+            continue
+        if (e0[1] > sy1 and e1[1] > sy1) or (e0[1] < sy0 and e1[1] < sy0):
+            continue
+        if (e0[2] > sz1 and e1[2] > sz1) or (e0[2] < sz0 and e1[2] < sz0):
+            continue
         ed = _sub3(e1, e0)
         el = _len3(ed)
         if el <= 1.0e-6:
@@ -767,13 +781,18 @@ def _compile_pattern(
                     _ = matched
                 f_cur.links = remapped
             by_fid = {f_cur.fid: f_cur for f_cur in produced}
+            touched_fids = {ch.fid for chs in split_children.values() for ch in chs}
             for f_cur in produced:
                 if not f_cur.links:
                     continue
+                f_touched = f_cur.fid in touched_fids
                 valid_lks: List[CreaseLink] = []
                 for lk in f_cur.links:
                     nbr_f = by_fid.get(lk.neighbour_fid)
                     if nbr_f is None:
+                        continue
+                    if not f_touched and lk.neighbour_fid not in touched_fids:
+                        valid_lks.append(lk)
                         continue
                     if _clip_segment_to_poly_edges_3d(lk.a, lk.b, nbr_f.poly3d) is not None:
                         valid_lks.append(lk)

@@ -680,7 +680,7 @@ def parse_openfoam_force_coeffs(
     if not path.exists():
         raise FileNotFoundError(f"OpenFOAM coefficient.dat not found: {path}")
 
-    rows: List[Tuple[float, float, float, float, float]] = []
+    rows: List[Tuple[float, float, float, float, float, float]] = []
     nonfinite_rows = 0
     col_map: Dict[str, int] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -709,7 +709,9 @@ def parse_openfoam_force_coeffs(
             cm_r_i = col_map.get("cmroll", -1)
             cm_y_i = col_map.get("cmyaw", -1)
             if max(cd_i, cl_i) < len(vals):
+                t_val = vals[col_map.get("time", 0)]
                 rows.append((
+                    t_val,
                     vals[cd_i],
                     vals[cl_i],
                     vals[cm_p_i] if 0 <= cm_p_i < len(vals) else 0.0,
@@ -719,24 +721,40 @@ def parse_openfoam_force_coeffs(
         elif len(vals) >= 10:
             # Standard OpenFOAM v8+ 13-col layout fallback when header is absent:
             # Time Cd Cs Cl CmRoll CmPitch CmYaw ...
-            rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
+            rows.append((vals[0], vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 7:
-            rows.append((vals[1], vals[3], vals[5], vals[4], vals[6]))
+            rows.append((vals[0], vals[1], vals[3], vals[5], vals[4], vals[6]))
         elif len(vals) >= 5:
-            rows.append((vals[2], vals[3], vals[1], 0.0, 0.0))
+            rows.append((vals[0], vals[2], vals[3], vals[1], 0.0, 0.0))
 
     if not rows:
         raise ValueError(f"No valid numeric rows found in {path}")
 
     n_tail = max(1, int(math.ceil(len(rows) * max(0.05, min(1.0, float(tail_fraction))))))
     tail = rows[-n_tail:]
+    def _time_weighted_mean(col_idx: int) -> float:
+        if len(tail) < 2:
+            return float(tail[0][col_idx])
+        dts = [tail[i + 1][0] - tail[i][0] for i in range(len(tail) - 1)]
+        pos_dts = [dt for dt in dts if math.isfinite(dt) and dt > 0.0]
+        total_dt = sum(pos_dts)
+        if not pos_dts or total_dt <= 0.0 or len(pos_dts) != len(dts):
+            return sum(r[col_idx] for r in tail) / float(len(tail))
+        mean_dt = total_dt / float(len(dts))
+        if (max(dts) - min(dts)) <= 1.0e-9 * max(abs(mean_dt), 1.0):
+            return sum(r[col_idx] for r in tail) / float(len(tail))
+        trap = sum(0.5 * (tail[i][col_idx] + tail[i + 1][col_idx]) * dts[i] for i in range(len(dts)))
+        return trap / total_dt
+
     inv = 1.0 / float(len(tail))
-    cd_mean = sum(r[0] for r in tail) * inv
-    cl_mean = sum(r[1] for r in tail) * inv
-    cm_pitch_mean = sum(r[2] for r in tail) * inv
-    cd_std = math.sqrt(sum((r[0] - cd_mean) ** 2 for r in tail) * inv)
-    cl_std = math.sqrt(sum((r[1] - cl_mean) ** 2 for r in tail) * inv)
-    cm_pitch_std = math.sqrt(sum((r[2] - cm_pitch_mean) ** 2 for r in tail) * inv)
+    cd_mean = _time_weighted_mean(1)
+    cl_mean = _time_weighted_mean(2)
+    cm_pitch_mean = _time_weighted_mean(3)
+    cm_roll_mean = _time_weighted_mean(4)
+    cm_yaw_mean = _time_weighted_mean(5)
+    cd_std = math.sqrt(sum((r[1] - cd_mean) ** 2 for r in tail) * inv)
+    cl_std = math.sqrt(sum((r[2] - cl_mean) ** 2 for r in tail) * inv)
+    cm_pitch_std = math.sqrt(sum((r[3] - cm_pitch_mean) ** 2 for r in tail) * inv)
     converged = (
         1.0
         if (
@@ -760,8 +778,8 @@ def parse_openfoam_force_coeffs(
         "cd": cd_mean,
         "cl": cl_mean,
         "cm_pitch": cm_pitch_mean,
-        "cm_roll": roll_sign * lat_scale * (sum(r[3] for r in tail) * inv),
-        "cm_yaw": lat_scale * (sum(r[4] for r in tail) * inv),
+        "cm_roll": roll_sign * lat_scale * (cm_roll_mean),
+        "cm_yaw": lat_scale * (cm_yaw_mean),
         "samples": float(len(tail)),
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,

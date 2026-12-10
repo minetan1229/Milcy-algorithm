@@ -9,6 +9,7 @@ from typing import List, Optional
 from milcy.aero.benchmark import DeterministicFlightBenchmark, static_pitch_stability_factor
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.interfaces import AircraftCandidate, RobustnessReport
+from milcy.origami.adapter import validate_tier0
 
 STAGE4_DEFAULT_N_SPAN: int = 12
 STAGE4_DEFAULT_N_CHORD: int = 6
@@ -73,6 +74,18 @@ class RobustnessEvaluator:
                 overall_robustness_score=0.0,
                 details={"error": "missing_geometry"},
             )
+        if candidate.metadata.get("tier0_valid") is not True:
+            tier0_ok, tier0_reasons = validate_tier0(candidate)
+            if not tier0_ok:
+                return RobustnessReport(
+                    candidate_id=candidate.candidate_id,
+                    dryden_survival_rate=0.0,
+                    dryden_mean_hangtime_s=0.0,
+                    jitter_robustness_score=0.0,
+                    high_pitch_recovery_rate=0.0,
+                    overall_robustness_score=0.0,
+                    details={"error": "tier0_invalid", "reasons": list(tier0_reasons)},
+                )
 
         try:
             polar = self.benchmark.build_polar(
