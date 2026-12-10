@@ -2,7 +2,7 @@
 
 Behavior Descriptors (3D):
   1. Wing loading (kg/m^2): [0.14, 0.24] (realistic range for pure A4 80gsm paper planes)
-  2. Static stability margin: [0.10, 0.65] (geometric static stability spectrum)
+  2. Static stability margin: [0.00, 0.30] (geometric static stability spectrum)
   3. Aspect ratio: [0.62, 1.25] (portrait-A4 uncut folded aircraft aspect ratio spectrum)
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ class MAPElitesGridArchive:
         bins: Tuple[int, int, int] = (6, 6, 6),
         ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
             (0.14, 0.24),  # Calibrated wing loading range (kg/m^2) matching config/milcy_map_elites.yaml
-            (0.10, 0.65),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
+            (0.00, 0.30),  # Static stability margin spectrum matching config/milcy_map_elites.yaml
             (0.62, 1.25),  # Folded aircraft aspect ratio spectrum matching config/milcy_map_elites.yaml
         ),
         min_improvement_eps: float = 1.0e-4,
