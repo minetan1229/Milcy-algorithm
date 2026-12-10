@@ -633,24 +633,44 @@ class VLMSolver:
     ):
         """On-device vectorized (M, N, 3) trailing-vortex induced velocity tensor."""
         xp = self.backend.xp
-        P = xp.asarray(pts, dtype=xp.float64)[:, None, :]  # (M, 1, 3)
-        A = xp.asarray(a, dtype=xp.float64)[None, :, :]    # (1, N, 3)
-        B = xp.asarray(b, dtype=xp.float64)[None, :, :]    # (1, N, 3)
+        P = xp.asarray(pts, dtype=xp.float64)
+        A = xp.asarray(a, dtype=xp.float64)
+        B = xp.asarray(b, dtype=xp.float64)
+        px, py, pz = P[:, 0:1], P[:, 1:2], P[:, 2:3]
+        ax, ay, az = A[None, :, 0], A[None, :, 1], A[None, :, 2]
+        bx, by, bz = B[None, :, 0], B[None, :, 1], B[None, :, 2]
+
         w_arr = np.asarray(wake_dir, dtype=float)
         w_norm = max(float(np.linalg.norm(w_arr)), 1.0e-12)
-        wake = xp.asarray(w_arr / w_norm, dtype=xp.float64)[None, None, :]
+        wx = float(w_arr[0] / w_norm)
+        wy = float(w_arr[1] / w_norm)
+        wz = float(w_arr[2] / w_norm)
         eps = self._effective_core_eps(a, b)
         eps2 = eps * eps
+        inv_4pi = 1.0 / (4.0 * math.pi)
 
-        def _semi_inf(origin):
-            r = P - origin
-            r_norm = xp.sqrt(xp.sum(r * r, axis=-1, keepdims=True) + eps2)
-            cross = xp.cross(wake, r)
-            dot_wr = xp.sum(wake * r, axis=-1, keepdims=True)
-            denom = r_norm * (r_norm - dot_wr) + eps2
-            return cross / (4.0 * math.pi * denom)
+        rbx, rby, rbz = px - bx, py - by, pz - bz
+        rax, ray, raz = px - ax, py - ay, pz - az
+        rb_norm = xp.sqrt(rbx * rbx + rby * rby + rbz * rbz + eps2)
+        ra_norm = xp.sqrt(rax * rax + ray * ray + raz * raz + eps2)
 
-        return _semi_inf(B) - _semi_inf(A)
+        out = xp.empty((P.shape[0], A.shape[0], 3), dtype=xp.float64)
+        if abs(wx + 1.0) <= 1.0e-15 and abs(wy) <= 1.0e-15 and abs(wz) <= 1.0e-15:
+            fb = inv_4pi / (rb_norm * (rb_norm + rbx) + eps2)
+            fa = inv_4pi / (ra_norm * (ra_norm + rax) + eps2)
+            out[:, :, 0] = 0.0
+            out[:, :, 1] = fb * rbz - fa * raz
+            out[:, :, 2] = fa * ray - fb * rby
+            return out
+
+        dot_b = wx * rbx + wy * rby + wz * rbz
+        dot_a = wx * rax + wy * ray + wz * raz
+        fb = inv_4pi / (rb_norm * (rb_norm - dot_b) + eps2)
+        fa = inv_4pi / (ra_norm * (ra_norm - dot_a) + eps2)
+        out[:, :, 0] = fb * (wy * rbz - wz * rby) - fa * (wy * raz - wz * ray)
+        out[:, :, 1] = fb * (wz * rbx - wx * rbz) - fa * (wz * rax - wx * raz)
+        out[:, :, 2] = fb * (wx * rby - wy * rbx) - fa * (wx * ray - wy * rax)
+        return out
 
     def _trailing_wake_tensor(
         self,
@@ -665,26 +685,37 @@ class VLMSolver:
     def _bound_vortex_tensor_xp(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False):
         """On-device vectorized (M, N, 3) finite bound-vortex induced velocity tensor."""
         xp = self.backend.xp
-        P = xp.asarray(pts, dtype=xp.float64)[:, None, :]
-        A = xp.asarray(a, dtype=xp.float64)[None, :, :]
-        B = xp.asarray(b, dtype=xp.float64)[None, :, :]
+        P = xp.asarray(pts, dtype=xp.float64)
+        A = xp.asarray(a, dtype=xp.float64)
+        B = xp.asarray(b, dtype=xp.float64)
+        px, py, pz = P[:, 0:1], P[:, 1:2], P[:, 2:3]
+        ax, ay, az = A[None, :, 0], A[None, :, 1], A[None, :, 2]
+        bx, by, bz = B[None, :, 0], B[None, :, 1], B[None, :, 2]
         eps = self._effective_core_eps(a, b)
         eps2 = eps * eps
+        inv_4pi = 1.0 / (4.0 * math.pi)
 
-        r1 = P - A
-        r2 = P - B
-        r0 = B - A
-        cross = xp.cross(r1, r2)
-        r0_sq = xp.sum(r0 * r0, axis=-1, keepdims=True)
-        cross_sq = xp.sum(cross * cross, axis=-1, keepdims=True) + eps2 * r0_sq
-        n1 = xp.sqrt(xp.sum(r1 * r1, axis=-1, keepdims=True) + eps2)
-        n2 = xp.sqrt(xp.sum(r2 * r2, axis=-1, keepdims=True) + eps2)
-        dot_term = xp.sum(r0 * r1, axis=-1, keepdims=True) / n1 - xp.sum(r0 * r2, axis=-1, keepdims=True) / n2
-        v_bound = (dot_term / (4.0 * math.pi * cross_sq)) * cross
-        if zero_diag and pts.shape[0] == a.shape[0]:
-            eye_mask = xp.eye(pts.shape[0], dtype=bool)[:, :, None]
-            v_bound = xp.where(eye_mask, 0.0, v_bound)
-        return v_bound
+        r1x, r1y, r1z = px - ax, py - ay, pz - az
+        r2x, r2y, r2z = px - bx, py - by, pz - bz
+        r0x, r0y, r0z = bx - ax, by - ay, bz - az
+
+        cx = r1y * r2z - r1z * r2y
+        cy = r1z * r2x - r1x * r2z
+        cz = r1x * r2y - r1y * r2x
+        r0_sq = r0x * r0x + r0y * r0y + r0z * r0z
+        cross_sq = cx * cx + cy * cy + cz * cz + eps2 * r0_sq
+        n1 = xp.sqrt(r1x * r1x + r1y * r1y + r1z * r1z + eps2)
+        n2 = xp.sqrt(r2x * r2x + r2y * r2y + r2z * r2z + eps2)
+        dot_term = (r0x * r1x + r0y * r1y + r0z * r1z) / n1 - (r0x * r2x + r0y * r2y + r0z * r2z) / n2
+        scale = (inv_4pi * dot_term) / cross_sq
+        if zero_diag and P.shape[0] == A.shape[0]:
+            idx = xp.arange(P.shape[0])
+            scale[idx, idx] = 0.0
+        out = xp.empty((P.shape[0], A.shape[0], 3), dtype=xp.float64)
+        out[:, :, 0] = scale * cx
+        out[:, :, 1] = scale * cy
+        out[:, :, 2] = scale * cz
+        return out
 
     def _bound_vortex_tensor(self, pts: np.ndarray, a: np.ndarray, b: np.ndarray, zero_diag: bool = False) -> np.ndarray:
         """Vectorized (M, N, 3) finite bound-vortex induced velocity tensor (Biot-Savart)."""
@@ -720,9 +751,9 @@ class VLMSolver:
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
         mids = 0.5 * (a + b)
-        return (
-            self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
-            + self._bound_vortex_tensor(mids, a, b, zero_diag=True)
+        return self.backend.to_numpy(
+            self._trailing_wake_tensor_xp(mids, a, b, wake_dir=wake_dir)
+            + self._bound_vortex_tensor_xp(mids, a, b, zero_diag=True)
         )
 
     def solve_alpha(
