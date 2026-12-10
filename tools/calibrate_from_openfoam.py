@@ -374,7 +374,7 @@ def run_openfoam_calibration(
         for speed_mps, alpha_deg, case_dir in completed_sweeps:
 
             coeff_path = case_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
-            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25)
+            cfd = parse_openfoam_force_coeffs(coeff_path, tail_fraction=0.25, ref_chord_m=c_ref, ref_span_m=b_ref)
 
             v_cl, v_cdi, v_cm, _, _ = raw_vlm.solve_alpha(
                 panels, aic, alpha_deg, speed_mps, geom.cg_m, s_ref, c_ref, ref_span_m=b_ref, wake_mat=wake_mat
