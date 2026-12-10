@@ -22,7 +22,7 @@ from milcy.interfaces import (
     ParametricOrigamiConfig,
 )
 from milcy.origami.domain import _dot3, _project_polygon, _sub3  # noqa: F401
-from milcy.origami.domain import FoldedFace, Vec3
+from milcy.origami.domain import FoldedFace, SHEET_LENGTH_M, SHEET_WIDTH_M, Vec3
 from milcy.origami.genome import (
     GripThresholds,
     OrigamiGenome,
@@ -616,6 +616,8 @@ def extract_airframe_geometry(
                 fold_valid = False
             if not check_uncut_continuity(geometry_obj.pattern, adjacency=adj, allow_elevon_slit=False)[0]:
                 fold_valid = False
+            if abs(sum(float(f.area_m2) for f in faces) - SHEET_WIDTH_M * SHEET_LENGTH_M) > 5.0e-6:
+                fold_valid = False
             try:
                 report = evaluate_grip(geometry_obj, penetrations=strict_hits)
                 keel_height = float(report.grip_height_m)
@@ -685,6 +687,7 @@ def validate_tier0(
             cfg_fields.extend([
                 ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", None)),
                 ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", None)),
+                ("keel.keel_layers", getattr(keel_cfg, "keel_layers", None)),
             ])
         wing_cfg = getattr(cfg, "wing", None)
         if wing_cfg is not None:
