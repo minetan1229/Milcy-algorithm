@@ -966,9 +966,64 @@ def validate_tier0(
 class OrigamiAdapter:
     """Bridges parametric configs to OrigamiGenome and strictly audited folded geometry."""
 
-    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False) -> None:
+    _GENE_BOUNDS: Dict[str, Tuple[float, float]] = {
+        "nose.fold_count": (3.0, 6.0),
+        "nose.taper_ratio": (0.45, 0.85),
+        "nose.nose_length_ratio": (0.22, 0.55),
+        "keel.keel_depth_ratio": (0.06, 0.14),
+        "wing.wingspan_ratio": (0.55, 0.88),
+        "wing.dihedral_deg": (-5.0, 15.0),
+        "paper_gsm": (50.0, 160.0),
+    }
+
+    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False, domain_policy: str = "legacy") -> None:
+        if domain_policy not in ("legacy", "clamp", "strict"):
+            raise ValueError(f"Unsupported domain_policy={domain_policy!r}; expected 'clamp' or 'strict'")
         self.compiler = compiler or ParametricOrigamiCompiler()
         self.strict_v2 = bool(strict_v2)
+        self.domain_policy = str(domain_policy)
+
+
+    @classmethod
+    def validate_config_domain(cls, config: ParametricOrigamiConfig, policy: str = "clamp") -> Tuple[ParametricOrigamiConfig, List[str]]:
+        if policy not in ("legacy", "clamp", "strict"):
+            raise ValueError(f"Unsupported domain_policy={policy!r}")
+        if policy == "legacy":
+            return config, []
+        from dataclasses import replace as _dc_replace
+        clamped: List[str] = []
+        checks = [
+            ("nose.fold_count", float(config.nose.fold_count), 3.0, 6.0),
+            ("nose.taper_ratio", float(config.nose.taper_ratio), 0.45, 0.85),
+            ("nose.nose_length_ratio", float(config.nose.nose_length_ratio), 0.22, 0.55),
+            ("keel.keel_depth_ratio", float(config.keel.keel_depth_ratio), 0.06, 0.14),
+            ("wing.wingspan_ratio", float(config.wing.wingspan_ratio), 0.55, 0.88),
+            ("wing.dihedral_deg", float(config.wing.dihedral_deg), -5.0, 15.0),
+            ("paper_gsm", float(config.paper_gsm), 50.0, 160.0),
+        ]
+        vals: Dict[str, float] = {}
+        for name, val, lo, hi in checks:
+            if not math.isfinite(val):
+                if policy == "strict":
+                    raise ValueError(f"Out-of-domain non-finite gene {name}={val}")
+                vals[name] = val
+            elif val < lo or val > hi:
+                if policy == "strict":
+                    raise ValueError(f"Out-of-domain gene {name}={val} outside [{lo}, {hi}]")
+                clamped.append(name)
+                vals[name] = min(hi, max(lo, val))
+            else:
+                vals[name] = val
+        if not clamped:
+            return config, []
+        out_cfg = _dc_replace(
+            config,
+            nose=_dc_replace(config.nose, fold_count=int(round(vals["nose.fold_count"])), taper_ratio=vals["nose.taper_ratio"], nose_length_ratio=vals["nose.nose_length_ratio"]),
+            keel=_dc_replace(config.keel, keel_depth_ratio=vals["keel.keel_depth_ratio"]),
+            wing=_dc_replace(config.wing, wingspan_ratio=vals["wing.wingspan_ratio"], dihedral_deg=vals["wing.dihedral_deg"]),
+            paper_gsm=vals["paper_gsm"],
+        )
+        return out_cfg, clamped
 
     def compile_candidate(
         self,
@@ -980,6 +1035,8 @@ class OrigamiAdapter:
     ) -> AircraftCandidate:
         """Compile a parametric config into a strictly validated AircraftCandidate."""
         cid = candidate_id or f"v3-cand-{uuid.uuid4().hex[:8]}"
+        _policy = str(kwargs.get("domain_policy", self.domain_policy))
+        config, _clamped_genes = self.validate_config_domain(config, policy=_policy)
         steps = self.compiler.compile_steps(config)
         step_count = len(steps)
         genome = OrigamiGenome(
@@ -1118,6 +1175,8 @@ class OrigamiAdapter:
                 )
                 candidate.metadata["elevon_slit_gap_mm"] = round(float(_slit_mm), 4)
         candidate.metadata["strict_v2"] = _use_v2
+        candidate.metadata["domain_policy"] = _policy
+        candidate.metadata["clamped_genes"] = _clamped_genes
         candidate.metadata["gallivan_effective_length_m"] = float(_actual_nose_len_m)
         if geometry_obj is not None:
             _layers_obj = getattr(geometry_obj, "layers", None)

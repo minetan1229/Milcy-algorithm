@@ -109,6 +109,11 @@ def _safe_symmetric_inertia_inv(
     ixx: float, iyy: float, izz: float, ixy: float, ixz: float, iyz: float
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return strictly positive-definite 3x3 inertia matrix I and its inverse I^{-1}."""
+    if not (math.isfinite(ixx) and math.isfinite(iyy) and math.isfinite(izz)) or ixx <= 0.0 or iyy <= 0.0 or izz <= 0.0:
+        raise ValueError(f"Principal moments of inertia must be positive and finite, got {(ixx, iyy, izz)}")
+    tol = 1.0e-12 * max(ixx, iyy, izz, 1.0)
+    if (ixx + iyy + tol < izz) or (iyy + izz + tol < ixx) or (izz + ixx + tol < iyy):
+        raise ValueError(f"Inertia tensor {(ixx, iyy, izz)} violates rigid-body triangle inequality")
     mat = np.array(
         [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]],
         dtype=np.float64,

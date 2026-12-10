@@ -61,11 +61,11 @@ def test_iss205_cm_alpha_dot_and_restoring_omega_n_stiffness_converge() -> None:
         )
         ro_2ms = sim.simulate(
             p_omega, 0.005, 15.0, launch_pitch_deg=8.0, launch_roll_deg=5.0,
-            duration_s=0.15, dt=0.002, inertia_kg_m2=(1.0e-6, 1.5e-7, 1.5e-7),
+            duration_s=0.15, dt=0.002, inertia_kg_m2=(1.0e-6, 6.0e-7, 6.0e-7),
         )
         ro_05ms = sim.simulate(
             p_omega, 0.005, 15.0, launch_pitch_deg=8.0, launch_roll_deg=5.0,
-            duration_s=0.15, dt=0.0005, inertia_kg_m2=(1.0e-6, 1.5e-7, 1.5e-7),
+            duration_s=0.15, dt=0.0005, inertia_kg_m2=(1.0e-6, 6.0e-7, 6.0e-7),
         )
     assert not caught, f"Unexpected RuntimeWarnings: {[str(w.message) for w in caught]}"
     assert ra_2ms.diverged is False and ra_05ms.diverged is False

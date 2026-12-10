@@ -10,10 +10,12 @@ Physics guardrail:
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.linalg import solve_triangular
+from scipy.optimize import minimize
+from scipy.stats import spearmanr
 
 from milcy.interfaces import ParametricOrigamiConfig
 
@@ -70,13 +72,23 @@ class RBFSurrogateModel:
         *,
         tune_hyperparams: bool = False,
         min_mle_samples: int = 16,
+        kernel_type: str = "rbf",
+        use_linear_trend: bool = False,
+        linear_reg: float = 5.0,
+        use_ard: bool = False,
     ) -> None:
+        if kernel_type not in ("rbf", "matern52"):
+            raise ValueError(f"Unsupported kernel_type={kernel_type!r}")
         self.length_scale = max(float(length_scale), 1.0e-3)
         self.noise_var = max(float(noise_var), 1.0e-5)
         self.min_samples = max(4, int(min_samples))
         self.max_samples = max(self.min_samples, int(max_samples))
         self.tune_hyperparams = bool(tune_hyperparams)
         self.min_mle_samples = max(self.min_samples, int(min_mle_samples))
+        self.kernel_type, self.use_linear_trend, self.use_ard = str(kernel_type), bool(use_linear_trend), bool(use_ard)
+        self.linear_reg = max(float(linear_reg), 1.0e-4)
+        self._ard_scales: Optional[np.ndarray] = None
+        self._w_linear: np.ndarray = np.zeros(14, dtype=np.float64)
         self._xs: List[np.ndarray] = []
         self._ys: List[float] = []
         self._feas_xs: List[np.ndarray] = []
@@ -136,12 +148,20 @@ class RBFSurrogateModel:
         self._dirty = True
 
     def _kernel(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        aa = np.sum(a * a, axis=1, keepdims=True)
-        bb = aa.T if (a is b) else np.sum(b * b, axis=1, keepdims=True).T
-        sq_dist = np.maximum(aa + bb - 2.0 * (a @ b.T), 0.0)
+        sc = self._ard_scales if (self.use_ard and self._ard_scales is not None and self._ard_scales.shape[0] == a.shape[1]) else None
+        a_s = (a / sc[None, :]) if sc is not None else (a / self.length_scale)
+        b_s = a_s if (a is b) else ((b / sc[None, :]) if sc is not None else (b / self.length_scale))
+        aa, bb = np.sum(a_s * a_s, axis=1, keepdims=True), np.sum(b_s * b_s, axis=1, keepdims=True).T
+        scaled_sq = np.maximum(aa + bb - 2.0 * (a_s @ b_s.T), 0.0)
         if a is b:
-            np.fill_diagonal(sq_dist, 0.0)
-        return np.exp(-0.5 * sq_dist / (self.length_scale * self.length_scale))
+            np.fill_diagonal(scaled_sq, 0.0)
+        if self.kernel_type == "matern52":
+            r = np.sqrt(scaled_sq + 1.0e-12)
+            if a is b:
+                np.fill_diagonal(r, 0.0)
+            s5r = math.sqrt(5.0) * r
+            return (1.0 + s5r + (5.0 / 3.0) * scaled_sq) * np.exp(-s5r)
+        return np.exp(-0.5 * scaled_sq)
 
     def _fit_if_needed(self) -> bool:
         if not self.is_ready:
@@ -154,9 +174,17 @@ class RBFSurrogateModel:
         y_std = float(np.std(y))
         self._y_std = y_std if y_std > 1.0e-6 else 1.0
         y_norm = (y - self._y_mean) / self._y_std
+        if self.use_linear_trend:
+            self._w_linear = np.linalg.solve(X.T @ X + self.linear_reg * np.eye(X.shape[1]), X.T @ y_norm)
+            y_norm = y_norm - X @ self._w_linear
+        else:
+            self._w_linear = np.zeros(X.shape[1], dtype=np.float64)
 
         if self.tune_hyperparams and len(y_norm) >= self.min_mle_samples:
-            self._tune_hyperparams_mle(X, y_norm)
+            if self.use_ard:
+                self._tune_ard_mle(X, y_norm)
+            else:
+                self._tune_hyperparams_mle(X, y_norm)
 
         K = self._kernel(X, X)
         K[np.diag_indices_from(K)] += self.noise_var
@@ -203,6 +231,25 @@ class RBFSurrogateModel:
         if math.isfinite(best[0]):
             self.length_scale, self.noise_var = float(best[1]), float(best[2])
 
+    def _tune_ard_mle(self, X: np.ndarray, y_norm: np.ndarray) -> None:
+        d, n = X.shape[1], len(y_norm)
+        diag_idx, const_term = np.diag_indices(n), 0.5 * n * math.log(2.0 * math.pi)
+        def neg_lml(theta: np.ndarray) -> float:
+            self._ard_scales = np.exp(theta[:d])
+            k_mat = self._kernel(X, X)
+            k_mat[diag_idx] += math.exp(float(theta[d]))
+            try:
+                L = np.linalg.cholesky(k_mat)
+            except np.linalg.LinAlgError:
+                return 1.0e9
+            v = solve_triangular(L, y_norm, lower=True, check_finite=False)
+            return float(0.5 * float(np.dot(v, v)) + float(np.sum(np.log(np.maximum(np.diag(L), 1.0e-12)))) + const_term)
+        x0 = np.array([math.log(1.5)] * d + [math.log(max(self.noise_var, 0.05))], dtype=np.float64)
+        bounds = [(math.log(0.5), math.log(15.0))] * d + [(math.log(0.05), math.log(0.8))]
+        res = minimize(neg_lml, x0, method="L-BFGS-B", bounds=bounds, options={"maxiter": 35})
+        if np.all(np.isfinite(res.x)):
+            self._ard_scales, self.noise_var = np.exp(res.x[:d]), float(math.exp(float(res.x[d])))
+
     def predict(
         self,
         configs: Sequence[ParametricOrigamiConfig],
@@ -219,7 +266,7 @@ class RBFSurrogateModel:
         finite_mask = np.all(np.isfinite(Xq), axis=1)
         Xq_safe = np.where(finite_mask[:, None], Xq, 0.0)
         K_star = self._kernel(Xq_safe, self._X_fit)  # (n, N)
-        mu_norm = K_star @ self._alpha
+        mu_norm = (Xq_safe @ self._w_linear if self.use_linear_trend else 0.0) + (K_star @ self._alpha)
         v = solve_triangular(self._L, K_star.T, lower=True, check_finite=False)  # (N, n)
         var_norm = np.maximum(1.0 - np.sum(v * v, axis=0), 0.0)
         mu = self._y_mean + self._y_std * mu_norm
@@ -282,3 +329,52 @@ class RBFSurrogateModel:
         acq = p_feas * ucb_pos
         order = np.argsort(-acq, kind="stable")
         return [int(i) for i in order[:k]]
+
+
+    def evaluate_oos_metrics(self, configs: Sequence[ParametricOrigamiConfig], scores: Sequence[float]) -> Dict[str, float]:
+        if len(configs) < 2 or len(configs) != len(scores):
+            return {"r2": 0.0, "spearman_rho": 0.0}
+        yt = np.asarray(scores, dtype=np.float64)
+        yp, _ = self.predict(configs)
+        r2 = 1.0 - float(np.sum((yt - yp) ** 2)) / max(1.0e-12, float(np.sum((yt - float(np.mean(yt))) ** 2)))
+        rho = float(spearmanr(yt, yp).statistic)
+        return {"r2": float(r2), "spearman_rho": rho if math.isfinite(rho) else 0.0}
+
+
+class PairwiseRankSurrogate:
+    """Logistic pairwise rank-loss linear surrogate for ranking-consistent pre-screening."""
+
+    def __init__(self, reg_weight: float = 0.05, min_margin: float = 0.05) -> None:
+        self.reg_weight, self.min_margin = max(float(reg_weight), 1.0e-5), max(float(min_margin), 0.0)
+        self._xs: List[np.ndarray] = []
+        self._ys: List[float] = []
+        self._weights: np.ndarray = np.zeros(14, dtype=np.float64)
+        self._fitted: bool = False
+
+    def observe(self, cfg: ParametricOrigamiConfig, score: float, feasible: bool = True) -> None:
+        if feasible and np.isfinite(score):
+            feat = extract_config_features(cfg, include_extended=True)
+            if np.all(np.isfinite(feat)):
+                self._xs.append(feat)
+                self._ys.append(float(score))
+                self._fitted = False
+
+    def fit(self) -> bool:
+        if len(self._ys) < 4:
+            return False
+        X, y = np.stack(self._xs, axis=0), np.asarray(self._ys, dtype=np.float64)
+        yn = (y - float(np.mean(y))) / (float(np.std(y)) if float(np.std(y)) > 1.0e-6 else 1.0)
+        diffs = [X[i] - X[j] for i in range(len(yn)) for j in range(i + 1, len(yn)) if abs(yn[i] - yn[j]) > self.min_margin]
+        signs = [1.0 if yn[i] > yn[j] else -1.0 for i in range(len(yn)) for j in range(i + 1, len(yn)) if abs(yn[i] - yn[j]) > self.min_margin]
+        if not diffs:
+            return False
+        Xd, ys = np.stack(diffs, axis=0), np.asarray(signs, dtype=np.float64)
+        res = minimize(lambda w: float(np.mean(np.logaddexp(0.0, -(ys * (Xd @ w)))) + self.reg_weight * float(np.sum(w * w))), np.zeros(X.shape[1]), method="BFGS", options={"maxiter": 60})
+        if np.all(np.isfinite(res.x)):
+            self._weights, self._fitted = res.x.astype(np.float64), True
+        return self._fitted
+
+    def predict_scores(self, configs: Sequence[ParametricOrigamiConfig]) -> np.ndarray:
+        if not configs or (not self._fitted and not self.fit()):
+            return np.zeros(len(configs), dtype=np.float64)
+        return np.stack([extract_config_features(c, include_extended=True) for c in configs], axis=0) @ self._weights
