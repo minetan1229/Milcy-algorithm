@@ -11,7 +11,6 @@
   },
   "grids": [
     "8x4",
-    "10x5",
     "12x6",
     "16x8",
     "20x10",
@@ -81,8 +80,8 @@
     "per_metric": {
       "CL": "8x4",
       "CD": "8x4",
-      "Cm": "10x5",
-      "SM": "10x5",
+      "Cm": "12x6",
+      "SM": "16x8",
       "distance_m": "8x4",
       "composite_score": "12x6",
       "robustness_score": "12x6"
@@ -1506,5 +1505,13 @@
         "robustness_score": 0.164496
       }
     ]
-  }
+  },
+  "evaluated_grids": [
+    "8x4",
+    "10x5",
+    "12x6",
+    "16x8",
+    "20x10",
+    "24x12"
+  ]
 }

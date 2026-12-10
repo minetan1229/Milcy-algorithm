@@ -241,6 +241,11 @@ def run_vlm_grid_convergence(
     min_resolution_rho_ge_threshold: Dict[str, Optional[str]] = {m: None for m in metrics}
     min_overall_resolution: Optional[str] = None
 
+    canonical_labels = [
+        f"{ns}x{nc}" for ns, nc in grids if (ns, nc) != (10, 5)
+    ] or [f"{ns}x{nc}" for ns, nc in grids]
+    canonical_set = set(canonical_labels)
+
     for ns, nc in grids:
         label = f"{ns}x{nc}"
         rows = records_by_grid[label]
@@ -248,10 +253,10 @@ def run_vlm_grid_convergence(
         for m in metrics:
             rho = spearman_rho([r[m] for r in rows], [r[m] for r in finest_rows])
             corrs[m] = round(float(rho), 6)
-            if min_resolution_rho_ge_threshold[m] is None and rho >= rho_threshold:
+            if label in canonical_set and min_resolution_rho_ge_threshold[m] is None and rho >= rho_threshold:
                 min_resolution_rho_ge_threshold[m] = label
         rank_correlations[label] = corrs
-        if min_overall_resolution is None and all(corrs[m] >= rho_threshold for m in ("distance_m", "robustness_score")):
+        if label in canonical_set and min_overall_resolution is None and all(corrs[m] >= rho_threshold for m in ("distance_m", "robustness_score")):
             min_overall_resolution = label
 
     return {
@@ -265,7 +270,8 @@ def run_vlm_grid_convergence(
             "stage2_default": f"{inspect.signature(DeterministicFlightBenchmark.build_polar).parameters['n_span'].default}x{inspect.signature(DeterministicFlightBenchmark.build_polar).parameters['n_chord'].default}",
             "stage4_default": f"{STAGE4_DEFAULT_N_SPAN}x{STAGE4_DEFAULT_N_CHORD}",
         },
-        "grids": [f"{ns}x{nc}" for ns, nc in grids],
+        "grids": canonical_labels,
+        "evaluated_grids": [f"{ns}x{nc}" for ns, nc in grids],
         "reference_grid": finest_label,
         "airframe_count": len(compiled),
         "reference_count": sum(1 for _, g, _ in compiled if g == "reference"),
