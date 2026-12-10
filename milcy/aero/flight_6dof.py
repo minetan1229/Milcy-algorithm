@@ -113,8 +113,8 @@ def _safe_symmetric_inertia_inv(
         dtype=np.float64,
     )
     # Guarantee positive-definiteness if extreme/malformed off-diagonals are passed
-    eigvals = np.linalg.eigvalsh(mat)
-    if float(np.min(eigvals)) <= 1.0e-9:
+    min_tol = 1.0e-12 * max(abs(ixx), abs(iyy), abs(izz), 1.0e-30)
+    if float(np.min(np.linalg.eigvalsh(mat))) <= min_tol:
         # Attenuate off-diagonals while preserving diagonal inertia
         scale = 0.5
         while scale > 1.0e-3:
@@ -122,7 +122,7 @@ def _safe_symmetric_inertia_inv(
                 [[ixx, ixy * scale, ixz * scale], [ixy * scale, iyy, iyz * scale], [ixz * scale, iyz * scale, izz]],
                 dtype=np.float64,
             )
-            if float(np.min(np.linalg.eigvalsh(trial))) > 1.0e-9:
+            if float(np.min(np.linalg.eigvalsh(trial))) > min_tol:
                 mat = trial
                 break
             scale *= 0.5
@@ -185,6 +185,10 @@ class LightweightFlight6DoF:
     """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
 
     def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
+        if isinstance(rho, (bool, np.bool_)) or not (math.isfinite(float(rho)) and float(rho) > 0.0):
+            raise ValueError(f"Invalid rho={rho!r}: must be finite non-bool and > 0")
+        if isinstance(gravity, (bool, np.bool_)) or not (math.isfinite(float(gravity)) and float(gravity) > 0.0):
+            raise ValueError(f"Invalid gravity={gravity!r}: must be finite non-bool and > 0")
         self.rho = float(rho)
         self.g = float(gravity)
         self.backend: ComputeBackend = resolve_backend(device)
@@ -232,30 +236,47 @@ class LightweightFlight6DoF:
                 landed=False, crashed=True, diverged=True, status="invalid_input",
             )
 
+        def _ok_num(v: object) -> bool:
+            return isinstance(v, (int, float, np.floating, np.integer)) and not isinstance(v, (bool, np.bool_)) and math.isfinite(float(v))
+
+        def _inertia_ok(diag, prod, m_v: float, b_v: float, c_v: float) -> bool:
+            if diag is not None:
+                if len(diag) != 3 or not all(_ok_num(iv) for iv in diag):
+                    return False
+                ixx, iyy, izz = float(diag[0]), float(diag[1]), float(diag[2])
+            else:
+                ixx, iyy, izz = max(m_v * b_v * b_v / 12.0, 1.0e-7), max(m_v * (b_v * b_v + c_v * c_v) / 12.0, 1.0e-7), max(m_v * c_v * c_v / 12.0, 1.0e-7)
+            if prod is not None:
+                if len(prod) != 3 or not all(_ok_num(pv) for pv in prod):
+                    return False
+                ixy, ixz, iyz = float(prod[0]), float(prod[1]), float(prod[2])
+            else:
+                ixy = ixz = iyz = 0.0
+            if not (ixx > 0.0 and iyy > 0.0 and izz > 0.0):
+                return False
+            tol = 1.0e-12 * (ixx + iyy + izz)
+            if not (ixx + iyy + tol >= izz and iyy + izz + tol >= ixx and izz + ixx + tol >= iyy):
+                return False
+            det = ixx * (iyy * izz - iyz * iyz) - ixy * (ixy * izz - iyz * ixz) + ixz * (ixy * iyz - iyy * ixz)
+            return (ixx * iyy - ixy * ixy) > 0.0 and det > 0.0
+
         valid_idx: List[int] = []
         for i in range(B):
             p_i = polars[i]
-            m_i = float(masses_kg[i])
-            v_i = float(launch_speeds_mps[i])
-            alt_i = float(alts_in[i])
             w_i = winds_in[i]
-            g_i = float(gusts_in[i])
             inert_i = inertias_kg_m2[i] if inertias_kg_m2 is not None else None
             prod_i = inertia_products_kg_m2[i] if inertia_products_kg_m2 is not None else None
             ok_i = (
-                math.isfinite(m_i) and m_i > 0.0
-                and math.isfinite(v_i) and 0.0 <= v_i <= 1.0e4
-                and math.isfinite(alt_i) and alt_i > 0.0
-                and math.isfinite(float(pitches_in[i]))
-                and math.isfinite(float(rolls_in[i]))
-                and math.isfinite(float(yaws_in[i]))
-                and math.isfinite(g_i) and g_i >= 0.0
-                and all(math.isfinite(float(wc)) for wc in w_i)
+                all(_ok_num(v) for v in (masses_kg[i], launch_speeds_mps[i], alts_in[i], pitches_in[i], rolls_in[i], yaws_in[i], gusts_in[i], *w_i))
+                and float(masses_kg[i]) > 0.0
+                and 0.0 <= float(launch_speeds_mps[i]) <= 1.0e4
+                and float(alts_in[i]) > 0.0
+                and float(gusts_in[i]) >= 0.0
                 and math.isfinite(float(p_i.ref_area_m2)) and float(p_i.ref_area_m2) > 0.0
                 and math.isfinite(float(p_i.ref_chord_m)) and float(p_i.ref_chord_m) > 0.0
                 and math.isfinite(float(p_i.ref_span_m)) and float(p_i.ref_span_m) > 0.0
                 and all(
-                    math.isfinite(float(val))
+                    _ok_num(val)
                     for val in (
                         p_i.cl0, p_i.cl_alpha, p_i.cm0, p_i.cm_alpha, p_i.cd0,
                         p_i.induced_k, p_i.cl_max, p_i.stall_alpha_deg,
@@ -273,14 +294,14 @@ class LightweightFlight6DoF:
                 )
                 and float(p_i.cd0) >= 0.0
                 and float(p_i.induced_k) >= 0.0
+                and float(getattr(p_i, "polhamus_kv", 0.0)) >= 0.0
                 and abs(float(p_i.static_margin_norm)) <= 5.0
-                and (p_i.cl_beta is None or math.isfinite(float(p_i.cl_beta)))
+                and (p_i.cl_beta is None or _ok_num(p_i.cl_beta))
                 and (getattr(p_i, "cl_p", -0.50) is None or float(getattr(p_i, "cl_p", -0.50)) <= 0.0)
                 and (getattr(p_i, "cm_q", -0.95) is None or float(getattr(p_i, "cm_q", -0.95)) <= 0.0)
                 and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
                 and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
-                and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
-                and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
+                and _inertia_ok(inert_i, prod_i, float(masses_kg[i]), float(p_i.ref_span_m), float(p_i.ref_chord_m))
             )
             if ok_i:
                 valid_idx.append(i)

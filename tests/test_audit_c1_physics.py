@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 
+import pytest
+
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark, stall_and_zoom_factor
 from milcy.aero.vlm import VLMPolar
@@ -110,3 +112,81 @@ def test_t01_evaluate_high_fidelity_clears_stale_tag_on_buckling() -> None:
     assert not res.valid
     assert res.low_speed.status == "aeroelastic_buckled"
     assert "high_fidelity_lattice" not in cand.metadata.get("vlm_polar", {})
+
+
+# ---------------------------------------------------------------------------
+# T-02: flight_6dof inertia PD/triangle invariants & None/bool/invalid guards
+# ---------------------------------------------------------------------------
+
+
+def test_t02_flight6dof_rejects_none_polar_fields_without_typeerror() -> None:
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+
+    sim = LightweightFlight6DoF(device="cpu")
+    p_base = _sample_polar()
+    for field in ("cl_p", "cm_q", "cn_r", "ref_speed_mps", "polhamus_kv"):
+        p_bad = replace(p_base, **{field: None})
+        res = sim.simulate(p_bad, mass_kg=0.005, launch_speed_mps=8.0, duration_s=1.0)
+        assert res.status == "invalid_input", f"{field}=None must return invalid_input"
+
+
+def test_t02_flight6dof_rejects_invalid_rho_gravity_bool_and_neg_kv() -> None:
+    from milcy.aero.flight_6dof import LightweightFlight6DoF
+
+    for bad_rho in (0.0, -1.225, float("nan"), True):
+        with pytest.raises(ValueError):
+            LightweightFlight6DoF(rho=bad_rho, device="cpu")
+    for bad_g in (0.0, -9.8, float("nan"), False):
+        with pytest.raises(ValueError):
+            LightweightFlight6DoF(gravity=bad_g, device="cpu")
+
+    sim = LightweightFlight6DoF(device="cpu")
+    p_base = _sample_polar()
+    assert sim.simulate(p_base, mass_kg=True, launch_speed_mps=8.0, duration_s=1.0).status == "invalid_input"
+    assert sim.simulate(p_base, mass_kg=0.005, launch_speed_mps=True, duration_s=1.0).status == "invalid_input"
+    assert (
+        sim.simulate(replace(p_base, polhamus_kv=-2.0), mass_kg=0.005, launch_speed_mps=8.0, duration_s=1.0).status
+        == "invalid_input"
+    )
+
+
+def test_t02_flight6dof_enforces_inertia_pd_triangle_and_preserves_tiny_pd() -> None:
+    from milcy.aero.flight_6dof import LightweightFlight6DoF, _safe_symmetric_inertia_inv
+
+    sim = LightweightFlight6DoF(device="cpu")
+    p_base = _sample_polar()
+
+    # Non-PD (Sylvester minor Ixx*Iyy - Ixy^2 < 0)
+    res_nonpd = sim.simulate(
+        p_base,
+        mass_kg=0.005,
+        launch_speed_mps=8.0,
+        duration_s=1.0,
+        inertia_kg_m2=(1.0e-5, 1.0e-5, 1.5e-5),
+        inertia_products_kg_m2=(2.0e-5, 0.0, 0.0),
+    )
+    assert res_nonpd.status == "invalid_input"
+
+    # PD but violates rigid-body triangle inequality (Ixx + Iyy < Izz)
+    res_tri = sim.simulate(
+        p_base,
+        mass_kg=0.005,
+        launch_speed_mps=8.0,
+        duration_s=1.0,
+        inertia_kg_m2=(1.0e-5, 1.0e-5, 1.0e-3),
+    )
+    assert res_tri.status == "invalid_input"
+
+    # Bool inside inertia tuple
+    res_bool = sim.simulate(
+        p_base,
+        mass_kg=0.005,
+        launch_speed_mps=8.0,
+        duration_s=1.0,
+        inertia_kg_m2=(True, 1.0e-5, 1.0e-5),
+    )
+    assert res_bool.status == "invalid_input"
+
+    # Tiny valid PD inertia must preserve off-diagonal Ixy (not zeroed by absolute 1e-9 threshold)
+    mat, _ = _safe_symmetric_inertia_inv(5.0e-10, 5.0e-10, 5.0e-10, 2.0e-10, 0.0, 0.0)
+    assert abs(float(mat[0, 1]) - 2.0e-10) < 1.0e-15
