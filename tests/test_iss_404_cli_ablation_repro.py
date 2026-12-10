@@ -49,7 +49,7 @@ def test_pipeline_fixed_seed_reproducibility_and_qd_instrumentation(tmp_path: Pa
     assert snap["use_mcts"] is True
     assert snap["use_trim"] is True
     assert snap["grid_bins"] == [6, 6, 6]
-    assert snap["grid_ranges"][1] == [0.10, 0.65]
+    assert snap["grid_ranges"][1] == [0.02, 0.28]
     assert isinstance(snap["cfd_calibration_version"], str) and len(snap["cfd_calibration_version"]) > 0
 
     # Strict bit-for-bit JSON reproducibility across runs

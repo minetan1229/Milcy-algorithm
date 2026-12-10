@@ -302,7 +302,7 @@ def test_p1_grid_defaults_match_yaml_and_mcts_key_includes_winglet_and_gsm() -> 
 
     archive = MAPElitesGridArchive()
     assert archive.bins == (6, 6, 6)
-    assert archive.ranges[1] == (0.10, 0.65)
+    assert archive.ranges[1] == (0.02, 0.28)
 
     c1 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=30.0, has_winglet=True), paper_gsm=100.0)
     c2 = ParametricOrigamiConfig(wing=ParametricWingSpec(winglet_angle_deg=60.0, has_winglet=True), paper_gsm=100.0)
