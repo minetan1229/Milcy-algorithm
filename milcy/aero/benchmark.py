@@ -153,11 +153,13 @@ class DeterministicFlightBenchmark:
         vlm_solver: Optional[VLMSolver] = None,
         flight_sim: Optional[LightweightFlight6DoF] = None,
         perturbation_weight: float = 0.25,
+        use_component_re_scaling: bool = False,
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
         self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
+        self.use_component_re_scaling = bool(use_component_re_scaling)
         self.vlm = vlm_solver or VLMSolver(device=device)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
 
@@ -374,9 +376,17 @@ class DeterministicFlightBenchmark:
                 continue
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
             re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
+            mid_lam, mid_rf, mid_co = polar.cd0_lam, polar.cd0_re_form, polar.cd0_const
+            if self.use_component_re_scaling and polar.cd0_lam is not None and polar.cd0_re_form is not None and polar.cd0_const is not None:
+                ref_v = max(float(getattr(polar, "ref_speed_mps", 8.0) or 8.0), 1.0)
+                lo_l, lo_r = polar.cd0_lam * ((ref_v / max(self.LOW_SPEED_MPS, 1.0)) ** 0.5), polar.cd0_re_form * ((ref_v / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp)
+                mid_lam, mid_rf, mid_co = polar.cd0_lam * ((ref_v / max(self.MID_SPEED_MPS, 1.0)) ** 0.5), polar.cd0_re_form * ((ref_v / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), polar.cd0_const + 0.004 * min(tip_ratio, 0.5)
+                cd0_low_re, cd0_mid_re = max(lo_l + lo_r + polar.cd0_const, 0.008), max(mid_lam + mid_rf + polar.cd0_const, 0.008)
+                polar_low = replace(polar, cd0=cd0_low_re, cd0_lam=lo_l, cd0_re_form=lo_r, ref_speed_mps=self.LOW_SPEED_MPS)
+            else:
+                cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
+                cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
+                polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
             cl_beta_flex = (
                 max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
                 if polar.cl_beta is not None
@@ -387,6 +397,9 @@ class DeterministicFlightBenchmark:
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
                 cl_beta=cl_beta_flex,
                 cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
+                cd0_lam=mid_lam,
+                cd0_re_form=mid_rf,
+                cd0_const=mid_co,
                 induced_k=polar.induced_k / foreshorten_eff,
                 ref_speed_mps=self.MID_SPEED_MPS,
             )
