@@ -116,10 +116,9 @@ class RobustnessEvaluator:
             else None
         )
         polar_flex = replace(
-            polar,
+            polar.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
             dihedral_deg=polar.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_flex,
-            cd0=polar.cd0 + 0.004 * min(tip_ratio, 0.5),
             induced_k=polar.induced_k / foreshorten_eff,
         )
         # Realistic hand-fold asymmetry perturbations (~1-1.5 deg L/R elevon mismatch; right-hand +Y-up adverse yaw has same sign as roll)

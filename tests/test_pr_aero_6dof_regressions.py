@@ -108,3 +108,23 @@ def test_t1a_6dof_input_and_constructor_guards() -> None:
         assert res.status == "invalid_input"
         assert res.distance_m == 0.0
         assert res.crashed and res.diverged
+
+
+def test_t1b_rescaled_aeroelastic_and_perturbation_cd0_affect_6dof_distance() -> None:
+    """Real VLM polar: 6 m/s cd0 > 8 m/s cd0; flex delta and +20% drag strictly cut 6DoF distance."""
+    cand, pol8, _ = _build_real_vlm_candidate()
+    assert pol8.cd0_lam is not None and pol8.cd0_re_form is not None and pol8.cd0_const is not None
+    mass = cand.geometry.mass_kg
+    sim = LightweightFlight6DoF(device="cpu")
+
+    pol6 = pol8.with_speed_rescaled_cd0(6.0)
+    assert pol6.cd0 > pol8.cd0
+    assert math.isclose(pol6.cd0, pol6.cd0_lam + pol6.cd0_re_form + pol6.cd0_const, rel_tol=1e-12)
+
+    base = sim.simulate(pol8, mass_kg=mass, launch_speed_mps=8.0)
+    flex = sim.simulate(pol8.with_cd0_delta(0.002), mass_kg=mass, launch_speed_mps=8.0)
+    pert = sim.simulate(pol8.with_cd0_scale(1.20), mass_kg=mass, launch_speed_mps=8.0)
+
+    assert base.distance_m > 1.0
+    assert flex.distance_m < base.distance_m
+    assert pert.distance_m < base.distance_m

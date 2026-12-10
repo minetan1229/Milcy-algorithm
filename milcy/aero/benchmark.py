@@ -373,22 +373,19 @@ class DeterministicFlightBenchmark:
                 results[idx] = res_fail
                 continue
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
-            re_exp = float(self.vlm.calibration.cd0_re_exp)
-            cd0_low_re = max(polar.cd0 * ((8.0 / max(self.LOW_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            cd0_mid_re = max(polar.cd0 * ((8.0 / max(self.MID_SPEED_MPS, 1.0)) ** re_exp), 0.008)
-            polar_low = replace(polar, cd0=cd0_low_re, ref_speed_mps=self.LOW_SPEED_MPS)
+            polar_low = polar.with_speed_rescaled_cd0(self.LOW_SPEED_MPS)
+            polar_mid_re = polar.with_speed_rescaled_cd0(self.MID_SPEED_MPS)
+            cd0_low_re, cd0_mid_re = polar_low.cd0, polar_mid_re.cd0
             cl_beta_flex = (
                 max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
                 if polar.cl_beta is not None
                 else None
             )
             polar_mid_flex = replace(
-                polar,
+                polar_mid_re.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
                 dihedral_deg=polar.dihedral_deg + flex_dih_deg,
                 cl_beta=cl_beta_flex,
-                cd0=cd0_mid_re + 0.004 * min(tip_ratio, 0.5),
                 induced_k=polar.induced_k / foreshorten_eff,
-                ref_speed_mps=self.MID_SPEED_MPS,
             )
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
@@ -409,8 +406,7 @@ class DeterministicFlightBenchmark:
                 sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
                 sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
                 polar_drag_stall = replace(
-                    polar_low,
-                    cd0=polar_low.cd0 * 1.20,
+                    polar_low.with_cd0_scale(1.20),
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.005,
@@ -418,17 +414,16 @@ class DeterministicFlightBenchmark:
                     static_margin_norm=sm_norm_pert,
                 )
                 # Symmetric +/- roll/yaw trim jitter prevents asymmetric-elevon reward hacking
+                polar_mid_15 = polar_mid_flex.with_cd0_scale(1.15)
                 polar_trim_pos = replace(
-                    polar_mid_flex,
-                    cd0=polar_mid_flex.cd0 * 1.15,
+                    polar_mid_15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
                 )
                 polar_trim_neg = replace(
-                    polar_mid_flex,
-                    cd0=polar_mid_flex.cd0 * 1.15,
+                    polar_mid_15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
@@ -630,10 +625,9 @@ class DeterministicFlightBenchmark:
             else None
         )
         polar_mid_flex = replace(
-            polar_mid,
+            polar_mid.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
             dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
             cl_beta=cl_beta_hf_flex,
-            cd0=polar_mid.cd0 + 0.004 * min(tip_ratio, 0.5),
             induced_k=polar_mid.induced_k / foreshorten_eff,
         )
         polars = [polar_low, polar_mid_flex]
@@ -646,10 +640,10 @@ class DeterministicFlightBenchmark:
             cm_a_pert = polar_low.cm_alpha + 0.025
             sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
             sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
+            polar_mid_15 = polar_mid_flex.with_cd0_scale(1.15)
             polars.extend([
                 replace(
-                    polar_low,
-                    cd0=polar_low.cd0 * 1.20,
+                    polar_low.with_cd0_scale(1.20),
                     cl_alpha=cl_a_pert,
                     stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
                     cm0=polar_low.cm0 - 0.005,
@@ -657,16 +651,14 @@ class DeterministicFlightBenchmark:
                     static_margin_norm=sm_norm_pert,
                 ),
                 replace(
-                    polar_mid_flex,
-                    cd0=polar_mid_flex.cd0 * 1.15,
+                    polar_mid_15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
                     cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
                 ),
                 replace(
-                    polar_mid_flex,
-                    cd0=polar_mid_flex.cd0 * 1.15,
+                    polar_mid_15,
                     cl_alpha=polar_mid_flex.cl_alpha * 0.92,
                     cm0=polar_mid_flex.cm0 + 0.005,
                     cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
