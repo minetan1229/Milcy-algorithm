@@ -5,7 +5,8 @@ from dataclasses import replace
 import pytest
 
 from milcy.aero.flight_6dof import _safe_symmetric_inertia_inv
-from milcy.interfaces import EvaluationMetric
+from milcy.interfaces import EvaluationMetric, ParametricOrigamiConfig
+from milcy.origami.adapter import OrigamiAdapter
 
 
 def test_iss117_inertia_triangle_inequality_enforced() -> None:
@@ -43,3 +44,29 @@ def test_iss117_evaluation_metric_windless_energy_speed_bound() -> None:
 
     cheat_metric = replace(valid_metric, distance_m=30.0)  # mean speed = 15.0 m/s > 10.165
     assert cheat_metric.deterministic_score == 0.0
+
+
+def test_iss117_out_of_domain_gene_policy_clamp_vs_strict() -> None:
+    """Formalized domain_policy='clamp' clamps finite out-of-domain genes; 'strict' raises ValueError."""
+    base = ParametricOrigamiConfig()
+    ood_cfg = replace(
+        base,
+        nose=replace(base.nose, fold_count=10, nose_length_ratio=0.90),
+        wing=replace(base.wing, wingspan_ratio=1.20),
+    )
+
+    clamp_adapter = OrigamiAdapter(domain_policy="clamp")
+    cand = clamp_adapter.compile_candidate(ood_cfg, candidate_id="iss117-clamp", include_macro=False)
+    assert cand.metadata["domain_policy"] == "clamp"
+    assert set(cand.metadata["clamped_genes"]) == {
+        "nose.fold_count",
+        "nose.nose_length_ratio",
+        "wing.wingspan_ratio",
+    }
+    assert cand.config.nose.fold_count == 6
+    assert cand.config.nose.nose_length_ratio == pytest.approx(0.55)
+    assert cand.config.wing.wingspan_ratio == pytest.approx(0.88)
+
+    strict_adapter = OrigamiAdapter(domain_policy="strict")
+    with pytest.raises(ValueError, match="Out-of-domain gene"):
+        strict_adapter.compile_candidate(ood_cfg, candidate_id="iss117-strict", include_macro=False)
