@@ -233,6 +233,7 @@ def fit_calibration_from_cfd_dataset(
     init_prof = base or CFDCalibrationProfile()
     if not points:
         return init_prof, evaluate_calibration_holdout(points, init_prof)
+    _validate_calibration_points(points)
 
     x0 = np.array(
         [
@@ -297,8 +298,14 @@ def _validate_calibration_points(points: Sequence[CFDCalibrationPoint]) -> None:
     for idx, pt in enumerate(points):
         for fname in _REQUIRED_FINITE_POINT_FIELDS:
             val = getattr(pt, fname)
-            if isinstance(val, bool) or not math.isfinite(float(val)):
+            if isinstance(val, (bool, np.bool_)) or not math.isfinite(float(val)):
                 raise ValueError(f"Non-finite calibration point field {fname}={val!r} at index {idx}")
+            if fname in ("ar", "speed_mps") and float(val) <= 0.0:
+                raise ValueError(f"Calibration point field {fname} must be > 0, got {val!r} at index {idx}")
+        re_val = getattr(pt, "reynolds", None)
+        if re_val is not None:
+            if isinstance(re_val, (bool, np.bool_)) or not math.isfinite(float(re_val)) or float(re_val) <= 0.0:
+                raise ValueError(f"Calibration point field reynolds must be finite and > 0, got {re_val!r} at index {idx}")
 
 
 def evaluate_calibration_kfold(
@@ -310,7 +317,7 @@ def evaluate_calibration_kfold(
     parsimonious: bool = True,
 ) -> Dict[str, float]:
     """Compute out-of-sample K-fold cross-validation metrics (default: leave-one-airframe-out group CV)."""
-    if k_folds is not None and (isinstance(k_folds, bool) or int(k_folds) < 2):
+    if k_folds is not None and (isinstance(k_folds, (bool, np.bool_)) or int(k_folds) < 2):
         raise ValueError(f"k_folds must be an integer >= 2, got {k_folds!r}")
     _validate_calibration_points(points)
     n = len(points)

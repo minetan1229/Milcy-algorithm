@@ -90,6 +90,8 @@ class NelderMeadTrimOptimizer:
         """Project (elevon, dihedral) into box bounds and return smooth violation penalty."""
         e_lo, e_hi = self.elevon_bounds
         d_lo, d_hi = self.dihedral_bounds
+        if not (math.isfinite(float(elevon)) and math.isfinite(float(dihedral))):
+            return 0.5 * (e_lo + e_hi), 0.5 * (d_lo + d_hi), 100.0
         clamped_e = _clamp(elevon, e_lo, e_hi)
         clamped_d = _clamp(dihedral, d_lo, d_hi)
         e_viol = abs(elevon - clamped_e) / max(1.0e-6, e_hi - e_lo)
@@ -119,6 +121,9 @@ class NelderMeadTrimOptimizer:
         base_candidate: AircraftCandidate,
     ) -> Tuple[float, Tuple[float, float], AircraftCandidate]:
         """Evaluate projected (elevon, dihedral) and return (cost, feasible_pt, candidate)."""
+        if not (math.isfinite(float(elevon)) and math.isfinite(float(dihedral))):
+            clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
+            return (1.0 + barrier_penalty, (clamped_e, clamped_d), base_candidate)
         clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
         new_wing = ParametricWingSpec(
             wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
@@ -143,7 +148,7 @@ class NelderMeadTrimOptimizer:
         if not tier0_ok or cand.geometry is None or cand.metadata.get("tier0_valid") is False:
             cand.metadata["tier0_valid"] = False
             cand.metadata["tier0_reasons"] = list(tier0_reasons)
-            return (1.0 + barrier_penalty, (float(elevon), float(dihedral)), cand)
+            return (1.0 + barrier_penalty, (clamped_e, clamped_d), cand)
         if self.high_fidelity and hasattr(self.benchmark, "evaluate_high_fidelity"):
             bench = self.benchmark.evaluate_high_fidelity(cand, n_span=self.n_span, n_chord=self.n_chord)
         else:

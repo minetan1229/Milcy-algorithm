@@ -173,3 +173,62 @@ def test_t004_nonfinite_benchmark_and_clamp_propagation() -> None:
 
     for fn in (comp_clamp, lay_clamp, mut_clamp):
         assert math.isnan(fn(float("nan"), 0.0, 1.0))
+
+
+def test_t005_nelder_mead_cli_grid_bool_and_calibration_guards() -> None:
+    """T005: Projected/finite simplex, top_k<0, grid bins/ranges, np.bool_ guards, and calibration validation."""
+    import math
+    import numpy as np
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.cfd.calibration import CFDCalibrationPoint, fit_calibration_from_cfd_dataset
+    from milcy.cli import run_pipeline
+    from milcy.origami.geometry_utils import validate_flat_foldable_vertex
+    from milcy.search.grid import MAPElitesGridArchive
+    from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
+
+    # 1. Nelder-Mead non-finite input and Tier-0 fail return projected finite coordinates
+    adapter = OrigamiAdapter()
+    bench = DeterministicFlightBenchmark(duration_s=1.0, dt=0.005, device="cpu")
+    opt = NelderMeadTrimOptimizer(adapter=adapter, benchmark=bench, elevon_bounds=(-4.0, 8.0), dihedral_bounds=(0.0, 8.0))
+    cand_ok = adapter.compile_candidate(ParametricOrigamiConfig(), include_macro=False)
+    cost_nan, pt_nan, _ = opt._evaluate_point(float("nan"), 3.0, cand_ok)
+    assert math.isfinite(cost_nan) and all(math.isfinite(x) for x in pt_nan)
+    assert -4.0 <= pt_nan[0] <= 8.0 and 0.0 <= pt_nan[1] <= 8.0
+    # Tier-0 fail (ballast > 0) must return clamped coordinates, not unclamped (99.0, -50.0)
+    cfg_bad = ParametricOrigamiConfig(nose=ParametricNoseSpec(nose_ballast_g=1.0))
+    cand_bad = adapter.compile_candidate(cfg_bad, include_macro=False)
+    _, pt_bad, _ = opt._evaluate_point(99.0, -50.0, cand_bad)
+    assert pt_bad == (8.0, 0.0)
+
+    # 2. CLI top_k < 0 rejected
+    with pytest.raises(ValueError, match="top_k"):
+        run_pipeline(top_k=-1)
+
+    # 3. Grid bins <= 0 and invalid ranges rejected
+    with pytest.raises(ValueError, match="bins"):
+        MAPElitesGridArchive(bins=(0, 6, 6))
+    with pytest.raises(ValueError, match="ranges"):
+        MAPElitesGridArchive(ranges=((0.24, 0.14), (0.0, 0.3), (0.62, 1.25)))
+    with pytest.raises(ValueError, match="ranges"):
+        MAPElitesGridArchive(ranges=((float("nan"), 0.24), (0.0, 0.3), (0.62, 1.25)))
+
+    # 4. np.bool_ rejected in geometry_utils
+    ok_v, _ = validate_flat_foldable_vertex(
+        [math.pi / 2] * 4,
+        [np.bool_(True), np.bool_(True), np.bool_(True), -1],  # type: ignore[list-item]
+    )
+    assert ok_v is False
+
+    # 5. Calibration validates ar > 0, speed_mps > 0, reynolds > 0, and rejects np.bool_
+    bad_pt = CFDCalibrationPoint(
+        candidate_id="c1", speed_mps=8.0, alpha_deg=4.0, reynolds=-100.0, ar=1.2,
+        vlm_cl=0.2, vlm_cd=0.05, vlm_cm=-0.01, cfd_cl=0.2, cfd_cd=0.06, cfd_cm=-0.01,
+    )
+    with pytest.raises(ValueError, match="reynolds"):
+        fit_calibration_from_cfd_dataset([bad_pt], _run_cv=False)
+    bad_ar = CFDCalibrationPoint(
+        candidate_id="c1", speed_mps=8.0, alpha_deg=4.0, reynolds=50000.0, ar=0.0,
+        vlm_cl=0.2, vlm_cd=0.05, vlm_cm=-0.01, cfd_cl=0.2, cfd_cd=0.06, cfd_cm=-0.01,
+    )
+    with pytest.raises(ValueError, match="ar"):
+        fit_calibration_from_cfd_dataset([bad_ar], _run_cv=False)

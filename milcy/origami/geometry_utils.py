@@ -66,7 +66,7 @@ def validate_flat_foldable_vertex(
     if not (abs(even_sum - math.pi) <= tol_rad and abs(odd_sum - math.pi) <= tol_rad):
         errors.append(f"Kawasaki violation: even sum={math.degrees(even_sum):.2f}, odd sum={math.degrees(odd_sum):.2f}, expected 180 each")
 
-    if any(isinstance(a, bool) or not math.isfinite(float(a)) or float(a) == 0.0 for a in assignments):
+    if any(isinstance(a, (bool, np.bool_)) or not math.isfinite(float(a)) or float(a) == 0.0 for a in assignments):
         errors.append("Maekawa violation: all fold assignments must be finite and non-zero (+1/-1)")
     else:
         mv_diff = abs(sum(1 if float(a) > 0.0 else -1 for a in assignments))

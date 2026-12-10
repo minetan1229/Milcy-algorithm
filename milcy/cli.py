@@ -49,7 +49,7 @@ def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
         if not validate_tier0(cand)[0]:
             continue
         b = engine.benchmark.evaluate_candidate(cand)
-        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0)
+        engine.surrogate.observe(cand.config, b.composite_score if b.valid else 0.0, feasible=bool(b.valid))
         engine.archive.add_candidate(cand)
         if cand.descriptor is not None and b.valid:
             engine._update_island(seeded % engine.num_islands, cand)
@@ -75,6 +75,8 @@ def run_pipeline(
     use_trim: bool = True,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
+    if isinstance(top_k, bool) or int(top_k) < 0:
+        raise ValueError(f"top_k must be >= 0, got {top_k!r}")
     cfg = _load_yaml_config(config_path)
     me_cfg = cfg.get("map_elites", {})
     bench_cfg = cfg.get("benchmark", {})
