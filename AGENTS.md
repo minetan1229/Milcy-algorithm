@@ -1,10 +1,10 @@
 # Agent Core Protocol — Milcy-algorithm
 
-本リポジトリ（`minetan1229/Milcy-algorithm`）は、紙飛行機の**形態創発 (Morphogenetic Emergence)** を担う **Quality-Diversity (MAP-Elites + MCTS + Nelder-Mead) + 3D メッシュ直接 VLM 空力** 専用リポジトリです。軽量 6DoF シミュレータは [`minetan1229/air_simulation`](https://github.com/minetan1229/air_simulation)（`v1-frozen`）へ分離済みです。
+本リポジトリ（`minetan1229/Milcy-algorithm`）は、純粋 A4 無切断折り紙紙飛行機を対象としたシミュレーション内（in simulation）の **Quality-Diversity (MAP-Elites + MCTS + Nelder-Mead) + 3D メッシュ直接 VLM 空力** 探索リポジトリです。独立した軽量ビジュアライザ／シミュレータは [`minetan1229/air_simulation`](https://github.com/minetan1229/air_simulation)（`v1-frozen`）へ分離済みですが、本リポジトリ内にも決定論的バッチ 6DoF RK4 積分器（`milcy/aero/flight_6dof.py`）を内蔵しています。
 
 ## 1. アーキテクチャ構成（正本）
 - `milcy/interfaces.py`: データ契約・ベンチマーク速度定数・抗チート評価式（`EvaluationMetric.deterministic_score`）の単一正本。
-- `milcy/origami/`: 16〜24 工程パラメトリック折り紙文法・2.5D/3D 展開・Tier 0 検証・MCTS 骨格探索。
+- `milcy/origami/`: 6〜24 工程（`MIN_FOLD_STEPS=6`, `MAX_FOLD_STEPS=24`；コンパイラ出力 `9〜19` 工程）パラメトリック折り紙文法・2.5D/3D 展開・Tier 0 検証・MCTS 骨格探索。
   - `milcy/origami/compiler.py`: パラメトリック折り手順コンパイラ・紙厚/折畳み性検証。
   - `milcy/origami/kernel_25d.py`: 逐次 2.5D 折り畳みカーネル（多角形クリッピング・反射行列）。
   - `milcy/origami/adapter.py`: `ParametricOrigamiConfig` → 3D メッシュ変換・慣性テンソル算出・Tier 0 ゲート。
@@ -14,7 +14,7 @@
 - `milcy/aero/`: 3D VLM ソルバー（`milcy/aero/vlm.py`、構造化格子サンプリングを維持）、エネルギー受動・単位クォータニオン `(B, 13)` 6DoF RK4 積分器（`milcy/aero/flight_6dof.py`）、無風水平射出ベンチマーク（`milcy/aero/benchmark.py`）、NumPy/CuPy バックエンド選択（`milcy/aero/backend.py`）。
 - `milcy/search/`・`milcy/trim/`・`milcy/eval/`: 3D MAP-Elites（`engine.py`, `grid.py`, `mutation.py`, `surrogate.py`）、Nelder-Mead トリム最適化（`nelder_mead.py`）、Stage 4 頑健性評価（`robustness.py`）。
 - `milcy/cfd/`・`config/cfd_calibration.json`: 薄肉 STL 出力（`stl_export.py`）、OpenFOAM ケース生成/パーサ（`openfoam_case.py`）、VLM 4 パラメータ校正（`calibration.py`）。
-- `milcy/cli.py`・`config/milcy_map_elites.yaml`: CLI エントリーポイントと探索設定の単一正本。
+- `milcy/cli.py`・`config/milcy_map_elites.yaml`: CLI エントリーポイントと探索設定の単一正本（`stability_range: [0.00, 0.30]`, `wing_loading_range: [0.14, 0.24]`, `aspect_ratio_range: [0.62, 1.25]`）。
 - `tools/`: 可視化・A4 展開図・STL/CFD 運用スクリプト（`view_milcy_elite.py`, `generate_printable_a4.py`, `export_origami_stl.py`, `calibrate_from_openfoam.py`, `verify_elites_with_cfd.py`）。
 
 ## 2. 作業原則（低コスト・最小差分・自律検証）
