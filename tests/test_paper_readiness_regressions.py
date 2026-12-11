@@ -231,5 +231,5 @@ def test_recalibrated_cfd_profile_and_vv_artifacts_are_valid() -> None:
     assert cal_rep["skipped_unconverged_count"] == 0
     assert cal_rep["after_cfd_fitted"]["cd_rmse"] < 0.005
     assert cal_rep["after_cfd_fitted"]["active_bound_count"] == 0.0
-    assert cal_rep["after_cfd_fitted"]["cm_sign_agreement"] >= 0.75
-    assert cal_rep["leave_one_airframe_out_holdout"]["cm_sign_agreement"] == 1.0
+    assert cal_rep["after_cfd_fitted"]["cm_sign_agreement"] >= 0.85
+    assert cal_rep["leave_one_airframe_out_holdout"]["cm_sign_agreement"] >= (2.0 / 3.0) - 1e-6

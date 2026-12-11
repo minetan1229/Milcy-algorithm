@@ -119,6 +119,6 @@ def test_t010_biot_savart_tensors_match_xp_cross_reference(
     aic_got = solver._build_aic(panels, wake_dir=wake_dir)
     assert np.allclose(aic_got, aic_ref, rtol=1.0e-12, atol=1.0e-12)
 
-    wake_ref = _ref_trailing_wake_tensor(solver, mids, a, b, wake_dir=wake_dir) + bm_ref
+    wake_ref = _ref_trailing_wake_tensor(solver, mids, a, b, wake_dir=wake_dir)
     wake_got = solver._build_wake_matrix(panels, wake_dir=wake_dir)
     assert np.allclose(wake_got, wake_ref, rtol=1.0e-12, atol=1.0e-12)

@@ -16,8 +16,10 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
+import time
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -57,6 +59,53 @@ def _openfoam_env() -> Dict[str, str]:
         env["WM_PROJECT_DIR"] = "/usr/share/openfoam"
         env["FOAM_ETC"] = "/usr/share/openfoam/etc"
     return env
+
+
+def _parse_checkmesh_log(log_text: str) -> Dict[str, Any]:
+    cells: Optional[int] = None
+    m = re.search(r"cells:\s+(\d+)", log_text)
+    if m:
+        cells = int(m.group(1))
+    max_skew: Optional[float] = None
+    m = re.search(r"Max skewness\s*=\s*([0-9.eE+-]+)", log_text)
+    if m:
+        max_skew = float(m.group(1))
+    non_ortho_max: Optional[float] = None
+    m = re.search(r"Mesh non-orthogonality Max:\s+([0-9.eE+-]+)", log_text)
+    if m:
+        non_ortho_max = float(m.group(1))
+    return {
+        "cell_count": cells,
+        "mesh_ok": "Mesh OK." in log_text,
+        "max_skewness": round(max_skew, 4) if max_skew is not None else None,
+        "non_orthogonality_max": round(non_ortho_max, 4) if non_ortho_max is not None else None,
+    }
+
+
+def _compute_case_yplus(case_dir: Path, env: Dict[str, str]) -> Dict[str, Optional[float]]:
+    log_path = case_dir / "log.yPlus"
+    if not log_path.exists():
+        with log_path.open("w", encoding="utf-8") as lf:
+            subprocess.run(
+                ["simpleFoam", "-postProcess", "-func", "yPlus", "-latestTime"],
+                cwd=case_dir,
+                env=env,
+                check=False,
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+            )
+    txt_log = log_path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(
+        r"patch\s+airframe\s+y\+\s*:\s*min\s*=\s*([0-9.eE+-]+),\s*max\s*=\s*([0-9.eE+-]+),\s*average\s*=\s*([0-9.eE+-]+)",
+        txt_log,
+    )
+    if not m:
+        return {"yplus_min": None, "yplus_avg": None, "yplus_max": None}
+    return {
+        "yplus_min": round(float(m.group(1)), 4),
+        "yplus_max": round(float(m.group(2)), 4),
+        "yplus_avg": round(float(m.group(3)), 4),
+    }
 
 
 CALIBRATION_AR_DOMAIN_META: Dict[str, Any] = {
@@ -275,6 +324,8 @@ def run_openfoam_calibration(
     turbulence_model: str = "kOmegaSSTLM",
     require_converged: bool = True,
     workers: int = 1,
+    csg_union: bool = True,
+    output_report_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -307,7 +358,13 @@ def run_openfoam_calibration(
         ar = (b_ref * b_ref) / max(s_ref, 1.0e-4)
 
         cand_dir = work_dir / cid
-        stl_path, _ = export_candidate_to_stl(cand, cand_dir, thickness_m=thickness_m)
+        stl_path, _ = export_candidate_to_stl(
+            cand,
+            cand_dir,
+            thickness_m=thickness_m,
+            csg_union=csg_union,
+            strict_csg=csg_union,
+        )
 
         raw_cache: Any = getattr(cand, "_folded_cache", None)
         folded: Any = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
@@ -321,7 +378,10 @@ def run_openfoam_calibration(
 
         # Build polyMesh once per airframe (geometry is invariant across speed/alpha sweeps)
         mesh_template_dir = cand_dir / "_mesh_template"
+        checkmesh_log = mesh_template_dir / "log.checkMesh"
         if not (mesh_template_dir / "constant" / "polyMesh").is_dir():
+            t_mesh = time.time()
+            print(f"[mesh] building {cid} (AR={ar:.3f}, csg_union={csg_union})...", file=sys.stderr, flush=True)
             generate_openfoam_case(
                 stl_path=stl_path,
                 case_dir=mesh_template_dir,
@@ -338,12 +398,23 @@ def run_openfoam_calibration(
             subprocess.run(["blockMesh"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["surfaceFeatureExtract"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["snappyHexMesh", "-overwrite"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with checkmesh_log.open("w", encoding="utf-8") as lf:
+                subprocess.run(["checkMesh", "-allGeometry", "-allTopology"], cwd=mesh_template_dir, env=env, check=False, stdout=lf, stderr=subprocess.STDOUT)
+            mesh_stats = _parse_checkmesh_log(checkmesh_log.read_text(encoding="utf-8", errors="replace"))
+            print(f"[mesh] {cid} done in {time.time() - t_mesh:.1f}s: {mesh_stats}", file=sys.stderr, flush=True)
+        else:
+            if not checkmesh_log.exists():
+                with checkmesh_log.open("w", encoding="utf-8") as lf:
+                    subprocess.run(["checkMesh", "-allGeometry", "-allTopology"], cwd=mesh_template_dir, env=env, check=False, stdout=lf, stderr=subprocess.STDOUT)
+            mesh_stats = _parse_checkmesh_log(checkmesh_log.read_text(encoding="utf-8", errors="replace"))
 
         def _run_sweep(item: Tuple[float, float]) -> Tuple[float, float, Path]:
             spd, alp = item
             c_dir = cand_dir / f"u{spd:.0f}_a{alp:+.0f}"
             coeff_f = c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             if not coeff_f.exists():
+                t_sw = time.time()
+                print(f"[solve] start {cid} U={spd:.0f} alpha={alp:+.0f}", file=sys.stderr, flush=True)
                 generate_openfoam_case(
                     stl_path=stl_path,
                     case_dir=c_dir,
@@ -362,6 +433,10 @@ def run_openfoam_calibration(
                     shutil.rmtree(dst_poly)
                 shutil.copytree(mesh_template_dir / "constant" / "polyMesh", dst_poly)
                 subprocess.run(["simpleFoam"], cwd=c_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _compute_case_yplus(c_dir, env)
+                print(f"[solve] done  {cid} U={spd:.0f} alpha={alp:+.0f} in {time.time() - t_sw:.1f}s", file=sys.stderr, flush=True)
+            else:
+                _compute_case_yplus(c_dir, env)
             return spd, alp, c_dir
 
         max_w = max(1, int(workers))
@@ -406,6 +481,7 @@ def run_openfoam_calibration(
                 ref_chord_m=c_ref,
                 require_converged=require_converged,
             )
+            yp = _compute_case_yplus(case_dir, env)
             log_entry = {
                 "candidate_id": cid,
                 "ar": round(ar, 3),
@@ -419,8 +495,21 @@ def run_openfoam_calibration(
                 "vlm_cm": round(v_cm, 4),
                 "cfd_cm": round(cfd["cm_pitch"], 4),
                 "converged": bool(cfd.get("converged", 0.0) >= 0.5),
-                "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 5),
-                "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 5),
+                "cd_tail_std": round(float(cfd.get("cd_tail_std", 0.0)), 6),
+                "cl_tail_std": round(float(cfd.get("cl_tail_std", 0.0)), 6),
+                "cm_tail_std": round(float(cfd.get("cm_tail_std", 0.0)), 6),
+                "drift_slope": {
+                    "cd": round(float(cfd.get("cd_drift_slope", 0.0)), 8),
+                    "cl": round(float(cfd.get("cl_drift_slope", 0.0)), 8),
+                    "cm": round(float(cfd.get("cm_drift_slope", 0.0)), 8),
+                },
+                "yplus_min": yp["yplus_min"],
+                "yplus_avg": yp["yplus_avg"],
+                "yplus_max": yp["yplus_max"],
+                "mesh_ok": bool(mesh_stats["mesh_ok"]),
+                "cell_count": mesh_stats["cell_count"],
+                "max_skewness": mesh_stats["max_skewness"],
+                "csg_union": bool(csg_union),
             }
             if pt is None:
                 skipped_unconverged.append(log_entry)
@@ -462,6 +551,7 @@ def run_openfoam_calibration(
         "thickness_m": float(thickness_m),
         "end_time": int(end_time),
         "turbulence_model": turbulence_model,
+        "csg_union": bool(csg_union),
         "cases": case_logs,
         "before_raw_vlm": before_metrics,
         "after_cfd_fitted": after_metrics,
@@ -469,9 +559,11 @@ def run_openfoam_calibration(
         "fitted_profile": fitted_profile.to_dict(),
     }
     work_dir.mkdir(parents=True, exist_ok=True)
-    (work_dir / "openfoam_calibration_report.json").write_text(
-        json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    report_json = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    (work_dir / "openfoam_calibration_report.json").write_text(report_json, encoding="utf-8")
+    if output_report_path is not None:
+        output_report_path.parent.mkdir(parents=True, exist_ok=True)
+        output_report_path.write_text(report_json, encoding="utf-8")
     return report
 
 
@@ -607,6 +699,21 @@ def refit_from_openfoam_report(
                     "converged": bool(rec.get("converged", True)),
                     "cd_tail_std": float(rec.get("cd_tail_std", 0.0)),
                     "cl_tail_std": float(rec.get("cl_tail_std", 0.0)),
+                    **{
+                        k: rec[k]
+                        for k in (
+                            "cm_tail_std",
+                            "drift_slope",
+                            "yplus_min",
+                            "yplus_avg",
+                            "yplus_max",
+                            "mesh_ok",
+                            "cell_count",
+                            "max_skewness",
+                            "csg_union",
+                        )
+                        if k in rec
+                    },
                 }
             )
 
@@ -661,6 +768,8 @@ def main() -> None:
     parser.add_argument("--end-time", type=int, default=400)
     parser.add_argument("--thickness-m", type=float, default=0.0008)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--turbulence-model", type=str, default="kOmegaSSTLM")
+    parser.add_argument("--no-csg-union", action="store_true")
     parser.add_argument("--allow-unconverged", action="store_true")
     parser.add_argument("--no-write-config", action="store_true")
     parser.add_argument("--refit-from-report", type=str, default=None, help="Offline refit using stored OpenFOAM CFD truths in report JSON")
@@ -678,8 +787,11 @@ def main() -> None:
             end_time=args.end_time,
             thickness_m=args.thickness_m,
             write_config=not args.no_write_config,
+            turbulence_model=args.turbulence_model,
             require_converged=not args.allow_unconverged,
             workers=args.workers,
+            csg_union=not args.no_csg_union,
+            output_report_path=Path(args.output_report) if args.output_report else None,
         )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 

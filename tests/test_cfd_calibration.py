@@ -276,6 +276,54 @@ def test_folded_nose_thickness_reflected_in_stl_and_vlm_drag(tmp_path: Path) -> 
     assert p_thick.cd0 < p_thin.cd0 + 0.0025
 
 
+def test_parse_openfoam_force_coeffs_returns_cm_std_and_drift_slopes_and_report_audit_fields(tmp_path: Path) -> None:
+    """Issue #97: forceCoeffs parser must return drift slopes and calibration report must persist per-case audit fields."""
+    import json
+
+    dat = tmp_path / "coefficient.dat"
+    dat.write_text(
+        "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+        "100 0.050 0.000 0.200 0.000 -0.010 0.000\n"
+        "150 0.048 0.000 0.210 0.000 -0.011 0.000\n"
+        "200 0.046 0.000 0.220 0.000 -0.012 0.000\n",
+        encoding="utf-8",
+    )
+    parsed = parse_openfoam_force_coeffs(dat, tail_fraction=1.0)
+    assert "cm_tail_std" in parsed
+    assert abs(parsed["cd_drift_slope"] - (-4.0e-5)) < 1e-12
+    assert abs(parsed["cl_drift_slope"] - (2.0e-4)) < 1e-12
+    assert abs(parsed["cm_drift_slope"] - (-2.0e-5)) < 1e-12
+
+    rep_path = Path(__file__).resolve().parent.parent / "docs" / "data" / "openfoam_calibration_report.json"
+    rep = json.loads(rep_path.read_text(encoding="utf-8"))
+    assert rep["total_cfd_cases"] == 21
+    assert rep["csg_union"] is True
+    for case in rep["cases"]:
+        for key in ("cm_tail_std", "drift_slope", "yplus_min", "yplus_avg", "yplus_max", "mesh_ok", "cell_count", "csg_union"):
+            assert key in case, f"Missing audit field {key} in {case['candidate_id']}"
+        assert set(case["drift_slope"].keys()) == {"cd", "cl", "cm"}
+        assert case["cell_count"] > 100_000
+
+
+def test_vlm_wake_matrix_uses_trailing_wake_only_without_bound_midpoint_induction() -> None:
+    """Issue #89: _build_wake_matrix must evaluate trailing-vortex induction only at bound midpoints."""
+    import numpy as np
+    from milcy.aero.vlm import extract_vlm_panels_from_faces
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss89-wake")
+    raw_cache = getattr(cand, "_folded_cache", None)
+    folded = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
+    panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=6, n_chord=3)
+    vlm = VLMSolver(device="cpu")
+    a = np.stack([p.bound_a for p in panels], axis=0)
+    b = np.stack([p.bound_b for p in panels], axis=0)
+    mids = 0.5 * (a + b)
+    wake_only = vlm._trailing_wake_tensor(mids, a, b)
+    wake_mat = vlm._build_wake_matrix(panels)
+    assert np.allclose(wake_mat, wake_only, atol=1e-14, rtol=1e-14)
+
+
 def test_csg_union_asme_gci_and_pimple_vv_report_integrity() -> None:
     """CSG-union 1.23M-cell ASME 3-grid GCI and 0.25s pimpleFoam report must record monotonic Cd GCI and honest limits."""
     import json

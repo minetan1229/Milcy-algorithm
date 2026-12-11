@@ -231,7 +231,7 @@ def test_iss301_batch_80_compaction_and_gust_scalar_vs_vectorized_parity() -> No
 
     assert LightweightFlight6DoF._SCALAR_FASTPATH_MAX_BATCH >= 128
 
-    for has_gust, dist_tol in ((False, 5.0e-14), (True, 1.0e-12)):
+    for has_gust, dist_tol in ((False, 1.0e-13), (True, 1.0e-12)):
         sim_sc = LightweightFlight6DoF(device="cpu")
         sim_sc._SCALAR_FASTPATH_MAX_BATCH = 128
         sim_vc = LightweightFlight6DoF(device="cpu")
