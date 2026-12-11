@@ -225,15 +225,17 @@ class MAPElitesEngine:
             prop_cfgs: List[ParametricOrigamiConfig] = []
             for _ in range(pool_n):
                 base_cfg = parent.config
+                strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
                 if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
                     _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
-                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2)
                 prop_cfgs.append(
                     mutate_parametric_config(
                         base_cfg,
                         mutation_rate=adaptive_rate,
                         rng=self.rng,
+                        strict_v2=strict_v2,
                     )
                 )
             if use_sail and len(prop_cfgs) > 1:
@@ -323,14 +325,16 @@ class MAPElitesEngine:
                 if parent is None:
                     continue
                 base_cfg = parent.config
+                strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
                 if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
                     _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
-                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng)
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2)
                 child_cfg = mutate_parametric_config(
                     base_cfg,
                     mutation_rate=adaptive_rate,
                     rng=self.rng,
+                    strict_v2=strict_v2,
                 )
                 proposals.append((child_cfg, island_idx, parent_bin))
 
