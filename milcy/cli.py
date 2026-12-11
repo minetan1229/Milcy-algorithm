@@ -44,7 +44,8 @@ def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
     for idx in range(max_attempts + 1):
         if seeded >= target_n or (idx == max_attempts and engine.archive.cells):
             break
-        cfg = ParametricOrigamiConfig() if idx == max_attempts else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng)
+        strict_v2 = bool(getattr(engine.adapter, "strict_v2", False))
+        cfg = ParametricOrigamiConfig() if (idx == max_attempts and not strict_v2) else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng, strict_v2=strict_v2)
         cand = engine.adapter.compile_candidate(cfg, candidate_id=f"rand-seed-{idx:03d}", include_macro=True)
         if not validate_tier0(cand)[0]:
             engine.surrogate.observe(cand.config, 0.0, feasible=False)
