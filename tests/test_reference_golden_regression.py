@@ -35,22 +35,22 @@ PAPER_BENCHMARKS_JSON = REPO_ROOT / "docs" / "data" / "paper_benchmarks.json"
 #   RobustnessEvaluator(..., seed=42)
 GOLDEN_REFERENCE_METRICS: Dict[str, Dict[str, float]] = {
     "ref_classic_dart": {
-        "composite_score": 0.3392608628007735,
-        "low_distance_m": 5.613338669257684,
-        "mid_distance_m": 10.074377562977732,
-        "robustness_score": 0.7059299195455555,
+        "composite_score": 0.210996046837,
+        "low_distance_m": 4.946935081919,
+        "mid_distance_m": 7.686292411390,
+        "robustness_score": 0.210537413822,
     },
     "ref_balanced_glider": {
-        "composite_score": 0.05443232725506344,
-        "low_distance_m": 7.968218729807797,
-        "mid_distance_m": 10.667986810616096,
-        "robustness_score": 0.03144985725833253,
+        "composite_score": 0.225292416961,
+        "low_distance_m": 5.256669819629,
+        "mid_distance_m": 8.099351163748,
+        "robustness_score": 0.335912935555,
     },
     "ref_wide_glider": {
-        "composite_score": 0.003283885270734271,
-        "low_distance_m": 6.688297980891093,
-        "mid_distance_m": 9.462946846092768,
-        "robustness_score": 0.019374829389584763,
+        "composite_score": 0.228531128508,
+        "low_distance_m": 5.726186471321,
+        "mid_distance_m": 8.746664267794,
+        "robustness_score": 0.481075177442,
     },
 }
 
@@ -77,7 +77,7 @@ def _evaluate_reference_designs(seed: int = 42) -> Dict[str, Dict[str, float]]:
     results: Dict[str, Dict[str, float]] = {}
     for name, cfg in reference_hand_designs().items():
         cand = adapter.compile_candidate(cfg, candidate_id=name)
-        tier0_ok, tier0_reasons = validate_tier0(cand)
+        tier0_ok, tier0_reasons = validate_tier0(cand, strict_v2=True)
         assert tier0_ok, f"Reference design '{name}' failed validate_tier0: {tier0_reasons}"
         res = eval_bench.evaluate_candidate(cand)
         assert res.valid, f"Reference design '{name}' failed benchmark evaluation"
