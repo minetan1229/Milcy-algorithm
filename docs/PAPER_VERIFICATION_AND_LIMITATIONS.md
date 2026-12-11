@@ -27,11 +27,11 @@
    - **経験閾値の設計根拠**:
      - `_TIER0_LAYER_ALPHA = 0.30`（`milcy/origami/adapter.py`）: `domain.py` の視覚用層間ピッチ `LAYER_PITCH_M = VISUAL_THICKNESS_M + LAYER_AIR_GAP_M`（空気隙間 `1.2e-4 m` を含む）に対して、物理紙厚近傍の実効分離係数 `0.30` で積層ポリゴンを法線方向に微小オフセットする設定である。`alpha = 0.0` では正規積層面同士の数値丸めによる偽陽性自己貫通が発生し、`alpha = 1.0` では視覚用空気隙間の過大化により隣接フラップの真の貫通見逃し（偽陰性）やヒンジ近傍の幾何歪みを招くため、両者のトレードオフとして `0.30` を選定した。
      - `angle_tol_deg = 1.5°`（`compiler.py`）: 4-valent ガセット展開の数値丸めおよび手折り製作公差（$\sim 1^\circ$）を吸収しつつ、明確な非平坦頂点を棄却する実務閾値である。
-     - `max_layers <= 20`（`strict_v2`, `adapter.py`）: 80 g/m² A4 コピー用紙（公称厚み約 `0.10 mm`）で 20 層超（総厚 $\gtrsim 2	ext{ mm}$）になると手折りでの鋭角クリース保持とスプリングバック制御が困難となる実機製作限界に基づき、Gallivan 拘束を補完する。
+     - `max_layers <= 20`（`strict_v2`, `adapter.py`）: 80 g/m² A4 コピー用紙（公称厚み約 `0.10 mm`）で 20 層超（総厚 $\gtrsim 2\text{ mm}$）になると手折りでの鋭角クリース保持とスプリングバック制御が困難となる実機製作限界に基づき、Gallivan 拘束を補完する。
 6. **地面効果（Ground Effect）の未モデル化と着地前挙動への影響評価**
    - **未モデル化の前提**: 現行 6DoF 飛行シミュレータ（`milcy/aero/flight_6dof.py`, `milcy/aero/flight_6dof_c99.py`）および 3D VLM（`milcy/aero/vlm.py`）は自由空間（無境界流体）を仮定しており、地面境界の鏡像渦（image vortex）による誘導抗力低減および実効揚力傾斜増加（地面効果）は未実装である。
-   - **影響領域（$h/b < 1$）の幾何学的スケール**: 射出高度は $h_0 = 1.5	ext{ m}$、純粋 A4 紙飛行機の代表的翼幅は $b pprox 0.14	ext{--}0.17	ext{ m}$（例: `ref_classic_dart` $b = 0.153	ext{ m}$, `ref_balanced_glider` $b = 0.159	ext{ m}$, `ref_wide_glider` $b = 0.147	ext{ m}$）であり、射出時高度比は $h_0 / b pprox 9	ext{--}11 \gg 1$ となる。したがって飛行軌道の大部分（$h > b pprox 0.16	ext{ m}$）では自由空間近似が妥当であり、地面効果が顕在化する $h/b < 1$（$h \lesssim 0.15	ext{--}0.17	ext{ m}$）領域は、6DoF が `ground_skim_fraction`（高度 `< 0.15 m` の滞在率）として監視している着地直前区間とほぼ一致する。
-   - **定性的・定量的影響の見積もり**: Wieselsberger / McCormick の古典的地面効果近似（誘導抗力比 $\phi = rac{(16 h/b)^2}{1 + (16 h/b)^2}$）によれば、$h/b = 1.0$ での誘導抗力低減は約 `0.4%`（無視小）、$h/b = 0.5$（$h pprox 0.08	ext{ m}$）で約 `1.5%`、$h/b = 0.25$（$h pprox 0.04	ext{ m}$）で約 `5.9%`、$h/b = 0.10$（$h pprox 0.016	ext{ m}$）で約 `28%` に達し、同時に実効揚力傾斜が数%〜十数%増加して機首下げモーメント変化を伴う。一方、参照 3 機体の現行 `ground_skim_fraction`（$h < 0.15	ext{ m}$ 滞在率）は `2.2%–5.6%` にとどまり、さらに `deterministic_score`（`milcy/interfaces.py`）は `skim > 0.15` に対して指数減衰ペナルティ `exp(-3.0 * max(0.0, skim - 0.15))` を課すため、地面スレスレを長時間滑空する解は探索段階で抑制される。結果として、通常の滑空軌道における総飛距離の未モデル化バイアスは保守側（実機の方が着地直前のクッション効果でわずかに伸びる方向、概算 `+1%〜+3%`・数十 cm オーダー）に限定されるが、低角進入機体や §4 の実機 Sim-to-Real 検証における着地直前フレア挙動の系統差要因として明示する。
+   - **影響領域（$h/b < 1$）の幾何学的スケール**: 射出高度は $h_0 = 1.5\text{ m}$、純粋 A4 紙飛行機の代表的翼幅は $b \approx 0.14\text{--}0.17\text{ m}$（例: `ref_classic_dart` $b = 0.153\text{ m}$, `ref_balanced_glider` $b = 0.159\text{ m}$, `ref_wide_glider` $b = 0.147\text{ m}$）であり、射出時高度比は $h_0 / b \approx 9\text{--}11 \gg 1$ となる。したがって飛行軌道の大部分（$h > b \approx 0.16\text{ m}$）では自由空間近似が妥当であり、地面効果が顕在化する $h/b < 1$（$h \lesssim 0.15\text{--}0.17\text{ m}$）領域は、6DoF が `ground_skim_fraction`（高度 `< 0.15 m` の滞在率）として監視している着地直前区間とほぼ一致する。
+   - **定性的・定量的影響の見積もり**: Wieselsberger / McCormick の古典的地面効果近似（誘導抗力比 $\phi = \frac{(16 h/b)^2}{1 + (16 h/b)^2}$）によれば、$h/b = 1.0$ での誘導抗力低減は約 `0.4%`（無視小）、$h/b = 0.5$（$h \approx 0.08\text{ m}$）で約 `1.5%`、$h/b = 0.25$（$h \approx 0.04\text{ m}$）で約 `5.9%`、$h/b = 0.10$（$h \approx 0.016\text{ m}$）で約 `28%` に達し、同時に実効揚力傾斜が数%〜十数%増加して機首下げモーメント変化を伴う。一方、参照 3 機体の現行 `ground_skim_fraction`（$h < 0.15\text{ m}$ 滞在率）は `2.2%–5.6%` にとどまり、さらに `deterministic_score`（`milcy/interfaces.py`）は `skim > 0.15` に対して指数減衰ペナルティ `exp(-3.0 * max(0.0, skim - 0.15))` を課すため、地面スレスレを長時間滑空する解は探索段階で抑制される。結果として、通常の滑空軌道における総飛距離の未モデル化バイアスは保守側（実機の方が着地直前のクッション効果でわずかに伸びる方向、概算 `+1%〜+3%`・数十 cm オーダー）に限定されるが、低角進入機体や §4 の実機 Sim-to-Real 検証における着地直前フレア挙動の系統差要因として明示する。
 
 ## 2. CFD 数値検証（Verification）チェックリスト
 
@@ -222,21 +222,21 @@ python tools/run_paper_benchmarks.py \
      2. *計算折紙法則違反*: 川崎・前川定理違反（`angle_tol_deg = 1.5°` 超過または $|M - V| 
 e 2$）および Gallivan 紙厚曲げ半径下限超過。
      3. *3D 層順序・自己貫通違反*: `domain.py` の `assign_layers()` による層順序循環（`has_cycle`）・`taco_tortilla_violations`、`_TIER0_LAYER_ALPHA = 0.30` での 3D 厳格自己貫通、`strict_v2=True` 時の `detect_hinge_layer_penetrations` および積層上限超過（`max_layers > 20`）。
-     4. *縮退寸法・重心異常*: 質量・翼面積・翼幅・翼弦の非正値または非有限値、重心 $x_{	ext{CG}}$ の A4 全長外逸脱。
+     4. *縮退寸法・重心異常*: 質量・翼面積・翼幅・翼弦の非正値または非有限値、重心 $x_{\text{CG}}$ の A4 全長外逸脱。
    - **Stage 2 物理・空力弾性・抗チート棄却/減点（`milcy/aero/benchmark.py`, `milcy/interfaces.py`）**:
      1. *VLM 縮退メッシュ棄却*: 揚力面パネル数が不足する幾何構成。
-     2. *空力弾性座屈ゲート*: 代表荷重（$10	ext{ m/s}$）下の非伸縮エラスティカ翼端たわみ比 `tip_ratio > 0.60` で即棄却（`0.25 < tip_ratio <= 0.60` では連続剛性ペナルティ `exp(-2.5 * (tip_ratio - 0.25))`）。高アスペクト比側で支配的な棄却要因となる。
+     2. *空力弾性座屈ゲート*: 代表荷重（$10\text{ m/s}$）下の非伸縮エラスティカ翼端たわみ比 `tip_ratio > 0.60` で即棄却（`0.25 < tip_ratio <= 0.60` では連続剛性ペナルティ `exp(-2.5 * (tip_ratio - 0.25))`）。高アスペクト比側で支配的な棄却要因となる。
      3. *飛行発散・墜落棄却*: 6DoF 積分中の数値発散（`Flight diverged`）または墜落（`Flight crashed`）。
-     4. *エネルギー保存・物理抗チート*: 最高高度が力学エネルギー上限 $h_0 + v_0^2/(2g) + 0.5	ext{ m}$ を超過、または平均水平速度が $v_{\max,	ext{windless}} = \sqrt{v_0^2 + 2gh_0} + 0.5	ext{ m/s}$ を超過した場合に `deterministic_score = 0.0` とする。
-     5. *連続抗チート減点*: 水平射出時の過大ズーム上昇（$6	ext{ m/s}$ で $+0.35	ext{ m}$ 超、$10	ext{ m/s}$ で $+0.55	ext{ m}$ 超の失速誘発上昇）、バウンス `1/(1 + 2b)`、過大ロール角 $> 45^\circ$、低空スキミング（`ground_skim_fraction > 0.15`）、タイムアウト（`0.85`）。前縁多層折り・過大キャンバー側では Gallivan 拘束・自己貫通およびズーム上昇失速が主要な失敗モードとなる。
+     4. *エネルギー保存・物理抗チート*: 最高高度が力学エネルギー上限 $h_0 + v_0^2/(2g) + 0.5\text{ m}$ を超過、または平均水平速度が $v_{\max,\text{windless}} = \sqrt{v_0^2 + 2gh_0} + 0.5\text{ m/s}$ を超過した場合に `deterministic_score = 0.0` とする。
+     5. *連続抗チート減点*: 水平射出時の過大ズーム上昇（$6\text{ m/s}$ で $+0.35\text{ m}$ 超、$10\text{ m/s}$ で $+0.55\text{ m}$ 超の失速誘発上昇）、バウンス `1/(1 + 2b)`、過大ロール角 $> 45^\circ$、低空スキミング（`ground_skim_fraction > 0.15`）、タイムアウト（`0.85`）。前縁多層折り・過大キャンバー側では Gallivan 拘束・自己貫通およびズーム上昇失速が主要な失敗モードとなる。
 
 2. **モデル変更感度（`f61aff1` 前後での参照機体スコア大変動）**
    - Commit `f61aff1`（VLM 束縛渦の中点自己誘導項の除去＋21 ケース統一再校正）および後続の `dfd85bf`（プリズム境界層最適化による 21 ケース再校正）の適用前後で、手設計参照機体の評価スコアが大きく変動した。`paper_benchmarks.json`（`eb1fc47` dirty tree 生成）と現行 HEAD（`4d00952`）の同一参照 3 機体比較は以下の通りである:
 
 | 参照機体 | `eb1fc47` (`f61aff1` 前) Composite (Low / Mid) | 現行 HEAD `4d00952` (`f61aff1`+`dfd85bf` 後) Composite (Low / Mid) | 現行 HEAD 安定要因 (`cm_alpha` / `static_stability_factor` / `pert_worst`) |
 | :--- | :---: | :---: | :--- |
-| `ref_classic_dart` | `0.2502` (`5.07 m` / `8.72 m`) | **`0.3393`** (`5.61 m` / `10.07 m`) | $C_{m_lpha} = -0.1032$, `stab_factor = 1.0000`, `pert_worst = 0.5080` |
-| `ref_balanced_glider` | `0.6282` (`9.02 m` / `14.81 m`) | **`0.0544`** (`7.97 m` / `10.67 m`) | $C_{m_lpha} = -0.0147$, `stab_factor = 0.1602`, `pert_worst = 0.1513` |
-| `ref_wide_glider` | `0.6237` (`9.24 m` / `15.69 m`) | **`0.0033`** (`6.69 m` / `9.46 m`) | $C_{m_lpha} = -0.0041$, `stab_factor = 0.0125`, `pert_worst = 0.0330` |
+| `ref_classic_dart` | `0.2502` (`5.07 m` / `8.72 m`) | **`0.3393`** (`5.61 m` / `10.07 m`) | $C_{m_\alpha} = -0.1032$, `stab_factor = 1.0000`, `pert_worst = 0.5080` |
+| `ref_balanced_glider` | `0.6282` (`9.02 m` / `14.81 m`) | **`0.0544`** (`7.97 m` / `10.67 m`) | $C_{m_\alpha} = -0.0147$, `stab_factor = 0.1602`, `pert_worst = 0.1513` |
+| `ref_wide_glider` | `0.6237` (`9.24 m` / `15.69 m`) | **`0.0033`** (`6.69 m` / `9.46 m`) | $C_{m_\alpha} = -0.0041$, `stab_factor = 0.0125`, `pert_worst = 0.0330` |
 
-   - **変動メカニズムと限界**: `ref_balanced_glider` は現行 HEAD でも名目飛行スコア `nominal_score = 0.8264`（Low `7.97 m` / Mid `10.67 m`）を維持しているが、VLM 束縛渦誘導修正および `x_ac_shift_c` 再校正により $C_{m_lpha} = -0.0147$ と中立安定境界近傍へ移動した結果、静安定ゲート（`static_stability_factor = 0.1602`）および $\Delta C_{m0} = \pm 0.005$ 摂動ゲート（`perturbation_worst_score = 0.1513`）で強い乗算減点を受け、Composite が `0.6282` → `0.0544`（約 `-91%`）へ急落した（`ref_wide_glider` も同様の機序で `0.6237` → `0.0033`）。一方、十分な静安定余裕を持つ `ref_classic_dart`（$C_{m_lpha} = -0.1032$）は `0.2502` → `0.3393` へ上昇した。この事実は、中立安定近傍のグライダー形状が VLM 離散化や CFD 校正の微小な空力中心シフト（$\Delta x_{	ext{ac}}/c \sim 1	ext{--}2\%$）に対して極めて高いスコア感度を持つことを示しており、探索結果の比較は必ず同一モデルコミット・同一校正ファイル下で実施する必要がある（`eb1fc47` の §5.4 結果の HEAD 再実行は Issue `#81` にて管理）。
+   - **変動メカニズムと限界**: `ref_balanced_glider` は現行 HEAD でも名目飛行スコア `nominal_score = 0.8264`（Low `7.97 m` / Mid `10.67 m`）を維持しているが、VLM 束縛渦誘導修正および `x_ac_shift_c` 再校正により $C_{m_\alpha} = -0.0147$ と中立安定境界近傍へ移動した結果、静安定ゲート（`static_stability_factor = 0.1602`）および $\Delta C_{m0} = \pm 0.005$ 摂動ゲート（`perturbation_worst_score = 0.1513`）で強い乗算減点を受け、Composite が `0.6282` → `0.0544`（約 `-91%`）へ急落した（`ref_wide_glider` も同様の機序で `0.6237` → `0.0033`）。一方、十分な静安定余裕を持つ `ref_classic_dart`（$C_{m_\alpha} = -0.1032$）は `0.2502` → `0.3393` へ上昇した。この事実は、中立安定近傍のグライダー形状が VLM 離散化や CFD 校正の微小な空力中心シフト（$\Delta x_{\text{ac}}/c \sim 1\text{--}2\%$）に対して極めて高いスコア感度を持つことを示しており、探索結果の比較は必ず同一モデルコミット・同一校正ファイル下で実施する必要がある（`eb1fc47` の §5.4 結果の HEAD 再実行は Issue `#81` にて管理）。
