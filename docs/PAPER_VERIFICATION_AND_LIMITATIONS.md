@@ -21,6 +21,18 @@
    - **探索・評価契約（`TO-06`, `TO-07`, `TO-08`）**: 物理評価回数基準のベンチマーク予算・現行 `random_search` 比較・MAP-Elites の `eps` ヒステリシス（`milcy/search/grid.py`）を維持し、V&V 欠損時は全体停止せず `None`/`invalid` を明示返却する契約（`tools/run_openfoam_vv_suite.py`）を採用します。
    - **設計トレードオフ / v1 凍結判断の確定（#90, #104, #111）**: (1) #90: `RBFSurrogateModel` は小標本過適合（`N=40` LOO-CV で無制約 MLE が `l=0.20` へ縮退し $\rho: 0.648 \to 0.522$）を回避するため既定 `l=0.65` を維持しつつ有界 MLE（`tune_hyperparams=True`, `l \in [0.35, 2.50]`）と Stage 2 成分別 $C_{D0}(Re)$（`use_component_re_scaling=True`, 追加 VLM コスト 0）をオプトイン提供; (2) #104: `stability_range` を実到達域 `[0.00, 0.30]` へ再校正（27 機スイープで 6/6 ビン占有・OOB 0.0%・最大ビン集中率 55.6% → 22.2%）し、Stage 4 は `TO-09` Option A 既定維持のうえ `apply_stiffness_penalty=True` / `speed_specific_flex=True` をオプトイン提供; (3) #111: Origami v2 厳格制約（Gallivan 実フラップ長分母・`max_layers <= 20`・`detect_hinge_layer_penetrations` / `_TIER0_LAYER_ALPHA=0.30` 統合）を `strict_v2=True` として実装し、v1 既定互換を保持。
 
+5. **計算折紙制約の適用範囲（川崎・前川定理、3D 層順序解決、および経験閾値根拠）**
+   - **川崎の定理・前川の定理の適用範囲（`milcy/origami/compiler.py`）**: `check_vertex_kawasaki_maekawa()`（既定許容誤差 `angle_tol_deg = 1.5°`）は、単一の内部平坦折り頂点における**局所平坦折り可能性（local flat-foldability）**の必要十分条件（交互セクタ角和 $= 180^\circ$ および $|M - V| = 2$）を検証する。しかし、これは紙飛行機が完成状態でとる **3D 非平坦展開状態**（主翼開角・上反角・ウィングレット角などの有限二面角）や、複数折り線・積層フラップ間の**大域的自己貫通防止（global flat-foldability / layer ordering）**を保証するものではない。
+   - **3D 層順序解決アルゴリズム（`milcy/origami/domain.py`）との役割分担**: `compiler.py` が展開図レベルの頂点局所平坦折り条件と有限紙厚の最小折り返し長下限（Gallivan 拘束 `gallivan_min_fold_length_m()`）を事前検証し、`domain.py` が剛体ヒンジ木 `T_child = T_parent * Rot(crease_line, phi)` で 3D 折りたたみを構築した上で `assign_layers()` により共面・近接積層面（`PARALLEL_EPS = 0.995`, `MAX_LAYER_STACK_GAP_M = 0.015 m`）の大域的層順序を解決し、循環順序（`has_cycle`）および taco-tortilla 違反（`taco_tortilla_violations`）を検出する。さらに `milcy/origami/adapter.py` が `separated_polygons(..., alpha=_TIER0_LAYER_ALPHA)` による 3D 厳格自己貫通検出（`detect_strict_self_intersections` / `detect_penetrations`）および `strict_v2=True` 時の位相的ヒンジ層貫通検出（`detect_hinge_layer_penetrations`、Justin / Bern-Hayes 条件）と積層上限（`max_layers <= 20`）で Tier 0 適合性を最終判定する。
+   - **経験閾値の設計根拠**:
+     - `_TIER0_LAYER_ALPHA = 0.30`（`milcy/origami/adapter.py`）: `domain.py` の視覚用層間ピッチ `LAYER_PITCH_M = VISUAL_THICKNESS_M + LAYER_AIR_GAP_M`（空気隙間 `1.2e-4 m` を含む）に対して、物理紙厚近傍の実効分離係数 `0.30` で積層ポリゴンを法線方向に微小オフセットする設定である。`alpha = 0.0` では正規積層面同士の数値丸めによる偽陽性自己貫通が発生し、`alpha = 1.0` では視覚用空気隙間の過大化により隣接フラップの真の貫通見逃し（偽陰性）やヒンジ近傍の幾何歪みを招くため、両者のトレードオフとして `0.30` を選定した。
+     - `angle_tol_deg = 1.5°`（`compiler.py`）: 4-valent ガセット展開の数値丸めおよび手折り製作公差（$\sim 1^\circ$）を吸収しつつ、明確な非平坦頂点を棄却する実務閾値である。
+     - `max_layers <= 20`（`strict_v2`, `adapter.py`）: 80 g/m² A4 コピー用紙（公称厚み約 `0.10 mm`）で 20 層超（総厚 $\gtrsim 2	ext{ mm}$）になると手折りでの鋭角クリース保持とスプリングバック制御が困難となる実機製作限界に基づき、Gallivan 拘束を補完する。
+6. **地面効果（Ground Effect）の未モデル化と着地前挙動への影響評価**
+   - **未モデル化の前提**: 現行 6DoF 飛行シミュレータ（`milcy/aero/flight_6dof.py`, `milcy/aero/flight_6dof_c99.py`）および 3D VLM（`milcy/aero/vlm.py`）は自由空間（無境界流体）を仮定しており、地面境界の鏡像渦（image vortex）による誘導抗力低減および実効揚力傾斜増加（地面効果）は未実装である。
+   - **影響領域（$h/b < 1$）の幾何学的スケール**: 射出高度は $h_0 = 1.5	ext{ m}$、純粋 A4 紙飛行機の代表的翼幅は $b pprox 0.14	ext{--}0.17	ext{ m}$（例: `ref_classic_dart` $b = 0.153	ext{ m}$, `ref_balanced_glider` $b = 0.159	ext{ m}$, `ref_wide_glider` $b = 0.147	ext{ m}$）であり、射出時高度比は $h_0 / b pprox 9	ext{--}11 \gg 1$ となる。したがって飛行軌道の大部分（$h > b pprox 0.16	ext{ m}$）では自由空間近似が妥当であり、地面効果が顕在化する $h/b < 1$（$h \lesssim 0.15	ext{--}0.17	ext{ m}$）領域は、6DoF が `ground_skim_fraction`（高度 `< 0.15 m` の滞在率）として監視している着地直前区間とほぼ一致する。
+   - **定性的・定量的影響の見積もり**: Wieselsberger / McCormick の古典的地面効果近似（誘導抗力比 $\phi = rac{(16 h/b)^2}{1 + (16 h/b)^2}$）によれば、$h/b = 1.0$ での誘導抗力低減は約 `0.4%`（無視小）、$h/b = 0.5$（$h pprox 0.08	ext{ m}$）で約 `1.5%`、$h/b = 0.25$（$h pprox 0.04	ext{ m}$）で約 `5.9%`、$h/b = 0.10$（$h pprox 0.016	ext{ m}$）で約 `28%` に達し、同時に実効揚力傾斜が数%〜十数%増加して機首下げモーメント変化を伴う。一方、参照 3 機体の現行 `ground_skim_fraction`（$h < 0.15	ext{ m}$ 滞在率）は `2.2%–5.6%` にとどまり、さらに `deterministic_score`（`milcy/interfaces.py`）は `skim > 0.15` に対して指数減衰ペナルティ `exp(-3.0 * max(0.0, skim - 0.15))` を課すため、地面スレスレを長時間滑空する解は探索段階で抑制される。結果として、通常の滑空軌道における総飛距離の未モデル化バイアスは保守側（実機の方が着地直前のクッション効果でわずかに伸びる方向、概算 `+1%〜+3%`・数十 cm オーダー）に限定されるが、低角進入機体や §4 の実機 Sim-to-Real 検証における着地直前フレア挙動の系統差要因として明示する。
+
 ## 2. CFD 数値検証（Verification）チェックリスト
 
 OpenFOAM 校正（`tools/calibrate_from_openfoam.py`）およびエリート機体スポット監査（`tools/verify_elites_with_cfd.py`）を論文へ掲載する際は、以下を記録・添付してください。
@@ -54,6 +66,23 @@ python tools/run_paper_benchmarks.py \
 ## 5. 取得済み OpenFOAM V&V・再校正・多シード実測データ (`docs/data/`)
 
 以下の実測データをリポジトリに固定済みです。
+
+### 5.0 データ来歴（Provenance）一覧表と現行 HEAD との整合状態
+
+本節（§5.1〜§5.5）に収録した実測データには、**現行 HEAD で有効な校正・最新 V&V データ**と、**過去コミット（または別環境・旧ジオメトリ）で生成された歴史的・再実行待ちデータ**が混在しています。論文執筆時に両者を混同しないよう、各データファイルの生成コミット・ソルバ版・現行 HEAD（`4d00952`、`f61aff1` VLM 束縛渦中点誘導除去および `dfd85bf` 21 ケース統一再校正反映後）との整合状態を以下に明示分離します。
+
+| 節 | データファイル (`docs/data/`) | 生成元コミット / ツリー状態 | ソルバ / OpenFOAM 版 | ジオメトリ・校正仕様 | 現行 HEAD との整合状態・扱い |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| §5.1 | `cfd_vv_report.json` | 未記録（歴史的記録） | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断（非 CSG STL） | **旧履歴**（非 CSG 151 万セル SIGFPE 記録；現行 CSG 水密版は §5.1.2） |
+| §5.1.1 | `cfd_vv_phase_b_report.json` | `f14fe5c`（外部一時スクリプト） | OpenFOAM-v2512 (`kOmegaSSTLM`) | **旧ジオメトリ・旧重心仕様** | **旧履歴・別条件参考値**（現行 0 g 無切断と非同一；直接比較不可） |
+| §5.1.2 | `cfd_vv_csg_report.json` | `d832899` | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断 + CSG 水密 STL | **現行準拠**（物理ジオメトリ・CSG 水密仕様は現行 HEAD と同一） |
+| §5.2 | `cfd_vv_report.json` (厚み感度) | 未記録（歴史的記録） | OpenFOAM v1912 (`kOmegaSSTLM`) | **旧仕様 `grid_medium`** | **旧履歴**（旧バラスト・旧エレボン形状；§5.1 現行格子と非同一） |
+| §5.3 | `openfoam_calibration_report.json` / `config/cfd_calibration.json` | `7fc54cb` ベース → `dfd85bf` 反映 | OpenFOAM v1912 (`kOmegaSSTLM`) | 統一純粋 A4 21 ケース + プリズム層最適化 | **現行値（HEAD 一致）**（現行探索・評価の SSOT 校正ファイル） |
+| §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`eb1fc47` (`git_dirty: true`)** | VLM + C99 6DoF（OpenFOAM なし） | 純粋 A4 SSOT（**`f61aff1` / `dfd85bf` 以前**） | **旧履歴・要再実行**（HEAD とは非一致；HEAD での再実行は Issue `#81` 管理下） |
+| §5.4 | `vlm_grid_convergence.json` | `098fe65` | VLM + C99 6DoF | 純粋 A4 SSOT（`f61aff1` 以前） | **旧履歴**（`f61aff1` 以前の離散化誤差スナップショット） |
+| §5.5 | `cfd_80gsm_uncut_verification.json` | `558f839` | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断・VM 制約粗格子（旧校正） | **旧履歴・要再検証**（最新校正・$y^+ \lesssim 1$ 再検証は Issue `#87` 管理下） |
+
+- **現行値と旧履歴の運用ルール**: 論文の主結果として最新モデル性能を論じる際は、現行値（§5.3 `config/cfd_calibration.json`・§5.1.2 CSG 水密 V&V）と旧履歴（特に `eb1fc47` dirty tree 由来の §5.4 `paper_benchmarks.json`）の生成コミット差を明示し、異なるコミット・校正ファイル間で算出された Composite スコアを直接混在比較しないこと（§5.7 参照）。
 
 ### 5.1 格子収束性（ASME GCI）・壁面 $y^+$・非定常 `pimpleFoam` 比較 (`docs/data/cfd_vv_report.json`)
 代表機体 `cal_balanced_ballast12`（純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 仕様、$U = 8.0\text{ m/s}, \alpha = 6^\circ, t = 0.8\text{ mm}$, `kOmegaSSTLM`, OpenFOAM v1912, `--np 2 --decomp-method hierarchical`）における 3 格子 GCI・$y^+$ 精細化検証結果:
@@ -182,3 +211,32 @@ python tools/run_paper_benchmarks.py \
 - **CFD 格子非相似性・壁面モデル限界**: ASME 3 格子（`grid_coarse_asme` / `grid_medium_asme` / `grid_yplus_refined`）は境界層数 `n_layers` や精細化比（$r_{21}=1.451, r_{32}=1.813$）が一様相似ではなく、`nutLowReWallFunction` 境界条件に対して最大 $y^+ > 1$ が残存するため、漸近格子収束（特に発散型 $C_D$・振動型 $C_m$）は未証明である。
 - **VLM 解像度振動（Stage 2 `8x4` / `build_polar` 単体既定 `10x5` vs Stage 2.5・4 `12x6`）と垂直尾翼デッドゾーン**: 探索段 Stage 2 の `8x4` VLM（なお `build_polar` 単体既定解像度は `10x5`）と高忠実度 Stage 2.5・4 の `12x6` VLM 間に系統的な解像度差が存在し、Stage 2.5 再評価で順位逆転を抑止している。また VLM 横方向安定微係数の垂直パネル寄与は $|n_z| \in [0.55, 0.80]$ のランプ関数（意図的トレードオフ `TO-A2`）に依存するため、$|n_z| \le 0.55$ に相当する浅いウィングレット／上反角領域（`winglet_angle_deg <= 33.37°`, $\arcsin(0.55) \approx 33.37^\circ$）は不感帯となる。
 - **LOAO 順位改善ゼロ・MCTS 1-bin 縮退・GP サロゲート負の $R^2$**: 真の 7-fold LOAO では $L/D$ Spearman $\rho = 0.818$（Raw VLM と同等で順位改善ゼロ）であり、既定予算下での MCTS ブートストラップは単一行動ビンへ縮退し得る点、および RBF/GP サロゲートのアウトオブサンプル決定係数 $R^2 = -0.22$（順位フィルタ補助に留まる点）を負の結果として隠さず記載する。
+
+### 5.7 最適化失敗事例・棄却要因の分類およびモデル変更感度（Failure Modes & Model Sensitivity）
+
+探索空間における候補棄却の構造と、空力モデル改訂に対するスコア感度を以下の通り誠実に開示します。
+
+1. **Tier 0・抗チート・物理評価における棄却要因の分類**
+   - **Tier 0 折紙・幾何制約棄却（`milcy/origami/adapter.py`）**:
+     1. *純粋 A4 物理規約違反*: `paper_gsm` が `[79.0, 81.0]` 外、`nose_ballast_g != 0.0`、または `grain_angle_deg != 0.0` の候補。
+     2. *計算折紙法則違反*: 川崎・前川定理違反（`angle_tol_deg = 1.5°` 超過または $|M - V| 
+e 2$）および Gallivan 紙厚曲げ半径下限超過。
+     3. *3D 層順序・自己貫通違反*: `domain.py` の `assign_layers()` による層順序循環（`has_cycle`）・`taco_tortilla_violations`、`_TIER0_LAYER_ALPHA = 0.30` での 3D 厳格自己貫通、`strict_v2=True` 時の `detect_hinge_layer_penetrations` および積層上限超過（`max_layers > 20`）。
+     4. *縮退寸法・重心異常*: 質量・翼面積・翼幅・翼弦の非正値または非有限値、重心 $x_{	ext{CG}}$ の A4 全長外逸脱。
+   - **Stage 2 物理・空力弾性・抗チート棄却/減点（`milcy/aero/benchmark.py`, `milcy/interfaces.py`）**:
+     1. *VLM 縮退メッシュ棄却*: 揚力面パネル数が不足する幾何構成。
+     2. *空力弾性座屈ゲート*: 代表荷重（$10	ext{ m/s}$）下の非伸縮エラスティカ翼端たわみ比 `tip_ratio > 0.60` で即棄却（`0.25 < tip_ratio <= 0.60` では連続剛性ペナルティ `exp(-2.5 * (tip_ratio - 0.25))`）。高アスペクト比側で支配的な棄却要因となる。
+     3. *飛行発散・墜落棄却*: 6DoF 積分中の数値発散（`Flight diverged`）または墜落（`Flight crashed`）。
+     4. *エネルギー保存・物理抗チート*: 最高高度が力学エネルギー上限 $h_0 + v_0^2/(2g) + 0.5	ext{ m}$ を超過、または平均水平速度が $v_{\max,	ext{windless}} = \sqrt{v_0^2 + 2gh_0} + 0.5	ext{ m/s}$ を超過した場合に `deterministic_score = 0.0` とする。
+     5. *連続抗チート減点*: 水平射出時の過大ズーム上昇（$6	ext{ m/s}$ で $+0.35	ext{ m}$ 超、$10	ext{ m/s}$ で $+0.55	ext{ m}$ 超の失速誘発上昇）、バウンス `1/(1 + 2b)`、過大ロール角 $> 45^\circ$、低空スキミング（`ground_skim_fraction > 0.15`）、タイムアウト（`0.85`）。前縁多層折り・過大キャンバー側では Gallivan 拘束・自己貫通およびズーム上昇失速が主要な失敗モードとなる。
+
+2. **モデル変更感度（`f61aff1` 前後での参照機体スコア大変動）**
+   - Commit `f61aff1`（VLM 束縛渦の中点自己誘導項の除去＋21 ケース統一再校正）および後続の `dfd85bf`（プリズム境界層最適化による 21 ケース再校正）の適用前後で、手設計参照機体の評価スコアが大きく変動した。`paper_benchmarks.json`（`eb1fc47` dirty tree 生成）と現行 HEAD（`4d00952`）の同一参照 3 機体比較は以下の通りである:
+
+| 参照機体 | `eb1fc47` (`f61aff1` 前) Composite (Low / Mid) | 現行 HEAD `4d00952` (`f61aff1`+`dfd85bf` 後) Composite (Low / Mid) | 現行 HEAD 安定要因 (`cm_alpha` / `static_stability_factor` / `pert_worst`) |
+| :--- | :---: | :---: | :--- |
+| `ref_classic_dart` | `0.2502` (`5.07 m` / `8.72 m`) | **`0.3393`** (`5.61 m` / `10.07 m`) | $C_{m_lpha} = -0.1032$, `stab_factor = 1.0000`, `pert_worst = 0.5080` |
+| `ref_balanced_glider` | `0.6282` (`9.02 m` / `14.81 m`) | **`0.0544`** (`7.97 m` / `10.67 m`) | $C_{m_lpha} = -0.0147$, `stab_factor = 0.1602`, `pert_worst = 0.1513` |
+| `ref_wide_glider` | `0.6237` (`9.24 m` / `15.69 m`) | **`0.0033`** (`6.69 m` / `9.46 m`) | $C_{m_lpha} = -0.0041$, `stab_factor = 0.0125`, `pert_worst = 0.0330` |
+
+   - **変動メカニズムと限界**: `ref_balanced_glider` は現行 HEAD でも名目飛行スコア `nominal_score = 0.8264`（Low `7.97 m` / Mid `10.67 m`）を維持しているが、VLM 束縛渦誘導修正および `x_ac_shift_c` 再校正により $C_{m_lpha} = -0.0147$ と中立安定境界近傍へ移動した結果、静安定ゲート（`static_stability_factor = 0.1602`）および $\Delta C_{m0} = \pm 0.005$ 摂動ゲート（`perturbation_worst_score = 0.1513`）で強い乗算減点を受け、Composite が `0.6282` → `0.0544`（約 `-91%`）へ急落した（`ref_wide_glider` も同様の機序で `0.6237` → `0.0033`）。一方、十分な静安定余裕を持つ `ref_classic_dart`（$C_{m_lpha} = -0.1032$）は `0.2502` → `0.3393` へ上昇した。この事実は、中立安定近傍のグライダー形状が VLM 離散化や CFD 校正の微小な空力中心シフト（$\Delta x_{	ext{ac}}/c \sim 1	ext{--}2\%$）に対して極めて高いスコア感度を持つことを示しており、探索結果の比較は必ず同一モデルコミット・同一校正ファイル下で実施する必要がある（`eb1fc47` の §5.4 結果の HEAD 再実行は Issue `#81` にて管理）。
