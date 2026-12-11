@@ -514,7 +514,7 @@ def _compile_airframe(
     b_ref = float(geom.wingspan_m)
     ar = (b_ref * b_ref) / max(s_ref, 1.0e-4)
     stl_root.mkdir(parents=True, exist_ok=True)
-    stl_path, _ = export_candidate_to_stl(cand, stl_root, thickness_m=thickness_m, csg_union=csg_union, strict_csg=csg_union)
+    stl_path, _ = export_candidate_to_stl(cand, stl_root, thickness_m=thickness_m, csg_union=csg_union, strict_csg=False)
     return {
         "candidate_id": cid,
         "config": cfg,
