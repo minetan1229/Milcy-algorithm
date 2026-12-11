@@ -38,6 +38,7 @@ def generate_openfoam_case(
     end_time: Optional[float] = None,
     turbulence_model: str = "kOmegaSST",
     n_surface_layers: Optional[int] = None,
+    surface_refinement_level: int = 6,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -54,6 +55,8 @@ def generate_openfoam_case(
         raise ValueError(f"Invalid end_time={end_time!r}: must be finite and > 0")
     if n_surface_layers is not None and (isinstance(n_surface_layers, bool) or not isinstance(n_surface_layers, int) or n_surface_layers < 0):
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
+    if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 8):
+        raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 8]")
 
     src_stl = Path(stl_path)
     if not src_stl.exists():
@@ -412,14 +415,14 @@ castellatedMeshControls
     (
         {{
             file "airframe.eMesh";
-            level 6;
+            level {surface_refinement_level};
         }}
     );
     refinementSurfaces
     {{
         airframe
         {{
-            level (5 6);
+            level ({surface_refinement_level - 1} {surface_refinement_level});
             patchInfo {{ type wall; }}
         }}
     }}
@@ -449,20 +452,20 @@ addLayersControls
     {{
         airframe
         {{
-            nSurfaceLayers {int(n_surface_layers) if n_surface_layers is not None else 6};
+            nSurfaceLayers {int(n_surface_layers) if n_surface_layers is not None else (8 if turbulence_model == "kOmegaSSTLM" else 6)};
         }}
     }}
-    expansionRatio {1.20 if turbulence_model == "kOmegaSSTLM" else 1.15};
-    {"firstLayerThickness 0.00005;" if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
-    minThickness {0.00001 if turbulence_model == "kOmegaSSTLM" else 0.05};
+    expansionRatio {1.25 if turbulence_model == "kOmegaSSTLM" else 1.15};
+    {("firstLayerThickness 0.000015;" if surface_refinement_level >= 7 else "firstLayerThickness 0.000020;") if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
+    minThickness {(0.000003 if surface_refinement_level >= 7 else 0.000005) if turbulence_model == "kOmegaSSTLM" else 0.05};
     nGrow 0;
-    featureAngle 60;
+    featureAngle 130;
     nRelaxIter 3;
     nSmoothSurfaceNormals 1;
     nSmoothNormals 3;
     nSmoothThickness 10;
-    maxFaceThicknessRatio 0.5;
-    maxThicknessToMedialRatio 0.3;
+    maxFaceThicknessRatio 0.8;
+    maxThicknessToMedialRatio 0.5;
     minMedialAxisAngle 90;
     nBufferCellsNoExtrude 0;
     nLayerIter 50;
@@ -470,15 +473,15 @@ addLayersControls
 meshQualityControls
 {{
     maxNonOrtho 65;
-    maxBoundarySkewness 20;
-    maxInternalSkewness 4;
+    maxBoundarySkewness 3.8;
+    maxInternalSkewness 3.8;
     maxConcave 80;
-    minVol 1e-13;
-    minTetQuality 1e-15;
+    minVol 1e-15;
+    minTetQuality -1e30;
     minArea -1;
     minTwist 0.02;
     minDeterminant 0.001;
-    minFaceWeight 0.05;
+    minFaceWeight 0.02;
     minVolRatio 0.01;
     minTriangleTwist -1;
     nSmoothScale 4;

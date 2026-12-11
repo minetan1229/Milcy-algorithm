@@ -326,6 +326,7 @@ def run_openfoam_calibration(
     workers: int = 1,
     csg_union: bool = True,
     output_report_path: Optional[Path] = None,
+    surface_refinement_level: int = 6,
 ) -> Dict[str, Any]:
     """Run live OpenFOAM cases, fit CFDCalibrationProfile, and return verification report."""
     adapter = OrigamiAdapter()
@@ -393,7 +394,8 @@ def run_openfoam_calibration(
                 solver="simpleFoam",
                 end_time=end_time,
                 turbulence_model=turbulence_model,
-                n_surface_layers=12 if turbulence_model == "kOmegaSSTLM" else None,
+                n_surface_layers=8 if turbulence_model == "kOmegaSSTLM" else None,
+                surface_refinement_level=surface_refinement_level,
             )
             subprocess.run(["blockMesh"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["surfaceFeatureExtract"], cwd=mesh_template_dir, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -426,7 +428,8 @@ def run_openfoam_calibration(
                     solver="simpleFoam",
                     end_time=end_time,
                     turbulence_model=turbulence_model,
-                    n_surface_layers=12 if turbulence_model == "kOmegaSSTLM" else None,
+                    n_surface_layers=8 if turbulence_model == "kOmegaSSTLM" else None,
+                    surface_refinement_level=surface_refinement_level,
                 )
                 dst_poly = c_dir / "constant" / "polyMesh"
                 if dst_poly.exists():
@@ -552,6 +555,7 @@ def run_openfoam_calibration(
         "end_time": int(end_time),
         "turbulence_model": turbulence_model,
         "csg_union": bool(csg_union),
+        "surface_refinement_level": int(surface_refinement_level),
         "cases": case_logs,
         "before_raw_vlm": before_metrics,
         "after_cfd_fitted": after_metrics,
@@ -769,6 +773,7 @@ def main() -> None:
     parser.add_argument("--thickness-m", type=float, default=0.0008)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--turbulence-model", type=str, default="kOmegaSSTLM")
+    parser.add_argument("--surface-refinement-level", type=int, default=6, help="snappyHexMesh max surface level (6=VM Mesh OK, 7=HPC y+<1)")
     parser.add_argument("--no-csg-union", action="store_true")
     parser.add_argument("--allow-unconverged", action="store_true")
     parser.add_argument("--no-write-config", action="store_true")
