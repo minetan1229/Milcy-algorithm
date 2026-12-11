@@ -159,7 +159,7 @@ def test_finding05_and_16_openfoam_sstlm_lowre_bcs_and_pimple_final(tmp_path: Pa
     assert "kLowReWallFunction" in k_txt
     assert "nutLowReWallFunction" in nut_txt
     assert "relativeSizes false;" in snappy_txt
-    assert "firstLayerThickness 0.00005;" in snappy_txt
+    assert "firstLayerThickness 0.000020;" in snappy_txt
     assert '"(U|k|omega)Final" 1.0;' in fv_sol
 
 

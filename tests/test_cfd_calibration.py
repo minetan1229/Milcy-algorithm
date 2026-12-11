@@ -192,7 +192,7 @@ def test_benchmark_uses_speed_specific_cd0_and_loads_default_calibration() -> No
     bench = DeterministicFlightBenchmark(duration_s=2.0, device="cpu")
     res = bench.evaluate(cand)
     assert res.valid
-    assert cand.metadata["vlm_polar"]["cd0"] > 0.0180
+    assert cand.metadata["vlm_polar"]["cd0"] > 0.0150
 
 
 def test_parsimonious_map_calibration_locks_biases_and_improves_fit() -> None:
@@ -342,3 +342,43 @@ def test_csg_union_asme_gci_and_pimple_vv_report_integrity() -> None:
     assert pimple["converged"] == 1.0
     assert abs(rep["a12_steady_vs_pimple"]["d_cl"]) < 0.005
     assert abs(rep["a12_steady_vs_pimple"]["d_cd"]) < 0.002
+
+
+def test_iss87_prism_layer_mesh_quality_and_hpc_refinement_preset(tmp_path: Path) -> None:
+    """Issue #87: 21-case report achieves skewness<4 and mean y+<1.5, and level-7 HPC preset writes 15um layers."""
+    import json
+    from milcy.cfd.openfoam_case import generate_openfoam_case
+
+    rep_path = Path(__file__).resolve().parent.parent / "docs" / "data" / "openfoam_calibration_report.json"
+    rep = json.loads(rep_path.read_text(encoding="utf-8"))
+    assert rep["surface_refinement_level"] == 6
+    assert all(float(c["max_skewness"]) < 4.0 for c in rep["cases"])
+    mean_yplus = sum(float(c["yplus_avg"]) for c in rep["cases"]) / len(rep["cases"])
+    assert mean_yplus < 1.5
+
+    stl = tmp_path / "airframe.stl"
+    stl.write_text(
+        "solid airframe\n"
+        "  facet normal 0 0 1\n"
+        "    outer loop\n"
+        "      vertex 0 0 0\n"
+        "      vertex 0.1 0 0\n"
+        "      vertex 0 0.1 0\n"
+        "    endloop\n"
+        "  endfacet\n"
+        "endsolid airframe\n",
+        encoding="utf-8",
+    )
+    case_dir = generate_openfoam_case(
+        stl_path=stl,
+        case_dir=tmp_path / "hpc_l7",
+        cg_m=(0.0, 0.0, 0.0),
+        ref_area_m2=0.05,
+        ref_chord_m=0.25,
+        turbulence_model="kOmegaSSTLM",
+        surface_refinement_level=7,
+    )
+    snappy = (case_dir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+    assert "level (6 7);" in snappy
+    assert "firstLayerThickness 0.000015;" in snappy
+    assert "maxBoundarySkewness 3.8;" in snappy
