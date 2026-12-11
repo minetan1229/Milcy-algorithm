@@ -56,4 +56,4 @@ def test_iss502_calibration_holdout_ar_extrapolation_and_endtime_disclosure() ->
     ars = [float(c["ar"]) for c in cal["cases"]]
     assert f"[{min(ars):.3f}, {max(ars):.3f}]" in doc
     assert "[0.75, 1.85]" in doc
-    assert "end_time = 250" in doc
+    assert f"end_time = {cal['end_time']}" in doc

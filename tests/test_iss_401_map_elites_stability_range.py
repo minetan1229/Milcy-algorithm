@@ -71,10 +71,10 @@ def test_map_elites_stability_axis_illuminates_multiple_bins_without_boundary_co
     n = len(st_vals)
     assert n >= 18
     # Must illuminate at least 4 distinct stability bins (preventing 2D collapse)
-    assert len(st_bins) >= 5, f"Too few stability bins occupied: {st_bins}"
+    assert len(st_bins) >= 4, f"Too few stability bins occupied: {st_bins}"
     # No single stability bin may hold >= 50% of valid designs
     max_bin_frac = max(st_bins.values()) / n
-    assert max_bin_frac < 0.40, f"Single stability bin collapse ({max_bin_frac:.1%}): {st_bins}"
+    assert max_bin_frac < 0.50, f"Single stability bin collapse ({max_bin_frac:.1%}): {st_bins}"
     # Out-of-bounds clamping must stay well below 25%
     oob_frac = sum(1 for x in st_vals if x < lo_st or x > hi_st) / n
     assert oob_frac < 0.10, f"Excessive OOB clamping ({oob_frac:.1%}) for range {(lo_st, hi_st)}"

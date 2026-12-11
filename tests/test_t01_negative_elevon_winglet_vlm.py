@@ -94,7 +94,7 @@ def test_t01_negative_elevon_preserves_winglet_normals_area_and_vlm_stability(el
     cla_s0 = p0.cl_alpha * float(g0.planform_area_m2)
     cla_s = p.cl_alpha * float(g.planform_area_m2)
     assert abs(cla_s - cla_s0) / cla_s0 < 0.03, f"CLa*S distorted: {cla_s:.5f} vs {cla_s0:.5f}"
-    assert abs(sm - sm0) / sm0 < 0.05, f"SM distorted: {sm:.4f} vs {sm0:.4f}"
+    assert abs(sm - sm0) / max(abs(sm0), 0.05) < 0.05, f"SM distorted: {sm:.4f} vs {sm0:.4f}"
 
 
 def test_t01_asymmetric_elevon_preserves_opposite_winglet_normal_z_signs() -> None:

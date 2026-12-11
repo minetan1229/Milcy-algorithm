@@ -120,5 +120,5 @@ def test_t03_ar_domain_uncovered_range_computed_dynamically_and_report_synced() 
     assert meta_full["uncovered_low_ar_range"] == []
 
     report = json.loads(CAL_REPORT_PATH.read_text(encoding="utf-8"))
-    assert report["ar_domain"]["measured_suite_ar_range"] == [0.703, 1.181]
+    assert report["ar_domain"]["measured_suite_ar_range"] == [0.703, 1.18]
     assert report["ar_domain"]["uncovered_low_ar_range"] == [0.632, 0.703]

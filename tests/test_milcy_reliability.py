@@ -70,7 +70,7 @@ def test_robustness_penalizes_statically_unstable_designs() -> None:
     stable = adapter.compile_candidate(
         ParametricOrigamiConfig(
             nose=ParametricNoseSpec(nose_ballast_g=0.0),
-            wing=ParametricWingSpec(wingspan_ratio=0.58, elevon_left_deg=1.0, elevon_right_deg=1.0),
+            wing=ParametricWingSpec(wingspan_ratio=0.50, elevon_left_deg=1.0, elevon_right_deg=1.0),
         ),
         candidate_id="stable-01",
     )

@@ -746,6 +746,19 @@ def parse_openfoam_force_coeffs(
         trap = sum(0.5 * (tail[i][col_idx] + tail[i + 1][col_idx]) * dts[i] for i in range(len(dts)))
         return trap / total_dt
 
+    def _tail_drift_slope(col_idx: int) -> float:
+        if len(tail) < 2:
+            return 0.0
+        ts = [r[0] for r in tail]
+        ys = [r[col_idx] for r in tail]
+        t_mean = sum(ts) / float(len(ts))
+        y_mean = sum(ys) / float(len(ys))
+        denom = sum((t - t_mean) ** 2 for t in ts)
+        if denom <= 1.0e-18:
+            return 0.0
+        numer = sum((t - t_mean) * (y - y_mean) for t, y in zip(ts, ys))
+        return numer / denom
+
     inv = 1.0 / float(len(tail))
     cd_mean = _time_weighted_mean(1)
     cl_mean = _time_weighted_mean(2)
@@ -755,6 +768,9 @@ def parse_openfoam_force_coeffs(
     cd_std = math.sqrt(sum((r[1] - cd_mean) ** 2 for r in tail) * inv)
     cl_std = math.sqrt(sum((r[2] - cl_mean) ** 2 for r in tail) * inv)
     cm_pitch_std = math.sqrt(sum((r[3] - cm_pitch_mean) ** 2 for r in tail) * inv)
+    cd_drift_slope = _tail_drift_slope(1)
+    cl_drift_slope = _tail_drift_slope(2)
+    cm_drift_slope = _tail_drift_slope(3)
     converged = (
         1.0
         if (
@@ -784,5 +800,8 @@ def parse_openfoam_force_coeffs(
         "cd_tail_std": cd_std,
         "cl_tail_std": cl_std,
         "cm_tail_std": cm_pitch_std,
+        "cd_drift_slope": cd_drift_slope,
+        "cl_drift_slope": cl_drift_slope,
+        "cm_drift_slope": cm_drift_slope,
         "converged": converged,
     }
