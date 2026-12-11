@@ -181,7 +181,7 @@ def generate_fig1_pipeline(out_dir: Path) -> Tuple[Path, Path]:
 
     # Offline OpenFOAM calibration box above Stage 2
     cfd_box = mpatches.FancyBboxPatch(
-        (4.15, 3.62), 1.85, 0.45,
+        (3.70, 3.62), 2.75, 0.45,
         boxstyle="round,pad=0.04,rounding_size=0.08",
         facecolor="#FFF3CD", edgecolor=PALETTE["orange"], linewidth=1.3, linestyle=":",
     )
@@ -216,48 +216,50 @@ def generate_fig2_reference_geometry(out_dir: Path) -> Tuple[Path, Path]:
         "ref_wide_glider": "Wide Glider",
     }
 
-    fig = plt.figure(figsize=(11.2, 6.4))
-    gs = fig.add_gridspec(2, 3, height_ratios=[1.0, 1.15], hspace=0.28, wspace=0.22)
+    fig = plt.figure(figsize=(11.6, 7.2))
+    gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.15], hspace=0.40, wspace=0.24, top=0.84, bottom=0.05)
 
     for col, (name, cfg) in enumerate(refs.items()):
         cand = adapter.compile_candidate(cfg, candidate_id=name)
         folded = fold_genome(cand.raw_genome, paper_gsm=float(cfg.paper_gsm))
         geom = cand.geometry
 
-        # Top row: 2D Crease Pattern in A4 paper coordinates
+        # Top row: 2D Crease Pattern in physical A4 mm coordinates (210 x 297 mm)
         ax2d = fig.add_subplot(gs[0, col])
-        # Paper outline (A4: 0.210 x 0.297 m, normalized [0,1]^2)
-        ax2d.plot([0, 1, 1, 0, 0], [0, 0, 1, 1, 0], color=PALETTE["dark"], linewidth=1.4)
+        w_mm, h_mm = 210.0, 297.0
+        ax2d.plot([0, w_mm, w_mm, 0, 0], [0, 0, h_mm, h_mm, 0], color=PALETTE["dark"], linewidth=1.4)
         for cr in folded.pattern.creases:
             p1, p2 = cr.p0, cr.p1
-            ctype = str(getattr(cr, "crease_type", "")).lower()
-            ang = float(getattr(cr, "fold_angle_deg", 0.0))
-            if "boundary" in ctype:
-                color, ls, lw = PALETTE["dark"], "-", 1.3
-            elif ang > 0 or "mountain" in ctype:
-                color, ls, lw = PALETTE["orange"], "-", 1.25
-            elif ang < 0 or "valley" in ctype:
+            is_valley = bool(getattr(cr, "up", True))
+            if is_valley:
                 color, ls, lw = PALETTE["blue"], "--", 1.25
             else:
-                color, ls, lw = PALETTE["gray"], ":", 0.9
-            ax2d.plot([p1[0], p2[0]], [p1[1], p2[1]], color=color, linestyle=ls, linewidth=lw)
+                color, ls, lw = PALETTE["orange"], "-", 1.25
+            ax2d.plot(
+                [p1[0] * w_mm, p2[0] * w_mm],
+                [p1[1] * h_mm, p2[1] * h_mm],
+                color=color,
+                linestyle=ls,
+                linewidth=lw,
+            )
 
         ax2d.set_aspect("equal", adjustable="box")
-        ax2d.set_xlim(-0.06, 1.06)
-        ax2d.set_ylim(-0.06, 1.06)
-        ax2d.set_title(f"{titles.get(name, name)}\n(2D A4 Crease Pattern)")
-        ax2d.set_xlabel("u (width norm.)")
+        ax2d.set_xlim(-12.0, w_mm + 12.0)
+        ax2d.set_ylim(-12.0, h_mm + 12.0)
+        ax2d.set_title(f"{titles.get(name, name)}\n(2D A4 Crease Pattern)", fontsize=9.5, pad=6)
+        ax2d.set_xlabel("Width u (mm)", fontsize=8.2)
         if col == 0:
-            ax2d.set_ylabel("v (length norm.)")
+            ax2d.set_ylabel("Length v (mm)", fontsize=8.2)
         ax2d.grid(False)
 
-        # Bottom row: 3D Folded Mesh Projection
+        # Bottom row: 3D Folded Mesh Projection (map Milcy +X fwd, +Y up, +Z span -> mpl X, Z_span, Y_up)
         ax3d = fig.add_subplot(gs[1, col], projection="3d")
         all_pts = []
         polys = []
         for f in folded.faces:
-            pts = np.asarray(f.poly3d, dtype=float) * 1000.0  # mm
-            if pts.shape[0] >= 3:
+            raw_pts = np.asarray(f.poly3d, dtype=float) * 1000.0  # mm: (X_fwd, Y_up, Z_span)
+            if raw_pts.shape[0] >= 3:
+                pts = np.column_stack([raw_pts[:, 0], raw_pts[:, 2], raw_pts[:, 1]])
                 polys.append(pts)
                 all_pts.append(pts)
         if polys:
@@ -278,26 +280,26 @@ def generate_fig2_reference_geometry(out_dir: Path) -> Tuple[Path, Path]:
             ax3d.set_ylim(mid[1] - rad, mid[1] + rad)
             ax3d.set_zlim(mid[2] - rad, mid[2] + rad)
 
-        ax3d.view_init(elev=24, azim=-55)
-        ax3d.set_xlabel("x (mm)", fontsize=7.5, labelpad=1)
-        ax3d.set_ylabel("y (mm)", fontsize=7.5, labelpad=1)
-        ax3d.set_zlabel("z (mm)", fontsize=7.5, labelpad=1)
+        ax3d.view_init(elev=22, azim=-50)
+        ax3d.set_xlabel("x fwd (mm)", fontsize=7.5, labelpad=1)
+        ax3d.set_ylabel("z span (mm)", fontsize=7.5, labelpad=1)
+        ax3d.set_zlabel("y up (mm)", fontsize=7.5, labelpad=1)
         ax3d.tick_params(labelsize=6.8)
         ar = float(geom.planform_aspect_ratio or geom.aspect_ratio)
         ax3d.set_title(
             f"3D Folded Geometry\nSpan={geom.wingspan_m*1000:.0f} mm, AR={ar:.2f}, m={geom.mass_kg*1000:.2f} g",
             fontsize=8.8,
-            pad=2,
+            pad=4,
         )
 
     # Shared legend for 2D creases
     handles = [
-        plt.Line2D([0], [0], color=PALETTE["orange"], lw=1.5, ls="-", label="Mountain fold (+)"),
-        plt.Line2D([0], [0], color=PALETTE["blue"], lw=1.5, ls="--", label="Valley fold (-)"),
-        plt.Line2D([0], [0], color=PALETTE["dark"], lw=1.4, ls="-", label="A4 paper boundary"),
+        plt.Line2D([0], [0], color=PALETTE["orange"], lw=1.5, ls="-", label="Mountain fold (up=False)"),
+        plt.Line2D([0], [0], color=PALETTE["blue"], lw=1.5, ls="--", label="Valley fold (up=True)"),
+        plt.Line2D([0], [0], color=PALETTE["dark"], lw=1.4, ls="-", label="A4 boundary (210 x 297 mm)"),
     ]
-    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.945), ncol=3, frameon=False)
-    fig.suptitle("Hand-Designed Reference Airframes: 2D Crease Patterns and 3D Folded Meshes", y=0.995)
+    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.935), ncol=3, frameon=False, fontsize=8.8)
+    fig.suptitle("Hand-Designed Reference Airframes: 2D Crease Patterns and 3D Folded Meshes", y=0.98)
     return _save_fig(fig, out_dir, "fig2_reference_geometry")
 
 
