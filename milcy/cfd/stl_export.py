@@ -27,7 +27,7 @@ _NOSE_KEEL_GROUP_PREFIXES: Tuple[str, ...] = ("body_", "flap_", "collar_", "nose
 def _unit_normal(v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> np.ndarray:
     n = np.cross(v1 - v0, v2 - v0)
     mag = float(np.linalg.norm(n))
-    if mag < 1.0e-12 or not math.isfinite(mag):
+    if mag < 1.0e-24 or not math.isfinite(mag):
         return np.array([0.0, 0.0, 0.0], dtype=float)
     return n / mag
 
@@ -180,7 +180,12 @@ def _csg_union_prisms(
     mesh = union.to_mesh()
     vp = np.asarray(mesh.vert_properties, dtype=float)[:, :3]
     tv = np.asarray(mesh.tri_verts, dtype=int)
-    out_tris = [(_unit_normal(vp[i0], vp[i1], vp[i2]), vp[i0], vp[i1], vp[i2]) for i0, i1, i2 in tv]
+    out_tris = [
+        (n, vp[i0], vp[i1], vp[i2])
+        for i0, i1, i2 in tv
+        for n in (_unit_normal(vp[i0], vp[i1], vp[i2]),)
+        if float(np.linalg.norm(n)) > 0.5
+    ]
     return out_tris, {
         "csg_union_used": True, "watertight_2manifold": True,
         "manifold_genus": int(union.genus()), "volume_m3": float(union.volume()),
@@ -196,6 +201,7 @@ def export_faces_to_stl(
     nose_thickness_m: Optional[float] = None,
     csg_union: bool = False,
     strict_csg: bool = False,
+    z_keel_ref: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Export FoldedFace sequence to an ASCII overlapping thin-shell closed-prism STL (non-single-manifold) with coplanar layer separation."""
     thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
@@ -205,6 +211,15 @@ def export_faces_to_stl(
     # Two-pass symmetric coplanar bucketing with AABB overlap clustering:
     # non-overlapping coplanar faces (e.g. flat left/right wings) stay unshifted,
     # while overlapping stacks (e.g. folded nose/keel) are partitioned symmetrically to nose_thickness_m.
+    if z_keel_ref is None:
+        body_zs = [
+            float(pt[2])
+            for face in faces
+            if str(getattr(face, "group", "")) in ("body_l", "body_r")
+            for pt in (getattr(face, "poly3d", None) or ())
+        ]
+        z_keel_ref = 0.5 * (min(body_zs) + max(body_zs)) if body_zs else 0.0
+    z_keel_ref = 0.0 if abs(float(z_keel_ref)) < 1.0e-6 else float(z_keel_ref)
     bucket_entries: Dict[Tuple[int, int, int, int], List[Tuple[np.ndarray, np.ndarray, bool, np.ndarray, np.ndarray]]] = {}
     for face in faces:
         poly = getattr(face, "poly3d", None)
@@ -234,8 +249,8 @@ def export_faces_to_stl(
         )
         grp = str(getattr(face, "group", ""))
         is_nose_keel = nose_thickness_m is not None and any(grp.startswith(pref) for pref in _NOSE_KEEL_GROUP_PREFIXES)
-        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2]))) < 0.005:
-            # Unify slightly V-tilted left/right center-keel layers into one symmetric z=0 stack
+        if is_nose_keel and abs(float(n_canon[2])) > 0.85 and abs(float(np.mean(pts[:, 2])) - z_keel_ref) < 0.005:
+            # Unify slightly V-tilted left/right center-keel layers into one symmetric z=z_keel_ref stack
             key = (0, 0, 20, 0)
             n_canon = np.array([0.0, 0.0, 1.0], dtype=float)
         bmin = np.min(pts, axis=0)
@@ -299,7 +314,7 @@ def export_faces_to_stl(
                     face_t = max(base_t, total_t / max(1.0, 0.9 * float(n_stack - 1) + 1.0))
                     stride = max(0.0, min(0.9 * face_t, (total_t - face_t) / float(n_stack - 1)))
                     n_ref = entries[0][1]
-                    mid_d = 0.0 if bkey == (0, 0, 20, 0) else float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
+                    mid_d = z_keel_ref if bkey == (0, 0, 20, 0) else float(np.mean([float(np.dot(n_ref, np.mean(p, axis=0))) for p, _, _ in entries]))
                     for idx, (pts_k, n_canon, _) in enumerate(entries):
                         cur_d = float(np.dot(n_canon, np.mean(pts_k, axis=0)))
                         target_offset = (idx - 0.5 * (n_stack - 1)) * stride
@@ -307,8 +322,9 @@ def export_faces_to_stl(
                         pts_shifted = pts_k + shift * n_canon[None, :]
                         prism_groups.append(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=face_t))
             else:
+                eff_sep = min(layer_sep, (0.8 * base_t) / float(n_stack - 1)) if (csg_union and n_stack > 1) else layer_sep
                 for idx, (pts_k, n_canon, _) in enumerate(entries):
-                    offset = (idx - 0.5 * (n_stack - 1)) * layer_sep if n_stack > 1 else 0.0
+                    offset = (idx - 0.5 * (n_stack - 1)) * eff_sep if n_stack > 1 else 0.0
                     pts_shifted = pts_k + offset * n_canon[None, :] if offset != 0.0 else pts_k
                     prism_groups.append(_polygon_to_shell_triangles(pts_shifted.tolist(), thickness_m=base_t))
 
@@ -392,6 +408,13 @@ def export_candidate_to_stl(
         type("_SepFace", (), {"poly3d": sep_map.get(f.fid, f.poly3d), "group": getattr(f, "group", "")})()
         for f in folded.faces
     ]
+    raw_body_zs = [
+        float(pt[2])
+        for f in folded.faces
+        if str(getattr(f, "group", "")) in ("body_l", "body_r")
+        for pt in (getattr(f, "poly3d", None) or ())
+    ]
+    raw_z_keel_ref = 0.5 * (min(raw_body_zs) + max(raw_body_zs)) if raw_body_zs else 0.0
     stl_stats = export_faces_to_stl(
         faces=sep_faces,
         out_stl_path=stl_path,
@@ -400,6 +423,7 @@ def export_candidate_to_stl(
         nose_thickness_m=nose_t,
         csg_union=csg_union,
         strict_csg=strict_csg,
+        z_keel_ref=raw_z_keel_ref,
     )
 
     meta_path = out_root / "case_meta.json"

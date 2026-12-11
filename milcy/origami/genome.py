@@ -1148,13 +1148,6 @@ def _planform_area(faces: Sequence[FoldedFace]) -> float:
 # --------------------------------------------------------------------------
 # Self intersection
 # --------------------------------------------------------------------------
-def _segment_distance(p: Vec3, q: Vec3) -> float:
-    dx = q[0] - p[0]
-    dy = q[1] - p[1]
-    dz = q[2] - p[2]
-    return math.sqrt(dx * dx + dy * dy + dz * dz)
-
-
 def _point_in_polygon3d(point: Vec3, polygon: Sequence[Vec3], normal: Vec3, eps: float) -> bool:
     """Is ``point`` *strictly* inside the planar polygon ``polygon``?
 
@@ -1437,15 +1430,6 @@ def _panels_intersect(
             if _segment_pierces_polygon(poly_b[j], poly_b[(j + 1) % n_b], poly_a, na, pierce_tol):
                 return True
     return False
-
-
-def _centroid(points: Sequence[Vec3]) -> Vec3:
-    count = len(points)
-    return (
-        sum(point[0] for point in points) / count,
-        sum(point[1] for point in points) / count,
-        sum(point[2] for point in points) / count,
-    )
 
 
 # --------------------------------------------------------------------------
