@@ -41,6 +41,11 @@ from milcy.origami.compiler import (
 )
 from milcy.origami.geometry_utils import planform_area_silhouette
 
+# Physical hand-foldability floors for A4 80gsm paper (enforced under strict_v2=True).
+MIN_HAND_FOLD_CREASE_LENGTH_MM = 7.0
+MIN_HAND_FOLD_FACE_WIDTH_MM = 3.0
+MIN_HOLDABLE_ELEVON_DEG = 2.0
+
 
 def _segment_pierces_polygon_3d(
     p0: Vec3,
@@ -884,6 +889,62 @@ def validate_tier0(
     # Post-ballast CG must remain physically inside the A4 nose envelope
     if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
         reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
+
+    # 5. Physical hand-foldability gate (strict_v2 only: A4 210x297 mm, 80 gsm paper)
+    if use_v2:
+        if cfg is not None and getattr(cfg, "wing", None) is not None:
+            for ename in ("elevon_left_deg", "elevon_right_deg"):
+                eval_deg = getattr(cfg.wing, ename, 0.0)
+                if isinstance(eval_deg, (int, float)) and not isinstance(eval_deg, bool) and math.isfinite(float(eval_deg)):
+                    ae = abs(float(eval_deg))
+                    if 1.0e-6 < ae < MIN_HOLDABLE_ELEVON_DEG:
+                        reasons.append(
+                            f"Hand-foldability violation: {ename}={float(eval_deg):.2f} deg is below paper springback floor ({MIN_HOLDABLE_ELEVON_DEG:.1f} deg; use 0.0 or >= {MIN_HOLDABLE_ELEVON_DEG:.1f} deg)"
+                        )
+        folded_v2 = None
+        cached_fold = getattr(candidate, "_folded_cache", None)
+        if isinstance(cached_fold, tuple) and len(cached_fold) == 2 and cached_fold[0] == candidate.config:
+            folded_v2 = cached_fold[1]
+        elif candidate.raw_genome is not None:
+            if hasattr(candidate.raw_genome, "faces") and getattr(candidate.raw_genome, "pattern", None) is not None:
+                folded_v2 = candidate.raw_genome
+            else:
+                try:
+                    folded_v2 = fold_genome(candidate.raw_genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
+                    setattr(candidate, "_folded_cache", (candidate.config, folded_v2))
+                except Exception:
+                    folded_v2 = None
+        if folded_v2 is not None:
+            w_mm, h_mm = 210.0, 297.0
+            creases = getattr(getattr(folded_v2, "pattern", None), "creases", ()) or ()
+            min_crease_mm = None
+            min_crease_key = ""
+            for cr in creases:
+                if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
+                    continue
+                L_mm = math.hypot((cr.p1[0] - cr.p0[0]) * w_mm, (cr.p1[1] - cr.p0[1]) * h_mm)
+                if min_crease_mm is None or L_mm < min_crease_mm:
+                    min_crease_mm, min_crease_key = L_mm, str(getattr(cr, "key", ""))
+            if min_crease_mm is not None and min_crease_mm < MIN_HAND_FOLD_CREASE_LENGTH_MM:
+                reasons.append(
+                    f"Hand-foldability violation: crease {min_crease_key} length {min_crease_mm:.2f} mm < min {MIN_HAND_FOLD_CREASE_LENGTH_MM:.1f} mm"
+                )
+            min_face_w_mm = None
+            for face in getattr(folded_v2, "faces", ()) or ():
+                pts = np.asarray(face.poly3d, dtype=float) * 1000.0
+                if pts.shape[0] < 3:
+                    continue
+                p0 = pts[0]
+                area = sum(0.5 * float(np.linalg.norm(np.cross(pts[i] - p0, pts[i + 1] - p0))) for i in range(1, pts.shape[0] - 1))
+                max_e = max(float(np.linalg.norm(pts[(i + 1) % pts.shape[0]] - pts[i])) for i in range(pts.shape[0]))
+                if max_e > 1.0e-9:
+                    w_eq = 2.0 * area / max_e
+                    if min_face_w_mm is None or w_eq < min_face_w_mm:
+                        min_face_w_mm = w_eq
+            if min_face_w_mm is not None and min_face_w_mm < MIN_HAND_FOLD_FACE_WIDTH_MM:
+                reasons.append(
+                    f"Hand-foldability violation: minimum panel/gusset width {min_face_w_mm:.2f} mm < min {MIN_HAND_FOLD_FACE_WIDTH_MM:.1f} mm"
+                )
 
     return (len(reasons) == 0), reasons
 
