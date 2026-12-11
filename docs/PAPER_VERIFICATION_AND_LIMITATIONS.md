@@ -95,6 +95,21 @@ python tools/run_paper_benchmarks.py \
 - `checkMesh` は3格子すべて失敗しました。Coarse は小 determinant セル699個・concave cells 3,027個、Medium はそれぞれ2,867個・21,169個、Fine は最大 skewness 4.2781（高 skew face 1面）、小 determinant セル1,411個・concave cells 104,369個で、失敗チェック数は2/2/3です。Fineでも $y^+_{avg}=5.08$, $y^+_{max}=18.48$ であり、遷移モデルの理想値 $y^+\le1$ を満たしません。係数履歴の `converged=1` はメッシュ品質合格を意味しません。
 - 同じMedium格子の `simpleFoam` は $(C_L,C_D,C_{m,pitch})=(0.351284,0.086920,-0.031314)$、`pimpleFoam` は $(0.352472,0.087122,-0.031703)$ でした。PIMPLEは要求0.5 sに対し0.500063 s、最大 $Co=5$、1,611サンプル、8 MPI ranks。これは短時間の近接比較にとどまり、長時間・統計的非定常検証ではありません。Medium格子も `checkMesh mesh_ok=false`（2件失敗）です。
 
+#### 5.1.2 CSG 水密 STL による 123 万セル ASME 3 格子 GCI・長時間 `pimpleFoam` (`0.25 s`) 再検証 (`docs/data/cfd_vv_csg_report.json`)
+`manifold3d` による単一水密 2-多様体 CSG 結合 STL（`csg_union = true, strict_csg = true, thickness_m = 0.8 mm`）を現行純粋 A4 80g/m²・無バラスト `cal_balanced_ballast12` に適用し、ASME V&V 20-2009 3 格子 GCI（$U = 8.0\text{ m/s}, \alpha = 6^\circ, \text{endTime} = 250$）および高迎え角 $\alpha = 12^\circ$ の `simpleFoam` vs 長時間 `pimpleFoam`（`endTime = 0.25 s`, 6.7 対流通過時間, `maxCo = 5.0`, 末尾 701 サンプル平均）を実行した。
+
+| 格子 | 解像度 | セル数 | $y^+_{\text{avg}} / y^+_{\max}$ | $C_L$ | $C_D$ | $C_{m,\text{pitch}}$ | `checkMesh` (`max_skewness`) |
+| :--- | :---: | ---: | :---: | ---: | ---: | ---: | :---: |
+| Coarse | `36×24×24` | 61,787 | 23.54 / 51.45 | 0.10713 | 0.02259 | +0.01395 | `mesh_ok=false` (`2.79`) |
+| Medium | `50×34×34` | 354,462 | 4.60 / 28.79 | 0.16245 | 0.03234 | +0.00106 | `mesh_ok=false` (`4.10`) |
+| Fine | `68×46×46` | **1,228,672** | 6.52 / **19.86** | 0.15737 | 0.03388 | +0.00207 | `mesh_ok=false` (`4.35`, 負体積セル 0) |
+
+- **負体積 SIGFPE の解消と $C_D$ 単調漸近収束の達成**: CSG 水密化により Fine 格子（1,228,672 セル）の負体積セルは 0 個（`Min volume = 3.53e-12`, `max non-orthogonality = 64.98°`）となり `simpleFoam` が収束完走した。格子精細化比は $r_{32} = 1.7902, r_{21} = 1.5134$（いずれも $\ge 1.3$）で、旧非 CSG 格子で発散していた **$C_D$ が単調収束（$R = 0.1587, p_{\text{obs}} = 2.898, F_s = 1.25, \text{GCI}_{\text{fine}} = \mathbf{2.4563\%}$, 外挿値 `0.034549`）**へ転換した。一方、$C_L$（振動収束 $R = -0.0918$, $\text{GCI}_{\text{fine}} = 7.5029\%$）および $C_m$（振動収束 $R = -0.0785$, $|\Delta C_m| = 0.00101$ のゼロ近傍増幅により $\text{GCI}_{\text{fine}} = 113.76\%$）は依然として振動型であり、`checkMesh` は 3 格子とも `mesh_ok = false`・$y^+_{\max} = 19.86 > 1$ が残存する点を誠実に開示する。
+- **$\alpha = 12^\circ$ 定常 `simpleFoam` vs 長時間非定常 `pimpleFoam`（`0.25 s`, 314,128 セル, `5,238.7 s`）**:
+  - 定常 `simpleFoam`: $C_L = 0.36610, C_D = 0.09190, C_m = -0.00529$（$y^+_{\text{avg}} = 5.00$）
+  - 非定常 `pimpleFoam`（`0.25 s`, 末尾 50% 701 サンプル）: $C_L = 0.36720, C_D = 0.09225, C_m = -0.00524$（$\sigma_{C_L} = 7.0\times 10^{-6}, \sigma_{C_D} = 1.4\times 10^{-6}, \sigma_{C_m} = 2.1\times 10^{-7}$）
+  - 差分（`pimple - steady`）: $\Delta C_L = +0.001101$, $\Delta C_D = +0.000350$, $\Delta C_m = +0.000054$（6.7 対流通過時間においても定常 RANS と密に整合）。
+
 ### 5.2 STL 厚み感度解析 (`docs/data/cfd_vv_report.json`)
 - **ジオメトリ仕様に関する注記**: 本厚み感度解析（`0.4 / 0.8 / 2.0 mm`）は旧仕様（旧バラスト・旧エレボン）ジオメトリの `grid_medium`（321,619 セル, $C_L = 0.13685, C_m = -0.00476$）上で実施した値であり、§5.1 の現行 0 g 無切断ジオメトリ（`grid_medium_asme`, 377,878 セル, $C_L = 0.16180, C_m = -0.00263$）とは別ジオメトリであるため直接混在比較しないこと。
 - `0.4 mm`: $C_D = 0.02952, C_L = 0.13953, C_m = -0.00401$

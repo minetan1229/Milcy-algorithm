@@ -274,3 +274,23 @@ def test_folded_nose_thickness_reflected_in_stl_and_vlm_drag(tmp_path: Path) -> 
     p_thick = vlm_s.evaluate_mesh(folded3.faces, g3.cg_m, g3.planform_area_m2, g3.chord_m, g3.wingspan_m, nose_thickness_m=t5)
     assert p_thick.cd0 > p_thin.cd0 + 0.0015
     assert p_thick.cd0 < p_thin.cd0 + 0.0025
+
+
+def test_csg_union_asme_gci_and_pimple_vv_report_integrity() -> None:
+    """CSG-union 1.23M-cell ASME 3-grid GCI and 0.25s pimpleFoam report must record monotonic Cd GCI and honest limits."""
+    import json
+
+    rep_path = Path(__file__).resolve().parent.parent / "docs" / "data" / "cfd_vv_csg_report.json"
+    rep = json.loads(rep_path.read_text(encoding="utf-8"))
+    assert rep["csg_union"] is True
+    assert rep["cases"]["grid_fine_asme"]["cells"] > 1_200_000
+    assert rep["cases"]["grid_fine_asme"]["converged"] == 1.0
+    gci = rep["gci_asme_summary"]
+    assert gci["r32"] >= 1.3 and gci["r21"] >= 1.3
+    assert gci["cd"]["convergence_type"] == "monotonic"
+    assert gci["cd"]["gci_fine_pct"] < 5.0
+    pimple = rep["cases"]["a12_pimple_unsteady"]
+    assert pimple["pimple_end_time"] == 0.25
+    assert pimple["converged"] == 1.0
+    assert abs(rep["a12_steady_vs_pimple"]["d_cl"]) < 0.005
+    assert abs(rep["a12_steady_vs_pimple"]["d_cd"]) < 0.002
