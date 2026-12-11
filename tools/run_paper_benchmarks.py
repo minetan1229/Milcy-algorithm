@@ -477,7 +477,34 @@ def _run_variant(
     }
 
 
-def _summarize_values(vals: Sequence[float]) -> Dict[str, float]:
+def _format_pvalue(p: float) -> str:
+    """Format p-value for publication tables without printing misleading 0.0000."""
+    val = float(p)
+    if val < 1.0e-4:
+        return "< 1e-4"
+    return f"{val:.4f}"
+
+
+def _bootstrap_mean_ci95(
+    vals: Sequence[float],
+    n_resamples: int = 2000,
+    seed: int = 0,
+) -> List[float]:
+    """Deterministic percentile bootstrap 95% CI [low, high] for the sample mean."""
+    arr = np.asarray(vals, dtype=float)
+    if arr.size == 0:
+        return [0.0, 0.0]
+    if arr.size == 1:
+        v = float(arr[0])
+        return [v, v]
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, arr.size, size=(int(n_resamples), arr.size))
+    boot_means = np.mean(arr[idx], axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    return [float(lo), float(hi)]
+
+
+def _summarize_values(vals: Sequence[float]) -> Dict[str, Any]:
     arr = np.asarray(vals, dtype=float)
     q25, q50, q75 = np.percentile(arr, [25, 50, 75]) if arr.size > 0 else (0.0, 0.0, 0.0)
     return {
@@ -485,6 +512,7 @@ def _summarize_values(vals: Sequence[float]) -> Dict[str, float]:
         "std": float(np.std(arr, ddof=1)) if arr.size > 1 else 0.0,
         "median": float(q50),
         "iqr": float(q75 - q25),
+        "mean_ci95": _bootstrap_mean_ci95(arr),
     }
 
 
@@ -548,9 +576,15 @@ def run_paper_benchmarks(
     eval_budget: Optional[int] = None,
     strict_budget: bool = True,
     resume: bool = False,
+    require_clean_tree: bool = False,
     verbose: bool = False,
 ) -> Dict[str, Any]:
     """Execute multi-seed ablation & reference baseline benchmark suite."""
+    if require_clean_tree and _get_git_dirty():
+        raise RuntimeError(
+            "Refusing to generate paper benchmark artifacts on a dirty git working tree "
+            "(--require-clean-tree). Commit or stash local changes first."
+        )
     from scipy.stats import mannwhitneyu
 
     eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
@@ -825,9 +859,9 @@ def run_paper_benchmarks(
             sv = summary[v]
             if "mannwhitney_p_vs_full_best" in sv:
                 p_str = (
-                    f"{sv['mannwhitney_p_vs_full_best']:.4f} / "
-                    f"{sv['mannwhitney_p_vs_full_qd']:.4f} / "
-                    f"{sv['mannwhitney_p_vs_full_robustness']:.4f}"
+                    f"{_format_pvalue(sv['mannwhitney_p_vs_full_best'])} / "
+                    f"{_format_pvalue(sv['mannwhitney_p_vs_full_qd'])} / "
+                    f"{_format_pvalue(sv['mannwhitney_p_vs_full_robustness'])}"
                 )
             else:
                 p_str = "-"
@@ -858,14 +892,14 @@ def run_paper_benchmarks(
             sv = summary[v]
             if "holm_adjusted_p_vs_full_best" in sv:
                 hm_str = (
-                    f"{sv['holm_adjusted_p_vs_full_best']:.4f} / "
-                    f"{sv['holm_adjusted_p_vs_full_qd']:.4f} / "
-                    f"{sv['holm_adjusted_p_vs_full_robustness']:.4f}"
+                    f"{_format_pvalue(sv['holm_adjusted_p_vs_full_best'])} / "
+                    f"{_format_pvalue(sv['holm_adjusted_p_vs_full_qd'])} / "
+                    f"{_format_pvalue(sv['holm_adjusted_p_vs_full_robustness'])}"
                 )
                 wx_str = (
-                    f"{sv['wilcoxon_p_vs_full_best']:.4f} / "
-                    f"{sv['wilcoxon_p_vs_full_qd']:.4f} / "
-                    f"{sv['wilcoxon_p_vs_full_robustness']:.4f}"
+                    f"{_format_pvalue(sv['wilcoxon_p_vs_full_best'])} / "
+                    f"{_format_pvalue(sv['wilcoxon_p_vs_full_qd'])} / "
+                    f"{_format_pvalue(sv['wilcoxon_p_vs_full_robustness'])}"
                 )
                 cd_str = (
                     f"{sv['cliffs_delta_vs_full_best']:+.3f} / "
@@ -873,8 +907,8 @@ def run_paper_benchmarks(
                     f"{sv['cliffs_delta_vs_full_robustness']:+.3f}"
                 )
                 cov_str = (
-                    f"{sv['holm_adjusted_p_vs_full_coverage']:.4f} / "
-                    f"{sv['wilcoxon_p_vs_full_coverage']:.4f} / "
+                    f"{_format_pvalue(sv['holm_adjusted_p_vs_full_coverage'])} / "
+                    f"{_format_pvalue(sv['wilcoxon_p_vs_full_coverage'])} / "
                     f"{sv['cliffs_delta_vs_full_coverage']:+.3f}"
                 )
             else:
@@ -885,8 +919,30 @@ def run_paper_benchmarks(
             md_lines.append("")
             md_lines.append(
                 f"> **Low-Seed Power Warning:** `n = {len(seeds)}` seeds (< 6); the minimum attainable two-sided "
-                f"paired Wilcoxon p-value is `{min_wx_p:.4f}` (> 0.05 for n <= 5), so non-significant p-values "
+                f"paired Wilcoxon p-value is `{_format_pvalue(min_wx_p)}` (> 0.05 for n <= 5), so non-significant p-values "
                 "cannot rule out real differences; interpret together with Cliff's delta effect sizes."
+            )
+
+        md_lines.extend(
+            [
+                "",
+                "### Bootstrap 95% Confidence Intervals for Variant Means (2,000 resamples)",
+                "",
+                "| Variant | Best Score 95% CI | QD Score 95% CI | Coverage 95% CI | Stage 4 Robustness 95% CI |",
+                "| :--- | :---: | :---: | :---: | :---: |",
+            ]
+        )
+        for v in variants:
+            sv = summary[v]
+            b_ci = sv["best_score"]["mean_ci95"]
+            q_ci = sv["qd_score"]["mean_ci95"]
+            c_ci = sv["coverage"]["mean_ci95"]
+            r_ci = sv["top_robustness_score"]["mean_ci95"]
+            md_lines.append(
+                f"| `{v}` | [{b_ci[0]:.3f}, {b_ci[1]:.3f}] "
+                f"| [{q_ci[0]:.3f}, {q_ci[1]:.3f}] "
+                f"| [{c_ci[0]:.3f}, {c_ci[1]:.3f}] "
+                f"| [{r_ci[0]:.3f}, {r_ci[1]:.3f}] |"
             )
 
         md_lines.extend(
@@ -925,6 +981,11 @@ def main() -> None:
     )
     parser.add_argument("--output-dir", type=str, default="output/paper_benchmarks")
     parser.add_argument("--resume", action="store_true", help="Resume from paper_benchmarks_checkpoint.jsonl in --output-dir")
+    parser.add_argument(
+        "--require-clean-tree",
+        action="store_true",
+        help="Abort with non-zero exit if the git working tree has uncommitted changes",
+    )
     parser.add_argument("--quiet", action="store_true", help="Suppress per-run progress logging")
     args = parser.parse_args()
     seed_list = parse_seed_spec(args.seeds)
@@ -940,6 +1001,7 @@ def main() -> None:
         output_dir=Path(args.output_dir),
         eval_budget=args.eval_budget,
         resume=args.resume,
+        require_clean_tree=args.require_clean_tree,
         verbose=not args.quiet,
     )
     print(json.dumps(rep["summary"], indent=2, ensure_ascii=False))
