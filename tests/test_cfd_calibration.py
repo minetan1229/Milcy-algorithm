@@ -303,3 +303,22 @@ def test_parse_openfoam_force_coeffs_returns_cm_std_and_drift_slopes_and_report_
             assert key in case, f"Missing audit field {key} in {case['candidate_id']}"
         assert set(case["drift_slope"].keys()) == {"cd", "cl", "cm"}
         assert case["cell_count"] > 100_000
+
+
+def test_vlm_wake_matrix_uses_trailing_wake_only_without_bound_midpoint_induction() -> None:
+    """Issue #89: _build_wake_matrix must evaluate trailing-vortex induction only at bound midpoints."""
+    import numpy as np
+    from milcy.aero.vlm import extract_vlm_panels_from_faces
+
+    adapter = OrigamiAdapter()
+    cand = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="iss89-wake")
+    raw_cache = getattr(cand, "_folded_cache", None)
+    folded = raw_cache[1] if (isinstance(raw_cache, tuple) and len(raw_cache) == 2) else raw_cache
+    panels = extract_vlm_panels_from_faces(folded.faces, elevon_deg=0.0, n_span=6, n_chord=3)
+    vlm = VLMSolver(device="cpu")
+    a = np.stack([p.bound_a for p in panels], axis=0)
+    b = np.stack([p.bound_b for p in panels], axis=0)
+    mids = 0.5 * (a + b)
+    wake_only = vlm._trailing_wake_tensor(mids, a, b)
+    wake_mat = vlm._build_wake_matrix(panels)
+    assert np.allclose(wake_mat, wake_only, atol=1e-14, rtol=1e-14)

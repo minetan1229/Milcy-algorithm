@@ -759,14 +759,11 @@ class VLMSolver:
         panels: Sequence[VLMPanel],
         wake_dir: Tuple[float, float, float] = (-1.0, 0.0, 0.0),
     ) -> np.ndarray:
-        """Vectorized (N, N, 3) trailing + mutual bound-vortex velocity influence at bound midpoints."""
+        """Vectorized (N, N, 3) trailing-vortex velocity influence at bound midpoints (Issue #89)."""
         a = np.stack([p.bound_a for p in panels], axis=0)
         b = np.stack([p.bound_b for p in panels], axis=0)
         mids = 0.5 * (a + b)
-        return (
-            self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
-            + self._bound_vortex_tensor(mids, a, b, zero_diag=True)
-        )
+        return self._trailing_wake_tensor(mids, a, b, wake_dir=wake_dir)
 
     def solve_alpha(
         self,

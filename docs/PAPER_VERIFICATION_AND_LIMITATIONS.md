@@ -105,18 +105,18 @@ python tools/run_paper_benchmarks.py \
 - 全 **7 機体 × 3 条件（計 21 ケース）**を現行の純粋 A4 80g/m²・無バラスト（`nose_ballast_g = 0.0`）・厳格無切断 4-Valent ジオメトリおよび CSG 水密 STL（`csg_union = true`, `thickness_m = 0.8 mm`）に完全統一し、OpenFOAM（`blockMesh` → `surfaceFeatureExtract` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `n_surface_layers = 12`, `end_time = 200`）で全 21 ケースを新規実行・再校正した（旧ジオメトリ 15 ケースと現行 6 ケースの混在を解消；`skipped_unconverged_count = 0`）。
 - 3D VLM 自体の低 AR ダウンウォッシュ二重減衰を防ぐため `low_ar_cl_alpha_blend = 0.0`・MAP 正則化 `reg_weight = 0.10` を採用し、全 4 パラメータの境界張り付き（`active_bound_count = 0`）を解消。
 - 校正前（Raw VLM）→ 校正後（統一純粋 A4・21 ケース・7-fold Leave-One-Airframe-Out CV；なお旧混在データセットでは旧 5-fold Group CV `0.871`・7-fold LOAO `cv_ld_spearman_rho = 0.818`・$C_m$ LOOCV RMSE `0.00454` で $C_m$ 校正の未識別性が課題であった）:
-  - $C_L$ RMSE: `0.0165` → **`0.0124`**（7-fold LOAO CV: `0.0125`）
+  - $C_L$ RMSE: `0.0164` → **`0.0122`**（7-fold LOAO CV: `0.0123`）
   - $C_D$ RMSE: `0.0183` → **`0.0044`**（7-fold LOAO CV: `0.0048`）
-  - $C_m$ RMSE: `0.0104` → **`0.0054`**（7-fold LOAO CV: `0.0057`）
-  - $L/D$ Spearman $\rho$: `0.961` → **`0.966`**（7-fold LOAO CV: **`0.958`**）
+  - $C_m$ RMSE: `0.0103` → **`0.0053`**（7-fold LOAO CV: `0.0057`）
+  - $L/D$ Spearman $\rho$: `0.962` → **`0.966`**（7-fold LOAO CV: **`0.958`**）
   - $C_m$ 符号一致率: `66.7%` → **`90.5%`**（19/21；ホールドアウトでは `66.7%`）
 - **全 21 ケースの監査指標と VM 解像度制約（Issue `#97` / 誠実な開示）**:
   - 全 21 ケースに `cm_tail_std`、`drift_slope`（`cd`/`cl`/`cm`）、`yplus_min`/`yplus_avg`/`yplus_max`、`mesh_ok`、`cell_count`、`max_skewness`、`csg_union` を記録した。
   - CSG 水密化により `max_skewness` は旧 `19.07` から `1.83–4.84`、`non_orthogonality_max` は `61.1–64.9°` へ大幅改善した一方、26.5 万〜33.7 万セル規模では全 21 ケースで `mesh_ok = false`（薄肉エッジ近傍の局所 skewness 等）、壁面 $y^+$ は平均 `3.61–5.79`・最大 `24.31–78.42` であり、遷移モデルの厳密要件（$y^+ \le 1$ 全面達成・`Mesh OK.`）は未達である。
 - **未見機体ホールドアウト検証（`leave_one_airframe_out_holdout`, `cal_dart_narrow_no_winglet`, $N=3$）の全 5 指標**:
-  - `cl_rmse = 0.0180`、`cd_rmse = 0.0049`、`cm_rmse = 0.0051`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 66.7%`。
+  - `cl_rmse = 0.0172`、`cd_rmse = 0.0049`、`cm_rmse = 0.0050`、`ld_spearman_rho = 0.500`、`cm_sign_agreement = 66.7%`。
 - **アスペクト比カバレッジと外挿範囲**: 統一純粋 A4 校正データの実測 AR 範囲は **`[0.703, 1.180]`** であり、縦置き A4 到達可能範囲 `[0.632, 1.210]` の大半をカバーした（統一 SSOT 後の MAP-Elites 探索範囲は `[0.62, 1.25]` であり、旧探索範囲 `[0.75, 1.85]` の高 AR 側 `[1.21, 1.85]` で生じていた外挿リスクを大幅に低減している）。
-- 同定パラメータ: `polhamus_kv = 1.1817`、`cd0_form_offset = 0.0115`、`oswald_efficiency_cap = 0.5656`、`x_ac_shift_c = +0.0422`。
+- 同定パラメータ: `polhamus_kv = 1.1828`、`cd0_form_offset = 0.0116`、`oswald_efficiency_cap = 0.5653`、`x_ac_shift_c = +0.0419`。
 - **交差検証と外挿限界（Honest Disclosure）**: `fit_parsimonious_cfd_calibration` の既定交差検証は Leave-One-Airframe-Out（LOAO、7 機体で 7-fold Group CV）である。一方、低 AR 領域全体をホールドアウトする Leave-Regime-Out 検証では $C_m$ 符号一致率が **50%**（3/6 符号反転）、$C_m$ RMSE が `+64%`（`0.00820`）へ悪化するため、未学習の AR 領域・形状レジームへの外挿時には $C_m$ バイアスに注意を要する。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
