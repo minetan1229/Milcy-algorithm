@@ -858,7 +858,7 @@ def generate_fig7_objective_sensitivity(out_dir: Path) -> Tuple[Path, Path]:
     ax2.set_xlim(0.0, max(max(d_m50), max(d_p50)) * 1.25)
     ax2.set_xlabel("Mean Relative Score Shift (%)")
     ax2.set_title("(b) Magnitude of Score Shift Under ±50% Perturbation")
-    ax2.legend(loc="lower right", fontsize=8.0, frameon=True, framealpha=0.94)
+    ax2.legend(loc="upper right", fontsize=8.0, frameon=True, framealpha=0.94)
 
     ov = data["overall_summary"]
     fig.suptitle(
@@ -929,8 +929,8 @@ def generate_fig8_compute_cost_tradeoff(out_dir: Path) -> Tuple[Path, Path]:
             txt = f"{val * 1000.0:.2f} ms  ({spd_1:,.0f}x vs 1-AoA CFD)"
         else:
             txt = f"{val:.0f} s  (reference order)"
-        ax.text(val * 1.45 if i < len(order) else (val + err_hi[i]) * 1.22, i, txt,
-                va="center", ha="left", fontsize=8.0, color=PALETTE["dark"])
+        x_pos = (val + err_hi[i]) * 1.28 if i < len(order) else (val + err_hi[i]) * 1.22
+        ax.text(x_pos, i, txt, va="center", ha="left", fontsize=8.0, color=PALETTE["dark"])
 
     env = data["environment"]
     ax.set_title(
