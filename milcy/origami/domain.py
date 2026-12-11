@@ -171,13 +171,6 @@ def _len2(a: Vec2) -> float:
     return math.hypot(a[0], a[1])
 
 
-def _unit2(a: Vec2) -> Vec2:
-    n = _len2(a)
-    if n <= 1e-12:
-        return (0.0, 0.0)
-    return (a[0] / n, a[1] / n)
-
-
 def _add3(a: Vec3, b: Vec3) -> Vec3:
     return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
@@ -265,46 +258,6 @@ def _rot_axis_angle(axis: Vec3, angle: float) -> Mat3:
 
 def _sheet_to_3d(u: float, v: float) -> Vec3:
     return ((v - 0.5) * SHEET_LENGTH_M, 0.0, (u - 0.5) * SHEET_WIDTH_M)
-
-
-def _polygon_area(poly: Sequence[Vec2]) -> float:
-    total = 0.0
-    count = len(poly)
-    for i in range(count):
-        a = poly[i]
-        b = poly[(i + 1) % count]
-        total += _cross2(a, b)
-    return 0.5 * total
-
-
-def _clip_halfplane(
-    poly: Sequence[Vec2], p0: Vec2, p1: Vec2, keep_positive: bool
-) -> List[Vec2]:
-    """Clip a convex polygon against the infinite line ``p0 -> p1``."""
-    if not poly:
-        return []
-    direction = _sub2(p1, p0)
-    out: List[Vec2] = []
-    count = len(poly)
-    for i in range(count):
-        a = poly[i]
-        b = poly[(i + 1) % count]
-        da = _cross2(direction, _sub2(a, p0))
-        db = _cross2(direction, _sub2(b, p0))
-        in_a = da >= 0.0 if keep_positive else da <= 0.0
-        in_b = db >= 0.0 if keep_positive else db <= 0.0
-        if in_a:
-            out.append(a)
-        if in_a != in_b:
-            denom = da - db
-            if abs(denom) > 1e-15:
-                t = da / denom
-                out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
-    return out
-
-
-def _dot2(a: Vec2, b: Vec2) -> float:
-    return a[0] * b[0] + a[1] * b[1]
 
 
 @dataclass

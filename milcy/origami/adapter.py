@@ -207,71 +207,6 @@ def detect_strict_self_intersections(
     return hits
 
 
-def _compute_true_silhouette_area_m2(
-    faces: Sequence[FoldedFace],
-    cell_m: float = 1.5e-3,
-) -> float:
-    """Compute non-overlapping horizontal (x-z) silhouette planform area via scanline."""
-    if not faces:
-        return 0.0
-    xs: List[float] = []
-    zs: List[float] = []
-    polys: List[List[Tuple[float, float]]] = []
-    for face in faces:
-        if len(face.poly3d) < 3:
-            continue
-        p2 = [(float(pt[0]), float(pt[2])) for pt in face.poly3d]
-        polys.append(p2)
-        for px, pz in p2:
-            xs.append(px)
-            zs.append(pz)
-
-    if not polys:
-        return 0.0
-
-    min_x, max_x = min(xs), max(xs)
-    min_z, max_z = min(zs), max(zs)
-    nx = max(1, min(400, int(math.ceil((max_x - min_x) / cell_m))))
-    nz = max(1, min(400, int(math.ceil((max_z - min_z) / cell_m))))
-    dx = max((max_x - min_x) / nx, 1.0e-6)
-    dz = max((max_z - min_z) / nz, 1.0e-6)
-
-    covered_cells = 0
-    for row in range(nz):
-        z_line = min_z + (row + 0.5) * dz
-        intervals: List[Tuple[float, float]] = []
-        for poly in polys:
-            crossings: List[float] = []
-            m = len(poly)
-            for k in range(m):
-                ax, az = poly[k]
-                bx, bz = poly[(k + 1) % m]
-                if (az <= z_line < bz) or (bz <= z_line < az):
-                    t = (z_line - az) / (bz - az)
-                    crossings.append(ax + t * (bx - ax))
-            if len(crossings) >= 2:
-                crossings.sort()
-                for idx in range(0, len(crossings) - 1, 2):
-                    intervals.append((crossings[idx], crossings[idx + 1]))
-
-        if not intervals:
-            continue
-
-        intervals.sort()
-        merged_lo, merged_hi = intervals[0]
-        row_len = 0.0
-        for lo, hi in intervals[1:]:
-            if lo <= merged_hi:
-                merged_hi = max(merged_hi, hi)
-            else:
-                row_len += max(0.0, merged_hi - merged_lo)
-                merged_lo, merged_hi = lo, hi
-        row_len += max(0.0, merged_hi - merged_lo)
-        covered_cells += int(round(row_len / dx))
-
-    return max(1.0e-5, covered_cells * dx * dz)
-
-
 def _compute_mesh_inertia_tensor(
     faces: Sequence[Any],
     mass_kg: float,
@@ -358,16 +293,6 @@ def _compute_mesh_inertia_tensor(
         ixz -= mk * xz
         iyz -= mk * yz
     return (max(ixx, 1.0e-7), max(iyy, 1.0e-7), max(izz, 1.0e-7)), (float(ixy), float(ixz), float(iyz))
-
-
-def _compute_mesh_inertia_diag(
-    faces: Sequence[Any],
-    mass_kg: float,
-    cg_m: Tuple[float, float, float],
-) -> Optional[Tuple[float, float, float]]:
-    """Compute diagonal inertia (Ixx, Iyy, Izz) about cg_m from folded 3D triangles."""
-    diag, _ = _compute_mesh_inertia_tensor(faces, mass_kg, cg_m)
-    return diag
 
 
 _TIER0_LAYER_ALPHA: float = 0.30
