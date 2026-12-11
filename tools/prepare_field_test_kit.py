@@ -66,7 +66,7 @@ def _select_five_field_test_candidates(
     duration_s: float = 6.0,
 ) -> List[Tuple[str, AircraftCandidate]]:
     """Compile 3 pure 80gsm reference designs + 2 lightweight MAP-Elites elites."""
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_v2=True)
     bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
     rob = RobustnessEvaluator(benchmark=bench, duration_s=duration_s, dt=0.002, device="cpu")
 
@@ -76,7 +76,7 @@ def _select_five_field_test_candidates(
     # 1. Three canonical pure A4 80gsm zero-ballast hand-designed references
     for name, cfg in reference_hand_designs().items():
         cand = adapter.compile_candidate(cfg, candidate_id=name)
-        ok, reasons = validate_tier0(cand)
+        ok, reasons = validate_tier0(cand, strict_v2=True)
         if not ok:
             raise RuntimeError(f"Reference design '{name}' failed Tier 0: {reasons}")
         folded = cand._folded_cache[1]  # type: ignore[attr-defined]
@@ -112,7 +112,7 @@ def _select_five_field_test_candidates(
         cfg_sig = json.dumps(e.config.to_dict(), sort_keys=True)
         if cfg_sig in seen_cfgs:
             continue
-        ok, _ = validate_tier0(e)
+        ok, _ = validate_tier0(e, strict_v2=True)
         if not ok:
             continue
         rob_rep = rob.evaluate(e, seed=seed)
@@ -127,15 +127,29 @@ def _select_five_field_test_candidates(
     # Deterministic fallback elites if short iteration budget yielded <2 distinct elites
     fallback_cfgs = [
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.60, nose_length_ratio=0.29, nose_ballast_g=0.0),
             keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.58, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5, has_winglet=True),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.60,
+                dihedral_deg=4.0,
+                elevon_left_deg=0.0,
+                elevon_right_deg=0.0,
+                winglet_angle_deg=48.0,
+                has_winglet=True,
+            ),
             paper_gsm=80.0,
         ),
         ParametricOrigamiConfig(
-            nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.62, nose_length_ratio=0.28, nose_ballast_g=0.0),
-            keel=ParametricKeelSpec(keel_depth_ratio=0.08),
-            wing=ParametricWingSpec(wingspan_ratio=0.56, dihedral_deg=4.0, elevon_left_deg=2.0, elevon_right_deg=2.0, has_winglet=True),
+            nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.64, nose_length_ratio=0.30, nose_ballast_g=0.0),
+            keel=ParametricKeelSpec(keel_depth_ratio=0.075),
+            wing=ParametricWingSpec(
+                wingspan_ratio=0.63,
+                dihedral_deg=4.5,
+                elevon_left_deg=0.0,
+                elevon_right_deg=0.0,
+                winglet_angle_deg=52.0,
+                has_winglet=True,
+            ),
             paper_gsm=80.0,
         ),
     ]
