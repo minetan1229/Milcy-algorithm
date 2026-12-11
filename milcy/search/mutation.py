@@ -17,21 +17,33 @@ def _clamp(v: float, low: float, high: float) -> float:
     return max(low, min(high, v))
 
 
+def _snap_holdable_elevon(v: float) -> float:
+    """Snap elevon deflection out of the 80 gsm A4 paper springback dead-band (0 < |deg| < 2.0)."""
+    if abs(v) < 1.0:
+        return 0.0
+    if abs(v) < 2.0:
+        return 2.0 if v > 0.0 else -2.0
+    return v
+
+
 def mutate_parametric_config(
     parent: ParametricOrigamiConfig,
     mutation_rate: float = 0.35,
     rng: Optional[random.Random] = None,
+    *,
+    strict_v2: bool = False,
 ) -> ParametricOrigamiConfig:
     """Apply stochastic mutation to high-level origami parameters."""
     r = rng or random.Random()
 
     # Phase 1: Nose mutation
+    max_fold_count = 4.0 if strict_v2 else 5.0
     nose = parent.nose
-    new_fold_count = nose.fold_count
+    new_fold_count = int(_clamp(nose.fold_count, 3.0, max_fold_count))
     if r.random() < mutation_rate:
-        # +/- 1 fold step within [3, 5] (fold_count >= 6 violates Gallivan limit on 100gsm A4)
+        # +/- 1 fold step within [3, 5] (capped at 4 under strict_v2 for >= 7 mm nose creases)
         delta = r.choice([-1, 1])
-        new_fold_count = int(_clamp(nose.fold_count + delta, 3.0, 5.0))
+        new_fold_count = int(_clamp(new_fold_count + delta, 3.0, max_fold_count))
 
     new_taper = nose.taper_ratio
     if r.random() < mutation_rate:
@@ -88,6 +100,15 @@ def mutate_parametric_config(
         new_winglet = _clamp(wing.winglet_angle_deg + r.gauss(0.0, 5.0), 15.0, 80.0)
 
     new_has_winglet = (not wing.has_winglet) if (r.random() < 0.15 * mutation_rate) else wing.has_winglet
+    if strict_v2:
+        if new_has_winglet:
+            # Simultaneous winglet + nonzero elevon creates a sub-3 mm 4-valent corner gusset.
+            new_elevon_l = 0.0
+            new_elevon_r = 0.0
+        else:
+            new_elevon_l = _snap_holdable_elevon(new_elevon_l)
+            new_elevon_r = _snap_holdable_elevon(new_elevon_r)
+
     mutated_wing = ParametricWingSpec(
         wingspan_ratio=new_span,
         dihedral_deg=new_dihedral,
@@ -105,16 +126,29 @@ def mutate_parametric_config(
         grain_angle_deg=parent.grain_angle_deg,
     )
     if child == parent:
-        delta_e = r.choice([-0.8, 0.8])
-        forced_e = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
-        if abs(forced_e - wing.elevon_left_deg) < 1.0e-9:
-            forced_e = _clamp(wing.elevon_left_deg - delta_e, -4.0, 8.0)
+        if strict_v2 and new_has_winglet:
+            delta_d = r.choice([-0.8, 0.8])
+            forced_d = _clamp(wing.dihedral_deg + delta_d, 0.0, 8.0)
+            if abs(forced_d - wing.dihedral_deg) < 1.0e-9:
+                forced_d = _clamp(wing.dihedral_deg - delta_d, 0.0, 8.0)
+            forced_e = 0.0
+        else:
+            step = 2.0 if strict_v2 else 0.8
+            delta_e = r.choice([-step, step])
+            forced_e = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
+            if strict_v2:
+                forced_e = _snap_holdable_elevon(forced_e)
+            if abs(forced_e - wing.elevon_left_deg) < 1.0e-9:
+                forced_e = _clamp(wing.elevon_left_deg - delta_e, -4.0, 8.0)
+                if strict_v2:
+                    forced_e = _snap_holdable_elevon(forced_e)
+            forced_d = new_dihedral
         child = ParametricOrigamiConfig(
             nose=mutated_nose,
             keel=mutated_keel,
             wing=ParametricWingSpec(
                 wingspan_ratio=new_span,
-                dihedral_deg=new_dihedral,
+                dihedral_deg=forced_d,
                 elevon_left_deg=forced_e,
                 elevon_right_deg=forced_e,
                 winglet_angle_deg=new_winglet,
@@ -130,14 +164,19 @@ def crossover_parametric_config(
     parent_a: ParametricOrigamiConfig,
     parent_b: ParametricOrigamiConfig,
     rng: Optional[random.Random] = None,
+    *,
+    strict_v2: bool = False,
 ) -> ParametricOrigamiConfig:
     """Blend/uniform crossover combining nose, keel, and wing traits from two elites."""
     r = rng or random.Random()
     w = r.uniform(0.25, 0.75)
 
     na, nb = parent_a.nose, parent_b.nose
+    x_fold_count = na.fold_count if r.random() < 0.5 else nb.fold_count
+    if strict_v2:
+        x_fold_count = int(_clamp(x_fold_count, 3.0, 4.0))
     nose = ParametricNoseSpec(
-        fold_count=na.fold_count if r.random() < 0.5 else nb.fold_count,
+        fold_count=x_fold_count,
         taper_ratio=_clamp(w * na.taper_ratio + (1.0 - w) * nb.taper_ratio, 0.45, 0.85),
         nose_length_ratio=_clamp(w * na.nose_length_ratio + (1.0 - w) * nb.nose_length_ratio, 0.22, 0.42),
         nose_ballast_g=0.0,
@@ -154,15 +193,22 @@ def crossover_parametric_config(
     )
 
     wa, wb = parent_a.wing, parent_b.wing
+    x_has_winglet = wa.has_winglet if r.random() < 0.5 else wb.has_winglet
     elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, -4.0, 8.0)
     elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, -4.0, 8.0)
+    if strict_v2:
+        if x_has_winglet:
+            elev_l, elev_r = 0.0, 0.0
+        else:
+            elev_l = _snap_holdable_elevon(elev_l)
+            elev_r = _snap_holdable_elevon(elev_r)
     wing = ParametricWingSpec(
         wingspan_ratio=_clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.88),
         dihedral_deg=_clamp(w * wa.dihedral_deg + (1.0 - w) * wb.dihedral_deg, 0.0, 8.0),
         elevon_left_deg=elev_l,
         elevon_right_deg=elev_r,
         winglet_angle_deg=_clamp(w * wa.winglet_angle_deg + (1.0 - w) * wb.winglet_angle_deg, 15.0, 80.0),
-        has_winglet=wa.has_winglet if r.random() < 0.5 else wb.has_winglet,
+        has_winglet=x_has_winglet,
     )
 
     return ParametricOrigamiConfig(

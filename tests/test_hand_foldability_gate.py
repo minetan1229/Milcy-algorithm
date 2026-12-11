@@ -101,3 +101,57 @@ def test_reference_hand_designs_all_pass_strict_v2_hand_foldability() -> None:
         cand = adapter.compile_candidate(cfg, candidate_id=name)
         ok_v2, reasons_v2 = validate_tier0(cand, strict_v2=True)
         assert ok_v2 is True, f"{name} failed strict_v2 hand-foldability: {reasons_v2}"
+
+
+def test_strict_v2_mutation_and_crossover_respect_hand_foldability_bounds() -> None:
+    """strict_v2=True mutation/crossover cap fold_count<=4, avoid springback dead-band, and separate winglet+elevon."""
+    import random
+
+    from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
+
+    rng = random.Random(42)
+    adapter = OrigamiAdapter(strict_v2=True)
+    base = ParametricOrigamiConfig()
+
+    passed = 0
+    for _ in range(40):
+        child = mutate_parametric_config(base, mutation_rate=0.6, rng=rng, strict_v2=True)
+        assert 3 <= child.nose.fold_count <= 4
+        if child.wing.has_winglet:
+            assert child.wing.elevon_left_deg == 0.0
+            assert child.wing.elevon_right_deg == 0.0
+        else:
+            for e in (child.wing.elevon_left_deg, child.wing.elevon_right_deg):
+                assert e == 0.0 or abs(e) >= MIN_HOLDABLE_ELEVON_DEG
+        ok, _ = validate_tier0(adapter.compile_candidate(child), strict_v2=True)
+        if ok:
+            passed += 1
+    assert passed >= 30, f"Expected high strict_v2 pass rate, got {passed}/40"
+
+    # Zero-mutation fallback must also stay hand-foldable
+    same_wl = mutate_parametric_config(
+        ParametricOrigamiConfig(
+            nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.70, nose_length_ratio=0.34),
+            wing=ParametricWingSpec(has_winglet=True, elevon_left_deg=0.0, elevon_right_deg=0.0),
+        ),
+        mutation_rate=0.0,
+        rng=random.Random(1),
+        strict_v2=True,
+    )
+    assert same_wl.wing.elevon_left_deg == 0.0
+    assert same_wl.wing.elevon_right_deg == 0.0
+
+    # Crossover between opposite elevons and fold_count=5 parents must stay compliant
+    pa = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=5),
+        wing=ParametricWingSpec(elevon_left_deg=2.0, elevon_right_deg=2.0, has_winglet=False),
+    )
+    pb = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=5),
+        wing=ParametricWingSpec(elevon_left_deg=-2.0, elevon_right_deg=-2.0, has_winglet=False),
+    )
+    for seed in range(10):
+        x = crossover_parametric_config(pa, pb, rng=random.Random(seed), strict_v2=True)
+        assert x.nose.fold_count <= 4
+        for e in (x.wing.elevon_left_deg, x.wing.elevon_right_deg):
+            assert e == 0.0 or abs(e) >= MIN_HOLDABLE_ELEVON_DEG
