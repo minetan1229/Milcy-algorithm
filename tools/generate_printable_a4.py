@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import warnings
 import math
 import numpy as np
 import textwrap
@@ -42,7 +43,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from milcy.interfaces import (
     ParametricOrigamiConfig,
 )
-from milcy.origami.adapter import OrigamiAdapter
+from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from tools._crease_style import (
     _build_dynamic_badge_map as _build_dynamic_badge_map,
     _resolve_step_crease_style as _resolve_step_crease_style,
@@ -325,6 +326,13 @@ def render_a4_printable_sheet(
     cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
+    ok_v2, reasons_v2 = validate_tier0(cand, strict_v2=True)
+    if not ok_v2:
+        warnings.warn(
+            f"[strict_v2] Candidate '{cid}' violates physical hand-foldability: {'; '.join(reasons_v2)}",
+            UserWarning,
+            stacklevel=2,
+        )
     genome = cand.raw_genome
     instructions = build_folding_instructions(cand.to_dict())
 
@@ -361,6 +369,8 @@ def render_a4_printable_sheet(
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
     for step in genome.steps:
+        if abs(float(getattr(step, "fold_angle_deg", 1.0))) <= 1.0e-3:
+            continue
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
         if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):
@@ -512,6 +522,13 @@ def render_a4_max_fullsize_sheet(
     cfg = ParametricOrigamiConfig.from_dict(cfg_d)
     adapter = OrigamiAdapter()
     cand = adapter.compile_candidate(cfg, candidate_id=cid)
+    ok_v2, reasons_v2 = validate_tier0(cand, strict_v2=True)
+    if not ok_v2:
+        warnings.warn(
+            f"[strict_v2] Candidate '{cid}' violates physical hand-foldability: {'; '.join(reasons_v2)}",
+            UserWarning,
+            stacklevel=2,
+        )
     genome = cand.raw_genome
 
     # Exact A4 dimensions (8.27 in x 11.69 in = 210mm x 297mm) at 300 DPI (2481 x 3507 px)
@@ -532,6 +549,8 @@ def render_a4_max_fullsize_sheet(
     collar_l_pts = next((st.crease_line for st in genome.steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome.steps if "collar_r" in str(st.label).lower()), None)
     for step in genome.steps:
+        if abs(float(getattr(step, "fold_angle_deg", 1.0))) <= 1.0e-3:
+            continue
         p0, p1 = step.crease_line
         slabel = str(step.label).lower()
         if any(tok in slabel for tok in ("nose_reinforce", "nose_tuck", "nose_lock")):

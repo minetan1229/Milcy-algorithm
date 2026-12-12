@@ -366,16 +366,18 @@ def compile_macro_origami(
     ]
 
     if p.fold_count >= 4:
+        nl_u_l = max(0.0, min(p.keel_offset_u - 0.01, p.collar_l[0][0] + ((p.tip_v - p.collar_l[0][1]) / (p.collar_l[1][1] - p.collar_l[0][1])) * (p.collar_l[1][0] - p.collar_l[0][0])))
+        nl_u_r = min(1.0, max(p.keel_offset_u + 0.01, p.collar_r[0][0] + ((p.tip_v - p.collar_r[0][1]) / (p.collar_r[1][1] - p.collar_r[0][1])) * (p.collar_r[1][0] - p.collar_r[0][0])))
         macro_steps.append(
             MacroFoldStep(
                 step_index=len(macro_steps) + 1,
                 name="nose_lock_fold",
                 fold_type="axis_symmetric",
-                line_p0=(max(0.0, p.keel_offset_u - 0.04), p.tip_v),
-                line_p1=(min(1.0, p.keel_offset_u + 0.04), p.tip_v),
+                line_p0=(nl_u_l, p.tip_v),
+                line_p1=(nl_u_r, p.tip_v),
                 angle_deg=180.0,
-                mountain=True,
-                desc="先端ロック折り（機首先端を後方へ折り返し剛性向上と先端保護）",
+                mountain=False,
+                desc="先端ロック折り（機首先端をキール内側へ谷折りし剛性向上と先端保護）",
             )
         )
 
@@ -420,24 +422,25 @@ def compile_macro_origami(
             )
         )
 
-    if abs(p.elevon_left - p.elevon_right) > 0.25:
-        el_desc = (
-            f"後縁斜めリフレックス折り（無切断・左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
+    if max(abs(p.elevon_left), abs(p.elevon_right)) > 1.0e-3:
+        if abs(p.elevon_left - p.elevon_right) > 0.25:
+            el_desc = (
+                f"後縁斜めリフレックス折り（無切断・左 {p.elevon_left:+.1f}° / 右 {p.elevon_right:+.1f}° 非対称トリム）"
+            )
+        else:
+            el_desc = f"後縁斜めリフレックス折り（無切断・主翼後縁を斜め折り線で {elevon:.1f}° 反らせる）"
+        macro_steps.append(
+            MacroFoldStep(
+                step_index=len(macro_steps) + 1,
+                name="elevon_reflex_trim",
+                fold_type="bilateral_symmetric",
+                line_p0=p.elevon_l_crease[0],
+                line_p1=p.elevon_l_crease[1],
+                angle_deg=abs(elevon),
+                mountain=(elevon >= 0.0),
+                desc=el_desc,
+            )
         )
-    else:
-        el_desc = f"後縁斜めリフレックス折り（無切断・主翼後縁を斜め折り線で {elevon:.1f}° 反らせる）"
-    macro_steps.append(
-        MacroFoldStep(
-            step_index=len(macro_steps) + 1,
-            name="elevon_reflex_trim",
-            fold_type="bilateral_symmetric",
-            line_p0=p.elevon_l_crease[0],
-            line_p1=p.elevon_l_crease[1],
-            angle_deg=abs(elevon),
-            mountain=(elevon >= 0.0),
-            desc=el_desc,
-        )
-    )
 
 
     # Exact Single Source of Truth: compile 3D fold steps so fc=5,6 macros share exact geometry & fold order

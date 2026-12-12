@@ -26,8 +26,8 @@ def resolve_canonical_crease_style(label: str, raw_mountain: bool = True) -> Tup
         # Collar side fold inward is valley fold from paper front
         return (False, "③", "機首サイド襟折り")
     elif "nose_lock" in key:
-        # Folding tip back/inward
-        return (True, "④", "先端ロック折り")
+        # Folding tip inward into keel pocket (valley fold matching 3D compiler up=True)
+        return (False, "④", "先端ロック折り")
     elif "nose_reinforce" in key or "nose_rf" in key:
         # Nose flap reinforcement
         return (True, "⑤", "機首補強折り")
@@ -64,6 +64,8 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
     badges = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
     present_groups: List[str] = []
     for st in steps:
+        if abs(float(getattr(st, "fold_angle_deg", 1.0))) <= 1.0e-3:
+            continue
         k = str(getattr(st, "label", "")).lower()
         if "body" in k:
             g = "body"
