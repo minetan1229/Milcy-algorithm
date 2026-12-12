@@ -302,11 +302,12 @@ def _run_random_search(
     robustness_eval: RobustnessEvaluator,
     eval_budget: Optional[int] = None,
     strict_budget: bool = True,
+    strict_v2: bool = False,
 ) -> Dict[str, float]:
     """Uniform random-search baseline over the declared search box under identical archive and evaluation counting."""
     t0 = time.perf_counter()
     rng = random.Random(seed)
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_v2=bool(strict_v2))
     archive = _make_archive()
     bench_proxy = _CountingBenchmarkProxy(eval_benchmark, max_evaluations=eval_budget)
     proposals = 0
@@ -374,6 +375,7 @@ def _run_variant(
     robustness_eval: RobustnessEvaluator,
     eval_budget: Optional[int] = None,
     strict_budget: bool = True,
+    strict_v2: bool = False,
 ) -> Dict[str, float]:
     if variant == "random_search":
         return _run_random_search(
@@ -383,6 +385,7 @@ def _run_variant(
             robustness_eval=robustness_eval,
             eval_budget=eval_budget,
             strict_budget=strict_budget,
+            strict_v2=strict_v2,
         )
 
     t0 = time.perf_counter()
@@ -395,7 +398,7 @@ def _run_variant(
         perturbation_weight=train_pert,
     )
     train_bench = _CountingBenchmarkProxy(train_bench_raw, max_evaluations=eval_budget)
-    adapter_proxy = _CountingAdapterProxy(OrigamiAdapter())
+    adapter_proxy = _CountingAdapterProxy(OrigamiAdapter(strict_v2=bool(strict_v2)))
     archive = _make_archive()
     engine = MAPElitesEngine(
         archive=archive,
@@ -582,6 +585,7 @@ def run_paper_benchmarks(
     strict_budget: bool = True,
     resume: bool = False,
     require_clean_tree: bool = False,
+    strict_v2: bool = False,
     verbose: bool = False,
 ) -> Dict[str, Any]:
     """Execute multi-seed ablation & reference baseline benchmark suite."""
@@ -594,7 +598,7 @@ def run_paper_benchmarks(
 
     eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
     robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=0.002, device="cpu")
-    adapter = OrigamiAdapter()
+    adapter = OrigamiAdapter(strict_v2=bool(strict_v2))
 
     ref_results: Dict[str, Dict[str, float]] = {}
     for name, cfg in reference_hand_designs().items():
@@ -991,6 +995,7 @@ def main() -> None:
         action="store_true",
         help="Abort with non-zero exit if the git working tree has uncommitted changes",
     )
+    parser.add_argument("--strict-v2", action="store_true", help="Enforce strict_v2 physical hand-foldability Tier-0 constraints")
     parser.add_argument("--quiet", action="store_true", help="Suppress per-run progress logging")
     args = parser.parse_args()
     seed_list = parse_seed_spec(args.seeds)
@@ -1007,6 +1012,7 @@ def main() -> None:
         eval_budget=args.eval_budget,
         resume=args.resume,
         require_clean_tree=args.require_clean_tree,
+        strict_v2=bool(args.strict_v2),
         verbose=not args.quiet,
     )
     print(json.dumps(rep["summary"], indent=2, ensure_ascii=False))

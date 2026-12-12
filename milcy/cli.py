@@ -215,6 +215,7 @@ def run_pipeline(
         "rejected_evaluations": int(archive.rejected_evaluations),
         "config_snapshot": {
             "use_surrogate": eff_use_surrogate,
+            "strict_v2": bool(strict_v2),
             "use_mcts": bool(use_mcts),
             "use_trim": bool(use_trim) and trim_iterations > 0,
             "perturbation_weight": float(benchmark.perturbation_weight),
