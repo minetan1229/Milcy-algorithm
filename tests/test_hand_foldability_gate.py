@@ -196,3 +196,35 @@ def test_generate_printable_a4_warns_on_strict_v2_violation(tmp_path) -> None:
         warnings.simplefilter("always")
         render_a4_printable_sheet(cand.to_dict(), out_png, dpi=72)
     assert any("strict_v2" in str(w.message) for w in caught)
+
+
+def test_engine_fallback_and_cli_summary_record_strict_v2(tmp_path) -> None:
+    """MAPElitesEngine fallback under strict_v2 must return a valid elite, and CLI summary.json must record strict_v2."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.cli import run_pipeline
+    from milcy.search import MAPElitesGridArchive
+    from milcy.search.engine import MAPElitesEngine
+
+    # Empty archive + 0 iterations triggers global_best is None fallback path
+    engine = MAPElitesEngine(
+        archive=MAPElitesGridArchive(),
+        adapter=OrigamiAdapter(strict_v2=True),
+        benchmark=DeterministicFlightBenchmark(duration_s=1.0, dt=0.002, device="cpu"),
+        seed=42,
+    )
+    best = engine.run_iterations(0)
+    assert best is not None
+    ok_v2, reasons_v2 = validate_tier0(best, strict_v2=True)
+    assert ok_v2 is True, f"strict_v2 engine fallback failed Tier-0: {reasons_v2}"
+
+    summary = run_pipeline(
+        iterations=1,
+        seed=42,
+        output_dir=str(tmp_path / "cli_v2"),
+        top_k=1,
+        trim_iterations=0,
+        use_mcts=False,
+        bootstrap_count=1,
+        strict_v2=True,
+    )
+    assert summary["config_snapshot"]["strict_v2"] is True

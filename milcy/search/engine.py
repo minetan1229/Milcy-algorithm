@@ -280,8 +280,14 @@ class MAPElitesEngine:
 
         global_best = self.archive.get_global_best()
         if global_best is None:
+            strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
+            fb_cfg = (
+                mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=0.0, rng=self.rng, strict_v2=True)
+                if strict_v2
+                else ParametricOrigamiConfig()
+            )
             fallback = self.adapter.compile_candidate(
-                ParametricOrigamiConfig(),
+                fb_cfg,
                 candidate_id="fallback-elite-001",
             )
             valid, _ = validate_tier0(fallback)
