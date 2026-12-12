@@ -228,3 +228,22 @@ def test_engine_fallback_and_cli_summary_record_strict_v2(tmp_path) -> None:
         strict_v2=True,
     )
     assert summary["config_snapshot"]["strict_v2"] is True
+
+
+def test_strict_v2_rejects_large_elevon_4valent_winglet_gusset() -> None:
+    """Even when elevon=10 deg makes the gusset wider than 3 mm, the ~82 deg 4-valent vertex must be rejected under strict_v2."""
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.72, nose_length_ratio=0.35),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(
+            wingspan_ratio=0.75,
+            dihedral_deg=4.0,
+            elevon_left_deg=10.0,
+            elevon_right_deg=10.0,
+            has_winglet=True,
+        ),
+    )
+    cand = OrigamiAdapter(strict_v2=True).compile_candidate(cfg, candidate_id="wl-10deg-gusset")
+    ok_v2, reasons_v2 = validate_tier0(cand, strict_v2=True)
+    assert ok_v2 is False
+    assert any("4-valent winglet-elevon gusset" in r for r in reasons_v2)

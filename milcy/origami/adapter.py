@@ -919,6 +919,13 @@ def validate_tier0(
             creases = getattr(getattr(folded_v2, "pattern", None), "creases", ()) or ()
             min_crease_mm = None
             min_crease_key = ""
+            for st in getattr(candidate.raw_genome, "steps", ()) or ():
+                st_lbl = str(getattr(st, "label", ""))
+                st_ang = abs(float(getattr(st, "fold_angle_deg", 0.0)))
+                if "gusset" in st_lbl.lower() and st_ang > 1.0e-3:
+                    reasons.append(
+                        f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
+                    )
             for cr in creases:
                 if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
                     continue
