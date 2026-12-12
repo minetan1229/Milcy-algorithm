@@ -530,9 +530,17 @@ def validate_crease_pattern_physics(
                     vertex_clusters.append((anchor, rays))
     else:
         uv_segments = raw_uv_segments + replayed_uv_segments
-        vertex_clusters = _collect_vertex_clusters(raw_uv_segments)
+        combined_clusters = _collect_vertex_clusters(uv_segments)
+        vertex_clusters = list(combined_clusters)
         if len(uv_segments) > len(raw_uv_segments):
-            vertex_clusters.extend(_collect_vertex_clusters(uv_segments))
+            for anchor, rays in _collect_vertex_clusters(raw_uv_segments):
+                # Keep raw-only clusters unless 2.5D replay completed a higher-degree vertex at the same anchor
+                superseded = any(
+                    math.hypot(anchor[0] - ca[0], anchor[1] - ca[1]) <= vertex_merge_tol_m and len(cr) > len(rays)
+                    for ca, cr in combined_clusters
+                )
+                if not superseded:
+                    vertex_clusters.append((anchor, rays))
     # Unconditionally catch isolated slits and degree-1 interior dead-end endpoints
     bmargin = 1.0e-4
     def _is_in(pt: Tuple[float, float]) -> bool:
@@ -684,11 +692,20 @@ class ParametricOrigamiCompiler:
         ]
 
         if p.fold_count >= 4:
-            # 4th fold: blunt nose-tip fold back (Nakamura/Suzanne-style forward CG concentration)
+            # 4th fold: blunt nose-tip fold back spanning exact collar width at v=tip_v
+            def _u_at_v(seg: Tuple[Tuple[float, float], Tuple[float, float]], v: float, fb: float) -> float:
+                dv = seg[1][1] - seg[0][1]
+                if abs(dv) <= 1.0e-9:
+                    return fb
+                t = (v - seg[0][1]) / dv
+                return max(0.0, min(1.0, seg[0][0] + t * (seg[1][0] - seg[0][0])))
+
+            nl_u_l = min(p.keel_offset_u - 0.01, _u_at_v(p.collar_l, p.tip_v, p.keel_offset_u - 0.04))
+            nl_u_r = max(p.keel_offset_u + 0.01, _u_at_v(p.collar_r, p.tip_v, p.keel_offset_u + 0.04))
             creases.extend([
                 Crease(
                     key="nose_lock_l",
-                    p0=(p.keel_offset_u - 0.04, p.tip_v),
+                    p0=(nl_u_l, p.tip_v),
                     p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=1,
@@ -699,7 +716,7 @@ class ParametricOrigamiCompiler:
                 ),
                 Crease(
                     key="nose_lock_r",
-                    p0=(p.keel_offset_u + 0.04, p.tip_v),
+                    p0=(nl_u_r, p.tip_v),
                     p1=(p.keel_offset_u, p.tip_v),
                     angle_deg=180.0,
                     side=-1,

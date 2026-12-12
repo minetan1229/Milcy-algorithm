@@ -155,3 +155,44 @@ def test_strict_v2_mutation_and_crossover_respect_hand_foldability_bounds() -> N
         assert x.nose.fold_count <= 4
         for e in (x.wing.elevon_left_deg, x.wing.elevon_right_deg):
             assert e == 0.0 or abs(e) >= MIN_HOLDABLE_ELEVON_DEG
+
+
+def test_nose_lock_valley_polarity_full_collar_span_and_zero_elevon_hidden() -> None:
+    """nose_lock_fold must be valley (mountain=False), span collar-to-collar, and 0-deg elevon must be omitted."""
+    from milcy.origami.kernel_25d import compile_macro_origami
+    from tools._crease_style import build_dynamic_badge_map, resolve_canonical_crease_style
+
+    cfg = reference_hand_designs()["ref_classic_dart"]
+    macros, _ = compile_macro_origami(cfg)
+    nl = [m for m in macros if m.name == "nose_lock_fold"]
+    assert len(nl) == 1
+    assert nl[0].mountain is False
+    span_mm = abs(nl[0].line_p1[0] - nl[0].line_p0[0]) * 210.0
+    assert span_mm > 20.0, f"nose_lock_fold should span collar-to-collar (>20mm), got {span_mm:.2f}mm"
+
+    is_mtn, _, _ = resolve_canonical_crease_style("nose_lock_l", raw_mountain=False)
+    assert is_mtn is False
+
+    # Zero-degree elevon must not emit elevon_reflex_trim macro step or badge
+    assert all(m.name != "elevon_reflex_trim" for m in macros)
+    cand = OrigamiAdapter(strict_v2=True).compile_candidate(cfg, candidate_id="dart-zero-elevon")
+    bmap = build_dynamic_badge_map(cand.raw_genome.steps)
+    assert "elevon" not in bmap
+
+
+def test_generate_printable_a4_warns_on_strict_v2_violation(tmp_path) -> None:
+    """generate_printable_a4 must warn when asked to print an airframe violating strict_v2."""
+    import warnings
+
+    from tools.generate_printable_a4 import render_a4_printable_sheet
+
+    bad_cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=5, taper_ratio=0.65, nose_length_ratio=0.30, nose_ballast_g=0.0),
+        wing=ParametricWingSpec(elevon_left_deg=1.0, elevon_right_deg=1.0, has_winglet=True),
+    )
+    cand = OrigamiAdapter(strict_v2=False).compile_candidate(bad_cfg, candidate_id="bad-print")
+    out_png = tmp_path / "bad_preview.png"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        render_a4_printable_sheet(cand.to_dict(), out_png, dpi=72)
+    assert any("strict_v2" in str(w.message) for w in caught)
