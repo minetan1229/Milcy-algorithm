@@ -105,3 +105,9 @@ def test_eval_added_mass_impact_smoke() -> None:
     assert -1.0 <= summary["distance_spearman_rho"] <= 1.0
     assert -1.0 <= summary["distance_kendall_tau"] <= 1.0
     assert math.isfinite(summary["mean_distance_delta_m"])
+
+
+def test_eval_added_mass_impact_strict_v2_no_attr_error() -> None:
+    summary = evaluate_added_mass_impact(n_designs=2, seed=7, strict_v2=True)
+    assert summary["strict_v2"] is True
+    assert summary["n_evaluated"] >= 1

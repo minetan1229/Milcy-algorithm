@@ -69,3 +69,9 @@ def test_evaluate_model_uncertainty_ensemble_smoke() -> None:
     for d in res["designs"]:
         assert d["min_score"] <= d["q10_score"] + 1e-9
         assert d["q10_score"] <= d["q25_score"] + 1e-9
+
+
+def test_evaluate_model_uncertainty_ensemble_strict_v2_no_attr_error() -> None:
+    res = evaluate_model_uncertainty_ensemble(n_designs=2, n_posterior=1, seed=7, strict_v2=True)
+    assert res["strict_v2"] is True
+    assert res["n_evaluated"] >= 1
