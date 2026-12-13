@@ -34,6 +34,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
+from milcy.aero.vlm import CFDCalibrationProfile, VLMSolver
 from milcy.cli import _bootstrap_random_population
 from milcy.cfd.calibration import load_calibration_profile
 from milcy.eval.robustness import RobustnessEvaluator
@@ -364,6 +365,273 @@ def _run_random_search(
     }
 
 
+SUPPORTED_BENCHMARK_VARIANTS: Tuple[str, ...] = (
+    "full_milcy",
+    "no_surrogate",
+    "no_perturbation",
+    "no_mcts",
+    "random_search",
+    "cma_es",
+    "cma_me",
+    "no_calibration",
+    "no_stage25",
+    "no_aeroelastic",
+)
+
+
+class _RigidWingBenchmark(DeterministicFlightBenchmark):
+    """Multi-fidelity ablation [6-3]: rigid-wing benchmark with aeroelastic deflection disabled."""
+
+    @staticmethod
+    def compute_aeroelastic_flex_detailed(*args: Any, **kwargs: Any) -> Tuple[float, float, float, float]:
+        return (0.0, 0.0, 1.0, 1.0)
+
+
+def _uncalibrated_profile() -> CFDCalibrationProfile:
+    """Neutral uncalibrated VLM profile for [6-3] no_calibration ablation."""
+    return CFDCalibrationProfile(
+        version="uncalibrated-ablation",
+        source="ablation_no_calibration",
+        low_ar_cl_alpha_blend=0.0,
+        polhamus_kv=0.0,
+        cd0_form_offset=0.0,
+        cd0_layer_drag=0.0,
+        cd0_re_ref=120000.0,
+        cd0_re_exp=0.35,
+        oswald_efficiency_cap=1.0,
+        cl0_bias=0.0,
+        cm0_bias=0.0,
+        x_ac_shift_c=0.0,
+        stall_alpha_offset_deg=0.0,
+        cm_q_base=-0.95,
+        cl_p_base=-0.50,
+        cn_r_base=-0.22,
+    )
+
+
+def _decode_unit_genome(u: np.ndarray, strict_v2: bool = False) -> ParametricOrigamiConfig:
+    """Map normalized vector u in [0, 1]^9 to a pure-A4 80gsm ParametricOrigamiConfig."""
+    x = np.clip(np.asarray(u, dtype=np.float64), 0.0, 1.0)
+    if strict_v2:
+        fold_count = 3 if x[0] < 0.5 else 4
+    else:
+        fold_count = 3 if x[0] < (1.0 / 3.0) else (4 if x[0] < (2.0 / 3.0) else 5)
+    taper_ratio = 0.45 + 0.40 * float(x[1])
+    nose_length_ratio = 0.22 + 0.20 * float(x[2])
+    keel_depth_ratio = 0.06 + 0.08 * float(x[3])
+    wingspan_ratio = 0.55 + 0.33 * float(x[4])
+    dihedral_deg = 8.0 * float(x[5])
+    has_winglet = bool(x[8] >= 0.5)
+    if strict_v2 and has_winglet:
+        elevon_deg = 0.0
+    else:
+        elevon_deg = -4.0 + 12.0 * float(x[6])
+        if strict_v2 and abs(elevon_deg) < 2.0:
+            elevon_deg = 0.0
+    winglet_angle_deg = 15.0 + 65.0 * float(x[7])
+    return ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(
+            fold_count=fold_count,
+            taper_ratio=taper_ratio,
+            nose_length_ratio=nose_length_ratio,
+            nose_ballast_g=0.0,
+        ),
+        keel=ParametricKeelSpec(keel_depth_ratio=keel_depth_ratio),
+        wing=ParametricWingSpec(
+            wingspan_ratio=wingspan_ratio,
+            dihedral_deg=dihedral_deg,
+            elevon_left_deg=elevon_deg,
+            elevon_right_deg=elevon_deg,
+            winglet_angle_deg=winglet_angle_deg,
+            has_winglet=has_winglet,
+        ),
+        paper_gsm=80.0,
+        grain_angle_deg=0.0,
+    )
+
+
+def _encode_config_to_unit(cfg: ParametricOrigamiConfig, strict_v2: bool = False) -> np.ndarray:
+    """Inverse mapping from ParametricOrigamiConfig to [0, 1]^9 for CMA-ME emitter restarts."""
+    if strict_v2:
+        u0 = 0.25 if cfg.nose.fold_count <= 3 else 0.75
+    else:
+        u0 = 0.17 if cfg.nose.fold_count <= 3 else (0.50 if cfg.nose.fold_count == 4 else 0.83)
+    return np.clip(
+        np.array(
+            [
+                u0,
+                (cfg.nose.taper_ratio - 0.45) / 0.40,
+                (cfg.nose.nose_length_ratio - 0.22) / 0.20,
+                (cfg.keel.keel_depth_ratio - 0.06) / 0.08,
+                (cfg.wing.wingspan_ratio - 0.55) / 0.33,
+                cfg.wing.dihedral_deg / 8.0,
+                (cfg.wing.elevon_left_deg + 4.0) / 12.0,
+                (cfg.wing.winglet_angle_deg - 15.0) / 65.0,
+                0.75 if cfg.wing.has_winglet else 0.25,
+            ],
+            dtype=np.float64,
+        ),
+        0.05,
+        0.95,
+    )
+
+
+def _run_cma_variant(
+    variant: str,
+    iterations: int,
+    seed: int,
+    eval_benchmark: DeterministicFlightBenchmark,
+    robustness_eval: RobustnessEvaluator,
+    eval_budget: Optional[int] = None,
+    strict_budget: bool = True,
+    strict_v2: bool = False,
+) -> Dict[str, float]:
+    """Pure-NumPy CMA-ES (cma_es) or CMA-ME Improvement Emitter (cma_me) under identical archive & eval budget."""
+    t0 = time.perf_counter()
+    is_cma_me = variant == "cma_me"
+    rng = np.random.default_rng(seed)
+    adapter = OrigamiAdapter(strict_v2=True) if strict_v2 else OrigamiAdapter()
+    archive = _make_archive()
+    target_evals = int(eval_budget) if eval_budget is not None else max(1, int(iterations))
+    bench_proxy = _CountingBenchmarkProxy(eval_benchmark, max_evaluations=target_evals)
+
+    dim = 9
+    lam = max(6, 4 + int(3 * np.log(dim)))  # 10 offspring per generation
+    mu = lam // 2
+    weights = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1, dtype=np.float64))
+    weights /= np.sum(weights)
+    mu_eff = 1.0 / float(np.sum(weights * weights))
+    cc = (4.0 + mu_eff / dim) / (dim + 4.0 + 2.0 * mu_eff / dim)
+    cs = (mu_eff + 2.0) / (dim + mu_eff + 5.0)
+    c1 = 2.0 / ((dim + 1.3) ** 2 + mu_eff)
+    cmu = min(1.0 - c1, 2.0 * (mu_eff - 2.0 + 1.0 / mu_eff) / ((dim + 2.0) ** 2 + mu_eff))
+    damps = 1.0 + 2.0 * max(0.0, float(np.sqrt((mu_eff - 1.0) / (dim + 1.0))) - 1.0) + cs
+    chi_n = float(np.sqrt(dim)) * (1.0 - 1.0 / (4.0 * dim) + 1.0 / (21.0 * dim * dim))
+
+    init_cfg = reference_hand_designs()['ref_balanced_glider'] if strict_v2 else ParametricOrigamiConfig()
+    mean = _encode_config_to_unit(init_cfg, strict_v2=strict_v2)
+    sigma = 0.25
+    C = np.eye(dim, dtype=np.float64)
+    pc = np.zeros(dim, dtype=np.float64)
+    ps = np.zeros(dim, dtype=np.float64)
+
+    proposals = 0
+    tier0_rejected = 0
+    max_proposals = max(target_evals * 30, 300)
+
+    def _reset_emitter() -> None:
+        nonlocal mean, sigma, C, pc, ps
+        elites_now = archive.get_elites()
+        if elites_now:
+            pick = elites_now[int(rng.integers(0, len(elites_now)))]
+            mean = _encode_config_to_unit(pick.config, strict_v2=strict_v2)
+        else:
+            mean = rng.uniform(0.2, 0.8, size=dim)
+        sigma = 0.22
+        C = np.eye(dim, dtype=np.float64)
+        pc = np.zeros(dim, dtype=np.float64)
+        ps = np.zeros(dim, dtype=np.float64)
+
+    while bench_proxy.eval_count < target_evals and proposals < max_proposals:
+        eigvals, B_mat = np.linalg.eigh(0.5 * (C + C.T))
+        eigvals = np.maximum(eigvals, 1.0e-12)
+        D_vec = np.sqrt(eigvals)
+        inv_sqrt_C = B_mat @ np.diag(1.0 / D_vec) @ B_mat.T
+
+        rem = target_evals - bench_proxy.eval_count
+        gen_n = min(lam, rem)
+        gen_cands: List[Any] = []
+        gen_xs: List[np.ndarray] = []
+        gen_attempts = 0
+        while len(gen_cands) < gen_n and proposals < max_proposals and gen_attempts < max(gen_n * 15, 30):
+            gen_attempts += 1
+            z = rng.standard_normal(dim)
+            x_raw = mean + sigma * (B_mat @ (D_vec * z))
+            x = np.clip(x_raw, 0.0, 1.0)
+            cfg = _decode_unit_genome(x, strict_v2=strict_v2)
+            cand = adapter.compile_candidate(cfg, candidate_id=f"{variant}-{seed}-{proposals:05d}")
+            proposals += 1
+            ok, _ = validate_tier0(cand)
+            if not ok:
+                tier0_rejected += 1
+                continue
+            gen_cands.append(cand)
+            gen_xs.append(x)
+
+        if not gen_cands:
+            _reset_emitter()
+            continue
+
+        bench_proxy.evaluate_batch(gen_cands)
+
+        ranked_items: List[Tuple[int, float, np.ndarray]] = []
+        for cand, x in zip(gen_cands, gen_xs):
+            score = float(cand.benchmark.composite_score) if (cand.benchmark and cand.benchmark.valid) else -1.0
+            cell_key = archive._cell_key(cand) if hasattr(archive, "_cell_key") else None
+            old_entry = archive.cells.get(cell_key) if cell_key is not None else None
+            old_score = float(old_entry[0]) if old_entry is not None else None
+            added = archive.add_candidate(cand)
+            if is_cma_me:
+                if added and old_score is None:
+                    ranked_items.append((2, score, x))
+                elif added and old_score is not None:
+                    ranked_items.append((1, score - old_score, x))
+            else:
+                ranked_items.append((0, score, x))
+
+        if is_cma_me and not ranked_items:
+            _reset_emitter()
+            continue
+
+        ranked_items.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        k_sel = min(mu, len(ranked_items))
+        w_sel = weights[:k_sel]
+        w_sel = w_sel / np.sum(w_sel)
+        x_sel = np.stack([ranked_items[i][2] for i in range(k_sel)], axis=0)
+        mean_old = mean.copy()
+        mean = np.sum(w_sel[:, None] * x_sel, axis=0)
+
+        y_w = (mean - mean_old) / max(sigma, 1.0e-12)
+        ps = (1.0 - cs) * ps + np.sqrt(cs * (2.0 - cs) * mu_eff) * (inv_sqrt_C @ y_w)
+        ps_norm = float(np.linalg.norm(ps))
+        hsig = 1.0 if (ps_norm / max(chi_n, 1.0e-12) < 1.4 + 2.0 / (dim + 1.0)) else 0.0
+        pc = (1.0 - cc) * pc + hsig * np.sqrt(cc * (2.0 - cc) * mu_eff) * y_w
+
+        artmp = (x_sel - mean_old[None, :]) / max(sigma, 1.0e-12)
+        C_mu = (artmp.T * w_sel[None, :]) @ artmp
+        C = (1.0 - c1 - cmu) * C + c1 * (np.outer(pc, pc) + (1.0 - hsig) * cc * (2.0 - cc) * C) + cmu * C_mu
+        sigma = float(np.clip(sigma * np.exp((cs / damps) * (ps_norm / chi_n - 1.0)), 1.0e-3, 0.5))
+
+    if strict_budget and eval_budget is not None and bench_proxy.eval_count != eval_budget:
+        raise RuntimeError(
+            f"Variant {variant} seed={seed} reached {bench_proxy.eval_count} != eval_budget={eval_budget}"
+        )
+
+    elites = archive.get_elites()
+    best = archive.get_global_best()
+    best_score = float(best.benchmark.composite_score) if (best and best.benchmark and best.benchmark.valid) else 0.0
+    qd_score = float(sum(e.benchmark.composite_score for e in elites if e.benchmark and e.benchmark.valid))
+    top_rob = _evaluate_top_robustness(best, robustness_eval, seed=seed)
+    wall_s = time.perf_counter() - t0
+    budget_ok = 1.0 if (eval_budget is None or bench_proxy.eval_count == eval_budget) else 0.0
+    return {
+        "best_score": best_score,
+        "qd_score": qd_score,
+        "coverage": float(archive.coverage()),
+        "elites": float(len(elites)),
+        "total_evaluations": float(bench_proxy.eval_count),
+        "bootstrap_evaluations": 0.0,
+        "search_evaluations": float(bench_proxy.eval_count),
+        "total_proposals": float(proposals),
+        "tier0_rejected_proposals": float(tier0_rejected),
+        "canonical_re_evals": 0.0,
+        "eval_budget_target": float(eval_budget) if eval_budget is not None else 0.0,
+        "budget_exact": budget_ok,
+        "wall_time_s": round(wall_s, 4),
+        "top_robustness_score": top_rob,
+    }
+
+
 def _run_variant(
     variant: str,
     iterations: int,
@@ -377,8 +645,21 @@ def _run_variant(
     strict_budget: bool = True,
     strict_v2: bool = False,
 ) -> Dict[str, float]:
+    if variant not in SUPPORTED_BENCHMARK_VARIANTS:
+        raise ValueError(f"Unsupported benchmark variant {variant!r}; supported: {SUPPORTED_BENCHMARK_VARIANTS}")
     if variant == "random_search":
         return _run_random_search(
+            iterations=iterations + bootstrap_count,
+            seed=seed,
+            eval_benchmark=eval_benchmark,
+            robustness_eval=robustness_eval,
+            eval_budget=eval_budget,
+            strict_budget=strict_budget,
+            strict_v2=strict_v2,
+        )
+    if variant in ("cma_es", "cma_me"):
+        return _run_cma_variant(
+            variant=variant,
             iterations=iterations + bootstrap_count,
             seed=seed,
             eval_benchmark=eval_benchmark,
@@ -390,13 +671,30 @@ def _run_variant(
 
     t0 = time.perf_counter()
     use_surrogate = variant != "no_surrogate"
-    train_pert = 0.0 if variant == "no_perturbation" else 0.25
-    train_bench_raw = DeterministicFlightBenchmark(
-        duration_s=eval_benchmark.duration_s,
-        dt=eval_benchmark.dt,
-        device=eval_benchmark.device,
-        perturbation_weight=train_pert,
-    )
+    train_pert = 0.0 if variant in ("no_perturbation", "no_stage25") else 0.25
+    needs_canonical_reeval = variant in ("no_perturbation", "no_stage25", "no_calibration", "no_aeroelastic")
+    if variant == "no_calibration":
+        train_bench_raw: DeterministicFlightBenchmark = DeterministicFlightBenchmark(
+            duration_s=eval_benchmark.duration_s,
+            dt=eval_benchmark.dt,
+            device=eval_benchmark.device,
+            vlm_solver=VLMSolver(device=eval_benchmark.device, calibration=_uncalibrated_profile()),
+            perturbation_weight=train_pert,
+        )
+    elif variant == "no_aeroelastic":
+        train_bench_raw = _RigidWingBenchmark(
+            duration_s=eval_benchmark.duration_s,
+            dt=eval_benchmark.dt,
+            device=eval_benchmark.device,
+            perturbation_weight=train_pert,
+        )
+    else:
+        train_bench_raw = DeterministicFlightBenchmark(
+            duration_s=eval_benchmark.duration_s,
+            dt=eval_benchmark.dt,
+            device=eval_benchmark.device,
+            perturbation_weight=train_pert,
+        )
     train_bench = _CountingBenchmarkProxy(train_bench_raw, max_evaluations=eval_budget)
     adapter_proxy = _CountingAdapterProxy((OrigamiAdapter(strict_v2=True) if strict_v2 else OrigamiAdapter()))
     archive = _make_archive()
@@ -451,7 +749,7 @@ def _run_variant(
     # Re-evaluate all elites on the shared canonical benchmark (perturbation_weight=0.25) and purge invalid cells
     elites = archive.get_elites()
     canonical_re_evals = 0
-    if train_pert != eval_benchmark.perturbation_weight and elites:
+    if needs_canonical_reeval and elites:
         canonical_re_evals = len(elites)
         eval_benchmark.evaluate_batch(elites)
         for cell_key, (_, cand) in list(archive.cells.items()):
@@ -700,6 +998,7 @@ def run_paper_benchmarks(
                         robustness_eval=robustness_eval,
                         eval_budget=eval_budget,
                         strict_budget=strict_budget,
+                        strict_v2=strict_v2,
                     )
                 except Exception as exc:
                     failed_attempts_by_variant[v] = failed_attempts_by_variant.get(v, 0) + 1
