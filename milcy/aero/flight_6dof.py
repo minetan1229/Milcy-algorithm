@@ -197,18 +197,28 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
     )
 
 
+def compute_low_ar_added_mass_inertia(rho: float, area_m2: float, chord_m: float, span_m: float) -> Tuple[float, float, float]:
+    """3D low-AR flat-plate normal added mass m_yy and roll/pitch added inertias (Ixx_add, Izz_add)."""
+    s, c, b = max(float(area_m2), 1.0e-9), max(float(chord_m), 1.0e-6), max(float(span_m), 1.0e-6)
+    ar = max((b * b) / s, 1.0e-6)
+    inv_h = 1.0 / math.sqrt(1.0 + ar * ar)
+    k3 = ar * inv_h
+    return (0.25 * math.pi * float(rho) * s * c * k3, (math.pi / 64.0) * float(rho) * s * b * b * c * inv_h, (math.pi / 64.0) * float(rho) * s * (c ** 3) * k3)
+
+
 class LightweightFlight6DoF:
     _SCALAR_FASTPATH_MAX_BATCH: int = 128
     _USE_C99_KERNEL: bool = True
     """Vectorized 6-DoF RK4 trajectory integrator (CPU NumPy / CUDA CuPy; translational/principal-axis passive over physical A4 regimes)."""
 
-    def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto") -> None:
+    def __init__(self, rho: float = 1.225, gravity: float = 9.80665, device: str = "auto", enable_added_mass: bool = False) -> None:
         if isinstance(rho, (bool, np.bool_)) or not (math.isfinite(float(rho)) and float(rho) > 0.0):
             raise ValueError(f"Invalid rho={rho!r}: must be finite non-bool and > 0")
         if isinstance(gravity, (bool, np.bool_)) or not (math.isfinite(float(gravity)) and float(gravity) > 0.0):
             raise ValueError(f"Invalid gravity={gravity!r}: must be finite non-bool and > 0")
         self.rho = float(rho)
         self.g = float(gravity)
+        self.enable_added_mass = bool(enable_added_mass)
         self.backend: ComputeBackend = resolve_backend(device)
 
     def simulate_batch(
@@ -420,6 +430,16 @@ class LightweightFlight6DoF:
                 ixy_i = ixz_i = iyz_i = 0.0
 
             I_mat_np[i], I_inv_np[i] = _safe_symmetric_inertia_inv(ixx_i, iyy_i, izz_i, ixy_i, ixz_i, iyz_i)
+            if self.enable_added_mass:
+                _, _ixx_a, _izz_a = compute_low_ar_added_mass_inertia(self.rho, polars[i].ref_area_m2, polars[i].ref_chord_m, polars[i].ref_span_m)
+                I_mat_np[i, 0, 0] += _ixx_a
+                I_mat_np[i, 2, 2] += _izz_a
+                I_inv_np[i] = np.linalg.inv(I_mat_np[i])
+
+        m_np = np.maximum(np.asarray(masses_kg, dtype=np.float64), 1.0e-4)
+        m_y_np = (m_np + np.asarray([compute_low_ar_added_mass_inertia(self.rho, p.ref_area_m2, p.ref_chord_m, p.ref_span_m)[0] for p in polars], dtype=np.float64)) if self.enable_added_mass else m_np
+        inv_my_arr = xp.asarray(1.0 / m_y_np, dtype=xp.float64)
+        m_over_my_arr = xp.asarray(m_np / m_y_np, dtype=xp.float64)
 
         I_mat = xp.asarray(I_mat_np, dtype=xp.float64)
         I_inv = xp.asarray(I_inv_np, dtype=xp.float64)
@@ -601,7 +621,7 @@ class LightweightFlight6DoF:
 
             # Exact body-frame alpha_dot = (-vx * dv_by + vy * dv_bx) / (vx^2 + vy^2) for unsteady downwash lag
             abx = fbx / m - r10 * self.g
-            aby = fby / m - r11 * self.g
+            aby = fby * inv_my_arr - m_over_my_arr * r11 * self.g
             dv_bx = abx + r * vy - q * vz
             dv_by = aby + p * vz - r * vx
             vxy_sq = xp.maximum(vx * vx + vy * vy, 0.25)
@@ -639,9 +659,10 @@ class LightweightFlight6DoF:
 
             d = xp.empty_like(state)
             d[:, 0:3] = vel
-            d[:, 3] = fwx / m
-            d[:, 4] = fwy / m - self.g
-            d[:, 5] = fwz / m
+            gyc = (1.0 - m_over_my_arr) * self.g * r11 if self.enable_added_mass else 0.0
+            d[:, 3] = (r00 * (fbx / m) + r01 * (fby * inv_my_arr) + r02 * (fbz / m) + r01 * gyc) if self.enable_added_mass else (fwx / m)
+            d[:, 4] = (r10 * (fbx / m) + r11 * (fby * inv_my_arr) + r12 * (fbz / m) - self.g + r11 * gyc) if self.enable_added_mass else (fwy / m - self.g)
+            d[:, 5] = (r20 * (fbx / m) + r21 * (fby * inv_my_arr) + r22 * (fbz / m) + r21 * gyc) if self.enable_added_mass else (fwz / m)
             d[:, 6] = dqw
             d[:, 7] = dqx
             d[:, 8] = dqy
@@ -686,6 +707,7 @@ class LightweightFlight6DoF:
                         out_y[di], out_t[di], out_max_alt[di], out_max_roll[di], out_steady[di], out_ld_sum[di], out_skim[di], out_tot[di], out_land[di], out_crash[di], out_div[di] = y[~active], flight_t[~active], max_alt[~active], max_roll[~active], steady_steps[~active], steady_ld_sum[~active], skim_steps[~active], total_steps[~active], landed[~active], crashed[~active], diverged[~active]
                 k = active
                 orig_idx, y, base_wind, gust_amp, gust_s1, gust_s2, gust_state, roll_gust_state, zero_roll_gust = orig_idx[k], y[k], base_wind[k], gust_amp[k], gust_s1[k], gust_s2[k], gust_state[k], roll_gust_state[k], zero_roll_gust[k]
+                inv_my_arr, m_over_my_arr = inv_my_arr[k], m_over_my_arr[k]
                 m, s_ref, c_ref, b_ref, cl0, cl_alpha, cm0, cm_alpha, cd0, induced_k, cl_max, a_stall, cl_roll0, cn_yaw0, polhamus_kv, polhamus_cm_arr = m[k], s_ref[k], c_ref[k], b_ref[k], cl0[k], cl_alpha[k], cm0[k], cm_alpha[k], cd0[k], induced_k[k], cl_max[k], a_stall[k], cl_roll0[k], cn_yaw0[k], polhamus_kv[k], polhamus_cm_arr[k]
                 cm_q_arr, cm_adot_arr, cl_p_arr, cn_r_arr, ref_speed_arr, cd0_re_exp_arr, has_cd0_comp_arr, cd0_lam_arr, cd0_rf_arr, cd0_const_arr, cl_beta, cn_beta, cy_beta, I_mat, I_inv, inv_stall_span, x_ac_rel, sm_post, lam_dt_coeff_arr = cm_q_arr[k], cm_adot_arr[k], cl_p_arr[k], cn_r_arr[k], ref_speed_arr[k], cd0_re_exp_arr[k], has_cd0_comp_arr[k], cd0_lam_arr[k], cd0_rf_arr[k], cd0_const_arr[k], cl_beta[k], cn_beta[k], cy_beta[k], I_mat[k], I_inv[k], inv_stall_span[k], x_ac_rel[k], sm_post[k], lam_dt_coeff_arr[k]
                 flight_t, max_alt, max_roll, steady_steps, steady_ld_sum, skim_steps, total_steps, active, landed, crashed, diverged = flight_t[k], max_alt[k], max_roll[k], steady_steps[k], steady_ld_sum[k], skim_steps[k], total_steps[k], active[k], landed[k], crashed[k], diverged[k]
@@ -830,6 +852,7 @@ class LightweightFlight6DoF:
                 I_mat_np=I_mat_np, I_inv_np=I_inv_np, y0_np=y0_np,
                 winds=winds, gusts=gusts, alts=alts, rolls=rolls,
                 gs1_np=gs1_np, gs2_np=gs2_np, gst_np=gst_np, rg_np=rg_np, noise_np=noise_np,
+                enable_added_mass=self.enable_added_mass,
             )
             if c99_out is not None:
                 out_f, out_i = c99_out
@@ -854,7 +877,10 @@ class LightweightFlight6DoF:
         noise_list = noise_np.tolist() if noise_np is not None else None
         for i in range(B):
             pol, Im, Ii = polars[i], I_mat_np[i], I_inv_np[i]
-            inv_m, s_ref, c_ref, b_ref = 1.0 / max(float(masses_kg[i]), 1e-4), float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m)
+            m_i = max(float(masses_kg[i]), 1e-4)
+            inv_m, s_ref, c_ref, b_ref = 1.0 / m_i, float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m)
+            inv_my = 1.0 / (m_i + (compute_low_ar_added_mass_inertia(rho, s_ref, c_ref, b_ref)[0] if self.enable_added_mass else 0.0))
+            m_over_my = m_i * inv_my
             cl0, cl_a, cd0, ind_k, cm0, cm_a, cl_mx, a_st = float(pol.cl0), float(pol.cl_alpha), float(pol.cd0), float(pol.induced_k), float(pol.cm0), float(pol.cm_alpha), float(pol.cl_max), math.radians(float(pol.stall_alpha_deg))
             cl_mx_nan = isnan(cl_mx)
             cl_cap = cl_mx if cl_mx_nan else (0.0 if cl_mx < 0.0 else cl_mx)
@@ -971,7 +997,7 @@ class LightweightFlight6DoF:
                 fbz = q_s * (-cd * vhz + cy_s * sz)
                 p_hat, y_hat, pt_hat = (sp + rg) * half_b * inv_s, sq * half_b * inv_s, sr * half_c * inv_s
                 if mov:
-                    ad_r = (-vx * (fby * inv_m - r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2)
+                    ad_r = (-vx * (fby * inv_my - m_over_my * r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2)
                     ad_c = (-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * half_c * inv_s
                 else:
                     ad_c = 0.0
@@ -984,9 +1010,9 @@ class LightweightFlight6DoF:
                 rz = q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ad_c) - (sp * hy - sq * hx)
                 return (
                     svx, svy, svz,
-                    (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
-                    (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
-                    (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
+                    (r00 * fbx * inv_m + r01 * fby * inv_my + r02 * fbz * inv_m + r01 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
+                    (r10 * fbx * inv_m + r11 * fby * inv_my + r12 * fbz * inv_m - g + r11 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
+                    (r20 * fbx * inv_m + r21 * fby * inv_my + r22 * fbz * inv_m + r21 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
                     0.5 * (-nx * sp - ny * sq - nz * sr),
                     0.5 * (nw * sp + ny * sr - nz * sq),
                     0.5 * (nw * sq - nx * sr + nz * sp),

@@ -55,6 +55,7 @@ typedef struct {
     double x_ac_pcm, cm_pl_c, half_rho_s, half_b, half_c, stiff_k;
     double im00, im01, im02, im10, im11, im12, im20, im21, im22;
     double ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22;
+    double inv_my, m_over_my;
     int cl_mx_nan;
     int has_cd0_c;
 } TrajParams;
@@ -175,7 +176,7 @@ static inline void deriv_scalar(
     if (mov) {
         double denom = (vxy2 < 0.25) ? 0.25 : vxy2;
         double ad_r = (
-            -vx * (fby * tp->inv_m - r11 * g + sp * vz - sr * vx)
+            -vx * (fby * tp->inv_my - tp->m_over_my * r11 * g + sp * vz - sr * vx)
             + vy * (fbx * tp->inv_m - r10 * g + sr * vy - sq * vz)
         ) / denom;
         ad_c = clamp_d(ad_r, -25.0, 25.0) * tp->half_c * inv_s;
@@ -194,9 +195,10 @@ static inline void deriv_scalar(
     k_out[0] = svx;
     k_out[1] = svy;
     k_out[2] = svz;
-    k_out[3] = (r00 * fbx + r01 * fby + r02 * fbz) * tp->inv_m;
-    k_out[4] = (r10 * fbx + r11 * fby + r12 * fbz) * tp->inv_m - g;
-    k_out[5] = (r20 * fbx + r21 * fby + r22 * fbz) * tp->inv_m;
+    double gyc = (1.0 - tp->m_over_my) * g * r11;
+    k_out[3] = (tp->inv_my != tp->inv_m) ? (r00 * fbx * tp->inv_m + r01 * fby * tp->inv_my + r02 * fbz * tp->inv_m + r01 * gyc) : (r00 * fbx + r01 * fby + r02 * fbz) * tp->inv_m;
+    k_out[4] = (tp->inv_my != tp->inv_m) ? (r10 * fbx * tp->inv_m + r11 * fby * tp->inv_my + r12 * fbz * tp->inv_m - g + r11 * gyc) : (r10 * fbx + r11 * fby + r12 * fbz) * tp->inv_m - g;
+    k_out[5] = (tp->inv_my != tp->inv_m) ? (r20 * fbx * tp->inv_m + r21 * fby * tp->inv_my + r22 * fbz * tp->inv_m + r21 * gyc) : (r20 * fbx + r21 * fby + r22 * fbz) * tp->inv_m;
     k_out[6] = 0.5 * (-nx * sp - ny * sq - nz * sr);
     k_out[7] = 0.5 * (nw * sp + ny * sr - nz * sq);
     k_out[8] = 0.5 * (nw * sq - nx * sr + nz * sp);
@@ -227,7 +229,7 @@ MILCY_EXPORT void simulate_batch_rk4_c99(
     const double d_c2 = (1.0 - sqrt(3.0)) / sqrt(2.0);
 
     for (int i = 0; i < B; ++i) {
-        const double *pr = params_flat + (size_t)i * 54;
+        const double *pr = params_flat + (size_t)i * 56;
         const int32_t *fl = flags_flat + (size_t)i * 2;
         TrajParams tp;
         tp.inv_m = pr[0]; tp.s_ref = pr[1]; tp.c_ref = pr[2]; tp.b_ref = pr[3];
@@ -248,6 +250,7 @@ MILCY_EXPORT void simulate_batch_rk4_c99(
         tp.ii00 = pr[45]; tp.ii01 = pr[46]; tp.ii02 = pr[47];
         tp.ii10 = pr[48]; tp.ii11 = pr[49]; tp.ii12 = pr[50];
         tp.ii20 = pr[51]; tp.ii21 = pr[52]; tp.ii22 = pr[53];
+        tp.inv_my = pr[54]; tp.m_over_my = pr[55];
         tp.cl_mx_nan = (int)fl[0];
         tp.has_cd0_c = (int)fl[1];
 
@@ -532,6 +535,7 @@ def run_c99_scalar_batch(
     rg_np: np.ndarray,
     noise_np: Optional[np.ndarray],
     compiler: Optional[str] = None,
+    enable_added_mass: bool = False,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Execute the batch of scalar RK4 trajectories in C99; returns (out_f, out_i) or None if unavailable."""
     lib = get_c99_rk4_kernel(compiler=compiler)
@@ -539,14 +543,17 @@ def run_c99_scalar_batch(
         return None
 
     isfinite, isnan, fabs, sqrt = math.isfinite, math.isnan, math.fabs, math.sqrt
-    params = np.empty((B, 54), dtype=np.float64)
+    params = np.empty((B, 56), dtype=np.float64)
     flags = np.empty((B, 2), dtype=np.int32)
     gust_arr = np.empty((B, 14), dtype=np.float64)
 
+    from milcy.aero.flight_6dof import _resolve_cd0_components, compute_low_ar_added_mass_inertia
     for i in range(B):
         pol, Im, Ii = polars[i], I_mat_np[i], I_inv_np[i]
-        inv_m = 1.0 / max(float(masses_kg[i]), 1e-4)
-        s_ref, c_ref, b_ref = float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m)
+        m_i = max(float(masses_kg[i]), 1e-4)
+        inv_m, s_ref, c_ref, b_ref = 1.0 / m_i, float(pol.ref_area_m2), float(pol.ref_chord_m), float(pol.ref_span_m)
+        inv_my = 1.0 / (m_i + (compute_low_ar_added_mass_inertia(rho, s_ref, c_ref, b_ref)[0] if enable_added_mass else 0.0))
+        m_over_my = m_i * inv_my
         cl0, cl_a, cd0, ind_k = float(pol.cl0), float(pol.cl_alpha), float(pol.cd0), float(pol.induced_k)
         cm0, cm_a, cl_mx = float(pol.cm0), float(pol.cm_alpha), float(pol.cl_max)
         a_st = math.radians(float(pol.stall_alpha_deg))
@@ -559,7 +566,6 @@ def run_c99_scalar_batch(
         pcm = float(getattr(pol, "polhamus_cm_coeff", 0.08))
         ref_v = max(float(getattr(pol, "ref_speed_mps", 8.0)), 1.5)
         cd0_e = float(getattr(pol, "cd0_re_exp", 0.35))
-        from milcy.aero.flight_6dof import _resolve_cd0_components
 
         has_cd0_c, cd0_l, cd0_rf, cd0_co = _resolve_cd0_components(pol)
         cl_p = float(getattr(pol, "cl_p", -0.50))
@@ -602,7 +608,7 @@ def run_c99_scalar_batch(
             cl_p, cm_q, cm_ad, cn_r, cl_b, cn_b, cy_b, cl_r0, cn_y0,
             x_ac_pcm, cm_pl_c, half_rho_s, half_b, half_c, stiff_k,
             im00, im01, im02, im10, im11, im12, im20, im21, im22,
-            ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22,
+            ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22, inv_my, m_over_my,
         )
         flags[i, 0] = 1 if cl_mx_nan else 0
         flags[i, 1] = 1 if has_cd0_c else 0
