@@ -163,6 +163,22 @@ python tools/run_paper_benchmarks.py \
 - 同定パラメータ: `polhamus_kv = 1.2034`、`cd0_form_offset = 0.0081`、`oswald_efficiency_cap = 0.5706`、`x_ac_shift_c = +0.0248`。
 - **交差検証と外挿限界（Honest Disclosure）**: `fit_parsimonious_cfd_calibration` の既定交差検証は Leave-One-Airframe-Out（LOAO、7 機体で 7-fold Group CV）である。一方、低 AR 領域全体をホールドアウトする Leave-Regime-Out 検証では $C_m$ 符号一致率が **50%**（3/6 符号反転）、$C_m$ RMSE が `+64%`（`0.00820`）へ悪化するため、未学習の AR 領域・形状レジームへの外挿時には $C_m$ バイアスに注意を要する。
 
+#### 5.3.1 外部レビュー 70 ケース OpenFOAM CFD 検証・感度・数値不確かさ予算（Issue `#87`, HEAD `320ad8f`）
+外部ランナーでリポジトリ無改変のまま実施した **70 ケース一括検証**（Debian OpenFOAM 1912.200626 `snappyHexMesh`→`simpleFoam`, `kOmegaSSTLM`, CSG-union, 失敗 0 件, 150↔200 収束判定 63/70；係数積分・$y^+$ 算出は OpenFOAM-12 `foamPostProcess` で代替し重複 4 点で $|\Delta C_L|\le 0.0007, |\Delta C_D|\le 0.0002, |\Delta C_m|\le 0.0002$ を確認）の統合結果:
+- **速度×迎え角 直交計画と $Re$ 指数同定（`[4-3]`, 30 ケース: 2 機体 × $U\in\{6,8,10\}$ × $lpha\in\{0,3,6,9,12\}^\circ$）**:
+  - プール非線形同定により **`cd0_re_exp = 0.343 ± 0.203`（95% CI）** を得た。現行 `cd0_re_exp = 0.35` は CI 内（`0.07σ`）で裏付けられた一方、$Re$ 比が 1.67 倍にとどまるため信頼区間は広く「精密同定」ではない。
+  - 迎え角ホールドアウト（学習 $lpha\in\{0,3,9\}^\circ 	o$ 予測 $lpha\in\{6,12\}^\circ$, $n=12$）: $C_L$ RMSE `0.0118`、$C_D$ RMSE `0.00187`、$C_m$ RMSE `0.00106`。
+- **失速ポーラー（`[2-1]`, 33 ケース: 3 機体 × $U=8	ext{ m/s}$, $lpha=0	ext{–}24^\circ$ 2°刻み）**:
+  - 3 機体とも $lpha \le 14^\circ$ までは線形揚力勾配（`balanced 0.0320/°`, `dart 0.0359/°`, `wide 0.0296/°`）がほぼ維持される。一方、定常 SIMPLE は高迎え角で剥離を捉えられず収束も崩壊する（`dart ≥ 18°`, `wide ≥ 22°`, `balanced = 24°`）ため、高 $lpha$ 失速域の物理同定には非定常 `pimpleFoam` が必須である。
+- **入口乱流強度 Tu・領域サイズ感度（`[4-4]`, `balanced`, $U=8	ext{ m/s}, lpha=6^\circ$）**:
+  - `Tu = 0.1%`: $\Delta C_L = -0.54\%, \Delta C_D = -1.05\%$、`Tu = 0.5%`: $\Delta C_L = -0.46\%, \Delta C_D = -0.86\%$（概ね 1% 以内）。
+  - `Tu = 3.0%`: $\Delta C_L = +0.01\%, \Delta C_D = \mathbf{+5.31\%}$（$C_m$ 差 `+0.0002`）となり 1% 基準を超過するため、入口乱流強度不確かさとして誤差予算へ計上する。
+  - 領域 2 倍化（$\Delta C_L = -2.39\%, \Delta C_D = -13.5\%$）はベース格子粗化（L5 相当）と交絡しており、単独領域感度ではなく複合感度として扱う。
+- **L4/L5/L6/L7 格子収束・$y^+$ と校正数値不確かさ予算 $u_{	ext{num}}$（`[4-2]`）**:
+  - `balanced`（$U=8	ext{ m/s}, lpha=6^\circ$）の 4 水準: L4（110,080 セル, $y^+_{	ext{avg}}=28.9$）、L5（131,507 セル, $y^+_{	ext{avg}}=19.8$）、L6（343,677 セル, $y^+_{	ext{avg}}=1.27$）、**L7（1,155,260 セル, $y^+_{	ext{avg}}=0.506, y^+_{\max}=20.4, C_L=0.1597, C_D=0.02946, C_m=0.00068$）**。
+  - L5→L6→L7 Richardson GCI は参考値として $C_L pprox 0.14\%, C_D pprox 1.24\%$（外挿 $C_D=0.02975$）、L6→L7 実測差は $\Delta C_L = +0.68\%, \Delta C_D = +4.4\%$。L7 でも $y^+_{\max}\le 1$ および厳格 `checkMesh`（`0/70`）は未達であるため、L6 校正の数値不確かさ **$u_{	ext{num}}$（$C_L$: 0.1–0.7%、$C_D$: 1.2–4.4%、$C_m$: ±0.0006 級）**を校正誤差予算に明示伝播する。
+- **未実施項目（誠実な開示）**: 強制振動動的メッシュによる $C_{m_q}$ 同定（`[2-2]`）、単一 OpenFOAM バイナリでの §5.1〜5.5 一括再生成（`[4-5]`）、Zenodo DOI アーカイブ保存（`[7-2]`）は未実施。
+
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
 現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `eb1fc47`）上で再実行した **20 シード（42–61）・1,000 反復（平均 992〜1,006 評価）・`duration_s = 6.0`** の大規模多シード比較・アブレーション実測結果（Issue `#81`、全 100 ラン失敗 0 件。先行する中規模 20 シード × 250 反復結果は同 Issue コメントに記録）:
 
@@ -186,6 +202,17 @@ python tools/run_paper_benchmarks.py \
     - `16x8` vs `20x10`: $\max|\Delta C_L| = 0.00323$、$\max|\Delta C_D| = 0.00062$、$\max|\Delta C_m| = 0.00207$、$\max|\Delta \text{SM}| = 0.0298$、$\max|\Delta D| = 3.846\text{ m}$。
     - `20x10` vs `24x12`: $\max|\Delta C_L| = 0.00290$、$\max|\Delta C_D| = 0.00055$、$\max|\Delta C_m| = 0.00045$、$\max|\Delta \text{SM}| = 0.0076$、$\max|\Delta D| = 0.824\text{ m}$（平均 $0.175\text{ m}$）まで縮小し、`12x6` 基準と `24x12` 基準の差は $\max|\Delta C_L| = 0.01312, \max|\Delta C_m| = 0.00188, \max|\Delta \text{SM}| = 0.0155, \max|\Delta D| = 0.759\text{ m}$ に収まる。
 - **大規模アブレーション注記**: 本 20 シード × 1,000 反復でも `no_surrogate`（QD $20.950$）・`no_perturbation`（QD $20.804$）・`no_mcts`（QD $20.638$）は `full_milcy`（QD $20.576$）と統計的に同等であり、Coverage も各アブレーションが `full_milcy`（$0.143$）を上回る（$0.146$〜$0.155$）。中規模 250 反復（QD: full $8.670$, no_surrogate $9.621$, no_perturbation $8.977$, no_mcts $8.758$, random $5.398$）から大規模では QD が約 2.4 倍に伸長し順位はほぼ維持されたが、成分寄与の分離には至っていない。2,000 評価・`trim_iterations=15` 有効化・20〜30 シード拡張の追加検証は GitHub Issue `#81` にて継続追跡中である。
+
+#### 5.4.1 現行 HEAD クリーンツリー再ベンチマーク・2,000 反復予算拡張・`strict_v2` 追検証（Issue `#147`）
+PR `#144` 校正反映後の現行コード（`--require-clean-tree`, `git_dirty=False`, Python 3.13.5 / numpy 2.1.3 / scipy 1.15.2 / PyYAML 6.0.2）上で実施した外部レビュー再実行結果:
+- **20 シード × 1,000 反復（HEAD `15f654f`, 全 100 ラン・失敗 0 件）**:
+  - `full_milcy`: Best `0.903 ± 0.026`、QD `15.182 ± 1.304`、Coverage `0.122`、Robustness `0.600 ± 0.091`。
+  - `random_search`: Best `0.736 ± 0.066`、QD `6.944 ± 0.790`（`full_milcy` が Best/QD とも Holm $p < 10^{-4}$, Cliff's $\delta = +0.995 / +1.000$ で約 2.2 倍の QD 優位）。
+  - アブレーション（`no_surrogate` QD `14.361`、`no_perturbation` QD `15.354`、`no_mcts` QD `15.658`）はいずれも Holm $p = 1.0000$（対応 Wilcoxon $p = 0.114	ext{–}0.728$）で統計的有意差は未達。
+- **10 シード × 2,000 反復 予算拡張（HEAD `ec9b181`, 全 50 ラン・失敗 0 件）**:
+  - `full_milcy`: Best `0.919 ± 0.016`、QD `18.664 ± 1.207` vs `random_search`: Best `0.759 ± 0.065`、QD `9.652 ± 0.826`（QD 約 1.9 倍、Holm $p = 0.0029$, Cliff's $\delta = +1.000$）。
+  - 3 アブレーション（`no_surrogate` QD `18.119`, `no_perturbation` QD `18.555`, `no_mcts` QD `18.971`）は **2,000 反復でも全指標で Holm $p = 1.0000$** であり、サロゲート・摂動・MCTS 個別寄与の主張は格下げし、「MAP-Elites + SAIL 全体としての対ランダム探索優位（QD 約 1.9〜2.2 倍）」に限定して主張する。
+- **`strict_v2` 追検証（HEAD `ec9b181`, PR `#156`/`#157` 適用前時点）**: `random_search` の Tier-0 通過率は `21.5–23.5%` だが飛行スコアはほぼ 0（Best `0.004–0.110`）、`full_milcy` は `bootstrap_count=50` でも枯渇（`evals=0`）したため、後続の PR `#156`・`#157` にて `strict_v2` フォールバックと 4-valent ガセット制約修正が追加されている。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
 `ISS-801`（4-Valent 剛体ガセット無切断、`allow_elevon_slit = False`）および `ISS-802`（純粋 A4 80g/m²・`nose_ballast_g = 0.0`）適用後の新参照 2 機体（`ref_classic_dart`, `ref_balanced_glider`）について、OpenFOAM v1912（`blockMesh` → `snappyHexMesh` → `checkMesh` → `simpleFoam`, `kOmegaSSTLM`, `endTime = 300`, $U = 8.0\text{ m/s}$, $\alpha \in \{4^\circ, 8^\circ\}$）を実機実行し、同一ジオメトリ・条件での校正済み VLM 予測と比較した（全 4 ケース収束）。
