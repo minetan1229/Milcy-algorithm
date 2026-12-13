@@ -156,7 +156,7 @@ def _collect_candidates(n_designs: int, seed: int, strict_v2: bool = False) -> L
         attempts += 1
         cfg = mutate_parametric_config(base_cfg, rng=rng, strict_v2=strict_v2)
         cand = adapter.compile_candidate(cfg, candidate_id=f"ens_{attempts:03d}")
-        if cand.tier0_valid:
+        if bool(cand.metadata.get("tier0_valid", False)):
             cands.append(cand)
     return cands
 

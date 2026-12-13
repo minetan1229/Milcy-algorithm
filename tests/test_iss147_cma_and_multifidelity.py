@@ -64,6 +64,7 @@ def test_cma_baselines_under_strict_v2() -> None:
         strict_budget=True,
         strict_v2=True,
     )
+    assert rep["strict_v2"] is True
     for v in ("cma_es", "cma_me"):
         r = rep["runs"][v][0]
         assert r["total_evaluations"] == 12.0

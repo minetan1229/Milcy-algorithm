@@ -935,6 +935,7 @@ def run_paper_benchmarks(
         "grid_ranges": [list(r) for r in ref_archive.ranges],
         "budget_mode": budget_mode,
         "eval_budget": int(eval_budget) if eval_budget is not None else None,
+        "strict_v2": bool(strict_v2),
         "iterations": int(iterations),
         "bootstrap_count": int(bootstrap_count),
         "mcts_iterations": int(mcts_iterations),
@@ -1116,6 +1117,7 @@ def run_paper_benchmarks(
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "budget_mode": budget_mode,
         "eval_budget": int(eval_budget) if eval_budget is not None else None,
+        "strict_v2": bool(strict_v2),
         "metric_hierarchy": {
             "primary": ["qd_score", "best_score"],
             "secondary": ["coverage", "top_robustness_score"],
@@ -1150,7 +1152,7 @@ def run_paper_benchmarks(
             (
                 f"Commit: `{report['git_commit']}` | CFD Calibration: `{report['cfd_calibration_version']}` "
                 f"| Seeds: {list(seeds)} | "f"{('Eval Budget: ' + str(eval_budget) + ' (bootstrap-inclusive)') if eval_budget is not None else ('Iterations: ' + str(iterations))} "f"| Duration: {duration_s}s "
-                f"| Batch: {batch_size} | MCTS: {mcts_iterations} | Grid: {report['grid_bins']}"
+                f"| Batch: {batch_size} | MCTS: {mcts_iterations} | Strict v2: {bool(strict_v2)} | Grid: {report['grid_bins']}"
             ),
             "",
             "## Variant Comparison (Stage 2 + Stage 4 Robustness)",
