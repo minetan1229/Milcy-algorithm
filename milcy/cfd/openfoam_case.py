@@ -39,6 +39,13 @@ def generate_openfoam_case(
     turbulence_model: str = "kOmegaSST",
     n_surface_layers: Optional[int] = None,
     surface_refinement_level: int = 6,
+    turbulence_intensity: float = 0.01,
+    domain_scale: float = 1.0,
+    block_mesh_scale: float = 1.0,
+    compensate_block_mesh: bool = True,
+    edge_refinement_level: Optional[int] = None,
+    forced_pitch_amplitude_deg: float = 0.0,
+    forced_pitch_freq_hz: float = 2.0,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -57,6 +64,16 @@ def generate_openfoam_case(
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
     if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 8):
         raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 8]")
+    for _name, _val in (("turbulence_intensity", turbulence_intensity), ("domain_scale", domain_scale), ("block_mesh_scale", block_mesh_scale), ("forced_pitch_freq_hz", forced_pitch_freq_hz)):
+        if isinstance(_val, bool) or not (math.isfinite(float(_val)) and float(_val) > 0.0):
+            raise ValueError(f"Invalid {_name}={_val!r}: must be finite and > 0")
+    if isinstance(forced_pitch_amplitude_deg, bool) or not (math.isfinite(float(forced_pitch_amplitude_deg)) and float(forced_pitch_amplitude_deg) >= 0.0):
+        raise ValueError(f"Invalid forced_pitch_amplitude_deg={forced_pitch_amplitude_deg!r}: must be finite and >= 0")
+    if float(forced_pitch_amplitude_deg) > 0.0 and solver != "pimpleFoam":
+        raise ValueError("Forced pitch oscillation requires solver='pimpleFoam'")
+    eff_edge_lvl = surface_refinement_level if edge_refinement_level is None else int(edge_refinement_level)
+    if isinstance(edge_refinement_level, bool) or not (4 <= eff_edge_lvl <= 9):
+        raise ValueError(f"Invalid edge_refinement_level={edge_refinement_level!r}: must be an integer in [4, 9]")
 
     src_stl = Path(stl_path)
     if not src_stl.exists():
@@ -87,18 +104,23 @@ def generate_openfoam_case(
     l_mag = max(math.sqrt(lx * lx + ly * ly + lz * lz), 1.0e-9)
     lift_dir = (lx / l_mag, ly / l_mag, lz / l_mag)
 
-    # Turbulence inflow estimates (I = 1%, length scale = 0.05 * c_ref)
-    ti = 0.01
+    # Turbulence inflow estimates (length scale = 0.05 * c_ref)
+    ti = float(turbulence_intensity)
     k_in = max(1.5 * (speed_mps * ti) ** 2, 1.0e-5)
     l_turb = max(0.05 * ref_chord_m, 1.0e-3)
     omega_in = max(math.sqrt(k_in) / (0.09 ** 0.25 * l_turb), 1.0)
 
-    # Wind-tunnel domain scaled to reference chord
+    # Wind-tunnel domain scaled to reference chord * domain_scale
     c = max(float(ref_chord_m), 0.10)
-    xmin, xmax = cg_m[0] - 12.0 * c, cg_m[0] + 8.0 * c
-    ymin, ymax = cg_m[1] - 6.0 * c, cg_m[1] + 6.0 * c
-    zmin, zmax = cg_m[2] - 6.0 * c, cg_m[2] + 6.0 * c
-    loc_in_mesh = (cg_m[0] + 5.5 * c, cg_m[1] + 4.0 * c, cg_m[2] + 4.0 * c)
+    ds = float(domain_scale)
+    xmin, xmax = cg_m[0] - 12.0 * c * ds, cg_m[0] + 8.0 * c * ds
+    ymin, ymax = cg_m[1] - 6.0 * c * ds, cg_m[1] + 6.0 * c * ds
+    zmin, zmax = cg_m[2] - 6.0 * c * ds, cg_m[2] + 6.0 * c * ds
+    loc_in_mesh = (cg_m[0] + 5.5 * c * ds, cg_m[1] + 4.0 * c * ds, cg_m[2] + 4.0 * c * ds)
+    bm_mult = float(block_mesh_scale) * (ds if compensate_block_mesh else 1.0)
+    nx_bm, ny_bm, nz_bm = max(16, int(round(48 * bm_mult))), max(12, int(round(32 * bm_mult))), max(12, int(round(32 * bm_mult)))
+    has_dyn_pitch = float(forced_pitch_amplitude_deg) > 0.0
+    airframe_u_bc = "movingWallVelocity;\n        value           uniform (0 0 0)" if has_dyn_pitch else "noSlip"
 
     # 1. 0/U, 0/p, 0/k, 0/omega, 0/nut
     (root / "0" / "U").write_text(
@@ -120,7 +142,7 @@ boundaryField
     }}
     airframe
     {{
-        type            noSlip;
+        type            {airframe_u_bc};
     }}
 }}
 """,
@@ -293,6 +315,31 @@ boundaryField
             encoding="utf-8",
         )
 
+    if has_dyn_pitch:
+        amp_rad = math.radians(float(forced_pitch_amplitude_deg))
+        omega_pitch = 2.0 * math.pi * float(forced_pitch_freq_hz)
+        (root / "constant" / "dynamicMeshDict").write_text(
+            f"""FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      dynamicMeshDict;
+}}
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+motionSolver    solidBody;
+solidBodyMotionFunction oscillatingRotatingMotion;
+oscillatingRotatingMotionCoeffs
+{{
+    origin      ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
+    amplitude   (0 0 {amp_rad:.8f});
+    omega       {omega_pitch:.8f};
+}}
+""",
+            encoding="utf-8",
+        )
+
     (root / "constant" / "turbulenceProperties").write_text(
         f"""FoamFile
 {{
@@ -335,7 +382,7 @@ vertices
 );
 blocks
 (
-    hex (0 1 2 3 4 5 6 7) (48 32 32) simpleGrading (1 1 1)
+    hex (0 1 2 3 4 5 6 7) ({nx_bm} {ny_bm} {nz_bm}) simpleGrading (1 1 1)
 );
 boundary
 (
@@ -415,7 +462,7 @@ castellatedMeshControls
     (
         {{
             file "airframe.eMesh";
-            level {surface_refinement_level};
+            level {eff_edge_lvl};
         }}
     );
     refinementSurfaces
@@ -632,7 +679,7 @@ PIMPLE
     nOuterCorrectors 2;
     nCorrectors      2;
     nNonOrthogonalCorrectors 1;
-}
+__DYN_PIMPLE__}
 relaxationFactors
 {
     equations
@@ -646,7 +693,7 @@ relaxationFactors
         "(ReThetat|gammaInt)Final" 1.0;
     }
 }
-""",
+""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else ""),
         encoding="utf-8",
     )
 
