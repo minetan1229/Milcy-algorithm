@@ -307,7 +307,7 @@ def _run_random_search(
     """Uniform random-search baseline over the declared search box under identical archive and evaluation counting."""
     t0 = time.perf_counter()
     rng = random.Random(seed)
-    adapter = OrigamiAdapter(strict_v2=bool(strict_v2))
+    adapter = (OrigamiAdapter(strict_v2=True) if strict_v2 else OrigamiAdapter())
     archive = _make_archive()
     bench_proxy = _CountingBenchmarkProxy(eval_benchmark, max_evaluations=eval_budget)
     proposals = 0
@@ -398,7 +398,7 @@ def _run_variant(
         perturbation_weight=train_pert,
     )
     train_bench = _CountingBenchmarkProxy(train_bench_raw, max_evaluations=eval_budget)
-    adapter_proxy = _CountingAdapterProxy(OrigamiAdapter(strict_v2=bool(strict_v2)))
+    adapter_proxy = _CountingAdapterProxy((OrigamiAdapter(strict_v2=True) if strict_v2 else OrigamiAdapter()))
     archive = _make_archive()
     engine = MAPElitesEngine(
         archive=archive,
@@ -598,7 +598,7 @@ def run_paper_benchmarks(
 
     eval_bench = DeterministicFlightBenchmark(duration_s=duration_s, dt=0.002, device="cpu", perturbation_weight=0.25)
     robustness_eval = RobustnessEvaluator(benchmark=eval_bench, duration_s=duration_s, dt=0.002, device="cpu")
-    adapter = OrigamiAdapter(strict_v2=bool(strict_v2))
+    adapter = (OrigamiAdapter(strict_v2=True) if strict_v2 else OrigamiAdapter())
 
     ref_results: Dict[str, Dict[str, float]] = {}
     for name, cfg in reference_hand_designs().items():
