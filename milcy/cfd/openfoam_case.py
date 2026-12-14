@@ -46,6 +46,9 @@ def generate_openfoam_case(
     edge_refinement_level: Optional[int] = None,
     forced_pitch_amplitude_deg: float = 0.0,
     forced_pitch_freq_hz: float = 2.0,
+    openfoam_flavor: str = "esi",
+    max_co: float = 1.0,
+    max_delta_t: float = 0.0005,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -64,7 +67,10 @@ def generate_openfoam_case(
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
     if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 8):
         raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 8]")
-    for _name, _val in (("turbulence_intensity", turbulence_intensity), ("domain_scale", domain_scale), ("block_mesh_scale", block_mesh_scale), ("forced_pitch_freq_hz", forced_pitch_freq_hz)):
+    if openfoam_flavor not in ("esi", "foundation12"):
+        raise ValueError(f"Unsupported openfoam_flavor='{openfoam_flavor}'. Use 'esi' or 'foundation12'.")
+    is_of12 = openfoam_flavor == "foundation12"
+    for _name, _val in (("turbulence_intensity", turbulence_intensity), ("domain_scale", domain_scale), ("block_mesh_scale", block_mesh_scale), ("forced_pitch_freq_hz", forced_pitch_freq_hz), ("max_co", max_co), ("max_delta_t", max_delta_t)):
         if isinstance(_val, bool) or not (math.isfinite(float(_val)) and float(_val) > 0.0):
             raise ValueError(f"Invalid {_name}={_val!r}: must be finite and > 0")
     if isinstance(forced_pitch_amplitude_deg, bool) or not (math.isfinite(float(forced_pitch_amplitude_deg)) and float(forced_pitch_amplitude_deg) >= 0.0):
@@ -259,16 +265,16 @@ boundaryField
         encoding="utf-8",
     )
 
-    # 2. constant/transportProperties & constant/turbulenceProperties
-    (root / "constant" / "transportProperties").write_text(
+    # 2. constant/transportProperties (ESI) or constant/physicalProperties (Foundation OF12)
+    (root / "constant" / ("physicalProperties" if is_of12 else "transportProperties")).write_text(
         f"""FoamFile
 {{
     version     2.0;
     format      ascii;
     class       dictionary;
-    object      transportProperties;
+    object      {"physicalProperties" if is_of12 else "transportProperties"};
 }}
-transportModel  Newtonian;
+{"viscosityModel  constant;" if is_of12 else "transportModel  Newtonian;"}
 nu              [0 2 -1 0 0 0 0] {nu_m2_s:.6e};
 """,
         encoding="utf-8",
@@ -340,18 +346,18 @@ oscillatingRotatingMotionCoeffs
             encoding="utf-8",
         )
 
-    (root / "constant" / "turbulenceProperties").write_text(
+    (root / "constant" / ("momentumTransport" if is_of12 else "turbulenceProperties")).write_text(
         f"""FoamFile
 {{
     version     2.0;
     format      ascii;
     class       dictionary;
-    object      turbulenceProperties;
+    object      {"momentumTransport" if is_of12 else "turbulenceProperties"};
 }}
 simulationType  RAS;
 RAS
 {{
-    RASModel        {turbulence_model};
+    {"model" if is_of12 else "RASModel"}        {turbulence_model};
     turbulence      on;
     printCoeffs     on;
 }}
@@ -404,9 +410,23 @@ boundary
         encoding="utf-8",
     )
 
-    # 3b. system/surfaceFeatureExtractDict (preserves sharp paper-airplane leading/trailing edges)
-    (root / "system" / "surfaceFeatureExtractDict").write_text(
+    # 3b. system/surfaceFeatureExtractDict (ESI) or system/surfaceFeaturesDict (Foundation OF12)
+    (root / "system" / ("surfaceFeaturesDict" if is_of12 else "surfaceFeatureExtractDict")).write_text(
         """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      surfaceFeaturesDict;
+}
+surfaces        ("airframe.stl");
+includedAngle   150;
+subsetFeatures
+{
+    nonManifoldEdges no;
+    openEdges       yes;
+}
+""" if is_of12 else """FoamFile
 {
     version     2.0;
     format      ascii;
@@ -427,6 +447,7 @@ airframe.stl
     )
 
     # 4. system/snappyHexMeshDict
+    airframe_geom_line = 'file "airframe.stl";' if is_of12 else "name airframe;"
     (root / "system" / "snappyHexMeshDict").write_text(
         f"""FoamFile
 {{
@@ -437,17 +458,17 @@ airframe.stl
 }}
 castellatedMesh true;
 snap            true;
-addLayers       true;
+addLayers       {"false" if n_surface_layers == 0 else "true"};
 geometry
 {{
-    airframe.stl
+    {"airframe" if is_of12 else "airframe.stl"}
     {{
         type triSurfaceMesh;
-        name airframe;
+        {airframe_geom_line}
     }}
     wakeBox
     {{
-        type searchableBox;
+        type {"box" if is_of12 else "searchableBox"};
         min ({cg_m[0] - 1.8 * c:.5f} {cg_m[1] - 0.65 * c:.5f} {cg_m[2] - 0.75 * c:.5f});
         max ({cg_m[0] + 0.9 * c:.5f} {cg_m[1] + 0.65 * c:.5f} {cg_m[2] + 0.75 * c:.5f});
     }}
@@ -544,10 +565,11 @@ mergeTolerance 1e-6;
     eff_end = (600.0 if solver == "simpleFoam" else 0.5) if end_time is None else float(end_time)
     end_val = str(int(round(eff_end))) if solver == "simpleFoam" else f"{eff_end:g}"
     cfl_block = (
-        "adjustTimeStep  yes;\nmaxCo           1.0;\nmaxDeltaT       0.0005;\n"
+        f"adjustTimeStep  yes;\nmaxCo           {float(max_co):g};\nmaxDeltaT       {float(max_delta_t):g};\n"
         if solver == "pimpleFoam"
         else ""
     )
+    app_block = "application     foamRun;\nsolver          incompressibleFluid;" if is_of12 else f"application     {solver};"
     (root / "system" / "controlDict").write_text(
         f"""FoamFile
 {{
@@ -556,7 +578,7 @@ mergeTolerance 1e-6;
     class       dictionary;
     object      controlDict;
 }}
-application     {solver};
+{app_block}
 startFrom       startTime;
 startTime       0;
 stopAt          endTime;
@@ -665,7 +687,7 @@ solvers
 }
 SIMPLE
 {
-    nNonOrthogonalCorrectors 1;
+    nNonOrthogonalCorrectors __NONORTHO__;
     consistent      yes;
     residualControl
     {
@@ -682,18 +704,19 @@ PIMPLE
 __DYN_PIMPLE__}
 relaxationFactors
 {
+    fields { p __RELAX_P__; }
     equations
     {
-        U               0.7;
-        k               0.7;
-        omega           0.7;
-        ReThetat        0.7;
-        gammaInt        0.7;
+        U               __RELAX_EQ__;
+        k               __RELAX_EQ__;
+        omega           __RELAX_EQ__;
+        ReThetat        __RELAX_EQ__;
+        gammaInt        __RELAX_EQ__;
         "(U|k|omega)Final" 1.0;
         "(ReThetat|gammaInt)Final" 1.0;
     }
 }
-""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else ""),
+""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7"),
         encoding="utf-8",
     )
 
@@ -707,10 +730,10 @@ if [ -z "${{WM_PROJECT_DIR:-}}" ] && [ -d "/usr/share/openfoam/etc" ]; then
     export FOAM_ETC="/usr/share/openfoam/etc"
 fi
 blockMesh
-surfaceFeatureExtract
+{"surfaceFeatures" if is_of12 else "surfaceFeatureExtract"}
 snappyHexMesh -overwrite
 checkMesh -allGeometry -allTopology
-{solver}
+{"foamRun -solver incompressibleFluid" if is_of12 else solver}
 """,
         encoding="utf-8",
     )

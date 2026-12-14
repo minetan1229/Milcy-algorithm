@@ -139,6 +139,8 @@ def generate_strict_iss87_case_suite(
     turbulence_model: str = "kOmegaSSTLM",
     forced_pitch_amplitude_deg: float = 2.0,
     forced_pitch_freq_hz: float = 2.0,
+    openfoam_flavor: str = "esi",
+    unsteady_preset: str = "low-re",
 ) -> Dict[str, str]:
     """Generate the Issue #87 strict V&V OpenFOAM case suite (isotropic GCI, compensated 2x domain, Tu sweep,
     unsteady pimpleFoam stall polar alpha=14..24 deg, and forced-pitch dynamicMeshDict Cm_q case)."""
@@ -152,8 +154,21 @@ def generate_strict_iss87_case_suite(
         ref_chord_m=ref_chord_m,
         turbulence_model=turbulence_model,
         surface_refinement_level=surface_refinement_level,
+        openfoam_flavor=openfoam_flavor,
     )
+    if unsteady_preset not in ("low-re", "wall-function"):
+        raise ValueError(f"Unsupported unsteady_preset='{unsteady_preset}'. Use 'low-re' or 'wall-function'.")
+    unsteady_kw: Dict[str, Any] = dict(common)
+    if unsteady_preset == "wall-function":
+        unsteady_kw.update(
+            turbulence_model="kOmegaSST",
+            n_surface_layers=0,
+            surface_refinement_level=min(5, surface_refinement_level),
+            max_co=4.0,
+            max_delta_t=0.002,
+        )
     edge_lvl = min(9, surface_refinement_level + 1)
+    unsteady_edge_lvl = min(6, edge_lvl) if unsteady_preset == "wall-function" else edge_lvl
     generated: Dict[str, str] = {}
 
     # 1. [4-2] Isotropic GCI triplet (r ~ 1.3) with elevated thin-edge refinement
@@ -200,8 +215,8 @@ def generate_strict_iss87_case_suite(
             alpha_deg=a_deg,
             solver="pimpleFoam",
             end_time=stall_end_time,
-            edge_refinement_level=edge_lvl,
-            **common,
+            edge_refinement_level=unsteady_edge_lvl,
+            **unsteady_kw,
         )
         generated[tag] = str(cdir)
 
@@ -212,10 +227,10 @@ def generate_strict_iss87_case_suite(
         alpha_deg=alpha_deg,
         solver="pimpleFoam",
         end_time=pitch_end_time,
-        edge_refinement_level=edge_lvl,
+        edge_refinement_level=unsteady_edge_lvl,
         forced_pitch_amplitude_deg=forced_pitch_amplitude_deg,
         forced_pitch_freq_hz=forced_pitch_freq_hz,
-        **common,
+        **unsteady_kw,
     )
     generated["forced_pitch_cmq"] = str(cdir)
     return generated
@@ -235,6 +250,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_gen.add_argument("--surface-level", type=int, default=6)
     p_gen.add_argument("--pitch-amp-deg", type=float, default=2.0)
     p_gen.add_argument("--pitch-freq-hz", type=float, default=2.0)
+    p_gen.add_argument("--openfoam-flavor", choices=("esi", "foundation12"), default="esi")
+    p_gen.add_argument("--unsteady-preset", choices=("low-re", "wall-function"), default="low-re")
 
     p_id = sub.add_parser("identify-cmq", help="Identify Cm_q + Cm_alpha_dot from a forced-pitch coefficient.dat.")
     p_id.add_argument("--coeff-dat", type=Path, required=True)
@@ -256,6 +273,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             surface_refinement_level=args.surface_level,
             forced_pitch_amplitude_deg=args.pitch_amp_deg,
             forced_pitch_freq_hz=args.pitch_freq_hz,
+            openfoam_flavor=args.openfoam_flavor,
+            unsteady_preset=args.unsteady_preset,
         )
         print(json.dumps({"generated_count": len(out), "cases": out}, indent=2))
     else:
