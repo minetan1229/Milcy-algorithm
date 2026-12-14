@@ -565,7 +565,7 @@ mergeTolerance 1e-6;
     eff_end = (600.0 if solver == "simpleFoam" else 0.5) if end_time is None else float(end_time)
     end_val = str(int(round(eff_end))) if solver == "simpleFoam" else f"{eff_end:g}"
     cfl_block = (
-        f"adjustTimeStep  yes;\nmaxCo           {float(max_co):g};\nmaxDeltaT       {float(max_delta_t):g};\n"
+        f"adjustTimeStep  yes;\nmaxCo           {float(max_co)};\nmaxDeltaT       {float(max_delta_t):g};\n"
         if solver == "pimpleFoam"
         else ""
     )

@@ -87,7 +87,7 @@ def test_pimple_wall_function_preset_and_cfl_controls(tmp_path: Path) -> None:
         assert "addLayers       false;" in (udir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
         assert "model        kOmegaSST;" in (udir / "constant" / "momentumTransport").read_text(encoding="utf-8")
         ctrl = (udir / "system" / "controlDict").read_text(encoding="utf-8")
-        assert "maxCo           4;" in ctrl
+        assert "maxCo           4.0;" in ctrl
         assert "maxDeltaT       0.002;" in ctrl
 
 
