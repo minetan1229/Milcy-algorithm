@@ -125,13 +125,12 @@ class NelderMeadTrimOptimizer:
         )
         return diameter, area
 
-    def _evaluate_point(
+    def _project_for_candidate(
         self,
         elevon: float,
         dihedral: float,
         base_candidate: AircraftCandidate,
-    ) -> Tuple[float, Tuple[float, float], AircraftCandidate]:
-        """Evaluate projected (elevon, dihedral) and return (cost, feasible_pt, candidate)."""
+    ) -> Tuple[float, float, float]:
         clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
         if bool(getattr(self.adapter, "strict_v2", False)):
             if base_candidate.config.wing.has_winglet:
@@ -140,6 +139,16 @@ class NelderMeadTrimOptimizer:
                 clamped_e = 0.0 if abs(clamped_e) < 1.0 else _clamp(
                     math.copysign(2.0, clamped_e), self.elevon_bounds[0], self.elevon_bounds[1]
                 )
+        return clamped_e, clamped_d, barrier_penalty
+
+    def _evaluate_point(
+        self,
+        elevon: float,
+        dihedral: float,
+        base_candidate: AircraftCandidate,
+    ) -> Tuple[float, Tuple[float, float], AircraftCandidate]:
+        """Evaluate projected (elevon, dihedral) and return (cost, feasible_pt, candidate)."""
+        clamped_e, clamped_d, barrier_penalty = self._project_for_candidate(elevon, dihedral, base_candidate)
         new_wing = ParametricWingSpec(
             wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
             dihedral_deg=clamped_d,
@@ -199,9 +208,15 @@ class NelderMeadTrimOptimizer:
         if d0 + step_d > d_hi:
             step_d = -step_d
 
-        p0 = (e0, d0)
-        p1 = (_clamp(e0 + step_e, e_lo, e_hi), d0)
-        p2 = (e0, _clamp(d0 + step_d, d_lo, d_hi))
+        elevon_fixed = bool(getattr(self.adapter, "strict_v2", False)) and base_candidate.config.wing.has_winglet
+        if elevon_fixed:
+            p0 = (0.0, d0)
+            p1 = (0.0, _clamp(d0 + step_d, d_lo, d_hi))
+            p2 = (0.0, _clamp(d0 - 0.5 * step_d, d_lo, d_hi))
+        else:
+            p0 = (e0, d0)
+            p1 = (_clamp(e0 + step_e, e_lo, e_hi), d0)
+            p2 = (e0, _clamp(d0 + step_d, d_lo, d_hi))
 
         if (e_hi - e_lo) <= 1.0e-12 and (d_hi - d_lo) <= 1.0e-12:
             item = self._evaluate_point(e0, d0, base_candidate)
@@ -211,7 +226,7 @@ class NelderMeadTrimOptimizer:
             compiled: List[Tuple[float, Tuple[float, float], AircraftCandidate, bool]] = []
             valid_cands: List[AircraftCandidate] = []
             for e_val, d_val in pts:
-                ce, cd_val, bpen = self._project(e_val, d_val)
+                ce, cd_val, bpen = self._project_for_candidate(e_val, d_val, base_candidate)
                 new_wing = ParametricWingSpec(
                     wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
                     dihedral_deg=cd_val,
@@ -407,7 +422,8 @@ class NelderMeadTrimOptimizer:
             diameter, area = self._simplex_geometry(simplex)
             cost_spread = abs(worst_cost - best_cost)
             in_stall_plateau = best_cost >= -1.0e-6
-            is_degenerate = area < 1.0e-5
+            elevon_fixed = bool(getattr(self.adapter, "strict_v2", False)) and candidate.config.wing.has_winglet
+            is_degenerate = (diameter < 1.0e-4) if elevon_fixed else (area < 1.0e-5)
 
             if not in_stall_plateau and cost_spread < self.cost_tol and diameter < self.param_tol:
                 converged = True
