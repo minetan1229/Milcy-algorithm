@@ -619,9 +619,17 @@ class LightweightFlight6DoF:
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
             fbz = -drag_n * vhz + side_n * sy_z
 
+            if self.enable_added_mass:
+                ma_arr = (1.0 / inv_my_arr) - m
+                fbx_am = fbx + ma_arr * r * vy
+                fby_am = fby + ma_arr * (r * vx - p * vz)
+                fbz_am = fbz - ma_arr * p * vy
+            else:
+                fbx_am, fby_am, fbz_am = fbx, fby, fbz
+
             # Exact body-frame alpha_dot = (-vx * dv_by + vy * dv_bx) / (vx^2 + vy^2) for unsteady downwash lag
-            abx = fbx / m - r10 * self.g
-            aby = fby * inv_my_arr - m_over_my_arr * r11 * self.g
+            abx = fbx_am / m - r10 * self.g
+            aby = fby_am * inv_my_arr - m_over_my_arr * r11 * self.g
             dv_bx = abx + r * vy - q * vz
             dv_by = aby + p * vz - r * vx
             vxy_sq = xp.maximum(vx * vx + vy * vy, 0.25)
@@ -649,7 +657,6 @@ class LightweightFlight6DoF:
             hy = I_mat[:, 1, 0] * p + I_mat[:, 1, 1] * q + I_mat[:, 1, 2] * r
             hz = I_mat[:, 2, 0] * p + I_mat[:, 2, 1] * q + I_mat[:, 2, 2] * r
 
-            ma_arr = ((1.0 / inv_my_arr) - m) if self.enable_added_mass else 0.0
             rhs_x = tx - (q * hz - r * hy)
             rhs_y = ty - (r * hx - p * hz)
             rhs_z = tz - (p * hy - q * hx)
@@ -661,9 +668,6 @@ class LightweightFlight6DoF:
             d = xp.empty_like(state)
             d[:, 0:3] = vel
             if self.enable_added_mass:
-                fbx_am = fbx + ma_arr * r * vy
-                fby_am = fby + ma_arr * (r * vx - p * vz)
-                fbz_am = fbz - ma_arr * p * vy
                 gyc = (1.0 - m_over_my_arr) * self.g * r11
                 d[:, 3] = r00 * (fbx_am / m) + r01 * (fby_am * inv_my_arr) + r02 * (fbz_am / m) + r01 * gyc
                 d[:, 4] = r10 * (fbx_am / m) + r11 * (fby_am * inv_my_arr) + r12 * (fbz_am / m) - self.g + r11 * gyc
@@ -1004,9 +1008,13 @@ class LightweightFlight6DoF:
                 fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
                 fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)
                 fbz = q_s * (-cd * vhz + cy_s * sz)
+                ma_s = (1.0 / inv_my - m_i) if self.enable_added_mass else 0.0
+                fbx_e = (fbx + ma_s * sr * vy) if self.enable_added_mass else fbx
+                fby_e = (fby + ma_s * (sr * vx - sp * vz)) if self.enable_added_mass else fby
+                fbz_e = (fbz - ma_s * sp * vy) if self.enable_added_mass else fbz
                 p_hat, y_hat, pt_hat = (sp + rg) * half_b * inv_s, sq * half_b * inv_s, sr * half_c * inv_s
                 if mov:
-                    ad_r = (-vx * (fby * inv_my - m_over_my * r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2)
+                    ad_r = (-vx * (fby_e * inv_my - m_over_my * r11 * g + sp * vz - sr * vx) + vy * (fbx_e * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2)
                     ad_c = (-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * half_c * inv_s
                 else:
                     ad_c = 0.0
@@ -1014,13 +1022,9 @@ class LightweightFlight6DoF:
                 hx = im00 * sp + im01 * sq + im02 * sr
                 hy = im10 * sp + im11 * sq + im12 * sr
                 hz = im20 * sp + im21 * sq + im22 * sr
-                ma_s = (1.0 / inv_my - m_i) if self.enable_added_mass else 0.0
                 rx = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy)
                 ry = q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz)
                 rz = q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ad_c) - (sp * hy - sq * hx)
-                fbx_e = (fbx + ma_s * sr * vy) if self.enable_added_mass else fbx
-                fby_e = (fby + ma_s * (sr * vx - sp * vz)) if self.enable_added_mass else fby
-                fbz_e = (fbz - ma_s * sp * vy) if self.enable_added_mass else fbz
                 return (
                     svx, svy, svz,
                     (r00 * fbx_e * inv_m + r01 * fby_e * inv_my + r02 * fbz_e * inv_m + r01 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
