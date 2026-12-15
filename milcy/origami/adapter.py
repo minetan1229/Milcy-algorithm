@@ -595,6 +595,7 @@ def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
     strict_v2: Optional[bool] = None,
+    allow_4valent_gusset: Optional[bool] = None,
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
@@ -741,6 +742,7 @@ def validate_tier0(
             f"Keel layers {geom.keel_layers} > max allowable {max_gl}"
         )
     use_v2 = bool(candidate.metadata.get("strict_v2", False)) if strict_v2 is None else bool(strict_v2)
+    use_gusset = bool(candidate.metadata.get("allow_4valent_gusset", False)) if allow_4valent_gusset is None else bool(allow_4valent_gusset)
     max_stack_layers = candidate.metadata.get("max_layers")
     if use_v2 and isinstance(max_stack_layers, (int, float)) and not isinstance(max_stack_layers, bool) and int(max_stack_layers) > max_gl:
         reasons.append(f"Max stack layers {int(max_stack_layers)} > max allowable {max_gl}")
@@ -919,13 +921,38 @@ def validate_tier0(
             creases = getattr(getattr(folded_v2, "pattern", None), "creases", ()) or ()
             min_crease_mm = None
             min_crease_key = ""
+            has_active_gusset = False
             for st in getattr(candidate.raw_genome, "steps", ()) or ():
                 st_lbl = str(getattr(st, "label", ""))
                 st_ang = abs(float(getattr(st, "fold_angle_deg", 0.0)))
                 if "gusset" in st_lbl.lower() and st_ang > 1.0e-3:
-                    reasons.append(
-                        f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
-                    )
+                    has_active_gusset = True
+                    if not use_gusset:
+                        reasons.append(
+                            f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
+                        )
+            if has_active_gusset and use_gusset:
+                from milcy.origami.layout import compute_origami_layout_params, validate_4valent_gusset_vertex
+                lp = compute_origami_layout_params(candidate.config)
+                audits = []
+                for side_name, e_deg in (("left", lp.elevon_left), ("right", lp.elevon_right)):
+                    if abs(e_deg) > 1.0e-3 and lp.has_winglet_eff:
+                        w_u = lp.wing_u if side_name == "left" else (1.0 - lp.wing_r_nose)
+                        k_lim = lp.keel_offset_u if side_name == "left" else (1.0 - lp.keel_offset_u)
+                        if e_deg < -1.0e-6:
+                            res_g = validate_4valent_gusset_vertex(
+                                w_u, lp.elevon_v, lp.winglet_u, lp.wing_angle, e_deg, on_keel=True, u_limit=k_lim,
+                            )
+                        else:
+                            res_g = validate_4valent_gusset_vertex(
+                                lp.winglet_u, lp.elevon_v, w_u, lp.winglet_angle, e_deg,
+                            )
+                        audits.append({"side": side_name, **res_g})
+                        if not res_g["valid"]:
+                            g_rs = res_g.get("reasons")
+                            if isinstance(g_rs, list):
+                                reasons.extend(str(r) for r in g_rs)
+                candidate.metadata["gusset_audit"] = audits
             for cr in creases:
                 if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
                     continue
@@ -969,11 +996,12 @@ class OrigamiAdapter:
         "paper_gsm": (50.0, 160.0),
     }
 
-    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False, domain_policy: str = "legacy") -> None:
+    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False, allow_4valent_gusset: bool = False, domain_policy: str = "legacy") -> None:
         if domain_policy not in ("legacy", "clamp", "strict"):
             raise ValueError(f"Unsupported domain_policy={domain_policy!r}; expected 'clamp' or 'strict'")
         self.compiler = compiler or ParametricOrigamiCompiler()
         self.strict_v2 = bool(strict_v2)
+        self.allow_4valent_gusset = bool(allow_4valent_gusset)
         self.domain_policy = str(domain_policy)
 
 
@@ -1168,6 +1196,8 @@ class OrigamiAdapter:
                 )
                 candidate.metadata["elevon_slit_gap_mm"] = round(float(_slit_mm), 4)
         candidate.metadata["strict_v2"] = _use_v2
+        _use_gusset = bool(kwargs.get("allow_4valent_gusset", self.allow_4valent_gusset))
+        candidate.metadata["allow_4valent_gusset"] = _use_gusset
         candidate.metadata["domain_policy"] = _policy
         candidate.metadata["clamped_genes"] = _clamped_genes
         candidate.metadata["gallivan_effective_length_m"] = float(_actual_nose_len_m)
@@ -1186,7 +1216,7 @@ class OrigamiAdapter:
             candidate.metadata["fold_failed"] = True
             candidate.metadata["fold_error"] = fold_error
 
-        valid, reasons = validate_tier0(candidate, strict_v2=_use_v2)
+        valid, reasons = validate_tier0(candidate, strict_v2=_use_v2, allow_4valent_gusset=_use_gusset)
         if fold_failed:
             valid = False
             reasons.append(f"Fold engine failed for {cid}: {fold_error}")
