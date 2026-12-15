@@ -6,14 +6,14 @@
 
 ## 1. 1 ページ概要（5 分でわかる Milcy-algorithm）
 
-**目的**: 1 枚の純粋な A4 コピー用紙（`80 g/m²`、接着・切り込み・バラスト `0.0 g` なし）から手折り可能な紙飛行機を対象に、**シミュレーション内（in simulation）** で高性能かつ多様な設計レパートリを自律探索する **Quality-Diversity (QD / MAP-Elites)** フレームワークである。
+**目的**: 1 枚の純粋な A4 コピー用紙（`80 g/m²`、接着・切り込み・バラスト `0.0 g` なし）から手折り可能な紙飛行機を対象に、**シミュレーション内（in simulation）** で高性能かつ多様な設計レパートリを自律探索する **Quality-Diversity (QD / MAP-Elites / CMA-ME)** フレームワークである。
 
-**設計上の核心**: 従来の経験式 6DoF サロゲートを排し、折り紙展開図から物理制約（川崎・前川定理、Gallivan 紙厚限界、無切断 4-Valent ガセット、自己貫通・把持制約）を通過した **3D メッシュを直接 3D 渦格子法（VLM）へ投入**し、OpenFOAM 3D 粘性 CFD で 4 パラメータ校正した単一正本（SSOT）空力モデルと決定論的 6DoF RK4 積分器で評価する。
+**設計上の核心**: 従来の経験式 6DoF サロゲートを排し、折り紙展開図から物理制約（川崎・前川定理、Gallivan 紙厚限界、自己貫通・把持制約、および `strict_v2` 時のヒンジ層貫通・積層上限 20 層検査；非 strict モードでは無切断 4-Valent 対角エレボンガセットも対応）を通過した **3D メッシュを直接 3D 渦格子法（VLM）へ投入**し、OpenFOAM 3D 粘性 CFD で 4 パラメータ校正した単一正本（SSOT）空力モデルと決定論的 6DoF RK4 積分器で評価する。
 
 ### 主要結果 3 行サマリー（すべて in-simulation 実測値）
 
-1. **QD 探索優位（20 シード × 1,000 反復、`docs/data/paper_benchmarks.md`）**: `full_milcy` は同一評価予算の `random_search` に対し Best Score `1.044 ± 0.040`（vs `0.864 ± 0.065`, Holm $p < 10^{-4}$, Cliff's $\delta = +0.995$）および QD Score `20.576 ± 1.580`（vs `11.751 ± 1.118`, Holm $p < 10^{-4}$, $\delta = +1.000$）で有意に優位であり、手設計 3 ベースライン（`0.250–0.628`）も上回った。一方、サロゲート・摂動・MCTS の個別アブレーションは Holm 補正後有意差未達（$p \ge 0.16$）である。
-2. **多忠実度 CFD 校正・V&V（`docs/data/openfoam_calibration_report.json`, `cfd_vv_csg_report.json`）**: 統一純粋 A4・CSG 水密 STL の 7 機体 21 ケース OpenFOAM `kOmegaSSTLM` による 4 パラメータ校正（境界張り付き 0）で 7-fold LOAO CV の $C_D$ RMSE を `0.0153 → 0.0050`、$C_m$ 符号一致率を `76.2% → 85.7%` へ改善し、123 万セル ASME 3 格子 GCI で $C_D$ 単調収束（$\text{GCI}_{\text{fine}} = 2.46\%$）を達成した（$C_m$ 振動収束・局所 $y^+ > 1$ は未解消課題として開示）。
+1. **現行 HEAD `strict_v2` 多シード QD ベンチマーク（`docs/data/paper_benchmarks.md` および §5.4.2）**: 現行クリーンツリー（`strict_v2=True`, 10 シード × 150 評価・7 変種・予算厳密一致）では、`cma_me` が Best `0.324 ± 0.008` / QD `4.396 ± 0.622`、`full_milcy` が Best `0.293 ± 0.016` / QD `2.844 ± 0.588` を達成し、`random_search`（Best/QD `0.000`, Holm $p = 0.0015$, Cliff's $\delta = +1.00$）および手設計 3 参照機体（`0.211–0.229`）を大きく上回った。低予算（150 評価）では `no_surrogate` が有意に劣化（Holm $p \le 0.047$）する一方、高予算（§5.4.2: 20 シード × 1,000 評価）では `cma_me` が `full_milcy` を QD で有意に上回り（`7.515` vs `5.785`, Holm $p < 10^{-4}$）、`no_surrogate`・`no_mcts` は有意差未達、`no_aeroelastic`・`no_stage25`・`no_perturbation` が有意に寄与した。
+2. **多忠実度 CFD 校正・V&V・解析解照合（`docs/data/openfoam_calibration_report.json`, `cfd_vv_csg_report.json`, `analytical_verification.json`）**: 統一純粋 A4・CSG 水密 STL の 7 機体 21 ケース OpenFOAM `kOmegaSSTLM` による 4 パラメータ校正（境界張り付き 0）で 7-fold LOAO CV の $C_D$ RMSE を `0.0153 → 0.0050`、$C_m$ 符号一致率を `76.2% → 85.7%` へ改善し、123 万セル ASME 3 格子 GCI で $C_D$ 単調収束（$\text{GCI}_{\text{fine}} = 2.46\%$）を達成した（$C_m$ 振動収束・局所 $y^+ > 1$ は未解消課題として開示）。さらに解析解照合で VLM（AR=12, Helmbold 差 `3.58%`）と 6DoF 平衡滑空（距離・滞空時間誤差 `0.004%`）の数値検証を完了した。
 3. **実機検証ステータス（Scope 限定）**: 上記はいずれも **シミュレーション内（in simulation）** の検証結果であり、実機での物理的優位性は屋内 A4 実機飛行試験（GitHub Issue `#74`、最低 4 vs 4 設計の設計レベル検定）にて検証予定である。
 
 ---
@@ -22,16 +22,16 @@
 
 ![Milcy-algorithm パイプライン全体像](figures/fig1_pipeline.png)
 
-> 図ファイル: [`docs/figures/fig1_pipeline.png`](figures/fig1_pipeline.png)（パイプライン図およびベンチマーク・CFD 検証図は `docs/figures/` に格納）
+> 図ファイル: [`docs/figures/fig1_pipeline.png`](figures/fig1_pipeline.png)（パイプライン図、ベンチマーク比較図、CFD 検証図、3D アーカイブ照明図 `fig9_archive_illumination.png` は `docs/figures/` に格納）
 
 | ステージ | モジュール | 役割と主要仕様 |
 | :--- | :--- | :--- |
-| **Stage 1（折り紙生成・Tier 0）** | `milcy/origami/` | `6〜24` 工程（コンパイラ出力 `9〜19` 工程）パラメトリック文法＋MCTS。川崎・前川定理、Gallivan 紙厚限界、把持・自己貫通（Tier 0）を検査し 3D メッシュと慣性テンソルを生成。 |
-| **Stage 2（3D VLM + 6DoF + MAP-Elites）** | `milcy/aero/`, `milcy/search/` | 3D メッシュ直接 VLM（OpenFOAM 4-param 校正）＋決定論的 6DoF RK4（無風水平射出 $6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$, 摂動重み $0.25$）＋準静的エラスティカ。`6×6×6 = 216` ニッチ（翼面荷重 `[0.14, 0.24]`、静安定余裕 `[0.00, 0.30]`、AR `[0.62, 1.25]`）を SAIL 事前選別付きで探索。 |
+| **Stage 1（折り紙生成・Tier 0）** | `milcy/origami/` | `6〜24` 工程（コンパイラ出力 `9〜19` 工程）パラメトリック文法＋MCTS。川崎・前川定理、Gallivan 紙厚限界、把持・自己貫通・`strict_v2` ヒンジ層貫通検査（Tier 0）を通過した 3D メッシュと慣性テンソルを生成。 |
+| **Stage 2（3D VLM + 6DoF + MAP-Elites / CMA-ME）** | `milcy/aero/`, `milcy/search/` | 3D メッシュ直接 VLM（OpenFOAM 4-param 校正）＋決定論的 6DoF RK4（無風水平射出 $6 / 10\text{ m/s}$, 高度 $1.5\text{ m}$, 摂動重み $0.25$）＋準静的エラスティカ。`6×6×6 = 216` ニッチ（翼面荷重 `[0.14, 0.24]`、静安定余裕 `[0.00, 0.30]`、AR `[0.62, 1.25]`）を MAP-Elites + SAIL または CMA-ME で探索。 |
 | **Stage 2.5（高忠実度再評価）** | `milcy/aero/benchmark.py` | 探索段の `8×4` VLM 格子と高忠実度 `12×6` 格子の解像度差による順位逆転を抑止するため、上位エリートを `12×6` VLM で再評価。 |
 | **Stage 3（局所トリム最適化）** | `milcy/trim/nelder_mead.py` | 上位エリートのエレボン角 `[-4°, +8°]`・上反角 `[0°, +8°]` を Nelder-Mead 法で連続最適化。 |
 | **Stage 4（多次元頑健性評価）** | `milcy/eval/robustness.py` | Dryden 乱流・射出ロール/ヨー摂動・高ピッチ投射回復を 16 フライト一括バッチで評価。 |
-| **CFD 校正・V&V** | `milcy/cfd/`, `tools/` | CSG 水密薄肉 STL（`0.8 mm`）生成、OpenFOAM `kOmegaSSTLM` 実行、4 パラメータ MAP-Huber 校正、ASME V&V 20 GCI・`pimpleFoam` 監査。 |
+| **CFD 校正・V&V** | `milcy/cfd/`, `tools/` | CSG 水密薄肉 STL（`0.8 mm`）生成、OpenFOAM `kOmegaSSTLM` 実行、4 パラメータ MAP-Huber 校正、ASME V&V 20 GCI・`pimpleFoam` 監査・解析解照合・失敗境界解析。 |
 
 ---
 
@@ -41,10 +41,10 @@
 
 | 用語 | 定義 |
 | :--- | :--- |
-| **MAP-Elites** | 行動記述子（BD）空間を離散格子に分割し、各セル（ニッチ）で最高性能の個体を保持・変異させる Quality-Diversity 探索アルゴリズム。本実装は `6×6×6 = 216` セルの 3 次元格子（`config/milcy_map_elites.yaml`）。 |
+| **MAP-Elites / CMA-ME** | 行動記述子（BD）空間を離散格子（`6×6×6 = 216` セル、`config/milcy_map_elites.yaml`）に分割し各ニッチで最高性能個体を保持する QD 探索。`full_milcy` は SAIL 付き MAP-Elites、`cma_me` は共分散適応エミッタを備え `strict_v2` 下で最高 QD を達成する。 |
 | **SAIL** | *Surrogate-Assisted Illumination*（Gaier et al., 2018）。RBF/GP サロゲート（`milcy/search/surrogate.py`）の UCB 値で候補を事前スクリーニングし、選ばれた有望候補のみ物理評価してアーカイブ登録する仕組み。 |
-| **Tier 0** | 空力計算へ進む前の物理折り畳みゲート（`milcy/origami/adapter.py`, `compiler.py`）。川崎・前川定理、Gallivan 紙厚曲げ限界、把持キール最小高さ（$\ge 8\text{ mm}$）・層数（$\ge 2$ 層）、自己貫通、空力弾性剛性（`tip_ratio <= 0.60`）を判定する。 |
-| **4-Valent ガセット** | 紙に切り込みを入れずにエレボン（後縁舵面）を上反・下反させるため、翼後縁の 4 本の折り線が 1 頂点で交わる無切断・剛体折り可能な三角ガセット構造（`gap = 0.000 mm`, `allow_elevon_slit = False`）。 |
+| **Tier 0 (`strict_v2`)** | 空力計算へ進む前の物理折り畳みゲート（`milcy/origami/adapter.py`, `compiler.py`）。川崎・前川定理、Gallivan 紙厚曲げ限界、把持キール最小高さ（$\ge 8\text{ mm}$）・層数（$\ge 2$ 層）、自己貫通、空力弾性剛性（`tip_ratio <= 0.60`）に加え、`strict_v2=True` ではヒンジ層貫通検査と積層上限（`max_layers <= 20`）を適用する。 |
+| **4-Valent ガセット** | 紙に切り込みを入れずにエレボン（後縁舵面）を上反・下反させるため、翼後縁の 4 本の折り線が 1 頂点で交わる無切断・剛体折り可能な三角ガセット構造（`gap = 0.000 mm`, `allow_elevon_slit = False`）。`strict_v2=True` ではヒンジ層貫通保護のため有翼機体の対角エレボンが制限される。 |
 | **SSOT** | *Single Source of Truth*（単一正本）。設定値は `config/milcy_map_elites.yaml`、評価契約は `milcy/interfaces.py`、付着流空力式は `milcy/aero/aero_model.py` に集約し、モジュール間の数式・定数ドリフトを禁止する設計原則。 |
 | **GCI (ASME V&V 20)** | *Grid Convergence Index*。粗・中・密の 3 格子（細分化比 $r \ge 1.3$）から Richardson 外挿により CFD の離散化誤差帯を定量化する標準手順（Celik et al., 2008）。 |
 | **LOAO CV** | *Leave-One-Airframe-Out Cross-Validation*。CFD 校正（`milcy/cfd/calibration.py`）において、同一機体の全迎え角条件をまとめてテスト側へ除外するグループ交差検証。未見機体への汎化性能を測る。 |
