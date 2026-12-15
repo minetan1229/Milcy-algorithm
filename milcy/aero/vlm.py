@@ -644,13 +644,17 @@ class VLMSolver:
         tikhonov_reg: float = 1.0e-4,
         device: str = "auto",
         calibration: Optional[CFDCalibrationProfile] = None,
+        damping_model: str = "strip",
     ) -> None:
+        if damping_model not in ("strip", "vlm_3d"):
+            raise ValueError(f"Unsupported damping_model={damping_model!r}; expected 'strip' or 'vlm_3d'")
         self.rho = float(air_density)
         self.nu = float(kinematic_viscosity)
         self.core_eps = float(core_eps)  # Dimensionless fraction of median panel span
         self.tikhonov_reg = float(tikhonov_reg)
         self.backend: ComputeBackend = resolve_backend(device)
         self.calibration: CFDCalibrationProfile = calibration or load_calibration_profile()
+        self.damping_model = str(damping_model)
 
     def _effective_core_eps(self, a: np.ndarray, b: np.ndarray) -> float:
         """Scale-invariant vortex core radius proportional to median panel bound-vortex span."""
@@ -1056,6 +1060,61 @@ class VLMSolver:
             vert_wetted += float(np.sum(_cov)) * ((_xhi - _xlo) / _nx_g) * ((_yhi - _ylo) / _ny_g)
         return float(vert_wetted)
 
+    def solve_rotational_damping_3d(
+        self,
+        panels: Sequence[VLMPanel],
+        aic: np.ndarray,
+        speed_mps: float,
+        cg_m: Tuple[float, float, float],
+        ref_area_m2: float,
+        ref_chord_m: float,
+        ref_span_m: float,
+        ar: float,
+    ) -> dict[str, float]:
+        """Solve 3D panel-coupled pitch (cm_q) and roll (cl_p) damping via existing AIC plus tailless cm_alpha_dot."""
+        u = max(float(speed_mps), 1.0e-3)
+        s_ref = max(float(ref_area_m2), 1.0e-5)
+        c_ref = max(float(ref_chord_m), 1.0e-4)
+        b_ref = max(float(ref_span_m), 1.0e-4)
+        cg = np.asarray(cg_m, dtype=float)
+        colls = np.stack([p.collocation for p in panels], axis=0) - cg[None, :]
+        norms = np.stack([p.normal for p in panels], axis=0)
+        a_pts = np.stack([p.bound_a for p in panels], axis=0)
+        b_pts = np.stack([p.bound_b for p in panels], axis=0)
+        l_vecs = b_pts - a_pts
+        arms = 0.5 * (a_pts + b_pts) - cg[None, :]
+
+        # Unit non-dimensional pitch rate q_hat = q*c/(2U) = 1 -> omega = (0, 0, q)
+        # Unit non-dimensional roll rate  p_hat = p*b/(2U) = 1 -> omega = (p, 0, 0)
+        q_rate = 2.0 * u / c_ref
+        p_rate = 2.0 * u / b_ref
+        v_rel_q = np.stack((q_rate * colls[:, 1], -q_rate * colls[:, 0], np.zeros(len(panels))), axis=-1)
+        v_rel_p = np.stack((np.zeros(len(panels)), p_rate * colls[:, 2], -p_rate * colls[:, 1]), axis=-1)
+        rhs_rot = np.column_stack((-np.sum(norms * v_rel_q, axis=-1), -np.sum(norms * v_rel_p, axis=-1)))
+        try:
+            g_rot = np.linalg.solve(aic, rhs_rot)
+        except np.linalg.LinAlgError:
+            g_rot, *_ = np.linalg.lstsq(aic, rhs_rot, rcond=None)
+
+        v_inf0 = np.array([-u, 0.0, 0.0], dtype=float)
+        vxl = np.cross(v_inf0[None, :], l_vecs)
+        q_dyn = 0.5 * self.rho * u * u
+        f_q = (self.rho * g_rot[:, 0])[:, None] * vxl
+        f_p = (self.rho * g_rot[:, 1])[:, None] * vxl
+        m_q = np.sum(np.cross(arms, f_q), axis=0)
+        m_p = np.sum(np.cross(arms, f_p), axis=0)
+
+        ar_safe = max(float(ar), 0.2)
+        cl_scale = low_ar_cl_scale(ar_safe, self.calibration.low_ar_cl_alpha_blend)
+        cm_q_raw = (float(m_q[2]) / (q_dyn * s_ref * c_ref)) * cl_scale
+        cl_p_raw = (float(m_p[0]) / (q_dyn * s_ref * b_ref)) * cl_scale
+        cm_q_val = float(np.clip(cm_q_raw * (abs(self.calibration.cm_q_base) / 0.95), -1.5, -0.02))
+        cl_p_val = float(np.clip(cl_p_raw * (abs(self.calibration.cl_p_base) / 0.50), -0.80, -0.02))
+        # Tailless low-AR unsteady circulation lag ratio (vanishes as AR -> 0, far smaller than tailed 0.35)
+        r_adot = (0.20 * ar_safe) / (ar_safe + 2.0)
+        cm_adot_val = float(np.clip(r_adot * cm_q_val, -0.30, 0.0))
+        return {"cm_q": cm_q_val, "cl_p": cl_p_val, "cm_alpha_dot": cm_adot_val}
+
     def evaluate_mesh(
         self,
         faces: Sequence[object],
@@ -1278,11 +1337,17 @@ class VLMSolver:
             ** 2
             for p in panels
         )
-        cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
-        cm_q_geom = float(np.clip(cm_q_strip * (abs(cal.cm_q_base) / 0.95) - 0.05, -1.5, -0.08))
-        cm_alpha_dot_geom = float(np.clip(0.35 * cm_q_geom, -0.50, -0.04))
-        cl_p_strip = -2.0 * cl_alpha * (z_arm_sq / max(s_ref * b_ref * b_ref, 1.0e-7))
-        cl_p_geom = float(np.clip(cl_p_strip * (abs(cal.cl_p_base) / 0.50) - 0.02, -0.80, -0.06))
+        if self.damping_model == "vlm_3d":
+            d3 = self.solve_rotational_damping_3d(panels, aic, speed_ref, cg_m, s_ref, c_ref, b_ref, ar_safe)
+            cm_q_geom = d3["cm_q"]
+            cm_alpha_dot_geom = d3["cm_alpha_dot"]
+            cl_p_geom = d3["cl_p"]
+        else:
+            cm_q_strip = -2.0 * cl_alpha * (x_arm_sq / max(s_ref * c_ref * c_ref, 1.0e-7))
+            cm_q_geom = float(np.clip(cm_q_strip * (abs(cal.cm_q_base) / 0.95) - 0.05, -1.5, -0.08))
+            cm_alpha_dot_geom = float(np.clip(0.35 * cm_q_geom, -0.50, -0.04))
+            cl_p_strip = -2.0 * cl_alpha * (z_arm_sq / max(s_ref * b_ref * b_ref, 1.0e-7))
+            cl_p_geom = float(np.clip(cl_p_strip * (abs(cal.cl_p_base) / 0.50) - 0.02, -0.80, -0.06))
         cl_roll0_val, cn_yaw0_val = float(np.mean(rolls)), float(np.mean(yaws))
         if not all(
             math.isfinite(float(v))

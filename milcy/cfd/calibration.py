@@ -462,3 +462,22 @@ def fit_parsimonious_cfd_calibration(
         )
         metrics.update(cv)
     return fitted, metrics
+
+
+def calibrate_pitch_damping_from_forced_oscillation(
+    profile: CFDCalibrationProfile,
+    cfd_cmq_total: float,
+    vlm_cmq_total: float,
+) -> CFDCalibrationProfile:
+    """Update cm_q_base from forced-pitch URANS vs 3D VLM combined (cm_q + cm_alpha_dot) ratio."""
+    cfd_val = float(cfd_cmq_total)
+    vlm_val = float(vlm_cmq_total)
+    if not (math.isfinite(cfd_val) and math.isfinite(vlm_val)) or cfd_val >= 0.0 or vlm_val >= -1.0e-4:
+        raise ValueError(
+            f"Forced-pitch damping calibration requires negative finite totals; got cfd={cfd_val}, vlm={vlm_val}"
+        )
+    scale = cfd_val / vlm_val
+    new_cm_q_base = max(-2.0, min(-0.20, float(profile.cm_q_base) * scale))
+    data = profile.to_dict()
+    data["cm_q_base"] = new_cm_q_base
+    return CFDCalibrationProfile.from_dict(data)
