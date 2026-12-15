@@ -1,6 +1,6 @@
 # Methods & Equation-to-Code 1-to-1 Map
 
-本ドキュメントは、`Milcy-algorithm` の論文手法節で参照する全数式（**Eq. 1〜Eq. 26**）と、リポジトリ内の実装ファイル・関数／メソッド・行番号との **1 対 1 対応表** を提供する。座標系は全モジュール共通で右手系（$+X$: 機首前方、$+Y$: 上向き揚力方向、$+Z$: 右スパン方向）とする。
+本ドキュメントは、`Milcy-algorithm` の論文手法節で参照する全数式（**Eq. 1〜Eq. 28**）と、リポジトリ内の実装ファイル・関数／メソッド・行番号との **1 対 1 対応表** を提供する。座標系は全モジュール共通で右手系（$+X$: 機首前方、$+Y$: 上向き揚力方向、$+Z$: 右スパン方向）とする。
 
 ---
 
@@ -34,6 +34,8 @@
 | Eq. 24 | 直交 3D 風軸力三つ組と完全 $3\times 3$ Euler 剛体運動方程式 | `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF.simulate_batch` (`deriv_batch`) | L565–L652 |
 | Eq. 25 | 4 次 Runge-Kutta 積分・Dryden 乱流フィルタ・接地判定 | `milcy/aero/flight_6dof.py` | `LightweightFlight6DoF.simulate_batch` | L454–L472, L706–L778 |
 | Eq. 26 | 抗チート決定論的スコア・3D 行動記述子・MCTS 静的ヒューリスティック | `milcy/interfaces.py` | `EvaluationMetric.deterministic_score` / `AirframeGeometry.compute_behavior_descriptor` / `GeometricStaticScore.total_value` | L59–L125 / L229–L245 / L387–L395 |
+| Eq. 27 | 3D 低 AR 平板見かけ質量・付加慣性（オプトイン） | `milcy/aero/flight_6dof.py` | `compute_low_ar_added_mass_inertia` | L200–L206 |
+| Eq. 28 | `strict_v2` 手折り物理制約ゲート（スプリングバック・最小クリース/面幅） | `milcy/origami/adapter.py` | `validate_tier0` | L893–L955 |
 
 ---
 
@@ -144,3 +146,15 @@ VLM 極曲線構築・6DoF 積分・OpenFOAM 校正の 3 箇所すべてが同�
   エネルギー保存チェック（$h_{\max} \le h_0 + \frac{v_0^2}{2g} + 0.5$ および $D / t_{\text{flight}} \le \sqrt{v_0^2 + 2gh_0} + 0.5$）を通過した有効飛行に対し、比エネルギー高さ $h_E = \max(0.25, h_0) + \frac{v_0^2}{2g}$ から実効滑空比 $(L/D)_{\text{eff}} = \min((L/D)_{\max},\, D/h_E,\, 25)$ を定義し：
   $$S_{\text{det}} = t_{\text{flight}} \sqrt{(L/D)_{\text{eff}}} \cdot f_{\text{glide}} \cdot f_{\text{stab}} \cdot f_{\text{speed}} \cdot P_{\text{bounce}} \cdot P_{\text{roll}} \cdot P_{\text{skim}} \cdot P_{\text{timeout}}$$
   3D MAP-Elites 行動記述子は $\mathbf{b} = \left(\frac{m}{S},\ \operatorname{clip}(\text{SM}, 0, 1),\ \frac{b^2}{S}\right)$ で定義される。
+
+---
+
+### 2.8 見かけ質量および `strict_v2` 手折り物理制約（拡張仕様）
+
+- **Eq. 27 — 3D 低 AR 平板見かけ質量・付加慣性** (`compute_low_ar_added_mass_inertia`, `milcy/aero/flight_6dof.py` L200–L206):
+  アスペクト比 $\text{AR} = b^2 / S$、3D 低 AR 補正係数 $k_3 = \text{AR} / \sqrt{1 + \text{AR}^2}$ に対し、法線方向見かけ質量およびロール・ピッチ付加慣性モーメントを以下で定義する（既定 `enable_added_mass=False`、オプトイン有効）：
+  $$m_{yy,\text{add}} = \frac{\pi}{4}\rho S c\, k_3, \qquad I_{xx,\text{add}} = \frac{\pi}{64}\frac{\rho S b^2 c}{\sqrt{1 + \text{AR}^2}}, \qquad I_{zz,\text{add}} = \frac{\pi}{64}\rho S c^3\, k_3$$
+- **Eq. 28 — `strict_v2` 手折り物理制約ゲート** (`validate_tier0`, `milcy/origami/adapter.py` L893–L955):
+  純粋 A4 `80 g/m²` 手折り製作可能性を保証するため、`strict_v2=True` 時に以下を強制する：
+  $$|\delta_{\text{elevon}}| \in \{0\} \cup [2.0^\circ, \infty), \quad L_{\text{crease}} \ge L_{\min,\text{hand}}, \quad w_{\text{face}} = \frac{2 A_{\text{face}}}{e_{\max}} \ge w_{\min,\text{hand}}, \quad N_{\text{layers}} \le 20$$
+  加えて、活性化した 4-valent ウィングレット–エレボン複合ガセットおよび位相的ヒンジ層貫通（`detect_hinge_layer_penetrations`）を棄却する。
