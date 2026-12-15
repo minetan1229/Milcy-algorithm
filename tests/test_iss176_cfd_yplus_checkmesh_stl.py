@@ -84,3 +84,37 @@ def test_iss176_checkmesh_and_yplus_parsers(tmp_path: Path) -> None:
     yp = parse_openfoam_yplus(yp_dat)
     assert yp["valid"] == 1.0
     assert math.isclose(yp["avg_yplus"], 0.72, rel_tol=1e-6)
+
+
+def test_iss176_surface_cell_size_guard_and_laminar_fvsolution(tmp_path: Path) -> None:
+    from milcy.cfd.openfoam_case import estimate_surface_cell_size_m
+
+    # At c=0.25m, level=8, dx_surf ~ 0.407 mm > 0.05 mm (0.5 * 0.10 mm paper): strict gate must reject
+    est = estimate_surface_cell_size_m(ref_chord_m=0.25, domain_scale=1.0, block_mesh_scale=1.0, surface_refinement_level=8)
+    assert est["dx_surf_m"] > 0.0003
+    stl = tmp_path / "plane.stl"
+    stl.write_text("solid s\nendsolid s\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="zero-thickness baffle"):
+        generate_openfoam_case(
+            stl_path=stl,
+            case_dir=tmp_path / "case_fail",
+            ref_chord_m=0.25,
+            ref_area_m2=0.03,
+            cg_m=(0.0, 0.0, 0.0),
+            surface_refinement_level=8,
+            strict_checkmesh=True,
+            expected_stl_thickness_m=0.0001,
+        )
+
+    # Laminar mode fvSolution must not carry unused turbulence fields
+    cdir = generate_openfoam_case(
+        stl_path=stl,
+        case_dir=tmp_path / "case_lam",
+        ref_chord_m=0.25,
+        ref_area_m2=0.03,
+        cg_m=(0.0, 0.0, 0.0),
+        turbulence_model="laminar",
+    )
+    fv_sol = (cdir / "system" / "fvSolution").read_text(encoding="utf-8")
+    assert "ReThetat" not in fv_sol.split("SIMPLE", 1)[1]
+    assert "omega" not in fv_sol.split("SIMPLE", 1)[1]

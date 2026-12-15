@@ -52,6 +52,30 @@ def estimate_first_layer_thickness_m(
     }
 
 
+def estimate_surface_cell_size_m(
+    ref_chord_m: float,
+    domain_scale: float = 1.0,
+    block_mesh_scale: float = 1.0,
+    surface_refinement_level: int = 6,
+) -> Dict[str, float]:
+    """Estimate snappyHexMesh surface cell size (m) from blockMesh domain and refinement level."""
+    c = float(ref_chord_m)
+    ds = float(domain_scale)
+    bm = float(block_mesh_scale)
+    lvl = int(surface_refinement_level)
+    if not (math.isfinite(c) and c > 0.0 and math.isfinite(ds) and ds > 0.0 and math.isfinite(bm) and bm > 0.0):
+        raise ValueError("ref_chord_m, domain_scale, and block_mesh_scale must be finite and > 0")
+    nx_bm = max(16, int(round(48.0 * bm)))
+    dx_bg = (20.0 * c * ds) / float(nx_bm)
+    dx_surf = dx_bg / float(2 ** lvl)
+    return {
+        "nx_bm": float(nx_bm),
+        "dx_bg_m": dx_bg,
+        "dx_surf_m": dx_surf,
+        "min_resolvable_thickness_m": 2.0 * dx_surf,
+    }
+
+
 def generate_openfoam_case(
     stl_path: Path,
     case_dir: Path,
@@ -80,6 +104,7 @@ def generate_openfoam_case(
     target_yplus: Optional[float] = None,
     enable_yplus_function_object: bool = True,
     strict_checkmesh: bool = False,
+    expected_stl_thickness_m: Optional[float] = None,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -103,6 +128,17 @@ def generate_openfoam_case(
     if target_yplus is not None and (isinstance(target_yplus, bool) or not (math.isfinite(float(target_yplus)) and float(target_yplus) > 0.0)):
         raise ValueError(f"Invalid target_yplus={target_yplus!r}: must be finite and > 0")
     is_laminar = turbulence_model == "laminar"
+    if expected_stl_thickness_m is not None:
+        t_stl = float(expected_stl_thickness_m)
+        if not (math.isfinite(t_stl) and t_stl > 0.0):
+            raise ValueError(f"Invalid expected_stl_thickness_m={expected_stl_thickness_m!r}: must be finite and > 0")
+        mesh_res = estimate_surface_cell_size_m(ref_chord_m, domain_scale, block_mesh_scale, surface_refinement_level)
+        if strict_checkmesh and mesh_res["dx_surf_m"] > 0.5 * t_stl:
+            raise ValueError(
+                f"snappyHexMesh surface cell size ({mesh_res['dx_surf_m']*1e3:.3f} mm) exceeds 0.5 * STL thickness "
+                f"({t_stl*1e3:.3f} mm; need <= {0.5*t_stl*1e3:.3f} mm). Increase block_mesh_scale/surface_refinement_level "
+                "or use zero-thickness baffle meshing instead of solid-volume STL."
+            )
     if openfoam_flavor not in ("esi", "foundation12"):
         raise ValueError(f"Unsupported openfoam_flavor='{openfoam_flavor}'. Use 'esi' or 'foundation12'.")
     is_of12 = openfoam_flavor == "foundation12"
@@ -742,8 +778,7 @@ SIMPLE
     {
         p               1e-5;
         U               1e-5;
-        "(k|omega|ReThetat|gammaInt)" 1e-5;
-    }
+__TURB_RESID__    }
 }
 PIMPLE
 {
@@ -757,15 +792,9 @@ relaxationFactors
     equations
     {
         U               __RELAX_EQ__;
-        k               __RELAX_EQ__;
-        omega           __RELAX_EQ__;
-        ReThetat        __RELAX_EQ__;
-        gammaInt        __RELAX_EQ__;
-        "(U|k|omega)Final" 1.0;
-        "(ReThetat|gammaInt)Final" 1.0;
-    }
+__TURB_RELAX__    }
 }
-""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7"),
+""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7").replace("__TURB_RESID__", "" if is_laminar else '        "(k|omega|ReThetat|gammaInt)" 1e-5;\n').replace("__TURB_RELAX__", '        "UFinal"        1.0;\n' if is_laminar else ('        k               __RELAX_EQ__;\n        omega           __RELAX_EQ__;\n        ReThetat        __RELAX_EQ__;\n        gammaInt        __RELAX_EQ__;\n        "(U|k|omega)Final" 1.0;\n        "(ReThetat|gammaInt)Final" 1.0;\n').replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7")),
         encoding="utf-8",
     )
 
