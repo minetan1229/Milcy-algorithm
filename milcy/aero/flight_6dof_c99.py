@@ -188,6 +188,8 @@ static inline void deriv_scalar(
     double hy = tp->im10 * sp + tp->im11 * sq + tp->im12 * sr;
     double hz = tp->im20 * sp + tp->im21 * sq + tp->im22 * sr;
 
+    int has_am = (tp->inv_my != tp->inv_m);
+    double ma_c = has_am ? (1.0 / tp->inv_my - 1.0 / tp->inv_m) : 0.0;
     double rx = q_s * tp->b_ref * (tp->cl_r0 + tp->cl_b * beta + tp->cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy);
     double ry = q_s * tp->b_ref * (tp->cn_y0 + tp->cn_b * beta + tp->cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz);
     double rz = q_s * tp->c_ref * (cm_st + tp->cm_q * pt_hat + tp->cm_ad * ad_c) - (sp * hy - sq * hx);
@@ -196,9 +198,12 @@ static inline void deriv_scalar(
     k_out[1] = svy;
     k_out[2] = svz;
     double gyc = (1.0 - tp->m_over_my) * g * r11;
-    k_out[3] = (tp->inv_my != tp->inv_m) ? (r00 * fbx * tp->inv_m + r01 * fby * tp->inv_my + r02 * fbz * tp->inv_m + r01 * gyc) : (r00 * fbx + r01 * fby + r02 * fbz) * tp->inv_m;
-    k_out[4] = (tp->inv_my != tp->inv_m) ? (r10 * fbx * tp->inv_m + r11 * fby * tp->inv_my + r12 * fbz * tp->inv_m - g + r11 * gyc) : (r10 * fbx + r11 * fby + r12 * fbz) * tp->inv_m - g;
-    k_out[5] = (tp->inv_my != tp->inv_m) ? (r20 * fbx * tp->inv_m + r21 * fby * tp->inv_my + r22 * fbz * tp->inv_m + r21 * gyc) : (r20 * fbx + r21 * fby + r22 * fbz) * tp->inv_m;
+    double fbx_e = has_am ? (fbx + ma_c * sr * vy) : fbx;
+    double fby_e = has_am ? (fby + ma_c * (sr * vx - sp * vz)) : fby;
+    double fbz_e = has_am ? (fbz - ma_c * sp * vy) : fbz;
+    k_out[3] = has_am ? (r00 * fbx_e * tp->inv_m + r01 * fby_e * tp->inv_my + r02 * fbz_e * tp->inv_m + r01 * gyc) : (r00 * fbx + r01 * fby + r02 * fbz) * tp->inv_m;
+    k_out[4] = has_am ? (r10 * fbx_e * tp->inv_m + r11 * fby_e * tp->inv_my + r12 * fbz_e * tp->inv_m - g + r11 * gyc) : (r10 * fbx + r11 * fby + r12 * fbz) * tp->inv_m - g;
+    k_out[5] = has_am ? (r20 * fbx_e * tp->inv_m + r21 * fby_e * tp->inv_my + r22 * fbz_e * tp->inv_m + r21 * gyc) : (r20 * fbx + r21 * fby + r22 * fbz) * tp->inv_m;
     k_out[6] = 0.5 * (-nx * sp - ny * sq - nz * sr);
     k_out[7] = 0.5 * (nw * sp + ny * sr - nz * sq);
     k_out[8] = 0.5 * (nw * sq - nx * sr + nz * sp);

@@ -649,6 +649,7 @@ class LightweightFlight6DoF:
             hy = I_mat[:, 1, 0] * p + I_mat[:, 1, 1] * q + I_mat[:, 1, 2] * r
             hz = I_mat[:, 2, 0] * p + I_mat[:, 2, 1] * q + I_mat[:, 2, 2] * r
 
+            ma_arr = ((1.0 / inv_my_arr) - m) if self.enable_added_mass else 0.0
             rhs_x = tx - (q * hz - r * hy)
             rhs_y = ty - (r * hx - p * hz)
             rhs_z = tz - (p * hy - q * hx)
@@ -659,10 +660,18 @@ class LightweightFlight6DoF:
 
             d = xp.empty_like(state)
             d[:, 0:3] = vel
-            gyc = (1.0 - m_over_my_arr) * self.g * r11 if self.enable_added_mass else 0.0
-            d[:, 3] = (r00 * (fbx / m) + r01 * (fby * inv_my_arr) + r02 * (fbz / m) + r01 * gyc) if self.enable_added_mass else (fwx / m)
-            d[:, 4] = (r10 * (fbx / m) + r11 * (fby * inv_my_arr) + r12 * (fbz / m) - self.g + r11 * gyc) if self.enable_added_mass else (fwy / m - self.g)
-            d[:, 5] = (r20 * (fbx / m) + r21 * (fby * inv_my_arr) + r22 * (fbz / m) + r21 * gyc) if self.enable_added_mass else (fwz / m)
+            if self.enable_added_mass:
+                fbx_am = fbx + ma_arr * r * vy
+                fby_am = fby + ma_arr * (r * vx - p * vz)
+                fbz_am = fbz - ma_arr * p * vy
+                gyc = (1.0 - m_over_my_arr) * self.g * r11
+                d[:, 3] = r00 * (fbx_am / m) + r01 * (fby_am * inv_my_arr) + r02 * (fbz_am / m) + r01 * gyc
+                d[:, 4] = r10 * (fbx_am / m) + r11 * (fby_am * inv_my_arr) + r12 * (fbz_am / m) - self.g + r11 * gyc
+                d[:, 5] = r20 * (fbx_am / m) + r21 * (fby_am * inv_my_arr) + r22 * (fbz_am / m) + r21 * gyc
+            else:
+                d[:, 3] = fwx / m
+                d[:, 4] = fwy / m - self.g
+                d[:, 5] = fwz / m
             d[:, 6] = dqw
             d[:, 7] = dqx
             d[:, 8] = dqy
@@ -1005,14 +1014,18 @@ class LightweightFlight6DoF:
                 hx = im00 * sp + im01 * sq + im02 * sr
                 hy = im10 * sp + im11 * sq + im12 * sr
                 hz = im20 * sp + im21 * sq + im22 * sr
+                ma_s = (1.0 / inv_my - m_i) if self.enable_added_mass else 0.0
                 rx = q_s * b_ref * (cl_r0 + cl_b * beta + cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy)
                 ry = q_s * b_ref * (cn_y0 + cn_b * beta + cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz)
                 rz = q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ad_c) - (sp * hy - sq * hx)
+                fbx_e = (fbx + ma_s * sr * vy) if self.enable_added_mass else fbx
+                fby_e = (fby + ma_s * (sr * vx - sp * vz)) if self.enable_added_mass else fby
+                fbz_e = (fbz - ma_s * sp * vy) if self.enable_added_mass else fbz
                 return (
                     svx, svy, svz,
-                    (r00 * fbx * inv_m + r01 * fby * inv_my + r02 * fbz * inv_m + r01 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
-                    (r10 * fbx * inv_m + r11 * fby * inv_my + r12 * fbz * inv_m - g + r11 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
-                    (r20 * fbx * inv_m + r21 * fby * inv_my + r22 * fbz * inv_m + r21 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
+                    (r00 * fbx_e * inv_m + r01 * fby_e * inv_my + r02 * fbz_e * inv_m + r01 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
+                    (r10 * fbx_e * inv_m + r11 * fby_e * inv_my + r12 * fbz_e * inv_m - g + r11 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
+                    (r20 * fbx_e * inv_m + r21 * fby_e * inv_my + r22 * fbz_e * inv_m + r21 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
                     0.5 * (-nx * sp - ny * sq - nz * sr),
                     0.5 * (nw * sp + ny * sr - nz * sq),
                     0.5 * (nw * sq - nx * sr + nz * sp),
