@@ -82,3 +82,29 @@ def test_iss175_negative_elevon_on_keel_and_asymmetric_mirror_parity() -> None:
     assert abs(float(audits[0]["gusset_angle_deg"]) - lp.elevon_gusset_l_angle_deg) < 1.0e-9
     assert abs(float(audits[1]["gusset_angle_deg"]) - lp.elevon_gusset_r_angle_deg) < 1.0e-9
     assert abs(float(audits[0]["gusset_angle_deg"]) - float(audits[1]["gusset_angle_deg"])) > 0.1
+
+
+def test_iss175_full_so3_closure_fold_limit_and_3d_area_conservation() -> None:
+    from milcy.origami.domain import SHEET_LENGTH_M, SHEET_WIDTH_M
+    from milcy.origami.genome import fold_genome
+
+    res = validate_4valent_gusset_vertex(0.18, 0.12, 0.35, 60.0, 15.0)
+    assert res["valid"] is True
+    assert float(res["so3_closure_residual"]) < 1.0e-12
+    assert abs(float(res["induced_seam_fold_deg"]) + 60.0) < 1.0e-6
+
+    # Reject near-180 deg self-penetrating gusset fold (e.g. steep winglet + shallow elevon)
+    res_extreme = validate_4valent_gusset_vertex(0.18, 0.12, 0.35, 90.0, 3.0, max_gusset_fold_deg=175.0)
+    assert res_extreme["valid"] is False
+    assert any("self-penetration" in str(r) for r in res_extreme["reasons"])
+
+    # Verify actual 3D folded mesh conserves total A4 sheet area (zero stretching) with active gusset
+    adapter = OrigamiAdapter(strict_v2=True, allow_4valent_gusset=True)
+    cfg = ParametricOrigamiConfig(
+        wing=ParametricWingSpec(winglet_angle_deg=60.0, has_winglet=True, elevon_left_deg=12.0, elevon_right_deg=12.0)
+    )
+    cand = adapter.compile_candidate(cfg, candidate_id="iss175-area-check", include_macro=False)
+    folded = fold_genome(cand.raw_genome)
+    total_area = sum(float(f.area_m2) for f in folded.faces)
+    expected_area = SHEET_WIDTH_M * SHEET_LENGTH_M
+    assert abs(total_area - expected_area) < 1.0e-6
