@@ -78,6 +78,8 @@ python tools/run_paper_benchmarks.py \
 | §5.1.2 | `cfd_vv_csg_report.json` | `d832899` | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断 + CSG 水密 STL | **現行準拠**（物理ジオメトリ・CSG 水密仕様は現行 HEAD と同一） |
 | §5.2 | `cfd_vv_report.json` (厚み感度) | 未記録（歴史的記録） | OpenFOAM v1912 (`kOmegaSSTLM`) | **旧仕様 `grid_medium`** | **旧履歴**（旧バラスト・旧エレボン形状；§5.1 現行格子と非同一） |
 | §5.3 | `openfoam_calibration_report.json` / `config/cfd_calibration.json` | `7fc54cb` ベース → `dfd85bf` 反映 | OpenFOAM v1912 (`kOmegaSSTLM`) | 統一純粋 A4 21 ケース + プリズム層最適化 | **現行値（HEAD 一致）**（現行探索・評価の SSOT 校正ファイル） |
+| §5.3.2 | `openfoam_iss87_strict_8cases.jsonl` | `54c9224` (Issue `#87` / PR `#165`) | OpenFOAM v1912 + OF-12 `foamPostProcess` | 純粋 A4 CSG 水密 + 等方 GCI / 補償領域 2x / Tu 4 水準 | **現行準拠**（数値不確かさ $u_{\text{num}}$・Tu 系統誤差バジェット根拠） |
+| §5.3.3 | `cfd_elite_audit_report.md` | `4e0ecfd` (Issue `#146` / `[5-1]`) | OpenFOAM (`kOmegaSSTLM`, 20 ケース) | `strict_v2` エリート 10 機 vs 対照 10 機（$U=8\text{ m/s}, \alpha=6^\circ$） | **現行準拠**（報酬ハッキング検定・L/D 過大評価なし確認済み） |
 | §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`eb1fc47` (`git_dirty: true`)** | VLM + C99 6DoF（OpenFOAM なし） | 純粋 A4 SSOT（**`f61aff1` / `dfd85bf` 以前**） | **旧履歴・要再実行**（HEAD とは非一致；HEAD での再実行は Issue `#81` 管理下） |
 | §5.4 | `vlm_grid_convergence.json` | `098fe65` | VLM + C99 6DoF | 純粋 A4 SSOT（`f61aff1` 以前） | **旧履歴**（`f61aff1` 以前の離散化誤差スナップショット） |
 | §5.5 | `cfd_80gsm_uncut_verification.json` | `558f839` | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断・VM 制約粗格子（旧校正） | **旧履歴・要再検証**（最新校正・$y^+ \lesssim 1$ 再検証は Issue `#87` 管理下） |
@@ -199,9 +201,36 @@ PR `#163` で追加した厳密オプション（`block_mesh_scale`, `compensate
 - **補償付き領域 2 倍・入口乱流強度 Tu 系統不確かさ（`[4-4]`）**:
   - `compensate_block_mesh=True` の領域 2 倍化では $\Delta C_L = -0.06\%, \Delta C_D = +5.41\%, \Delta C_m = +0.00014$（無補償時の `-13.5%` から符号反転し、遠方解像度交絡を分離。残存 $+5.41\%$ を系統不確かさに計上）。
   - 同一 723k 格子での Tu 感度は `0.1% / 0.5%` で $\Delta C_D = -1.94\% / -1.90\%$、`3.0%` で $\Delta C_D = +12.16\%$（$|\Delta C_L| \le 0.39\%, |\Delta C_m| \le 0.0003$）。$C_D$ の Tu 由来系統不確かさとして約 `2%`（$Tu \in [0.1\%, 1\%]$、$Tu = 3\%$ で最大約 `12%`）を計上する。
-- **非定常 `pimpleFoam` 失速ポーラー・強制ピッチ $C_{m_q}$・OF12 単独実行の限界開示（`[2-1]/[2-2]/[4-5]`）**:
-  - `balanced` $\alpha = 18^\circ$（20.8 万セル）の非定常 `pimpleFoam` ベンチでは薄肉プリズム層による $\Delta t \sim 10^{-6}\text{ s}$ 崩壊のため 2 コア 19 分で $t = 0.0011\text{ s}$（目標 `0.27 s` の `0.4%`）にとどまり、高迎え角失速ポーラー 18 ケースおよび強制ピッチ $C_{m_q}$ は多ノード HPC 環境または壁関数・緩和 `maxCo` 設計を前提とする残課題として明示する。
-  - OpenFOAM-12 単独実行では `surfaceFeatureExtract` 廃止スタブ・`snappyHexMeshDict` の `file` 記法変更・定常発散（11 反復で $C_L \sim -2.3 \times 10^5$）が確認されており、単一バージョン統一にはケース辞書の OF12 専用移行が必要である。
+- **非定常 `pimpleFoam` 失速ポーラー・強制ピッチ $C_{m_q}$・OF12 単独実行への対応と残課題（`[2-1]/[2-2]/[4-5]`）**:
+  - `balanced` $\alpha = 18^\circ$（20.8 万セル、プリズム 10 層）の低 $Re$ 非定常 `pimpleFoam` ベンチでは薄肉プリズム層による $\Delta t \sim 10^{-6}\text{ s}$ 崩壊のため 2 コア 19 分で $t = 0.0011\text{ s}$（目標 `0.27 s` の `0.4%`）にとどまった。
+  - これを受け **PR `#167`**（`4e0ecfd`）にて、OpenFOAM-12 ネイティブ辞書出力（`openfoam_flavor="foundation12"`：`surfaceFeaturesDict`・`snappyHexMeshDict` 新構文・`foamRun -solver incompressibleFluid`・緩和係数調整）および非定常壁関数プリセット（`--unsteady-preset wall-function`：`kOmegaSST`, `n_surface_layers=0`, `surface_refinement_level<=5`, `max_co=4.0`, `max_delta_t=0.002`）を実装した。OpenFOAM v1912 上の `cal_balanced_ballast12`（$\alpha = 18^\circ, U = 8\text{ m/s}$）での疎通検証では `checkMesh: Mesh OK.`（181,544 セル, `max_skewness = 3.22`）と $\Delta t \approx 3.5 \times 10^{-4}\text{ s}$（低 $Re$ プリズム層比約 350 倍改善）を確認した。
+  - ただし全 18 ケースの長時間非定常失速ポーラー（`0.30 s`）・3 周期強制ピッチ $C_{m_q}$（`1.50 s`）・単一 OpenFOAM-12 環境での 21 ケース一括再実行（`[4-5]`）・Zenodo DOI アーカイブ（`[7-2]`）の完全実行は、外部 HPC / OpenFOAM-12 環境を要する残課題として Issue `#87` で継続管理する。
+
+#### 5.3.3 上位エリート 10 機 vs 対照 10 機の OpenFOAM CFD 監査・報酬ハッキング検定（Issue `#146` / `[5-1]`, `docs/data/cfd_elite_audit_report.md`）
+PR `#166` で整備した `tools/verify_elites_with_cfd.py`（`prepare-audit` / `analyze-audit`, `strict_v2` 適合エリート上位 10 機＋ランダムアーカイブ対照 10 機, $U = 8.0\text{ m/s}, \alpha = 6.0^\circ$）を用いて OpenFOAM 定常計算（20 ケース全完走、欠損 0）を実施し、VLM 予測誤差（`VLM - CFD`）の群間検定を行った。
+
+- **全体一致指標（$N = 20$ ペア）**: $L/D$ Spearman $\rho = \mathbf{0.693}$（$p = 0.000701$）、Kendall $\tau = 0.463$、$\text{RMSE}(C_L) = 0.0378$、$\text{RMSE}(C_D) = 0.0124$、$\text{RMSE}(C_m) = 0.0039$。
+- **自動判定（$\alpha = 0.05$）**: `systematic_error_shift_without_ld_inflation`（**$L/D$ 報酬ハッキング・過大評価は検出されず**）。
+
+| 誤差指標（符号付き `VLM - CFD`） | Elite 平均 | Control 平均 | 差 `(E - C)` | MWU $p$ | Welch $p$ | Perm $p$ | Cohen's $d$ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| $C_L$ | `+0.0035` | `+0.0135` | `-0.0099` | `0.0058` | `0.5777` | `0.9999` | `-0.258` |
+| $C_D$ | `-0.0043` | `-0.0046` | `+0.0003` | `0.1620` | `0.9578` | `0.5694` | `+0.024` |
+| $C_{m,\text{pitch}}$ | `-0.0038` | `-0.0026` | `-0.0013` | `0.0058` | `0.2229` | `0.2647` | `-0.583` |
+| $L/D$ | **`+0.7240`** | `+1.2943` | **`-0.5703`** | `0.0757` | `0.2634` | `0.4779` | `-0.533` |
+| $L/D_{\text{rel}}$ | `+0.1609` | `+520797.1670`* | `-520797.0061`* | `0.1212` | `0.3434` | `0.4679` | `-0.447` |
+
+| 絶対誤差指標 `|VLM - CFD|` | Elite 平均 | Control 平均 | 差 `(E - C)` | MWU $p$ | Welch $p$ | Perm $p$ | Cohen's $d$ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| $|\Delta C_L|$ | `0.0035` | `0.0203` | `-0.0168` | `0.3847` | `0.3336` | `0.4699` | `-0.457` |
+| $|\Delta C_D|$ | **`0.0043`** | `0.0110` | **`-0.0067`** | **`0.0312`** | `0.1560` | **`0.0312`** | `-0.692` |
+| $|\Delta C_{m,\text{pitch}}|$ | `0.0038` | `0.0033` | `+0.0005` | `0.0140` | `0.4592` | `0.5516` | `+0.344` |
+| $|\Delta (L/D)|$ | `0.7240` | `1.2943` | `-0.5703` | `0.0757` | `0.2634` | `0.4704` | `-0.533` |
+
+- **解釈と誠実な開示**:
+  - **報酬ハッキング（$L/D$ 過大評価）の否定**: エリート群の符号付き $L/D$ 誤差（`+0.7240`）は対照群（`+1.2943`）よりむしろ小さく（差 `-0.5703`, MWU $p = 0.0757$, Perm $p = 0.4779$）、抗力絶対誤差 $|\Delta C_D|$ でもエリート群が対照群より有意に高精度（`0.0043` vs `0.0110`, MWU/Perm $p = 0.0312$, $d = -0.692$）であった。探索が VLM の数値抜け道を悪用して $L/D$ を水増しする報酬ハッキングは認められない。
+  - **微小 $C_m$ シフトの開示**: 判定 `systematic_error_shift_without_ld_inflation` は、$|\Delta C_D|$ の改善方向シフトに加えて、エリート群で $C_m$ の微小な負方向バイアス（符号付き `-0.0038` vs `-0.0026`, MWU $p = 0.0058$；絶対値 `0.0038` vs `0.0033`, 差 `+0.0005`, MWU $p = 0.0140$, Welch $p = 0.4592$, Perm $p = 0.5516$）が検出されたことによる。この差分（`0.0005–0.0013`）は §5.3.2 の CFD 離散化不確かさ $u_{\text{num}}(C_m) \approx \pm 0.0007$ と同オーダーであり、21 ケース校正 RMSE（`0.0045`）を下回る。
+  - `*` **`ld_rel` 対照群外れ値の原因と対策**: 対照群の `ld_rel` 平均 `+520797.1670` は、CFD $L/D \approx 0$ の対照 1 機が旧実装の分母下限 `1.0e-6` に当たった数値発散（順位ベースの MWU $p = 0.1212$ には影響なし）である。再発防止のため `tools/verify_elites_with_cfd.py` の `ld_rel` 分母下限を `0.5` へ引き上げ、Markdown 表に中央値列を追加した。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
 現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `eb1fc47`）上で再実行した **20 シード（42–61）・1,000 反復（平均 992〜1,006 評価）・`duration_s = 6.0`** の大規模多シード比較・アブレーション実測結果（Issue `#81`、全 100 ラン失敗 0 件。先行する中規模 20 シード × 250 反復結果は同 Issue コメントに記録）:
@@ -255,9 +284,8 @@ PR `#160`〜`#163` マージ後のクリーンツリー（HEAD `54c9224`, `git_d
   - 一方 **`no_surrogate`**（Best `0.3303`, QD `6.083`, Holm $p = 0.1078 / 0.9454$）および **`no_mcts`**（Best `0.3344`, QD `5.768`, Holm $p = 0.7623 / 0.9454$）は `strict_v2` 下でも統計的有意差は未達であり、サロゲート学習はラン当たり wall time を約 2.6 倍（約 71 s vs 27 s）増加させる。
 - **強いベースラインとの比較（`[6-2]`）**: `full_milcy` は `cma_es` を QD・Coverage で有意に上回る（Cliff's $\delta = +0.970 / +0.963$, Holm $p < 10^{-4}$）一方、**`cma_me` は `full_milcy` を QD（`7.515` vs `5.785`, Cliff's $\delta = -0.980$, Holm $p < 10^{-4}$）および Coverage（`0.132` vs `0.095`, $\delta = -0.990$, Holm $p < 10^{-4}$）で有意に上回った**（Best は有意差なし、Holm $p = 0.1736$）。この結果はネガティブ所見として誠実に開示し、探索バックエンドとして CMA-ME の優位性を認める。
 - **マルチフィデリティアブレーション（`[6-3]`）**: 剛体翼学習→空力弾性正規再評価の **`no_aeroelastic`** が最大級の劣化（Best `0.256`, QD `1.373`, Cov `0.026`, Holm $p < 10^{-4}$, Cliff's $\delta = +1.000$）を示し、続いて **`no_stage25`**（Best/QD とも有意、Holm $p = 0.0141 / 0.0091$）、**`no_calibration`**（Best のみ有意、Holm $p = 0.0049$）が寄与を確認した。
-- **モデル不確実性アンサンブル（`[5-2]`、`60 機 × 23 モデル`, `--seed 42`）**: 非 strict では対公称平均 Kendall $	au = 0.9200$（最小 `0.7175`）、全ペア平均 $	au = 0.8764$、公称 vs `q10` $	au = 0.8610$。`strict_v2` では対公称平均 $	au = 0.7051$（$\ge 0.70$ を辛うじて達成）、全ペア平均 $	au = 0.5639$、公称 vs `q10` $	au = 0.8413$（公称スコアが `0.208–0.245` に密集するため一部事後サンプルで順位逆転あり）。目的関数 OAT 感度（30 機・$\pm 50\%$）は全 14 摂動で $	au \ge 0.9954$・top-1 保存。
-- **3D 低 AR 見かけ質量影響（`[2-3]`、`--seed 42`）**: 非 strict（32 機）で平均 $m_{yy,\text{add}}/m = 0.935$、飛距離変化 `-0.493 m (-5.27%)`、距離順位 $	au = 0.9839$ / $
-ho = 0.9985$、`strict_v2`（48 機）で平均比率 `0.893`、飛距離変化 `+1.071 m (+13.34%)`、距離順位 $	au = 0.9834$（スコア $	au = 0.7967$）となり、絶対飛距離は数%〜十数%変化する一方、飛距離順位は強く保存された。
+- **モデル不確実性アンサンブル（`[5-2]`、`60 機 × 23 モデル`, `--seed 42`）**: 非 strict では対公称平均 Kendall $\tau = 0.9200$（最小 `0.7175`）、全ペア平均 $\tau = 0.8764$、公称 vs `q10` $\tau = 0.8610$。`strict_v2` では対公称平均 $\tau = 0.7051$（$\ge 0.70$ を辛うじて達成）、全ペア平均 $\tau = 0.5639$、公称 vs `q10` $\tau = 0.8413$（公称スコアが `0.208–0.245` に密集するため一部事後サンプルで順位逆転あり）。目的関数 OAT 感度（30 機・$\pm 50\%$）は全 14 摂動で $\tau \ge 0.9954$・top-1 保存。
+- **3D 低 AR 見かけ質量影響（`[2-3]`、`--seed 42`）**: 非 strict（32 機）で平均 $m_{yy,\text{add}}/m = 0.935$、飛距離変化 `-0.493 m (-5.27%)`、距離順位 $\tau = 0.9839$ / $\rho = 0.9985$、`strict_v2`（48 機）で平均比率 `0.893`、飛距離変化 `+1.071 m (+13.34%)`、距離順位 $\tau = 0.9834$（スコア $\tau = 0.7967$）となり、絶対飛距離は数%〜十数%変化する一方、飛距離順位は強く保存された。
 - **到達可能ニッチ推定（`[6-4]`、10,000 機一様ランダムコンパイル）**: 非 strict で Tier-0 通過 `9,871/10,000`（`98.71%`）・占有 `28/216` ビン（`13.0%`）、`strict_v2` で通過 `1,708/10,000`（`17.08%`）・占有 `4/216` ビン（`1.85%`、安定度スライス固定の下限推定）。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
@@ -292,8 +320,7 @@ ho = 0.9985$、`strict_v2`（48 機）で平均比率 `0.893`、飛距離変化 
 1. **Tier 0・抗チート・物理評価における棄却要因の分類**
    - **Tier 0 折紙・幾何制約棄却（`milcy/origami/adapter.py`）**:
      1. *純粋 A4 物理規約違反*: `paper_gsm` が `[79.0, 81.0]` 外、`nose_ballast_g != 0.0`、または `grain_angle_deg != 0.0` の候補。
-     2. *計算折紙法則違反*: 川崎・前川定理違反（`angle_tol_deg = 1.5°` 超過または $|M - V| 
-e 2$）および Gallivan 紙厚曲げ半径下限超過。
+     2. *計算折紙法則違反*: 川崎・前川定理違反（`angle_tol_deg = 1.5°` 超過または $|M - V| \ne 2$）および Gallivan 紙厚曲げ半径下限超過。
      3. *3D 層順序・自己貫通違反*: `domain.py` の `assign_layers()` による層順序循環（`has_cycle`）・`taco_tortilla_violations`、`_TIER0_LAYER_ALPHA = 0.30` での 3D 厳格自己貫通、`strict_v2=True` 時の `detect_hinge_layer_penetrations` および積層上限超過（`max_layers > 20`）。
      4. *縮退寸法・重心異常*: 質量・翼面積・翼幅・翼弦の非正値または非有限値、重心 $x_{\text{CG}}$ の A4 全長外逸脱。
    - **Stage 2 物理・空力弾性・抗チート棄却/減点（`milcy/aero/benchmark.py`, `milcy/interfaces.py`）**:
