@@ -1110,9 +1110,16 @@ class VLMSolver:
         cl_p_raw = (float(m_p[0]) / (q_dyn * s_ref * b_ref)) * cl_scale
         cm_q_val = float(np.clip(cm_q_raw * (abs(self.calibration.cm_q_base) / 0.95), -1.5, -0.02))
         cl_p_val = float(np.clip(cl_p_raw * (abs(self.calibration.cl_p_base) / 0.50), -0.80, -0.02))
-        # Tailless low-AR unsteady circulation lag ratio (vanishes as AR -> 0, far smaller than tailed 0.35)
-        r_adot = (0.20 * ar_safe) / (ar_safe + 2.0)
-        cm_adot_val = float(np.clip(r_adot * cm_q_val, -0.30, 0.0))
+        # Potential-flow non-circulatory apparent-mass plunge-acceleration moment (Jones/Theodorsen):
+        # C_L_alpha_dot_nc = pi * AR / sqrt(AR^2 + 4) matches both 2D (pi) and slender-wing (pi*AR/2) limits.
+        areas = np.array([p.area for p in panels], dtype=float)
+        chords = np.array([p.chord for p in panels], dtype=float)
+        # Panel geometric mid-chord sits 0.25*chord behind the quarter-chord bound vortex (in +X forward coords)
+        x_mid_rel = arms[:, 0] - 0.25 * chords
+        ny_sq = norms[:, 1] ** 2
+        x_arm_nc = float(np.sum(areas * ny_sq * x_mid_rel)) / max(s_ref * c_ref, 1.0e-7)
+        cl_adot_nc = math.pi * ar_safe / math.sqrt(ar_safe * ar_safe + 4.0)
+        cm_adot_val = float(np.clip(cl_adot_nc * x_arm_nc, -0.50, 0.20))
         return {"cm_q": cm_q_val, "cl_p": cl_p_val, "cm_alpha_dot": cm_adot_val}
 
     def evaluate_mesh(

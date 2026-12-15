@@ -38,8 +38,9 @@ def test_iss177_3d_vlm_damping_signs_tailless_ratio_and_speed_invariance() -> No
     assert -1.5 <= p8.cm_q < -0.05
     assert -0.80 <= p8.cl_p < -0.02
     assert p8.cm_alpha_dot < 0.0
-    # Tailless unsteady lag |cm_alpha_dot| must be much smaller than tailed 0.35 * |cm_q|
-    assert abs(p8.cm_alpha_dot) < 0.15 * abs(p8.cm_q)
+    # Potential-flow apparent-mass cm_alpha_dot is finite, speed-invariant, and distinct from tailed 0.35 * cm_q
+    assert math.isclose(p8.cm_alpha_dot, p12.cm_alpha_dot, rel_tol=1e-9)
+    assert abs(p8.cm_alpha_dot - 0.35 * p8.cm_q) > 1.0e-3
     # Non-dimensional rotational derivatives must be speed-invariant in potential VLM
     assert math.isclose(p8.cm_q, p12.cm_q, rel_tol=1e-9)
     assert math.isclose(p8.cl_p, p12.cl_p, rel_tol=1e-9)
@@ -61,3 +62,31 @@ def test_iss177_forced_oscillation_calibration_bridge() -> None:
     assert math.isclose(updated.cm_q_base, -0.95 * (0.42 / 0.35), rel_tol=1e-9)
     with pytest.raises(ValueError):
         calibrate_pitch_damping_from_forced_oscillation(prof, cfd_cmq_total=+0.10, vlm_cmq_total=-0.35)
+
+
+def test_iss177_rectangular_wing_analytical_benchmarks() -> None:
+    from milcy.origami.genome import FoldedFace
+
+    cal = CFDCalibrationProfile(low_ar_cl_alpha_blend=0.0, cm_q_base=-0.95, cl_p_base=-0.50)
+    solver = VLMSolver(calibration=cal, damping_model="vlm_3d")
+
+    def _rect(ar: float):
+        c = 0.20
+        b = ar * c
+        s = b * c
+        pts = [(+c / 2, 0.0, -b / 2), (+c / 2, 0.0, +b / 2), (-c / 2, 0.0, +b / 2), (-c / 2, 0.0, -b / 2)]
+        face = FoldedFace(
+            fid=0, poly3d=pts, normal=(0.0, 1.0, 0.0), front=True, level=0,
+            group="wing", role="wing", parent=-1, centroid3d=(0.0, 0.0, 0.0), area_m2=s, links=(),
+        )
+        return solver.evaluate_mesh(faces=[face], cg_m=(0.25 * c, 0.0, 0.0), ref_area_m2=s, ref_chord_m=c, ref_span_m=b, speed_mps=10.0)
+
+    r1, r10 = _rect(1.0), _rect(10.0)
+    # High-AR rectangular wing about c/4 approaches 2D thin-airfoil cm_q -> -pi/4 (-0.785) and NACA TN 1581 cl_p ~ -0.67
+    assert -0.82 < r10.cm_q < -0.65
+    assert -0.75 < r10.cl_p < -0.55
+    # Low-AR (AR=1) rectangular wing has much weaker roll damping than high-AR (NACA TN 1581 ~ -0.12)
+    assert -0.18 < r1.cl_p < -0.08
+    assert abs(r1.cl_p) < 0.30 * abs(r10.cl_p)
+    # Apparent-mass cm_alpha_dot about c/4 approaches -pi/4 * AR/sqrt(AR^2+4)
+    assert math.isclose(r1.cm_alpha_dot, -math.pi / 4.0 * (1.0 / math.sqrt(5.0)), rel_tol=0.08)
