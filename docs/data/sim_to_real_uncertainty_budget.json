@@ -1,0 +1,132 @@
+{
+  "schema_version": "1.1",
+  "generated_utc": "2026-12-15T15:23:57.055271+00:00",
+  "git_commit": "e972531",
+  "git_dirty": true,
+  "reference_airframe": {
+    "candidate_id": "rep_strict_v2_budget",
+    "wingspan_m": 0.15080132475101227,
+    "mass_kg": 0.004989599999999999,
+    "strict_v2_ok": true,
+    "nominal_mid_speed_mps": 10.0,
+    "nominal_distance_m": 7.823931153893888
+  },
+  "components": [
+    {
+      "id": "u_num_cfd",
+      "name": "CFD numerical discretization (C_L GCI, C_D & C_m med/fine diff)",
+      "source": "docs/data/cfd_vv_report.json",
+      "input_perturbation": "C_L \u00b10.90% (\u00b10.02m), C_D \u00b13.58% (\u00b10.03m), C_m_alpha \u00b137.1% (\u00b10.75m)",
+      "delta_distance_m": 0.747304414025005,
+      "relative_pct": 9.551520831737886
+    },
+    {
+      "id": "vlm_loao_cl_cd",
+      "name": "VLM-to-CFD LOAO lift & drag residuals (C_L, C_D)",
+      "source": "docs/data/openfoam_calibration_report.json",
+      "input_perturbation": "\u00b1cl_rmse=0.0292 (\u00b12.67m), \u00b1cd_rmse=0.0065 (\u00b10.35m)",
+      "delta_distance_m": 2.6957499692821747,
+      "relative_pct": 34.455185203675114
+    },
+    {
+      "id": "vlm_loao_cm0",
+      "name": "VLM-to-CFD LOAO pitching-moment residual (C_m0)",
+      "source": "docs/data/openfoam_calibration_report.json",
+      "input_perturbation": "\u00b1cm_rmse=0.0069 (dominant pitch-trim sensitivity)",
+      "delta_distance_m": 5.966688199233442,
+      "relative_pct": 76.26202329584513
+    },
+    {
+      "id": "added_mass_omission",
+      "name": "Anisotropic added-mass omission (default OFF vs ON)",
+      "source": "milcy/aero/flight_6dof.py (enable_added_mass)",
+      "input_perturbation": "D_ON=8.95m vs D_OFF=7.82m",
+      "delta_distance_m": 1.1237287402136538,
+      "relative_pct": 14.362712530444313
+    },
+    {
+      "id": "aeroelastic_wing_flex",
+      "name": "Quasi-static aeroelastic wing flex (benchmark flex vs rigid polar)",
+      "source": "milcy/aero/benchmark.py (compute_aeroelastic_flex)",
+      "input_perturbation": "D_flex=7.70m vs D_rigid=7.82m",
+      "delta_distance_m": 0.12203228731289961,
+      "relative_pct": 1.559731098249317
+    },
+    {
+      "id": "ground_effect_wieselsberger",
+      "name": "Ground effect omission (Wieselsberger at approach h/b=1.0)",
+      "source": "Analytical Wieselsberger bound",
+      "input_perturbation": "h/b=1.0 (shift=0.39%; launch h/b=9.9 negligible)",
+      "delta_distance_m": 0.00010304409422889904,
+      "relative_pct": 0.0013170373333054584
+    },
+    {
+      "id": "hand_fold_springback",
+      "name": "Strict-v2-legal hand-fold crease springback (dihedral & winglet)",
+      "source": "Live 6DoF perturbation (strict_v2 verified)",
+      "input_perturbation": "\u00b12.0 deg dihedral (\u00b10.00m), \u00b15.0 deg winglet (\u00b10.04m)",
+      "delta_distance_m": 0.042803930280770064,
+      "relative_pct": 0.5470898125102622
+    },
+    {
+      "id": "launch_speed_jitter",
+      "name": "Indoor manual launch speed jitter",
+      "source": "Live 6DoF perturbation (\u00b10.5 m/s)",
+      "input_perturbation": "\u00b10.5 m/s around 10.0 m/s",
+      "delta_distance_m": 0.3479789231346597,
+      "relative_pct": 4.447622509580421
+    },
+    {
+      "id": "launch_pitch_jitter",
+      "name": "Indoor manual launch pitch jitter",
+      "source": "Live 6DoF perturbation (\u00b13.0 deg)",
+      "input_perturbation": "\u00b13.0 deg around 0.0 deg",
+      "delta_distance_m": 0.9201825582237722,
+      "relative_pct": 11.761128007444276
+    }
+  ],
+  "totals": {
+    "rss_combined_m": 6.758270153684112,
+    "rss_combined_pct": 86.37946859131797,
+    "linear_conservative_m": 11.966572065800605,
+    "linear_conservative_pct": 152.94833032682004,
+    "predicted_distance_interval_rss_m": [
+      1.0656610002097757,
+      14.582201307578
+    ],
+    "predicted_distance_interval_linear_m": [
+      0.0,
+      19.790503219694493
+    ]
+  },
+  "preregistered_pass_fail_criteria": {
+    "protocol_ref": "Issue #74 (4 elite vs 4 hand-folded A4 designs, 80 gsm, 0.0 g ballast, indoor calm air)",
+    "minimum_throws_per_airframe": 10,
+    "criteria": [
+      {
+        "id": "SR-1",
+        "metric": "Rank preservation (Spearman rho, predicted vs measured mean glide distance)",
+        "pass_threshold": "rho >= 0.60 and one-sided p < 0.05 across >= 8 airframes",
+        "fail_action": "Reject simulation ranking claim; recalibrate VLM/6DoF damping and CG model"
+      },
+      {
+        "id": "SR-2",
+        "metric": "Absolute distance calibration coverage",
+        "pass_threshold": ">= 75% of airframes have measured mean distance within [D_sim - RSS_bound, D_sim + RSS_bound]",
+        "fail_action": "Attribute systematic bias to C_m0 / C_D0 calibration or added-mass term"
+      },
+      {
+        "id": "SR-3",
+        "metric": "Elite vs hand-folded superiority",
+        "pass_threshold": "Top MAP-Elites group mean distance > hand-folded group mean distance (one-sided Mann-Whitney U p < 0.05, Cliff's delta >= 0.33)",
+        "fail_action": "Report null/negative real-world transfer honestly in main text and abstract"
+      },
+      {
+        "id": "SR-4",
+        "metric": "Hand-foldability manufacturing yield",
+        "pass_threshold": ">= 80% of strict_v2-passing elite airframes successfully folded within \u00b12 mm chord/span tolerance",
+        "fail_action": "Tighten strict_v2 geometric thresholds (min panel width / gusset angle)"
+      }
+    ]
+  }
+}
