@@ -1,0 +1,188 @@
+{
+  "schema_version": "1.0",
+  "generated_utc": "2026-12-15T14:40:50.624835+00:00",
+  "git_commit": "189b5fa",
+  "git_dirty": true,
+  "config": {
+    "n_candidates": 60,
+    "seed": 2026,
+    "strict_v2": false,
+    "alphas": [
+      0.0,
+      0.15,
+      0.3,
+      0.6
+    ],
+    "angle_tols_deg": [
+      0.5,
+      1.5,
+      3.0,
+      5.0
+    ],
+    "default_alpha": 0.3,
+    "default_angle_tol_deg": 1.5
+  },
+  "summary": {
+    "min_acceptance_rate": 0.4166666666666667,
+    "max_acceptance_rate": 1.0,
+    "spread": 0.5833333333333333
+  },
+  "grid": [
+    {
+      "layer_alpha": 0.0,
+      "angle_tol_deg": 0.5,
+      "n_total": 60,
+      "n_accepted": 25,
+      "n_compile_errors": 0,
+      "acceptance_rate": 0.4166666666666667,
+      "top_rejection_reasons": {
+        "Self-intersection detected": 35,
+        "Mesh self-penetration detected": 35
+      }
+    },
+    {
+      "layer_alpha": 0.0,
+      "angle_tol_deg": 1.5,
+      "n_total": 60,
+      "n_accepted": 25,
+      "n_compile_errors": 0,
+      "acceptance_rate": 0.4166666666666667,
+      "top_rejection_reasons": {
+        "Self-intersection detected": 35,
+        "Mesh self-penetration detected": 35
+      }
+    },
+    {
+      "layer_alpha": 0.0,
+      "angle_tol_deg": 3.0,
+      "n_total": 60,
+      "n_accepted": 25,
+      "n_compile_errors": 0,
+      "acceptance_rate": 0.4166666666666667,
+      "top_rejection_reasons": {
+        "Self-intersection detected": 35,
+        "Mesh self-penetration detected": 35
+      }
+    },
+    {
+      "layer_alpha": 0.0,
+      "angle_tol_deg": 5.0,
+      "n_total": 60,
+      "n_accepted": 25,
+      "n_compile_errors": 0,
+      "acceptance_rate": 0.4166666666666667,
+      "top_rejection_reasons": {
+        "Self-intersection detected": 35,
+        "Mesh self-penetration detected": 35
+      }
+    },
+    {
+      "layer_alpha": 0.15,
+      "angle_tol_deg": 0.5,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.15,
+      "angle_tol_deg": 1.5,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.15,
+      "angle_tol_deg": 3.0,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.15,
+      "angle_tol_deg": 5.0,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.3,
+      "angle_tol_deg": 0.5,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.3,
+      "angle_tol_deg": 1.5,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.3,
+      "angle_tol_deg": 3.0,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.3,
+      "angle_tol_deg": 5.0,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.6,
+      "angle_tol_deg": 0.5,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.6,
+      "angle_tol_deg": 1.5,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.6,
+      "angle_tol_deg": 3.0,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    },
+    {
+      "layer_alpha": 0.6,
+      "angle_tol_deg": 5.0,
+      "n_total": 60,
+      "n_accepted": 60,
+      "n_compile_errors": 0,
+      "acceptance_rate": 1.0,
+      "top_rejection_reasons": {}
+    }
+  ]
+}
