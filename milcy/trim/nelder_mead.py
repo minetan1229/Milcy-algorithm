@@ -133,6 +133,13 @@ class NelderMeadTrimOptimizer:
     ) -> Tuple[float, Tuple[float, float], AircraftCandidate]:
         """Evaluate projected (elevon, dihedral) and return (cost, feasible_pt, candidate)."""
         clamped_e, clamped_d, barrier_penalty = self._project(elevon, dihedral)
+        if bool(getattr(self.adapter, "strict_v2", False)):
+            if base_candidate.config.wing.has_winglet:
+                clamped_e = 0.0
+            elif 0.0 < abs(clamped_e) < 2.0:
+                clamped_e = 0.0 if abs(clamped_e) < 1.0 else _clamp(
+                    math.copysign(2.0, clamped_e), self.elevon_bounds[0], self.elevon_bounds[1]
+                )
         new_wing = ParametricWingSpec(
             wingspan_ratio=base_candidate.config.wing.wingspan_ratio,
             dihedral_deg=clamped_d,
@@ -372,11 +379,15 @@ class NelderMeadTrimOptimizer:
 
         e_mid = 0.5 * (self.elevon_bounds[0] + self.elevon_bounds[1])
         d_mid = 0.5 * (self.dihedral_bounds[0] + self.dihedral_bounds[1])
+        _strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
+        _anchor_e = 0.0 if (_strict_v2 and candidate.config.wing.has_winglet) else _clamp(
+            2.5 if _strict_v2 else 1.5, self.elevon_bounds[0], self.elevon_bounds[1]
+        )
         restart_anchors = [
-            (e_analytical, d0),
-            (e_mid, d_mid),
+            (0.0 if (_strict_v2 and candidate.config.wing.has_winglet) else e_analytical, d0),
+            (0.0 if (_strict_v2 and candidate.config.wing.has_winglet) else e_mid, d_mid),
             (
-                _clamp(1.5, self.elevon_bounds[0], self.elevon_bounds[1]),
+                _anchor_e,
                 _clamp(3.0, self.dihedral_bounds[0], self.dihedral_bounds[1]),
             ),
         ]
