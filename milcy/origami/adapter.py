@@ -953,6 +953,31 @@ def validate_tier0(
                             if isinstance(g_rs, list):
                                 reasons.extend(str(r) for r in g_rs)
                 candidate.metadata["gusset_audit"] = audits
+                pat_g = getattr(folded_v2, "pattern", None)
+                pat_faces_g = getattr(pat_g, "faces", ()) or ()
+                max_orth_g = 0.0
+                max_det_g = 0.0
+                for pf in pat_faces_g:
+                    rot_m = np.asarray(pf.rot, dtype=float)
+                    if rot_m.shape == (3, 3):
+                        max_orth_g = max(max_orth_g, float(np.linalg.norm(rot_m.T @ rot_m - np.eye(3), ord="fro")))
+                        max_det_g = max(max_det_g, abs(float(np.linalg.det(rot_m)) - 1.0))
+                tot_area_g = sum(float(getattr(ff, "area_m2", 0.0)) for ff in (getattr(folded_v2, "faces", ()) or ()))
+                a4_area_m2 = 0.210 * 0.297
+                area_rel_err_g = abs(tot_area_g - a4_area_m2) / a4_area_m2
+                slit_gap_g = float(candidate.metadata.get("elevon_slit_gap_mm", 0.0) or 0.0)
+                iso_ok = (max_orth_g < 1.0e-6) and (max_det_g < 1.0e-6) and (area_rel_err_g < 1.0e-3) and (slit_gap_g <= 1.0e-3)
+                candidate.metadata["gusset_isometry"] = {
+                    "valid": iso_ok,
+                    "max_orth_err": max_orth_g,
+                    "max_det_err": max_det_g,
+                    "area_rel_err": area_rel_err_g,
+                    "elevon_slit_gap_mm": slit_gap_g,
+                }
+                if not iso_ok:
+                    reasons.append(
+                        f"4-valent gusset 3D isometry violation: orth={max_orth_g:.2e}, det={max_det_g:.2e}, area_rel={area_rel_err_g:.2e}, slit_mm={slit_gap_g:.3f}"
+                    )
             for cr in creases:
                 if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
                     continue
@@ -1205,7 +1230,7 @@ class OrigamiAdapter:
             _layers_obj = getattr(geometry_obj, "layers", None)
             if _layers_obj is not None:
                 candidate.metadata["max_layers"] = int(getattr(_layers_obj, "max_layers", 0) or 0)
-            if _use_v2 and hasattr(geometry_obj, "pattern") and hasattr(geometry_obj, "faces"):
+            if hasattr(geometry_obj, "pattern") and hasattr(geometry_obj, "faces"):
                 _hinge_hits = detect_hinge_layer_penetrations(geometry_obj.pattern, geometry_obj.faces, _layers_obj)
                 candidate.metadata["hinge_penetrations"] = len(_hinge_hits)
                 if _hinge_hits and geometry is not None:
@@ -1249,6 +1274,12 @@ class OrigamiAdapter:
         candidate: AircraftCandidate,
         thresholds: Optional[GripThresholds] = None,
         strict_v2: Optional[bool] = None,
+        allow_4valent_gusset: Optional[bool] = None,
     ) -> Tuple[bool, List[str]]:
         """Validate candidate against Tier 0 filters."""
-        return validate_tier0(candidate, thresholds=thresholds, strict_v2=self.strict_v2 if strict_v2 is None else strict_v2)
+        return validate_tier0(
+            candidate,
+            thresholds=thresholds,
+            strict_v2=self.strict_v2 if strict_v2 is None else strict_v2,
+            allow_4valent_gusset=self.allow_4valent_gusset if allow_4valent_gusset is None else allow_4valent_gusset,
+        )

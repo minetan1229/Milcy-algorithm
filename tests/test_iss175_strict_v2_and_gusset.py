@@ -108,3 +108,106 @@ def test_iss175_full_so3_closure_fold_limit_and_3d_area_conservation() -> None:
     total_area = sum(float(f.area_m2) for f in folded.faces)
     expected_area = SHEET_WIDTH_M * SHEET_LENGTH_M
     assert abs(total_area - expected_area) < 1.0e-6
+
+
+def test_iss175_hinge_penetrations_always_checked_even_when_strict_v2_false() -> None:
+    """Topological self-penetration check must run unconditionally even under legacy strict_v2=False."""
+    cfg = ParametricOrigamiConfig()
+    ad = OrigamiAdapter(strict_v2=False)
+    cand = ad.compile_candidate(cfg, candidate_id="iss175_hinge_always_on", include_macro=False)
+    assert "hinge_penetrations" in cand.metadata
+    assert isinstance(cand.metadata["hinge_penetrations"], int)
+    assert cand.metadata["hinge_penetrations"] >= 0
+
+
+def test_iss175_c1_3d_mesh_isometry_and_adapter_validate_tier0_forwarding() -> None:
+    """C1 4-valent gusset must satisfy SO(3) rigid isometry, A4 area conservation, and adapter.validate_tier0 forwarding."""
+    cfg = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.72, nose_length_ratio=0.35),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(
+            wingspan_ratio=0.75,
+            dihedral_deg=4.0,
+            has_winglet=True,
+            winglet_angle_deg=45.0,
+            elevon_left_deg=10.0,
+            elevon_right_deg=10.0,
+        ),
+    )
+    ad = OrigamiAdapter(strict_v2=True, allow_4valent_gusset=True)
+    cand = ad.compile_candidate(cfg, candidate_id="iss175_iso", include_macro=False)
+    ok, reasons = ad.validate_tier0(cand)
+    assert ok is True, f"Expected valid C1 gusset, got reasons={reasons}"
+    iso = cand.metadata.get("gusset_isometry")
+    assert isinstance(iso, dict) and iso["valid"] is True
+    assert float(iso["max_orth_err"]) < 1.0e-6
+    assert float(iso["max_det_err"]) < 1.0e-6
+    assert float(iso["area_rel_err"]) < 1.0e-3
+    assert float(iso["elevon_slit_gap_mm"]) <= 1.0e-3
+
+
+def test_iss175_mutation_and_crossover_explore_valid_c1_gussets_under_strict_v2() -> None:
+    """With strict_v2=True and allow_4valent_gusset=True, mutation/crossover generate valid hand-foldable C1 gussets."""
+    import random
+    from milcy.search.mutation import crossover_parametric_config, mutate_parametric_config
+
+    seed_a = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.72, nose_length_ratio=0.35),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(
+            wingspan_ratio=0.72,
+            dihedral_deg=4.0,
+            has_winglet=True,
+            winglet_angle_deg=30.0,
+            elevon_left_deg=8.0,
+            elevon_right_deg=8.0,
+        ),
+    )
+    seed_b = ParametricOrigamiConfig(
+        nose=ParametricNoseSpec(fold_count=3, taper_ratio=0.68, nose_length_ratio=0.32),
+        keel=ParametricKeelSpec(keel_depth_ratio=0.10),
+        wing=ParametricWingSpec(
+            wingspan_ratio=0.75,
+            dihedral_deg=3.0,
+            has_winglet=True,
+            winglet_angle_deg=45.0,
+            elevon_left_deg=10.0,
+            elevon_right_deg=10.0,
+        ),
+    )
+    ad = OrigamiAdapter(strict_v2=True, allow_4valent_gusset=True)
+    rng = random.Random(175)
+    valid_count = 0
+    gusset_valid_count = 0
+    for idx in range(25):
+        base = crossover_parametric_config(seed_a, seed_b, rng=rng, strict_v2=True, allow_4valent_gusset=True) if idx % 2 == 0 else seed_a
+        child = mutate_parametric_config(base, mutation_rate=0.6, rng=rng, strict_v2=True, allow_4valent_gusset=True)
+        cand = ad.compile_candidate(child, candidate_id=f"iss175_mut_{idx}", include_macro=False)
+        ok, _ = ad.validate_tier0(cand)
+        if ok:
+            valid_count += 1
+            if child.wing.has_winglet and (abs(child.wing.elevon_left_deg) > 1.0e-3 or abs(child.wing.elevon_right_deg) > 1.0e-3):
+                gusset_valid_count += 1
+    assert valid_count >= 22, f"Expected high strict_v2 C1 pass rate, got {valid_count}/25"
+    assert gusset_valid_count >= 5, f"Expected active valid C1 gussets to be explored, got {gusset_valid_count}"
+
+
+def test_iss175_cli_run_pipeline_records_allow_4valent_gusset(tmp_path) -> None:
+    """run_pipeline with strict_v2=True and allow_4valent_gusset=True records the C1 profile flag in summary.json."""
+    from milcy.cli import run_pipeline
+
+    summary = run_pipeline(
+        iterations=2,
+        seed=42,
+        output_dir=str(tmp_path / "iss175_c1_cli"),
+        top_k=1,
+        trim_iterations=0,
+        bootstrap_count=2,
+        mcts_iterations=4,
+        use_mcts=False,
+        use_trim=False,
+        strict_v2=True,
+        allow_4valent_gusset=True,
+    )
+    assert summary["config_snapshot"]["strict_v2"] is True
+    assert summary["config_snapshot"]["allow_4valent_gusset"] is True
