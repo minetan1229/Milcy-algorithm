@@ -644,13 +644,17 @@ class VLMSolver:
         tikhonov_reg: float = 1.0e-4,
         device: str = "auto",
         calibration: Optional[CFDCalibrationProfile] = None,
+        polhamus_cm_model: str = "legacy",
     ) -> None:
+        if polhamus_cm_model not in ("legacy", "geometry"):
+            raise ValueError(f"Unsupported polhamus_cm_model={polhamus_cm_model!r}; expected 'legacy' or 'geometry'")
         self.rho = float(air_density)
         self.nu = float(kinematic_viscosity)
         self.core_eps = float(core_eps)  # Dimensionless fraction of median panel span
         self.tikhonov_reg = float(tikhonov_reg)
         self.backend: ComputeBackend = resolve_backend(device)
         self.calibration: CFDCalibrationProfile = calibration or load_calibration_profile()
+        self.polhamus_cm_model = str(polhamus_cm_model)
 
     def _effective_core_eps(self, a: np.ndarray, b: np.ndarray) -> float:
         """Scale-invariant vortex core radius proportional to median panel bound-vortex span."""
@@ -1331,7 +1335,7 @@ class VLMSolver:
                     cm_q=float(cm_q_geom), cl_p=float(cl_p_geom), cn_r=cn_r_geom,
                     ref_speed_mps=float(spd), cd0_re_exp=float(cal.cd0_re_exp),
                     cd0_lam=float(cd0_lam_s), cd0_re_form=float(cd0_rf_s), cd0_const=float(cd0_const_s),
-                    x_ac_shift_c=float(cal.x_ac_shift_c), polhamus_cm_coeff=polhamus_cm_geom,
+                    x_ac_shift_c=float(cal.x_ac_shift_c), polhamus_cm_coeff=(polhamus_cm_geom if self.polhamus_cm_model == "geometry" else 0.08),
                     cm_alpha_dot=float(cm_alpha_dot_geom), valid=True,
                 )
             )

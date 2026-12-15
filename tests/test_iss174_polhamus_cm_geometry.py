@@ -18,7 +18,7 @@ def _solve_polar(
     n_chord: int = 4,
 ):
     adapter = OrigamiAdapter()
-    solver = VLMSolver()
+    solver = VLMSolver(polhamus_cm_model="geometry")
     cand = adapter.compile_candidate(cfg, candidate_id="iss174_test")
     folded = fold_genome(cand.raw_genome)
     g = cand.geometry
