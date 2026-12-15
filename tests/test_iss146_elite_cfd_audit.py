@@ -127,3 +127,43 @@ def test_detects_reward_hacking_when_elites_inflated(tmp_path: Path) -> None:
     assert ld_signed["mean_diff_elite_minus_control"] > 0.0
     assert ld_signed["mannwhitney_p"] < 0.05
     assert ld_signed["perm_p"] < 0.05
+
+
+def test_ld_rel_near_zero_cfd_ld_does_not_explode(tmp_path: Path) -> None:
+    """Near-zero CFD L/D on a control airframe must not blow up ld_rel mean/Welch stats."""
+    cfd_dir = tmp_path / "cfd_zero_ld"
+    manifest = prepare_elite_vs_control_audit(
+        cfd_dir,
+        n_elites=3,
+        n_controls=3,
+        eval_budget=15,
+        seed=42,
+        strict_v2=True,
+        generate_cases=False,
+    )
+    jsonl_path = tmp_path / "zero_ld.jsonl"
+    lines = []
+    first_ctrl = True
+    for rec in manifest["cases"]:
+        vlm = rec["vlm_pred"]
+        cl = float(vlm["cl"])
+        cd = max(0.01, float(vlm["cd"]))
+        cm = float(vlm["cm_pitch"])
+        if rec["group"] == "control" and first_ctrl:
+            cl = 1.0e-8  # simulates near-zero CFD L/D outlier
+            first_ctrl = False
+        lines.append(json.dumps({"case": rec["case"], "coeffs": {"cl": cl, "cd": cd, "cm_pitch": cm, "converged": 1.0}}))
+    jsonl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    out_md = tmp_path / "zero_ld.md"
+    report = analyze_elite_vs_control_cfd(
+        cfd_dir / "cfd_elite_audit_manifest.json",
+        results_jsonl=jsonl_path,
+        out_md=out_md,
+        n_permutations=200,
+        seed=42,
+    )
+    ctrl_ld_rel_mean = abs(report["signed_error_tests_vlm_minus_cfd"]["ld_rel"]["control_mean"])
+    assert ctrl_ld_rel_mean < 100.0
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Elite Med" in md_text and "Control Med" in md_text

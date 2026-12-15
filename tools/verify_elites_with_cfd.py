@@ -551,7 +551,7 @@ def analyze_elite_vs_control_cfd(
         err_cd = v_cd - c_cd
         err_cm = v_cm - c_cm
         err_ld = v_ld - c_ld
-        rel_err_ld = err_ld / max(abs(c_ld), 1.0e-6)
+        rel_err_ld = err_ld / max(abs(c_ld), 0.5)
 
         paired.append(
             {
@@ -700,14 +700,15 @@ def analyze_elite_vs_control_cfd(
                 "",
                 "## Signed Error (VLM - CFD): Reward-Hacking Bias Test",
                 "",
-                "| Metric | Elite Mean | Control Mean | Diff (E - C) | MWU p | Welch p | Perm p | Cohen d |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|",
+                "| Metric | Elite Mean | Control Mean | Elite Med | Control Med | Diff (E - C) | MWU p | Welch p | Perm p | Cohen d |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for m in metrics:
             s = signed_tests[m]
             lines.append(
                 f"| `{m}` | {s['elite_mean']:+.4f} | {s['control_mean']:+.4f} | "
+                f"{s['elite_median']:+.4f} | {s['control_median']:+.4f} | "
                 f"{s['mean_diff_elite_minus_control']:+.4f} | {s['mannwhitney_p']:.4g} | "
                 f"{s['welch_p']:.4g} | {s['perm_p']:.4g} | {s['cohens_d']:+.3f} |"
             )
@@ -716,14 +717,15 @@ def analyze_elite_vs_control_cfd(
                 "",
                 "## Absolute Error |VLM - CFD|: Accuracy Degradation Test",
                 "",
-                "| Metric | Elite Mean | Control Mean | Diff (E - C) | MWU p | Welch p | Perm p | Cohen d |",
-                "|---|---:|---:|---:|---:|---:|---:|---:|",
+                "| Metric | Elite Mean | Control Mean | Elite Med | Control Med | Diff (E - C) | MWU p | Welch p | Perm p | Cohen d |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for m in metrics:
             s = abs_tests[m]
             lines.append(
                 f"| `{m}` | {s['elite_mean']:.4f} | {s['control_mean']:.4f} | "
+                f"{s['elite_median']:.4f} | {s['control_median']:.4f} | "
                 f"{s['mean_diff_elite_minus_control']:+.4f} | {s['mannwhitney_p']:.4g} | "
                 f"{s['welch_p']:.4g} | {s['perm_p']:.4g} | {s['cohens_d']:+.3f} |"
             )
