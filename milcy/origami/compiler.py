@@ -208,6 +208,7 @@ def validate_crease_pattern_physics(
         effective_plies = 1 << max(0, n_fc)
         required_len = gallivan_min_fold_length_m(thickness, n_fc)
     else:
+        # Nose-tip reinforce folds the 8-ply-per-side tip stack (+8) and tuck adds a 4-ply flap (+4)
         extra_nose_plies = sum(
             8 if str(s.label or "").startswith("nose_reinforce") else 4
             for s in steps
@@ -501,8 +502,10 @@ def validate_crease_pattern_physics(
                     max_replayed_plies = depth
     except Exception:
         pass
-    if n_fc > 4 and 2 * max_replayed_plies > effective_plies:
-        effective_plies = 2 * max_replayed_plies
+    replayed_has_center = any("center" in str(s.label or "").lower() for s in flat_steps)
+    replayed_effective_plies = max_replayed_plies if replayed_has_center else 2 * max_replayed_plies
+    if n_fc > 4 and replayed_effective_plies > effective_plies:
+        effective_plies = replayed_effective_plies
         required_len = gallivan_min_fold_length_for_plies_m(thickness, effective_plies)
         thickness_ok = required_len <= available_len
     if not thickness_ok:
