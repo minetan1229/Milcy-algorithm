@@ -1031,15 +1031,16 @@ def generate_fig9_archive_illumination(out_dir: Path) -> Tuple[Path, Path]:
         ax.set_title(ttl, fontsize=9.5)
         ax.grid(False)
 
-    cbar = fig.colorbar(im, ax=axes.ravel().tolist(), shrink=0.88, pad=0.02)
+    fig.subplots_adjust(left=0.06, right=0.87, top=0.83, bottom=0.16, wspace=0.28)
+    cax = fig.add_axes([0.895, 0.16, 0.018, 0.67])
+    cbar = fig.colorbar(im, cax=cax)
     cbar.set_label("Best Composite Score in Cell")
     occ = len(grid.cells)
     tot = nx * ny * nz
     fig.suptitle(
         f"3D Behavior-Space Archive Illumination (strict_v2, seed=42, {occ}/{tot} niches = {100.0 * occ / tot:.1f}%)",
-        y=0.99,
+        y=0.97,
     )
-    fig.subplots_adjust(left=0.06, right=0.88, top=0.84, bottom=0.16, wspace=0.28)
     return _save_fig(fig, out_dir, "fig9_archive_illumination")
 
 

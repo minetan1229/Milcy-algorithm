@@ -47,3 +47,26 @@ def test_fig2_fig6_fig9_generation_smoke(tmp_path: Path) -> None:
         png_p, svg_p = fn(tmp_path)
         assert png_p.exists() and png_p.stat().st_size > 10_000
         assert svg_p.exists() and svg_p.stat().st_size > 5_000
+
+
+def test_analytical_verification_matches_closed_form_limits() -> None:
+    from tools.eval_analytical_verification import run_analytical_verification
+
+    rep = run_analytical_verification()
+    vlm = rep["vlm_high_ar_lifting_line"]
+    glide = rep["flight_6dof_equilibrium_glide"]
+    assert vlm["rel_error_pct"] < 5.0
+    assert 0.80 <= vlm["oswald_e_vlm"] <= 1.0
+    assert glide["distance_rel_error_pct"] < 0.2
+    assert glide["flight_time_rel_error_pct"] < 0.2
+
+
+def test_failure_boundary_analysis_monotonic_degradation() -> None:
+    from tools.eval_failure_boundary import run_failure_boundary_analysis
+
+    rep = run_failure_boundary_analysis(n_samples=3, seed=42)
+    sweep = rep["hand_fold_tolerance_sweep"]
+    assert sweep[0]["elevon_sigma_deg"] == 0.0
+    assert sweep[0]["crash_free_rate"] == 1.0
+    assert sweep[-1]["crash_free_rate"] <= sweep[0]["crash_free_rate"]
+    assert rep["moisture_stiffness_sweep"][0]["buckling_gate_pass_rate"] == 1.0
