@@ -1,0 +1,395 @@
+{
+  "schema_version": "1.1",
+  "generated_utc": "2026-12-15T15:24:07.541552+00:00",
+  "git_commit": "e972531",
+  "git_dirty": true,
+  "config": {
+    "n_designs": 8,
+    "trim_max_iter": 15,
+    "trim_max_restarts": 1,
+    "duration_s": 5.0
+  },
+  "summary": {
+    "n_strict_v2_untrimmed_passing": 8,
+    "n_flying_untrimmed": 8,
+    "n_flying_strict_v2_trimmed": 8,
+    "n_strict_v2_stage3_unconstrained_passing": 0,
+    "best_untrimmed_id": "hand_07_compact_delta",
+    "best_untrimmed_score": 0.232705860989446,
+    "best_strict_v2_trimmed_id": "hand_07_compact_delta",
+    "best_strict_v2_trimmed_score": 0.25983887986550547,
+    "best_stage3_unconstrained_id": "hand_07_compact_delta",
+    "best_stage3_unconstrained_score": 0.7940870818616481,
+    "n_improved_by_stage3_trim": 8
+  },
+  "designs": [
+    {
+      "candidate_id": "hand_01_classic_dart",
+      "description": "Classic narrow-wing dart (4 nose folds, taper 0.55, 45 deg stiffening winglet, 0 deg elevon)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (87.8 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (87.8 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.69 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.2118897236043501,
+        "mean_distance_m": 6.260601154355667,
+        "low_distance_m": 4.908123977084166,
+        "mid_distance_m": 7.613078331627167,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 4.0
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.22898757302529743,
+        "mean_distance_m": 6.2510303260367515,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7460766101983818,
+        "mean_distance_m": 11.558516009133305,
+        "low_distance_m": 7.560032209347701,
+        "mid_distance_m": 15.55699980891891,
+        "elevon_deg": 3.620445269300811,
+        "dihedral_deg": 6.6384765624999975,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.01709784942094733,
+      "delta_stage3_unconstrained_score": 0.5341868865940317,
+      "delta_stage3_unconstrained_distance_m": 5.297914854777638
+    },
+    {
+      "candidate_id": "hand_02_balanced_glider",
+      "description": "Balanced mid-span glider (4 nose folds, lock fold, 45 deg winglet, 0 deg elevon)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (88.3 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (88.3 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.33 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.21432779849177327,
+        "mean_distance_m": 6.612283533294731,
+        "low_distance_m": 5.201400885703499,
+        "mid_distance_m": 8.023166180885962,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 4.5
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.23072418544183843,
+        "mean_distance_m": 6.61729586416516,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7076065641355848,
+        "mean_distance_m": 11.730032408951848,
+        "low_distance_m": 8.042229353596607,
+        "mid_distance_m": 15.417835464307089,
+        "elevon_deg": 2.8034894154348127,
+        "dihedral_deg": 4.042272949218749,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.01639638695006515,
+      "delta_stage3_unconstrained_score": 0.49327876564381146,
+      "delta_stage3_unconstrained_distance_m": 5.117748875657117
+    },
+    {
+      "candidate_id": "hand_03_wide_glider",
+      "description": "Wide-span indoor glider (4 nose folds, shallow keel, wingspan 0.62, 50 deg winglet)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (98.6 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (98.6 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.02 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.23121099415914306,
+        "mean_distance_m": 6.880143429414064,
+        "low_distance_m": 5.4266802342600515,
+        "mid_distance_m": 8.333606624568077,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 5.0
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.24867603854565645,
+        "mean_distance_m": 6.8973673501864,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7559909894439025,
+        "mean_distance_m": 12.035919976885554,
+        "low_distance_m": 8.425370850527864,
+        "mid_distance_m": 15.646469103243243,
+        "elevon_deg": 2.327028047493359,
+        "dihedral_deg": 4.6710350036621096,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.01746504438651339,
+      "delta_stage3_unconstrained_score": 0.5247799952847595,
+      "delta_stage3_unconstrained_distance_m": 5.15577654747149
+    },
+    {
+      "candidate_id": "hand_04_nakamura_lock",
+      "description": "Nakamura-lock style heavy-nose glider (4 nose folds, deep lock keel 0.10, 48 deg winglet)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (94.3 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (94.3 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.28 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.21941580626249096,
+        "mean_distance_m": 6.57817135494285,
+        "low_distance_m": 5.174281810033423,
+        "mid_distance_m": 7.982060899852278,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 3.5
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.23963452194515347,
+        "mean_distance_m": 6.584250454558967,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7280855056796117,
+        "mean_distance_m": 11.730398571843217,
+        "low_distance_m": 7.9790055848127075,
+        "mid_distance_m": 15.481791558873729,
+        "elevon_deg": 2.8436663386354035,
+        "dihedral_deg": 2.8991245269775385,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.020218715682662508,
+      "delta_stage3_unconstrained_score": 0.5086696994171207,
+      "delta_stage3_unconstrained_distance_m": 5.152227216900367
+    },
+    {
+      "candidate_id": "hand_05_long_nose_swallow",
+      "description": "Long-nose high-speed swallow (4 nose folds, long nose 0.35, 42 deg winglet)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (81.9 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (81.9 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.70 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.20525510237294242,
+        "mean_distance_m": 6.3728139983466505,
+        "low_distance_m": 4.998438713925578,
+        "mid_distance_m": 7.747189282767724,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 3.0
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.22275056656996775,
+        "mean_distance_m": 6.352673798398239,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.6876648180496016,
+        "mean_distance_m": 11.47848747548137,
+        "low_distance_m": 7.681046940271059,
+        "mid_distance_m": 15.275928010691679,
+        "elevon_deg": 3.420816332497147,
+        "dihedral_deg": 2.518638610839845,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.01749546419702533,
+      "delta_stage3_unconstrained_score": 0.48240971567665913,
+      "delta_stage3_unconstrained_distance_m": 5.105673477134719
+    },
+    {
+      "candidate_id": "hand_06_high_dihedral_trainer",
+      "description": "High-dihedral lateral-stability trainer (4 nose folds, dihedral 7.5 deg, 45 deg winglet)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (88.3 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (88.3 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.38 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.2228409156212883,
+        "mean_distance_m": 6.546422733793173,
+        "low_distance_m": 5.144308100552868,
+        "mid_distance_m": 7.948537367033477,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 7.5
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.23018297140189256,
+        "mean_distance_m": 6.5321951805999685,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7389544221925701,
+        "mean_distance_m": 11.768078245165242,
+        "low_distance_m": 7.958530863792456,
+        "mid_distance_m": 15.577625626538028,
+        "elevon_deg": 2.9093638155539088,
+        "dihedral_deg": 6.9552246093750005,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.007342055780604262,
+      "delta_stage3_unconstrained_score": 0.5161135065712819,
+      "delta_stage3_unconstrained_distance_m": 5.221655511372069
+    },
+    {
+      "candidate_id": "hand_07_compact_delta",
+      "description": "Compact delta dart (4 nose folds, narrow span 0.44, low dihedral 2.5 deg, 55 deg winglet)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (108.0 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (108.0 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.32 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.232705860989446,
+        "mean_distance_m": 6.295921785566301,
+        "low_distance_m": 4.934395656025821,
+        "mid_distance_m": 7.657447915106781,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 2.5
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.25983887986550547,
+        "mean_distance_m": 6.317064655555573,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7940870818616481,
+        "mean_distance_m": 11.573987726153318,
+        "low_distance_m": 7.549207829767191,
+        "mid_distance_m": 15.598767622539444,
+        "elevon_deg": 3.2896322371880093,
+        "dihedral_deg": 1.840325927734375,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.027133018876059456,
+      "delta_stage3_unconstrained_score": 0.5613812208722021,
+      "delta_stage3_unconstrained_distance_m": 5.278065940587017
+    },
+    {
+      "candidate_id": "hand_08_swept_cruiser",
+      "description": "Swept-wing mid-AR cruiser (4 nose folds, taper 0.70, lock fold, 50 deg winglet)",
+      "tier0_baseline_ok": true,
+      "tier0_strict_v2_untrimmed_ok": true,
+      "strict_v2_untrimmed_reasons": [],
+      "tier0_strict_v2_trimmed_ok": false,
+      "strict_v2_trimmed_reasons": [
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_l' (98.2 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: active 4-valent winglet-elevon gusset 'elevon_gusset_r' (98.2 deg) is not hand-foldable on 80 gsm A4 paper",
+        "Hand-foldability violation: minimum panel/gusset width 1.25 mm < min 3.0 mm"
+      ],
+      "untrimmed": {
+        "valid": true,
+        "rejection_reason": "",
+        "composite_score": 0.22701689827594682,
+        "mean_distance_m": 6.530776760789263,
+        "low_distance_m": 5.127487115985119,
+        "mid_distance_m": 7.934066405593407,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 4.0
+      },
+      "trimmed_strict_v2_dihedral_only": {
+        "valid": true,
+        "strict_v2_ok": true,
+        "composite_score": 0.2473219791920862,
+        "mean_distance_m": 6.54132591183992,
+        "elevon_deg": 0.0,
+        "dihedral_deg": 10.0
+      },
+      "trimmed_stage3_unconstrained": {
+        "valid": true,
+        "strict_v2_ok": false,
+        "composite_score": 0.7601272012951478,
+        "mean_distance_m": 11.739597989596842,
+        "low_distance_m": 7.890494279474708,
+        "mid_distance_m": 15.588701699718976,
+        "elevon_deg": 2.89238324731749,
+        "dihedral_deg": 3.646954345703125,
+        "trim_iterations": 15,
+        "trim_converged": false
+      },
+      "delta_strict_v2_trim_score": 0.02030508091613939,
+      "delta_stage3_unconstrained_score": 0.5331103030192009,
+      "delta_stage3_unconstrained_distance_m": 5.208821228807579
+    }
+  ]
+}
