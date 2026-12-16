@@ -483,11 +483,6 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-<<<<<<< HEAD
-    except Exception as exc:
-        replay_failed = True
-        reasons.append(f"2.5D crease replay failed (fail-closed): {type(exc).__name__}: {exc}")
-=======
         if kernel.polygons:
             def _pip(px: float, py: float, verts: Sequence[Tuple[float, float]]) -> bool:
                 inside = False
@@ -506,8 +501,9 @@ def validate_crease_pattern_physics(
                 depth = sum(1 for q in kernel.polygons if q.vertices and _pip(cx, cy, q.vertices))
                 if depth > max_replayed_plies:
                     max_replayed_plies = depth
-    except Exception:
-        pass
+    except Exception as exc:
+        replay_failed = True
+        reasons.append(f"2.5D crease replay failed (fail-closed): {type(exc).__name__}: {exc}")
     replayed_has_center = any("center" in str(s.label or "").lower() for s in flat_steps)
     replayed_effective_plies = max_replayed_plies if replayed_has_center else 2 * max_replayed_plies
     if n_fc > 4 and replayed_effective_plies > effective_plies:
@@ -520,7 +516,6 @@ def validate_crease_pattern_physics(
             f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
             f"available nose length {available_len * 1000.0:.1f}mm"
         )
->>>>>>> pr-179
 
     vertex_merge_tol_m = 5.0e-4
 
