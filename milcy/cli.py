@@ -76,8 +76,8 @@ def run_pipeline(
     perturbation_weight: Optional[float] = None,
     use_mcts: bool = True,
     use_trim: bool = True,
-    strict_v2: bool = False,
-    allow_4valent_gusset: bool = False,
+    strict_v2: bool = True,
+    allow_4valent_gusset: bool = True,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     cfg = _load_yaml_config(config_path)
@@ -252,8 +252,10 @@ def main() -> None:
     parser.add_argument("--no-mcts", action="store_true", help="Disable Stage 1 MCTS skeleton bootstrap")
     parser.add_argument("--no-trim", action="store_true", help="Disable Stage 3 Nelder-Mead trim optimization")
     parser.add_argument("--perturbation-weight", type=float, default=None, help="Override launch/aero perturbation weight")
-    parser.add_argument("--strict-v2", action="store_true", help="Enforce strict_v2 physical hand-foldability Tier-0 constraints")
-    parser.add_argument("--allow-4valent-gusset", action="store_true", help="Allow SO(3)-verified non-sliver 4-valent winglet-elevon gussets under strict_v2 (C1 profile)")
+    parser.add_argument("--strict-v2", action="store_true", default=True, help="Enforce strict_v2 physical hand-foldability Tier-0 constraints (default: enabled)")
+    parser.add_argument("--no-strict-v2", dest="strict_v2", action="store_false", help="Disable strict_v2 physical hand-foldability Tier-0 constraints (legacy mode)")
+    parser.add_argument("--allow-4valent-gusset", action="store_true", default=True, help="Allow SO(3)-verified non-sliver 4-valent winglet-elevon gussets under strict_v2 (default: enabled)")
+    parser.add_argument("--no-4valent-gusset", dest="allow_4valent_gusset", action="store_false", help="Disallow 4-valent winglet-elevon gussets under strict_v2")
     args = parser.parse_args()
 
     res = run_pipeline(

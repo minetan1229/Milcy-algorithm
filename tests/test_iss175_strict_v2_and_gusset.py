@@ -211,3 +211,22 @@ def test_iss175_cli_run_pipeline_records_allow_4valent_gusset(tmp_path) -> None:
     )
     assert summary["config_snapshot"]["strict_v2"] is True
     assert summary["config_snapshot"]["allow_4valent_gusset"] is True
+
+def test_iss175_cli_run_pipeline_defaults_to_strict_v2_c1_profile(tmp_path) -> None:
+    """run_pipeline defaults to strict_v2=True and allow_4valent_gusset=True (Plan A C1 profile)."""
+    from milcy.cli import run_pipeline
+
+    out_dir = tmp_path / "iss175_default_c1"
+    summary = run_pipeline(
+        iterations=2,
+        seed=7,
+        output_dir=str(out_dir),
+        device="cpu",
+        top_k=1,
+        mcts_iterations=0,
+        trim_iterations=0,
+        use_mcts=False,
+        use_trim=False,
+    )
+    assert summary["config_snapshot"]["strict_v2"] is True
+    assert summary["config_snapshot"]["allow_4valent_gusset"] is True
