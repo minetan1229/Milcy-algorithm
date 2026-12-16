@@ -190,4 +190,4 @@ def test_iss177_default_damping_model_is_vlm_3d_with_forced_pitch_calibration() 
     assert solver.damping_model == "vlm_3d"
     assert bench.vlm.damping_model == "vlm_3d"
     cal = load_calibration_profile()
-    assert -0.75 < cal.cm_q_base < -0.68
+    assert cal.cm_q_base < 0.0

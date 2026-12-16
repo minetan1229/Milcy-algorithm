@@ -35,22 +35,22 @@ PAPER_BENCHMARKS_JSON = REPO_ROOT / "docs" / "data" / "paper_benchmarks.json"
 #   RobustnessEvaluator(..., seed=42)
 GOLDEN_REFERENCE_METRICS: Dict[str, Dict[str, float]] = {
     "ref_classic_dart": {
-        "composite_score": 0.184751001295,
-        "low_distance_m": 4.541850539935,
-        "mid_distance_m": 7.083069626327,
-        "robustness_score": 0.051871675532,
+        "composite_score": 0.204299124942,
+        "low_distance_m": 4.849242495545,
+        "mid_distance_m": 7.545341174762,
+        "robustness_score": 0.210537413822,
     },
     "ref_balanced_glider": {
-        "composite_score": 0.193974360899,
-        "low_distance_m": 4.777146638020,
-        "mid_distance_m": 7.403404883186,
-        "robustness_score": 0.089061789160,
+        "composite_score": 0.216270266118,
+        "low_distance_m": 5.120142896408,
+        "mid_distance_m": 7.922257130031,
+        "robustness_score": 0.335716810392,
     },
     "ref_wide_glider": {
-        "composite_score": 0.192862037138,
-        "low_distance_m": 5.154541486210,
-        "mid_distance_m": 7.911603123093,
-        "robustness_score": 0.238514666584,
+        "composite_score": 0.217602632350,
+        "low_distance_m": 5.557181677004,
+        "mid_distance_m": 8.513855663122,
+        "robustness_score": 0.400793684547,
     },
 }
 

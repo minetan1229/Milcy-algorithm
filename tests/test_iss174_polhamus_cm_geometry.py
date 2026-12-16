@@ -92,7 +92,7 @@ def test_calibration_predict_point_uses_vlm_polhamus_cm_coeff() -> None:
 
 def test_iss174_default_polhamus_cm_model_is_geometry_and_high_aoa_distinguishes_dart_vs_glider() -> None:
     """Default VLMSolver uses geometry-derived Polhamus Cm and distinguishes front-CG dart vs rear-CG glider at 12-16 deg."""
-    from milcy.aero.aero_model import eval_aero_scalar
+    from milcy.aero.aero_model import evaluate_attached_aero_scalar
     from milcy.aero.benchmark import DeterministicFlightBenchmark
     from milcy.aero.vlm import VLMSolver
     from milcy.origami.adapter import OrigamiAdapter
@@ -108,6 +108,7 @@ def test_iss174_default_polhamus_cm_model_is_geometry_and_high_aoa_distinguishes
     assert p_dart.polhamus_cm_coeff != 0.08 and p_glider.polhamus_cm_coeff != 0.08
     assert p_glider.polhamus_cm_coeff > p_dart.polhamus_cm_coeff
     for aoa_deg in (12.0, 14.0, 16.0):
-        _, _, cm_d = eval_aero_scalar(p_dart, aoa_deg)
-        _, _, cm_g = eval_aero_scalar(p_glider, aoa_deg)
+        a_rad = math.radians(aoa_deg)
+        _, _, cm_d, _ = evaluate_attached_aero_scalar(a_rad, p_dart.cl0 + p_dart.cl_alpha * a_rad, p_dart.cm0 + p_dart.cm_alpha * a_rad, p_dart.cd0, p_dart.induced_k, p_dart.polhamus_kv, 0.0, p_dart.polhamus_cm_coeff, p_dart.cl_max)
+        _, _, cm_g, _ = evaluate_attached_aero_scalar(a_rad, p_glider.cl0 + p_glider.cl_alpha * a_rad, p_glider.cm0 + p_glider.cm_alpha * a_rad, p_glider.cd0, p_glider.induced_k, p_glider.polhamus_kv, 0.0, p_glider.polhamus_cm_coeff, p_glider.cl_max)
         assert math.isfinite(cm_d) and math.isfinite(cm_g)
