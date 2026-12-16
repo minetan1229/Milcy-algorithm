@@ -78,6 +78,7 @@ class CFDCalibrationPoint:
     vlm_cd0: Optional[float] = None
     vlm_cdi: Optional[float] = None
     vlm_x_ac_rel: Optional[float] = None
+    vlm_polhamus_cm_coeff: Optional[float] = None
 
 
 def load_calibration_profile(path: Optional[Path] = None) -> CFDCalibrationProfile:
@@ -140,7 +141,7 @@ def _predict_point(pt: CFDCalibrationPoint, prof: CFDCalibrationProfile) -> Tupl
         induced_k=k_eff,
         polhamus_kv=kv_eff,
         x_ac_rel=x_ac_rel,
-        polhamus_cm_coeff=0.08,
+        polhamus_cm_coeff=float(pt.vlm_polhamus_cm_coeff) if pt.vlm_polhamus_cm_coeff is not None else 0.08,
         cl_max=None,
         xp=np,
     )

@@ -644,13 +644,17 @@ class VLMSolver:
         tikhonov_reg: float = 1.0e-4,
         device: str = "auto",
         calibration: Optional[CFDCalibrationProfile] = None,
+        polhamus_cm_model: str = "legacy",
     ) -> None:
+        if polhamus_cm_model not in ("legacy", "geometry"):
+            raise ValueError(f"Unsupported polhamus_cm_model={polhamus_cm_model!r}; expected 'legacy' or 'geometry'")
         self.rho = float(air_density)
         self.nu = float(kinematic_viscosity)
         self.core_eps = float(core_eps)  # Dimensionless fraction of median panel span
         self.tikhonov_reg = float(tikhonov_reg)
         self.backend: ComputeBackend = resolve_backend(device)
         self.calibration: CFDCalibrationProfile = calibration or load_calibration_profile()
+        self.polhamus_cm_model = str(polhamus_cm_model)
 
     def _effective_core_eps(self, a: np.ndarray, b: np.ndarray) -> float:
         """Scale-invariant vortex core radius proportional to median panel bound-vortex span."""
@@ -1283,13 +1287,34 @@ class VLMSolver:
         cm_alpha_dot_geom = float(np.clip(0.35 * cm_q_geom, -0.50, -0.04))
         cl_p_strip = -2.0 * cl_alpha * (z_arm_sq / max(s_ref * b_ref * b_ref, 1.0e-7))
         cl_p_geom = float(np.clip(cl_p_strip * (abs(cal.cl_p_base) / 0.50) - 0.02, -0.80, -0.06))
+        # Geometry-derived Polhamus leading-edge vortex pitch-moment arm (x_le_vortex - x_ac) / c_ref
+        lift_panels = [p for p in panels if abs(float(p.normal[1])) > 0.5]
+        if lift_panels:
+            dz_vals = [max(abs(float(p.bound_b[2]) - float(p.bound_a[2])), 1.0e-4) for p in lift_panels]
+            z_bin = max(0.5 * float(np.median(dz_vals)), 1.0e-4)
+            le_strips: dict[int, tuple[float, float]] = {}
+            for p, dz in zip(lift_panels, dz_vals):
+                # True panel leading edge = bound-vortex (1/4-chord) + 0.25 * chord (grid-resolution invariant)
+                x_le = 0.5 * (float(p.bound_a[0]) + float(p.bound_b[0])) + 0.25 * float(p.chord)
+                zm = 0.5 * (float(p.bound_a[2]) + float(p.bound_b[2]))
+                z_key = int(round(zm / z_bin))
+                if z_key not in le_strips or x_le > le_strips[z_key][0]:
+                    le_strips[z_key] = (x_le, dz)
+            le_w_sum = sum(w for _, w in le_strips.values())
+            x_le_vortex = sum(x * w for x, w in le_strips.values()) / max(le_w_sum, 1.0e-9)
+            x_ac_attached = cg_x_val + (cm_alpha / max(cl_alpha, 0.2)) * c_ref
+            polhamus_cm_geom = float(
+                np.clip((x_le_vortex - x_ac_attached) / max(c_ref, 1.0e-4), -0.15, 0.25)
+            )
+        else:
+            polhamus_cm_geom = 0.08
         cl_roll0_val, cn_yaw0_val = float(np.mean(rolls)), float(np.mean(yaws))
         if not all(
             math.isfinite(float(v))
             for v in (
                 cl0_cal, cl_alpha, cm0_cal, cm_alpha, induced_k, cl_max,
                 stall_alpha_deg, cl_roll0_val, cn_yaw0_val, cn_beta, cy_beta,
-                cl_beta, cm_q_geom, cl_p_geom, cm_alpha_dot_geom,
+                cl_beta, cm_q_geom, cl_p_geom, cm_alpha_dot_geom, polhamus_cm_geom,
             )
         ):
             return _make_invalid_polars(len(panels))
@@ -1310,7 +1335,7 @@ class VLMSolver:
                     cm_q=float(cm_q_geom), cl_p=float(cl_p_geom), cn_r=cn_r_geom,
                     ref_speed_mps=float(spd), cd0_re_exp=float(cal.cd0_re_exp),
                     cd0_lam=float(cd0_lam_s), cd0_re_form=float(cd0_rf_s), cd0_const=float(cd0_const_s),
-                    x_ac_shift_c=float(cal.x_ac_shift_c), polhamus_cm_coeff=0.08,
+                    x_ac_shift_c=float(cal.x_ac_shift_c), polhamus_cm_coeff=(polhamus_cm_geom if self.polhamus_cm_model == "geometry" else 0.08),
                     cm_alpha_dot=float(cm_alpha_dot_geom), valid=True,
                 )
             )
