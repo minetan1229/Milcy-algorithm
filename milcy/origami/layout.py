@@ -90,6 +90,74 @@ def _solve_4valent_winglet_gusset_left(
     return (u_hit, v_hit), (v_u, v_v), math.degrees(abs(phi4)), (phi4 >= 0.0)
 
 
+def validate_4valent_gusset_vertex(
+    v_u: float,
+    v_v: float,
+    wing_u: float,
+    winglet_angle_deg: float,
+    elevon_deg: float,
+    *,
+    on_keel: bool = False,
+    u_limit: float = 0.0,
+    min_sector_deg: float = 5.0,
+    max_gusset_fold_deg: float = 175.0,
+) -> dict[str, object]:
+    """Verify spherical closure, 360-deg sector sum, and non-sliver geometry of a 4-valent gusset."""
+    p0, p1, phi4_deg, is_up = _solve_4valent_winglet_gusset_left(
+        v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel, u_limit=u_limit,
+    )
+    dx2 = (0.0 - v_v) * SHEET_LENGTH_M
+    dz2 = (wing_u - v_u) * SHEET_WIDTH_M
+    l2 = max(math.hypot(dx2, dz2), 1.0e-12)
+    e1 = np.array([1.0, 0.0, 0.0], dtype=float)
+    e2 = np.array([dx2 / l2, 0.0, dz2 / l2], dtype=float)
+    e3 = -e1
+    phi1 = math.radians(winglet_angle_deg)
+    phi2 = math.radians(elevon_deg) if on_keel else -math.radians(elevon_deg)
+    r_wl = _rodrigues_3d(e1, phi1)
+    r_el = _rodrigues_3d(e2, phi2)
+    v_img = (r_wl.T @ r_el) @ e1
+    w = v_img - e1
+    th4 = math.atan2(-float(w[0]), float(w[2]))
+    if (math.sin(th4) < 0.0) if on_keel else (math.sin(th4) > 0.0):
+        th4 += math.pi
+    e4 = np.array([math.cos(th4), 0.0, math.sin(th4)], dtype=float)
+    u_ref = e1 - float(np.dot(e1, e4)) * e4
+    v_ref = v_img - float(np.dot(v_img, e4)) * e4
+    phi4 = math.atan2(float(np.dot(e4, np.cross(u_ref, v_ref))), float(np.dot(u_ref, v_ref)))
+    # Full SO(3) 4-crease loop closure: M = R(e2,-phi2) R(e1,phi1) R(e4,phi4) must be a pure rotation about e1 (closing e3=-e1)
+    m_loop = r_el.T @ r_wl @ _rodrigues_3d(e4, phi4)
+    phi3_rad = math.atan2(float(m_loop[2, 1]), float(m_loop[1, 1]))
+    so3_res = float(np.linalg.norm(_rodrigues_3d(e1, -phi3_rad) @ m_loop - np.eye(3, dtype=float), ord="fro"))
+    angles = sorted(math.degrees(math.atan2(float(vec[2]), float(vec[0]))) % 360.0 for vec in (e1, e2, e3, e4))
+    sectors = [(angles[(i + 1) % 4] - angles[i]) % 360.0 for i in range(4)]
+    sector_sum = float(sum(sectors))
+    min_sec = float(min(sectors))
+    in_bounds = all(0.0 <= c <= 1.0 for pt in (p0, p1) for c in pt)
+    reasons: list[str] = []
+    if not math.isfinite(so3_res) or so3_res >= 1.0e-6:
+        reasons.append(f"4-valent gusset SO(3) loop closure residual {so3_res:.3e} >= 1e-6")
+    if abs(sector_sum - 360.0) >= 1.0e-4:
+        reasons.append(f"4-valent gusset sector angle sum {sector_sum:.4f} deg != 360 deg")
+    if min_sec < float(min_sector_deg):
+        reasons.append(f"4-valent gusset sliver sector {min_sec:.2f} deg < {min_sector_deg:.1f} deg")
+    if float(phi4_deg) >= float(max_gusset_fold_deg):
+        reasons.append(f"4-valent gusset fold angle {phi4_deg:.2f} deg >= {max_gusset_fold_deg:.1f} deg self-penetration limit")
+    if not in_bounds:
+        reasons.append("4-valent gusset crease endpoint outside unit sheet [0, 1]^2")
+    return {
+        "valid": len(reasons) == 0,
+        "closure_residual": so3_res,
+        "so3_closure_residual": so3_res,
+        "induced_seam_fold_deg": math.degrees(phi3_rad),
+        "sector_sum_deg": sector_sum,
+        "min_sector_deg": min_sec,
+        "gusset_angle_deg": float(phi4_deg),
+        "mountain": bool(is_up),
+        "reasons": reasons,
+    }
+
+
 @dataclass(frozen=True)
 class OrigamiLayoutParams:
     """Single Source of Truth geometric parameters shared by 3D compiler and 2.5D macro instructions."""
