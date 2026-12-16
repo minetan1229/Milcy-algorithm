@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_utc": "2026-12-15T04:51:30.128965+00:00",
-  "git_commit": "9b67646",
+  "generated_utc": "2026-12-16T15:00:14.895726+00:00",
+  "git_commit": "5ebdc84",
   "seed": 42,
   "n_samples_per_design": 12,
   "reference_designs": [
@@ -15,45 +15,45 @@
       "dihedral_sigma_deg": 0.0,
       "n_trials": 36,
       "crash_free_rate": 1.0,
-      "mean_composite": 0.2216,
-      "std_composite": 0.0076,
-      "mean_distance_m": 6.744
+      "mean_composite": 0.2127,
+      "std_composite": 0.006,
+      "mean_distance_m": 6.585
     },
     {
       "elevon_sigma_deg": 1.0,
       "dihedral_sigma_deg": 0.5,
       "n_trials": 36,
-      "crash_free_rate": 1.0,
-      "mean_composite": 0.2122,
-      "std_composite": 0.0513,
-      "mean_distance_m": 6.575
+      "crash_free_rate": 0.9722,
+      "mean_composite": 0.1816,
+      "std_composite": 0.0576,
+      "mean_distance_m": 6.432
     },
     {
       "elevon_sigma_deg": 2.0,
       "dihedral_sigma_deg": 1.0,
       "n_trials": 36,
-      "crash_free_rate": 0.6667,
-      "mean_composite": 0.1805,
-      "std_composite": 0.1673,
-      "mean_distance_m": 6.955
+      "crash_free_rate": 0.6389,
+      "mean_composite": 0.1553,
+      "std_composite": 0.1542,
+      "mean_distance_m": 6.891
     },
     {
       "elevon_sigma_deg": 3.0,
       "dihedral_sigma_deg": 1.5,
       "n_trials": 36,
       "crash_free_rate": 0.5556,
-      "mean_composite": 0.1609,
-      "std_composite": 0.1812,
-      "mean_distance_m": 7.015
+      "mean_composite": 0.1463,
+      "std_composite": 0.169,
+      "mean_distance_m": 7.011
     },
     {
       "elevon_sigma_deg": 5.0,
       "dihedral_sigma_deg": 2.5,
       "n_trials": 36,
-      "crash_free_rate": 0.3611,
-      "mean_composite": 0.1129,
-      "std_composite": 0.1922,
-      "mean_distance_m": 6.401
+      "crash_free_rate": 0.25,
+      "mean_composite": 0.0877,
+      "std_composite": 0.1894,
+      "mean_distance_m": 6.468
     }
   ],
   "moisture_stiffness_sweep": [
