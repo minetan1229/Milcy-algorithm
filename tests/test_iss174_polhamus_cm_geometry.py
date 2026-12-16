@@ -89,3 +89,25 @@ def test_calibration_predict_point_uses_vlm_polhamus_cm_coeff() -> None:
     _, _, cm_lo = _predict_point(CFDCalibrationPoint(**base_kwargs, vlm_polhamus_cm_coeff=0.02), prof)
     _, _, cm_hi = _predict_point(CFDCalibrationPoint(**base_kwargs, vlm_polhamus_cm_coeff=0.18), prof)
     assert cm_hi > cm_lo + 1.0e-3
+
+def test_iss174_default_polhamus_cm_model_is_geometry_and_high_aoa_distinguishes_dart_vs_glider() -> None:
+    """Default VLMSolver uses geometry-derived Polhamus Cm and distinguishes front-CG dart vs rear-CG glider at 12-16 deg."""
+    from milcy.aero.aero_model import eval_aero_scalar
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.aero.vlm import VLMSolver
+    from milcy.origami.adapter import OrigamiAdapter
+    from tools.run_paper_benchmarks import reference_hand_designs
+
+    solver = VLMSolver(device="cpu")
+    assert solver.polhamus_cm_model == "geometry"
+    bench = DeterministicFlightBenchmark(device="cpu", vlm_solver=solver)
+    ad = OrigamiAdapter()
+    refs = reference_hand_designs()
+    p_dart = bench.build_polar(ad.compile_candidate(refs["ref_classic_dart"], candidate_id="iss174_dart"), speed_mps=8.0)
+    p_glider = bench.build_polar(ad.compile_candidate(refs["ref_wide_glider"], candidate_id="iss174_glider"), speed_mps=8.0)
+    assert p_dart.polhamus_cm_coeff != 0.08 and p_glider.polhamus_cm_coeff != 0.08
+    assert p_glider.polhamus_cm_coeff > p_dart.polhamus_cm_coeff
+    for aoa_deg in (12.0, 14.0, 16.0):
+        _, _, cm_d = eval_aero_scalar(p_dart, aoa_deg)
+        _, _, cm_g = eval_aero_scalar(p_glider, aoa_deg)
+        assert math.isfinite(cm_d) and math.isfinite(cm_g)

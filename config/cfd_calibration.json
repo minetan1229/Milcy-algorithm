@@ -12,7 +12,7 @@
   "cm0_bias": 0.0,
   "x_ac_shift_c": 0.024845849540094247,
   "stall_alpha_offset_deg": 0.0,
-  "cm_q_base": -0.95,
+  "cm_q_base": -0.715632,
   "cl_p_base": -0.5,
   "cn_r_base": -0.22
 }

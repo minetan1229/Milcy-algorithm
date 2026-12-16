@@ -178,3 +178,16 @@ def test_iss177_eval_forced_pitch_cli_esi_radian_bug_and_sign_flag(tmp_path, cap
     out = json.loads(capsys.readouterr().out)
     assert math.isclose(out["cm_alpha_per_rad"], true_cma, abs_tol=1.0e-4)
     assert math.isclose(out["cm_q_plus_cm_alpha_dot"], true_cmq, abs_tol=1.0e-4)
+
+def test_iss177_default_damping_model_is_vlm_3d_with_forced_pitch_calibration() -> None:
+    """Default VLMSolver and DeterministicFlightBenchmark use vlm_3d with Issue #87 forced-pitch calibrated cm_q_base."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.aero.vlm import VLMSolver
+    from milcy.cfd.calibration import load_calibration_profile
+
+    solver = VLMSolver(device="cpu")
+    bench = DeterministicFlightBenchmark(device="cpu")
+    assert solver.damping_model == "vlm_3d"
+    assert bench.vlm.damping_model == "vlm_3d"
+    cal = load_calibration_profile()
+    assert -0.75 < cal.cm_q_base < -0.68

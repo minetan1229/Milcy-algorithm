@@ -644,8 +644,8 @@ class VLMSolver:
         tikhonov_reg: float = 1.0e-4,
         device: str = "auto",
         calibration: Optional[CFDCalibrationProfile] = None,
-        polhamus_cm_model: str = "legacy",
-        damping_model: str = "strip",
+        polhamus_cm_model: str = "geometry",
+        damping_model: str = "vlm_3d",
     ) -> None:
         if polhamus_cm_model not in ("legacy", "geometry"):
             raise ValueError(f"Unsupported polhamus_cm_model={polhamus_cm_model!r}; expected 'legacy' or 'geometry'")

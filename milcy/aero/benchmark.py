@@ -154,7 +154,7 @@ class DeterministicFlightBenchmark:
         flight_sim: Optional[LightweightFlight6DoF] = None,
         perturbation_weight: float = 0.25,
         use_component_re_scaling: bool = True,
-        damping_model: str = "strip",
+        damping_model: str = "vlm_3d",
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
