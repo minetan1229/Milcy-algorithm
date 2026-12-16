@@ -261,7 +261,7 @@ def export_faces_to_stl(
         raise ValueError(f"thickness_m must be finite and > 0, got {thickness_m!r}")
     if nose_thickness_m is not None and (not math.isfinite(float(nose_thickness_m)) or float(nose_thickness_m) <= 0.0):
         raise ValueError(f"nose_thickness_m must be finite and > 0, got {nose_thickness_m!r}")
-    base_t = max(float(thickness_m), 1.0e-4)
+    base_t = max(float(thickness_m), 5.0e-5)
     layer_sep = (0.85 * base_t) if csg_union else max(1.05 * base_t, 0.00018)
     for bkey, raw_entries in bucket_entries.items():
         if bkey == (0, 0, 20, 0):
@@ -370,14 +370,26 @@ def export_faces_to_stl(
     }
 
 
+def physical_paper_thickness_m(paper_gsm: float) -> float:
+    """Estimate physical single-sheet thickness (m) from paper basis weight (ISO 536: 80 gsm ~ 0.10 mm)."""
+    gsm = float(paper_gsm)
+    if not math.isfinite(gsm) or gsm <= 0.0:
+        raise ValueError(f"Invalid paper_gsm={paper_gsm!r}: must be finite and > 0")
+    return max(5.0e-5, min(5.0e-4, gsm / 800_000.0))
+
+
 def export_candidate_to_stl(
     candidate: AircraftCandidate,
     out_dir: Path,
     thickness_m: float = 0.0008,
     csg_union: bool = False,
     strict_csg: bool = False,
+    use_physical_paper_thickness: bool = False,
 ) -> Tuple[Path, Path]:
     """Export an AircraftCandidate to `<cid>.stl` and `case_meta.json` for CFD."""
+    phys_t = physical_paper_thickness_m(float(candidate.config.paper_gsm))
+    if use_physical_paper_thickness:
+        thickness_m = phys_t
     thickness_m = _validate_positive_thickness(thickness_m, "thickness_m")
     geom = candidate.geometry
     if geom is None:
@@ -431,6 +443,8 @@ def export_candidate_to_stl(
         "candidate_id": candidate.candidate_id,
         "coordinate_system": {"+X": "forward", "+Y": "up", "+Z": "right"},
         "stl": stl_stats,
+        "physical_paper_thickness_m": float(phys_t),
+        "thickness_inflation_ratio": float(stl_stats["thickness_m"] / max(phys_t, 1.0e-9)),
         "ref_area_m2": float(geom.planform_area_m2 or geom.wing_area_m2),
         "ref_chord_m": float(geom.chord_m),
         "ref_span_m": float(geom.wingspan_m),
