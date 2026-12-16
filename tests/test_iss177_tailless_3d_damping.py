@@ -90,3 +90,91 @@ def test_iss177_rectangular_wing_analytical_benchmarks() -> None:
     assert abs(r1.cl_p) < 0.30 * abs(r10.cl_p)
     # Apparent-mass cm_alpha_dot about c/4 approaches -pi/4 * AR/sqrt(AR^2+4)
     assert math.isclose(r1.cm_alpha_dot, -math.pi / 4.0 * (1.0 / math.sqrt(5.0)), rel_tol=0.08)
+
+
+def test_iss177_openfoam_forced_pitch_amplitude_units_esi_vs_of12(tmp_path) -> None:
+    """ESI oscillatingRotatingMotion expects degrees (applies degToRad internally); Foundation-12 expects radians."""
+    from milcy.cfd.openfoam_case import generate_openfoam_case
+
+    stl = tmp_path / "dummy.stl"
+    stl.write_text(
+        "solid s\nfacet normal 0 1 0\nouter loop\nvertex 0 0 0\nvertex 0.1 0 0\nvertex 0 0 0.1\nendloop\nendfacet\nendsolid s\n",
+        encoding="utf-8",
+    )
+    c_esi = generate_openfoam_case(
+        stl, tmp_path / "esi_case", solver="pimpleFoam", forced_pitch_amplitude_deg=2.0, openfoam_flavor="esi"
+    )
+    c_of12 = generate_openfoam_case(
+        stl, tmp_path / "of12_case", solver="pimpleFoam", forced_pitch_amplitude_deg=2.0, openfoam_flavor="foundation12"
+    )
+    dmd_esi = (c_esi / "constant" / "dynamicMeshDict").read_text(encoding="utf-8")
+    dmd_of12 = (c_of12 / "constant" / "dynamicMeshDict").read_text(encoding="utf-8")
+    assert "amplitude   (0 0 2.00000000);" in dmd_esi
+    assert f"amplitude   (0 0 {math.radians(2.0):.8f});" in dmd_of12
+
+
+def test_iss177_reconcile_iss87_forced_pitch_and_calibrate_vlm3d() -> None:
+    """Reconciling Issue #87 Comment #11 ESI v2606 output recovers physical negative damping and calibrates vlm_3d."""
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.cfd.calibration import (
+        calibrate_pitch_damping_from_forced_oscillation,
+        load_calibration_profile,
+        reconcile_esi_forced_pitch_result,
+    )
+    from milcy.interfaces import ParametricOrigamiConfig
+    from milcy.origami.adapter import OrigamiAdapter
+
+    rec = reconcile_esi_forced_pitch_result(0.001790, 0.006897)
+    assert math.isclose(rec["cm_alpha_per_rad"], -0.10255944, rel_tol=1.0e-4)
+    assert math.isclose(rec["cm_q_plus_cm_alpha_dot"], -0.39516899, rel_tol=1.0e-4)
+
+    bench = DeterministicFlightBenchmark(device="cpu", damping_model="vlm_3d")
+    assert bench.vlm.damping_model == "vlm_3d"
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="iss177_bench", include_macro=False)
+    pol = bench.build_polar(cand, speed_mps=8.0)
+    vlm_total = pol.cm_q + pol.cm_alpha_dot
+    assert vlm_total < -0.10
+
+    cal_new = calibrate_pitch_damping_from_forced_oscillation(
+        load_calibration_profile(),
+        cfd_cmq_total=rec["cm_q_plus_cm_alpha_dot"],
+        vlm_cmq_total=vlm_total,
+    )
+    assert -2.0 <= cal_new.cm_q_base <= -0.20
+
+
+def test_iss177_eval_forced_pitch_cli_esi_radian_bug_and_sign_flag(tmp_path, capsys) -> None:
+    """CLI --body-frame-sign 1.0 --esi-radian-amplitude-bug recovers true derivatives from legacy ESI logs."""
+    import json
+    import numpy as np
+    from tools.eval_forced_pitch_cmq import main as forced_pitch_main
+
+    true_cma = -0.1026
+    true_cmq = -0.3952
+    freq_hz = 2.0
+    speed_mps = 8.0
+    chord_m = 0.27
+    omega = 2.0 * math.pi * freq_hz
+    k_red = omega * chord_m / (2.0 * speed_mps)
+    # Simulate legacy ESI run where 2.0 deg was passed in radians (0.0349 rad) and OpenFOAM applied degToRad() again
+    actual_amp_rad = math.radians(math.radians(2.0))
+    t = np.linspace(0.0, 1.5, 451)
+    cm_of = -0.005 + true_cma * actual_amp_rad * np.sin(omega * t) + true_cmq * (actual_amp_rad * k_red) * np.cos(omega * t)
+    dat = tmp_path / "coefficient.dat"
+    lines = ["# Time Cd Cl CmPitch"] + [f"{ti:.6f} 0.03 0.15 {cmi:.10f}" for ti, cmi in zip(t, cm_of)]
+    dat.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    rc = forced_pitch_main([
+        "identify-cmq",
+        "--coeff-dat", str(dat),
+        "--pitch-amp-deg", "2.0",
+        "--pitch-freq-hz", str(freq_hz),
+        "--speed", str(speed_mps),
+        "--ref-chord", str(chord_m),
+        "--body-frame-sign", "1.0",
+        "--esi-radian-amplitude-bug",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert math.isclose(out["cm_alpha_per_rad"], true_cma, abs_tol=1.0e-4)
+    assert math.isclose(out["cm_q_plus_cm_alpha_dot"], true_cmq, abs_tol=1.0e-4)

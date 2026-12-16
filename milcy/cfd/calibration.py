@@ -481,3 +481,21 @@ def calibrate_pitch_damping_from_forced_oscillation(
     data = profile.to_dict()
     data["cm_q_base"] = new_cm_q_base
     return CFDCalibrationProfile.from_dict(data)
+
+
+def reconcile_esi_forced_pitch_result(
+    cm_alpha_raw: float,
+    cm_q_total_raw: float,
+    *,
+    had_radian_amplitude_bug: bool = True,
+    had_negated_sign: bool = True,
+) -> Dict[str, float]:
+    """Reconcile legacy ESI forced-pitch identification for degToRad(rad) under-oscillation and body_frame_sign flip."""
+    scale = (180.0 / math.pi) if had_radian_amplitude_bug else 1.0
+    sign = -1.0 if had_negated_sign else 1.0
+    factor = sign * scale
+    return {
+        "cm_alpha_per_rad": float(cm_alpha_raw) * factor,
+        "cm_q_plus_cm_alpha_dot": float(cm_q_total_raw) * factor,
+        "correction_factor": factor,
+    }
