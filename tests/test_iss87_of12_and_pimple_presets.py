@@ -99,3 +99,25 @@ def test_invalid_flavor_or_cfl_rejected(tmp_path: Path) -> None:
         generate_openfoam_case(stl_path=stl, case_dir=tmp_path / "bad2", max_co=0.0)
     with pytest.raises(ValueError, match="max_delta_t"):
         generate_openfoam_case(stl_path=stl, case_dir=tmp_path / "bad3", max_delta_t=-1.0)
+
+
+def test_forced_pitch_amplitude_degrees_and_pcorr_in_fvsolution(tmp_path: Path) -> None:
+    """oscillatingRotatingMotion must receive amplitude in degrees and fvSolution must include pcorr/pcorrFinal."""
+    stl = _make_dummy_stl(tmp_path)
+    cdir = generate_openfoam_case(
+        stl_path=stl,
+        case_dir=tmp_path / "forced_pitch_deg",
+        solver="pimpleFoam",
+        forced_pitch_amplitude_deg=2.0,
+        forced_pitch_freq_hz=2.0,
+        n_surface_layers=0,
+    )
+    dmd = (cdir / "constant" / "dynamicMeshDict").read_text(encoding="utf-8")
+    assert "amplitude   (0 0 2.000000);" in dmd
+    fvs = (cdir / "system" / "fvSolution").read_text(encoding="utf-8")
+    assert "pcorr" in fvs
+    assert "pcorrFinal" in fvs
+
+    # Static case should not emit pcorr
+    sdir = generate_openfoam_case(stl_path=stl, case_dir=tmp_path / "static_case", solver="simpleFoam")
+    assert "pcorr" not in (sdir / "system" / "fvSolution").read_text(encoding="utf-8")

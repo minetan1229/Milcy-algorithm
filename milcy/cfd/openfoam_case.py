@@ -322,7 +322,7 @@ boundaryField
         )
 
     if has_dyn_pitch:
-        amp_rad = math.radians(float(forced_pitch_amplitude_deg))
+        amp_deg = float(forced_pitch_amplitude_deg)
         omega_pitch = 2.0 * math.pi * float(forced_pitch_freq_hz)
         (root / "constant" / "dynamicMeshDict").write_text(
             f"""FoamFile
@@ -339,7 +339,8 @@ solidBodyMotionFunction oscillatingRotatingMotion;
 oscillatingRotatingMotionCoeffs
 {{
     origin      ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
-    amplitude   (0 0 {amp_rad:.8f});
+    // OpenFOAM oscillatingRotatingMotion interprets amplitude in degrees (degToRad internally)
+    amplitude   (0 0 {amp_deg:.6f});
     omega       {omega_pitch:.8f};
 }}
 """,
@@ -669,7 +670,7 @@ solvers
     {
         $p;
         relTol          0;
-    }
+    }__PCORR_SOLVER__
     "(U|k|omega|ReThetat|gammaInt)"
     {
         solver          smoothSolver;
@@ -716,7 +717,15 @@ relaxationFactors
         "(ReThetat|gammaInt)Final" 1.0;
     }
 }
-""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7"),
+""".replace(
+            "__PCORR_SOLVER__",
+            (
+                "\n    pcorr\n    {\n        $p;\n        tolerance       1e-6;\n        relTol          0.01;\n    }"
+                "\n    pcorrFinal\n    {\n        $pcorr;\n        relTol          0;\n    }"
+                if has_dyn_pitch
+                else ""
+            ),
+        ).replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7"),
         encoding="utf-8",
     )
 
