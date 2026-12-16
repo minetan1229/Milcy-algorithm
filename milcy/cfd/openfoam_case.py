@@ -395,7 +395,9 @@ boundaryField
         )
 
     if has_dyn_pitch:
-        amp_rad = math.radians(float(forced_pitch_amplitude_deg))
+        # ESI OpenFOAM oscillatingRotatingMotion applies Foam::degToRad(amplitude_) internally (expects degrees),
+        # whereas Foundation OpenFOAM-12 reads amplitude directly in radians.
+        amp_val = math.radians(float(forced_pitch_amplitude_deg)) if is_of12 else float(forced_pitch_amplitude_deg)
         omega_pitch = 2.0 * math.pi * float(forced_pitch_freq_hz)
         (root / "constant" / "dynamicMeshDict").write_text(
             f"""FoamFile
@@ -412,7 +414,7 @@ solidBodyMotionFunction oscillatingRotatingMotion;
 oscillatingRotatingMotionCoeffs
 {{
     origin      ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
-    amplitude   (0 0 {amp_rad:.8f});
+    amplitude   (0 0 {amp_val:.8f});
     omega       {omega_pitch:.8f};
 }}
 """,

@@ -463,3 +463,40 @@ def fit_parsimonious_cfd_calibration(
         )
         metrics.update(cv)
     return fitted, metrics
+
+
+def calibrate_pitch_damping_from_forced_oscillation(
+    profile: CFDCalibrationProfile,
+    cfd_cmq_total: float,
+    vlm_cmq_total: float,
+) -> CFDCalibrationProfile:
+    """Update cm_q_base from forced-pitch URANS vs 3D VLM combined (cm_q + cm_alpha_dot) ratio."""
+    cfd_val = float(cfd_cmq_total)
+    vlm_val = float(vlm_cmq_total)
+    if not (math.isfinite(cfd_val) and math.isfinite(vlm_val)) or cfd_val >= 0.0 or vlm_val >= -1.0e-4:
+        raise ValueError(
+            f"Forced-pitch damping calibration requires negative finite totals; got cfd={cfd_val}, vlm={vlm_val}"
+        )
+    scale = cfd_val / vlm_val
+    new_cm_q_base = max(-2.0, min(-0.20, float(profile.cm_q_base) * scale))
+    data = profile.to_dict()
+    data["cm_q_base"] = new_cm_q_base
+    return CFDCalibrationProfile.from_dict(data)
+
+
+def reconcile_esi_forced_pitch_result(
+    cm_alpha_raw: float,
+    cm_q_total_raw: float,
+    *,
+    had_radian_amplitude_bug: bool = True,
+    had_negated_sign: bool = True,
+) -> Dict[str, float]:
+    """Reconcile legacy ESI forced-pitch identification for degToRad(rad) under-oscillation and body_frame_sign flip."""
+    scale = (180.0 / math.pi) if had_radian_amplitude_bug else 1.0
+    sign = -1.0 if had_negated_sign else 1.0
+    factor = sign * scale
+    return {
+        "cm_alpha_per_rad": float(cm_alpha_raw) * factor,
+        "cm_q_plus_cm_alpha_dot": float(cm_q_total_raw) * factor,
+        "correction_factor": factor,
+    }

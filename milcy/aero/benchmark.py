@@ -154,13 +154,14 @@ class DeterministicFlightBenchmark:
         flight_sim: Optional[LightweightFlight6DoF] = None,
         perturbation_weight: float = 0.25,
         use_component_re_scaling: bool = True,
+        damping_model: str = "strip",
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
         self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
         self.use_component_re_scaling = bool(use_component_re_scaling)
-        self.vlm = vlm_solver or VLMSolver(device=device)
+        self.vlm = vlm_solver or VLMSolver(device=device, damping_model=damping_model)
         self.sim = flight_sim or LightweightFlight6DoF(device=device)
 
     def build_polar(
