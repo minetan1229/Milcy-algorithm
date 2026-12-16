@@ -83,7 +83,7 @@ def parse_forced_pitch_coefficient_dat(
     speed_mps: float,
     ref_chord_m: float,
     discard_cycles: float = 1.0,
-    body_frame_sign: float = -1.0,
+    body_frame_sign: float = 1.0,
 ) -> Dict[str, float]:
     """Read OpenFOAM `forceCoeffs` `coefficient.dat` from a forced-pitch pimpleFoam run and identify Cm_q."""
     path = Path(coeff_dat_path)
