@@ -148,7 +148,7 @@ class MCTSOrigamiGenerator:
 
         raw_variations: List[Tuple[str, ParametricOrigamiConfig]] = [
             # Phase 1 Nose variations
-            ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(5, base.nose.fold_count + 1)))),
+            ("nose_more_folds", replace(base, nose=replace(base.nose, fold_count=min(4 if bool(getattr(self.adapter, "strict_v2", False)) else 5, base.nose.fold_count + 1)))),
             ("nose_fewer_folds", replace(base, nose=replace(base.nose, fold_count=max(3, base.nose.fold_count - 1)))),
             ("nose_sharper_taper", replace(base, nose=replace(base.nose, taper_ratio=max(0.45, base.nose.taper_ratio - 0.08)))),
             ("nose_wider_taper", replace(base, nose=replace(base.nose, taper_ratio=min(0.85, base.nose.taper_ratio + 0.08)))),
@@ -180,6 +180,12 @@ class MCTSOrigamiGenerator:
     ) -> List[AircraftCandidate]:
         """Run UCB1-Tuned MCTS search with archive-novelty bonus and return diverse Tier-0 candidates."""
         root_cfg = ParametricOrigamiConfig()
+        if bool(getattr(self.adapter, "strict_v2", False)):
+            root_cfg = replace(
+                root_cfg,
+                nose=replace(root_cfg.nose, fold_count=min(3, root_cfg.nose.fold_count)),
+                wing=replace(root_cfg.wing, elevon_left_deg=0.0, elevon_right_deg=0.0),
+            )
         root = MCTSNode(config=root_cfg)
         visited_keys: Set[Tuple[Any, ...]] = {_config_key(root_cfg)}
         best_candidates: List[Tuple[float, AircraftCandidate, Tuple[float, float, float], Tuple[int, int, int]]] = []
