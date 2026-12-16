@@ -41,6 +41,7 @@ from milcy.cfd.calibration import CFDCalibrationPoint, CFDCalibrationProfile, _p
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.genome import fold_genome
 from tools.run_paper_benchmarks import reference_hand_designs
+from tools._crease_style import resolve_canonical_crease_style
 
 
 # Colorblind-safe Okabe-Ito publication palette
@@ -217,7 +218,7 @@ def generate_fig2_reference_geometry(out_dir: Path) -> Tuple[Path, Path]:
     }
 
     fig = plt.figure(figsize=(11.6, 7.2))
-    gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.15], hspace=0.40, wspace=0.24, top=0.84, bottom=0.05)
+    gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.15], hspace=0.40, wspace=0.30, left=0.06, right=0.93, top=0.84, bottom=0.06)
 
     for col, (name, cfg) in enumerate(refs.items()):
         cand = adapter.compile_candidate(cfg, candidate_id=name)
@@ -228,10 +229,15 @@ def generate_fig2_reference_geometry(out_dir: Path) -> Tuple[Path, Path]:
         ax2d = fig.add_subplot(gs[0, col])
         w_mm, h_mm = 210.0, 297.0
         ax2d.plot([0, w_mm, w_mm, 0, 0], [0, 0, h_mm, h_mm, 0], color=PALETTE["dark"], linewidth=1.4)
-        for cr in folded.pattern.creases:
+        step_labels = [str(getattr(st, "label", "")) for st in (getattr(cand.raw_genome, "steps", ()) or ())]
+        for idx_cr, cr in enumerate(folded.pattern.creases):
+            if abs(float(getattr(cr, "angle_deg", 1.0))) <= 1.0e-3:
+                continue
             p1, p2 = cr.p0, cr.p1
-            is_valley = bool(getattr(cr, "up", True))
-            if is_valley:
+            raw_mountain = not bool(getattr(cr, "up", True))
+            lbl = step_labels[idx_cr] if idx_cr < len(step_labels) else str(getattr(cr, "set_group", "") or getattr(cr, "key", ""))
+            is_mountain, _, _ = resolve_canonical_crease_style(lbl, raw_mountain)
+            if not is_mountain:
                 color, ls, lw = PALETTE["blue"], "--", 1.25
             else:
                 color, ls, lw = PALETTE["orange"], "-", 1.25
@@ -294,8 +300,8 @@ def generate_fig2_reference_geometry(out_dir: Path) -> Tuple[Path, Path]:
 
     # Shared legend for 2D creases
     handles = [
-        plt.Line2D([0], [0], color=PALETTE["orange"], lw=1.5, ls="-", label="Mountain fold (up=False)"),
-        plt.Line2D([0], [0], color=PALETTE["blue"], lw=1.5, ls="--", label="Valley fold (up=True)"),
+        plt.Line2D([0], [0], color=PALETTE["orange"], lw=1.5, ls="-", label="Mountain fold (canonical A4 front)"),
+        plt.Line2D([0], [0], color=PALETTE["blue"], lw=1.5, ls="--", label="Valley fold (canonical A4 front)"),
         plt.Line2D([0], [0], color=PALETTE["dark"], lw=1.4, ls="-", label="A4 boundary (210 x 297 mm)"),
     ]
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.935), ncol=3, frameon=False, fontsize=8.8)
@@ -745,9 +751,27 @@ def generate_fig5_flight_trajectories(out_dir: Path) -> Tuple[Path, Path]:
 # ---------------------------------------------------------------------------
 def generate_fig6_benchmark_boxplots(out_dir: Path) -> Tuple[Path, Path]:
     data = json.loads((_REPO_ROOT / "docs" / "data" / "paper_benchmarks.json").read_text(encoding="utf-8"))
-    variants = ["full_milcy", "no_surrogate", "no_perturbation", "no_mcts", "random_search"]
-    labels = ["Full\nMilcy", "No\nSurrogate", "No\nPerturb.", "No\nMCTS", "Random\nSearch"]
-    colors = [PALETTE["blue"], PALETTE["sky"], PALETTE["green"], PALETTE["amber"], PALETTE["orange"]]
+    label_map = {
+        "cma_me": "CMA-ME",
+        "full_milcy": "Full\nMilcy",
+        "cma_es": "CMA-ES",
+        "no_surrogate": "No\nSurrogate",
+        "no_perturbation": "No\nPerturb.",
+        "no_mcts": "No\nMCTS",
+        "no_calibration": "No\nCalib.",
+        "no_stage25": "No\nStg2.5",
+        "no_aeroelastic": "No\nAeroel.",
+        "random_search": "Random\nSearch",
+    }
+    color_cycle = [
+        PALETTE["purple"], PALETTE["blue"], "#008080", PALETTE["sky"],
+        PALETTE["green"], PALETTE["amber"], PALETTE["orange"], "#D55E00", PALETTE["gray"],
+    ]
+    preferred = ["cma_me", "full_milcy", "cma_es", "no_surrogate", "no_perturbation", "no_mcts", "random_search"]
+    present = list(data["runs"].keys())
+    variants = [v for v in preferred if v in present] + [v for v in present if v not in preferred]
+    labels = [label_map.get(v, v.replace("_", "\n")) for v in variants]
+    colors = [color_cycle[i % len(color_cycle)] for i in range(len(variants))]
 
     panels = [
         ("qd_score", "(a) QD Score (Primary)", "QD Score", True),
@@ -783,33 +807,51 @@ def generate_fig6_benchmark_boxplots(out_dir: Path) -> Tuple[Path, Path]:
             ax.scatter(np.full(len(vals), i) + jitter, vals, s=16, color=col, alpha=0.72, zorder=3)
             ax.scatter([i], [np.mean(vals)], marker="D", s=34, color="white", edgecolors=PALETTE["dark"], linewidths=1.1, zorder=4)
 
-        if show_sig:
-            ymax = max(max(s) for s in series)
-            ymin = min(min(s) for s in series)
-            span = max(ymax - ymin, 1e-3)
-            by = ymax + 0.07 * span
-            ax.plot([0, 0, 4, 4], [by - 0.02 * span, by, by, by - 0.02 * span], color=PALETTE["dark"], lw=1.1)
-            ax.text(2.0, by + 0.015 * span, "Holm MW p < 1e-4 (Cliff's d >= +0.995)",
-                    ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=PALETTE["dark"])
-            ax.set_ylim(ymin - 0.06 * span, by + 0.14 * span)
-
-        # Overlay best reference baseline on Best Score & Robustness panels
-        if mkey == "best_score":
+        ymax = max(max(s) for s in series)
+        ymin = min(min(s) for s in series)
+        # Overlay best reference baseline on Best Score & Robustness panels and include in ylim
+        if mkey == "best_score" and data.get("reference_hand_designs"):
             best_ref = max(r["composite_score"] for r in data["reference_hand_designs"].values())
+            ymin = min(ymin, best_ref)
+            ymax = max(ymax, best_ref)
             ax.axhline(best_ref, color=PALETTE["gray"], linestyle="--", linewidth=1.1, label=f"Best hand ref ({best_ref:.2f})")
             ax.legend(loc="lower left", fontsize=7.8, frameon=True)
-        elif mkey == "top_robustness_score":
+        elif mkey == "top_robustness_score" and data.get("reference_hand_designs"):
             best_rob = max(r["robustness_score"] for r in data["reference_hand_designs"].values())
+            ymin = min(ymin, best_rob)
+            ymax = max(ymax, best_rob)
             ax.axhline(best_rob, color=PALETTE["gray"], linestyle="--", linewidth=1.1, label=f"Best hand ref ({best_rob:.2f})")
             ax.legend(loc="lower left", fontsize=7.8, frameon=True)
+
+        span = max(ymax - ymin, 1e-3)
+        if show_sig and "full_milcy" in variants and "random_search" in variants:
+            i_full = variants.index("full_milcy")
+            i_rand = variants.index("random_search")
+            by = ymax + 0.07 * span
+            ax.plot([i_full, i_full, i_rand, i_rand], [by - 0.02 * span, by, by, by - 0.02 * span], color=PALETTE["dark"], lw=1.1)
+            stat_pair = (data.get("statistics") or {}).get("random_search", {}).get(mkey, {})
+            hp = stat_pair.get("holm_mann_whitney_p")
+            cd_val = stat_pair.get("cliffs_delta")
+            if isinstance(hp, (int, float)) and isinstance(cd_val, (int, float)):
+                p_txt = "p < 1e-4" if hp < 1e-4 else f"p = {hp:.4f}"
+                sig_txt = f"Full vs Rand: Holm MW {p_txt} (Cliff's d = {cd_val:+.2f})"
+            else:
+                sig_txt = "Full vs Random: significant"
+            ax.text(0.5 * (i_full + i_rand), by + 0.015 * span, sig_txt,
+                    ha="center", va="bottom", fontsize=7.5, fontweight="bold", color=PALETTE["dark"])
+            ax.set_ylim(ymin - 0.08 * span, by + 0.16 * span)
+        else:
+            ax.set_ylim(ymin - 0.08 * span, ymax + 0.10 * span)
 
         ax.set_xticks(np.arange(len(variants)))
         ax.set_xticklabels(labels)
         ax.set_title(title)
         ax.set_ylabel(ylabel)
 
+    budget_label = f"{int(data['eval_budget']):,} Evals" if data.get("eval_budget") else f"{int(data.get('iterations', 1000)):,} Iterations"
+    strict_tag = " [strict_v2]" if data.get("strict_v2") else ""
     fig.suptitle(
-        f"Multi-Seed Ablation & Baseline Benchmark Comparison (n = {len(data['seeds'])} Seeds, 1,000 Iterations)",
+        f"Multi-Seed Ablation & Baseline Benchmark Comparison (n = {len(data['seeds'])} Seeds, {budget_label}{strict_tag})",
         y=0.995,
     )
     fig.tight_layout(rect=[0, 0, 1, 0.97])
@@ -941,6 +983,67 @@ def generate_fig8_compute_cost_tradeoff(out_dir: Path) -> Tuple[Path, Path]:
     return _save_fig(fig, out_dir, "fig8_compute_cost_tradeoff")
 
 
+
+
+# ---------------------------------------------------------------------------
+# Figure 9: 3D MAP-Elites Archive Illumination Heatmap (2D Max Projections)
+# ---------------------------------------------------------------------------
+def generate_fig9_archive_illumination(out_dir: Path) -> Tuple[Path, Path]:
+    from milcy.aero.benchmark import DeterministicFlightBenchmark
+    from milcy.search.engine import MAPElitesEngine
+
+    adapter = OrigamiAdapter(strict_v2=True)
+    bench = DeterministicFlightBenchmark(duration_s=6.0, dt=0.002)
+    engine = MAPElitesEngine(adapter=adapter, benchmark=bench, seed=42)
+    engine.bootstrap_population(count=12, mcts_iterations=0)
+    engine.run_batch_iterations(iterations=40, batch_size=4)
+
+    grid = engine.archive
+    nx, ny, nz = grid.bins
+    vol = np.full((nx, ny, nz), np.nan, dtype=float)
+    for (ix, iy, iz), entry in grid.cells.items():
+        vol[ix, iy, iz] = float(entry[0] if isinstance(entry, tuple) and isinstance(entry[0], (int, float)) else (entry[1].composite_score if isinstance(entry, tuple) and hasattr(entry[1], 'composite_score') else getattr(entry, 'score', 0.0)))
+
+    (wl_lo, wl_hi), (sm_lo, sm_hi), (ar_lo, ar_hi) = grid.ranges
+
+    def _nanmax_proj(arr: np.ndarray, axis: int) -> np.ndarray:
+        with np.errstate(all="ignore"):
+            out = np.nanmax(arr, axis=axis)
+        return out
+
+    slices = [
+        (_nanmax_proj(vol, 1).T, [wl_lo, wl_hi, ar_lo, ar_hi], "Wing Loading (kg/m$^2$)", "Aspect Ratio (-)", "(a) WL vs AR (max over SM)"),
+        (_nanmax_proj(vol, 0).T, [sm_lo, sm_hi, ar_lo, ar_hi], "Static Margin (-)", "Aspect Ratio (-)", "(b) SM vs AR (max over WL)"),
+        (_nanmax_proj(vol, 2).T, [wl_lo, wl_hi, sm_lo, sm_hi], "Wing Loading (kg/m$^2$)", "Static Margin (-)", "(c) WL vs SM (max over AR)"),
+    ]
+
+    fig, axes = plt.subplots(1, 3, figsize=(11.6, 3.8))
+    vmax = float(np.nanmax(vol)) if np.any(np.isfinite(vol)) else 0.4
+    vmin = max(0.0, float(np.nanmin(vol)) * 0.9) if np.any(np.isfinite(vol)) else 0.0
+    cmap = plt.cm.viridis.copy()
+    cmap.set_bad(color="#F1F3F5")
+
+    im = None
+    for ax, (proj, ext, xl, yl, ttl) in zip(axes, slices):
+        im = ax.imshow(proj, origin="lower", aspect="auto", extent=ext, cmap=cmap, vmin=vmin, vmax=vmax)
+        ax.set_xlabel(xl)
+        ax.set_ylabel(yl)
+        ax.set_title(ttl, fontsize=9.5)
+        ax.grid(False)
+
+    fig.subplots_adjust(left=0.06, right=0.87, top=0.83, bottom=0.16, wspace=0.28)
+    cax = fig.add_axes([0.895, 0.16, 0.018, 0.67])
+    cbar = fig.colorbar(im, cax=cax)
+    cbar.set_label("Best Composite Score in Cell")
+    occ = len(grid.cells)
+    tot = nx * ny * nz
+    fig.suptitle(
+        f"3D Behavior-Space Archive Illumination (strict_v2, seed=42, {occ}/{tot} niches = {100.0 * occ / tot:.1f}%)",
+        y=0.97,
+    )
+    return _save_fig(fig, out_dir, "fig9_archive_illumination")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate all 8 publication figures for Milcy-algorithm")
     parser.add_argument(
@@ -963,6 +1066,7 @@ def main() -> None:
         ("fig6_benchmark_boxplots", generate_fig6_benchmark_boxplots),
         ("fig7_objective_sensitivity", generate_fig7_objective_sensitivity),
         ("fig8_compute_cost_tradeoff", generate_fig8_compute_cost_tradeoff),
+        ("fig9_archive_illumination", generate_fig9_archive_illumination),
     ]
 
     for name, fn in generators:

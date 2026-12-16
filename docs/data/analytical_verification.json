@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "generated_utc": "2026-12-15T04:49:18.831246+00:00",
+  "git_commit": "9b67646",
+  "vlm_high_ar_lifting_line": {
+    "aspect_ratio": 11.999999999999998,
+    "grid": "24x6",
+    "cl_alpha_vlm_per_rad": 5.13203,
+    "cl_alpha_helmbold_per_rad": 5.32266,
+    "rel_error_pct": 3.581,
+    "oswald_e_vlm": 0.8834
+  },
+  "flight_6dof_equilibrium_glide": {
+    "cl_eq": 0.4,
+    "cd_eq": 0.05,
+    "l_over_d_theory": 8.0,
+    "v_star_mps": 2.8184,
+    "gamma_star_deg": -7.125,
+    "distance_theory_m": 24.0,
+    "distance_6dof_m": 24.0011,
+    "distance_rel_error_pct": 0.004,
+    "flight_time_theory_s": 8.5816,
+    "flight_time_6dof_s": 8.582,
+    "flight_time_rel_error_pct": 0.004
+  }
+}

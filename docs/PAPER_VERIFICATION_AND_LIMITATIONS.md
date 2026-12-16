@@ -80,7 +80,10 @@ python tools/run_paper_benchmarks.py \
 | §5.3 | `openfoam_calibration_report.json` / `config/cfd_calibration.json` | `7fc54cb` ベース → `dfd85bf` 反映 | OpenFOAM v1912 (`kOmegaSSTLM`) | 統一純粋 A4 21 ケース + プリズム層最適化 | **現行値（HEAD 一致）**（現行探索・評価の SSOT 校正ファイル） |
 | §5.3.2 | `openfoam_iss87_strict_8cases.jsonl` | `54c9224` (Issue `#87` / PR `#165`) | OpenFOAM v1912 + OF-12 `foamPostProcess` | 純粋 A4 CSG 水密 + 等方 GCI / 補償領域 2x / Tu 4 水準 | **現行準拠**（数値不確かさ $u_{\text{num}}$・Tu 系統誤差バジェット根拠） |
 | §5.3.3 | `cfd_elite_audit_report.md` | `4e0ecfd` (Issue `#146` / `[5-1]`) | OpenFOAM (`kOmegaSSTLM`, 20 ケース) | `strict_v2` エリート 10 機 vs 対照 10 機（$U=8\text{ m/s}, \alpha=6^\circ$） | **現行準拠**（報酬ハッキング検定・L/D 過大評価なし確認済み） |
-| §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`eb1fc47` (`git_dirty: true`)** | VLM + C99 6DoF（OpenFOAM なし） | 純粋 A4 SSOT（**`f61aff1` / `dfd85bf` 以前**） | **旧履歴・要再実行**（HEAD とは非一致；HEAD での再実行は Issue `#81` 管理下） |
+| §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF（OpenFOAM なし） | 純粋 A4 `strict_v2`・7 変種（10 シード × 150 評価・予算厳密一致） | **現行値（HEAD 一致）**（20 シード × 1,000 評価は §5.4.2 および `make paper-bench`） |
+| §5.8 | `analytical_verification.json` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF | AR=12 Helmbold 理論解照合・6DoF 平衡滑空解析解照合 | **現行値（HEAD 一致）**（`tools/eval_analytical_verification.py`） |
+| §5.8 | `failure_boundary_report.json` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF + Elastica | 手折り公差（エレボン／上反角 $\sigma=0..5^\circ$）・湿度剛性低下スイープ | **現行値（HEAD 一致）**（`tools/eval_failure_boundary.py`） |
+| §5.8 | `compute_cost_benchmark.json` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF | Stage 1〜4 中央値レイテンシ・OpenFOAM 比高速化倍率 | **現行値（HEAD 一致）**（`tools/benchmark_compute_cost.py`） |
 | §5.4 | `vlm_grid_convergence.json` | `098fe65` | VLM + C99 6DoF | 純粋 A4 SSOT（`f61aff1` 以前） | **旧履歴**（`f61aff1` 以前の離散化誤差スナップショット） |
 | §5.5 | `cfd_80gsm_uncut_verification.json` | `558f839` | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断・VM 制約粗格子（旧校正） | **旧履歴・要再検証**（最新校正・$y^+ \lesssim 1$ 再検証は Issue `#87` 管理下） |
 
@@ -233,7 +236,21 @@ PR `#166` で整備した `tools/verify_elites_with_cfd.py`（`prepare-audit` / 
   - `*` **`ld_rel` 対照群外れ値の原因と対策**: 対照群の `ld_rel` 平均 `+520797.1670` は、CFD $L/D \approx 0$ の対照 1 機が旧実装の分母下限 `1.0e-6` に当たった数値発散（順位ベースの MWU $p = 0.1212$ には影響なし）である。再発防止のため `tools/verify_elites_with_cfd.py` の `ld_rel` 分母下限を `0.5` へ引き上げ、Markdown 表に中央値列を追加した。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `eb1fc47`）上で再実行した **20 シード（42–61）・1,000 反復（平均 992〜1,006 評価）・`duration_s = 6.0`** の大規模多シード比較・アブレーション実測結果（Issue `#81`、全 100 ラン失敗 0 件。先行する中規模 20 シード × 250 反復結果は同 Issue コメントに記録）:
+現行クリーンツリー（commit `61fbdc6`, `git_dirty: false`, `--require-clean-tree`, `strict_v2=True`, 10 シード `42–51` × 厳密 `150` 評価 × 7 変種 = 70 ラン, 失敗 0 件）で再生成した同梱アーティファクト `docs/data/paper_benchmarks.json` / `.md`（図 `fig6_benchmark_boxplots.png` の直接ソース）の集計結果は以下の通りである（20 シード × 1,000 評価の大規模外部実行は §5.4.2 参照、同一条件の再実行は `make paper-bench`）:
+
+| Variant (`strict_v2=True`, 10 seeds × 150 evals) | Evals | Best Score (mean ± std) | QD Score (mean ± std) | Coverage | Stage 4 Robustness | Holm MW $p$ vs `full_milcy` (Best / QD / Rob) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `cma_me` | 150.0 | **`0.324 ± 0.008`** | **`4.396 ± 0.622`** | **`0.075`** | `0.371 ± 0.044` | **`0.0117`** / **`0.0117`** / `1.0000` |
+| `cma_es` | 150.0 | `0.323 ± 0.007` | `3.890 ± 0.307` | `0.066` | `0.358 ± 0.042` | **`0.0138`** / **`0.0138`** / `0.9096` |
+| `full_milcy` | 150.0 | `0.293 ± 0.016` | `2.844 ± 0.588` | `0.050` | `0.386 ± 0.050` | - |
+| `no_surrogate` | 150.0 | `0.273 ± 0.009` | `2.064 ± 0.330` | `0.038` | `0.399 ± 0.084` | **`0.0256`** / **`0.0469`** / `1.0000` |
+| `no_perturbation` | 150.0 | `0.289 ± 0.016` | `2.389 ± 0.576` | `0.043` | `0.369 ± 0.062` | `1.0000` / `0.3270` / `1.0000` |
+| `no_mcts` | 150.0 | `0.297 ± 0.016` | `2.666 ± 0.375` | `0.046` | `0.365 ± 0.040` | `1.0000` / `1.0000` / `1.0000` |
+| `random_search` | 150.0 | `0.000 ± 0.000` | `0.000 ± 0.000` | `0.000` | `0.000 ± 0.000` | **`0.0015`** / **`0.0015`** / **`0.0015`** |
+
+- **現行 HEAD 手設計参照ベースライン（`strict_v2=True`, 80g/m²・無バラスト）**: `ref_classic_dart` Composite `0.2110`（AR `1.002`）、`ref_balanced_glider` `0.2253`（AR `0.984`）、`ref_wide_glider` `0.2285`（AR `0.959`）。低予算（150 評価）では `cma_me`・`cma_es` が `full_milcy` を有意に上回り、同時に `no_surrogate` は `full_milcy` より有意に劣化（SAIL 事前スクリーニングは低予算域で有効）した。
+
+**参考（旧履歴: 非 strict・`eb1fc47` 時点の 20 シード × 1,000 反復記録）**: 現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `eb1fc47`）上で再実行した **20 シード（42–61）・1,000 反復（平均 992〜1,006 評価）・`duration_s = 6.0`** の大規模多シード比較・アブレーション実測結果（Issue `#81`、全 100 ラン失敗 0 件。先行する中規模 20 シード × 250 反復結果は同 Issue コメントに記録）:
 
 | Variant | Evals (mean) | Best Score (mean ± std; med / IQR) | QD Score (mean ± std; med / IQR) | Coverage | Stage 4 Robustness (mean ± std; med / IQR) | Mann-Whitney $p$ vs `full_milcy` (Best / QD / Rob) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -340,3 +357,14 @@ PR `#160`〜`#163` マージ後のクリーンツリー（HEAD `54c9224`, `git_d
 | `ref_wide_glider` | `0.6237` (`9.24 m` / `15.69 m`) | **`0.0033`** (`6.69 m` / `9.46 m`) | $C_{m_\alpha} = -0.0041$, `stab_factor = 0.0125`, `pert_worst = 0.0330` |
 
    - **変動メカニズムと限界**: `ref_balanced_glider` は現行 HEAD でも名目飛行スコア `nominal_score = 0.8264`（Low `7.97 m` / Mid `10.67 m`）を維持しているが、VLM 束縛渦誘導修正および `x_ac_shift_c` 再校正により $C_{m_\alpha} = -0.0147$ と中立安定境界近傍へ移動した結果、静安定ゲート（`static_stability_factor = 0.1602`）および $\Delta C_{m0} = \pm 0.005$ 摂動ゲート（`perturbation_worst_score = 0.1513`）で強い乗算減点を受け、Composite が `0.6282` → `0.0544`（約 `-91%`）へ急落した（`ref_wide_glider` も同様の機序で `0.6237` → `0.0033`）。一方、十分な静安定余裕を持つ `ref_classic_dart`（$C_{m_\alpha} = -0.1032$）は `0.2502` → `0.3393` へ上昇した。この事実は、中立安定近傍のグライダー形状が VLM 離散化や CFD 校正の微小な空力中心シフト（$\Delta x_{\text{ac}}/c \sim 1\text{--}2\%$）に対して極めて高いスコア感度を持つことを示しており、探索結果の比較は必ず同一モデルコミット・同一校正ファイル下で実施する必要がある（`eb1fc47` の §5.4 結果の HEAD 再実行は Issue `#81` にて管理）。
+
+### 5.8 解析解照合・失敗境界（手折り公差／湿度）および計算コスト実測 (`analytical_verification.json`, `failure_boundary_report.json`, `compute_cost_benchmark.json`)
+
+1. **数値検証（解析解照合, `docs/data/analytical_verification.json`, `tools/eval_analytical_verification.py`）**:
+   - **3D VLM 揚力傾斜 vs Helmbold 低〜高 AR 理論式**: アスペクト比 $\text{AR} = 12$ 平板翼（`24×6` 格子）において VLM $C_{L\alpha} = 5.1320\text{ rad}^{-1}$、Helmbold 理論値 $5.3227\text{ rad}^{-1}$（相対誤差 **`3.58%`**、Oswald 効率 $e = 0.8834$）を確認した。
+   - **6DoF 平衡滑空軌道 vs 解析解**: 定数極曲線（$C_L = 0.40, C_D = 0.05, h_0 = 3.0\text{ m}$）において理論滑空距離 $R = h_0 (L/D) = 24.000\text{ m}$ に対しシミュレーション `24.0011 m`（相対誤差 **`0.004%`**）、滞空時間 `8.5816 s` vs `8.5820 s`（相対誤差 **`0.004%`**）を確認した。
+2. **手折り公差・湿度剛性低下に対する失敗境界 (`docs/data/failure_boundary_report.json`, `tools/eval_failure_boundary.py`)**:
+   - **手折りエレボン／上反角ガウス誤差スイープ**（参照 3 機体 × 各水準 36 試行, $\sigma \in \{0, 1, 2, 3, 5\}^\circ$）: 無墜落率（`crash_free_rate`）は `1.0000 → 1.0000 → 0.6667 → 0.5556 → 0.3611`、平均 Composite は `0.2216 → 0.2122 → 0.1805 → 0.1609 → 0.1129` へ単調低下し、**手折り角度誤差 $\sigma \approx 2^\circ$ が安定滑空の急落境界**であることを定量化した。
+   - **湿度による紙ヤング率保持率スイープ**（`1.00, 0.85, 0.70, 0.50`）: 翼端たわみ比平均は `0.5738 → 0.6750 → 0.8196 → 1.1475` へ増大し、保持率 `0.85` 以下で現行座屈ゲート（`tip_ratio <= 0.60`）の通過率が `1.0 → 0.0` へ低下する。
+3. **現行 HEAD 計算コスト実測 (`docs/data/compute_cost_benchmark.json`)**:
+   - `stage1_origami_compile` 中央値 `12.56 ms`、`stage2_vlm_8x4` `4.06 ms`、`stage2_full_deterministic` `7.06 ms`（1 迎え角 OpenFOAM 比約 **`42,516x`** 高速）、`stage2_5_high_fidelity` `8.36 ms`、`stage4_robustness_16` `14.53 ms`（可視化: `docs/figures/fig8_compute_cost_tradeoff.png`, `docs/figures/fig9_archive_illumination.png`）。
