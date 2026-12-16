@@ -317,6 +317,7 @@ def validate_crease_pattern_physics(
             if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
                 finite_uv_segments.append(seg)
     replayed_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    replay_failed = False
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
@@ -471,8 +472,9 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+    except Exception as exc:
+        replay_failed = True
+        reasons.append(f"2.5D crease replay failed (fail-closed): {type(exc).__name__}: {exc}")
 
     vertex_merge_tol_m = 5.0e-4
 
@@ -614,7 +616,7 @@ def validate_crease_pattern_physics(
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
-    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
+    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0) and (not replay_failed)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
         thickness_limit_ok=thickness_ok,

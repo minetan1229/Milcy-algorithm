@@ -153,7 +153,7 @@ class DeterministicFlightBenchmark:
         vlm_solver: Optional[VLMSolver] = None,
         flight_sim: Optional[LightweightFlight6DoF] = None,
         perturbation_weight: float = 0.25,
-        use_component_re_scaling: bool = False,
+        use_component_re_scaling: bool = True,
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
@@ -375,8 +375,13 @@ class DeterministicFlightBenchmark:
                 results[idx] = res_fail
                 continue
             # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
-            polar_low = polar.with_speed_rescaled_cd0(self.LOW_SPEED_MPS)
-            polar_mid_re = polar.with_speed_rescaled_cd0(self.MID_SPEED_MPS)
+            polar_for_re = (
+                polar
+                if self.use_component_re_scaling
+                else replace(polar, cd0_lam=None, cd0_re_form=None, cd0_const=None)
+            )
+            polar_low = polar_for_re.with_speed_rescaled_cd0(self.LOW_SPEED_MPS)
+            polar_mid_re = polar_for_re.with_speed_rescaled_cd0(self.MID_SPEED_MPS)
             cd0_low_re, cd0_mid_re = polar_low.cd0, polar_mid_re.cd0
             cl_beta_flex = (
                 max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
