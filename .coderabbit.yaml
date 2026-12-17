@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "ja-JP"
+early_access: false
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+  path_filters:
+    - "!requirements.lock"
+  path_instructions:
+    - path: "milcy/**"
+      instructions: |
+        - AGENTS.md に記載された設計方針・意図的トレードオフ・座標系（+X 前方、+Y 上向き、+Z 右/スパン方向、方向静安定は cn_beta < 0）を尊重すること。
+        - air_simulation 内部モジュールの import 混入や、数値発散・単位系不整合・抗チート評価式破壊などの実質的なバグ（P0/P1）を優先して指摘し、過度なスタイル指摘は控えること。
+    - path: ".github/workflows/**"
+      instructions: |
+        - 全ワークフローで defaults.run.shell が 'bash' に設定されていることを確認すること（.agents/checks/check_ci_and_branch.py の必須規約）。
+
+chat:
+  auto_reply: true
