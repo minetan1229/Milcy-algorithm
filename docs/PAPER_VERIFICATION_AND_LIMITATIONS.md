@@ -80,10 +80,10 @@ python tools/run_paper_benchmarks.py \
 | §5.3 | `openfoam_calibration_report.json` / `config/cfd_calibration.json` | `7fc54cb` ベース → `dfd85bf` 反映 | OpenFOAM v1912 (`kOmegaSSTLM`) | 統一純粋 A4 21 ケース + プリズム層最適化 | **現行値（HEAD 一致）**（現行探索・評価の SSOT 校正ファイル） |
 | §5.3.2 | `openfoam_iss87_strict_8cases.jsonl` | `54c9224` (Issue `#87` / PR `#165`) | OpenFOAM v1912 + OF-12 `foamPostProcess` | 純粋 A4 CSG 水密 + 等方 GCI / 補償領域 2x / Tu 4 水準 | **現行準拠**（数値不確かさ $u_{\text{num}}$・Tu 系統誤差バジェット根拠） |
 | §5.3.3 | `cfd_elite_audit_report.md` | `4e0ecfd` (Issue `#146` / `[5-1]`) | OpenFOAM (`kOmegaSSTLM`, 20 ケース) | `strict_v2` エリート 10 機 vs 対照 10 機（$U=8\text{ m/s}, \alpha=6^\circ$） | **現行準拠**（報酬ハッキング検定・L/D 過大評価なし確認済み） |
-| §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF（OpenFOAM なし） | 純粋 A4 `strict_v2`・7 変種（10 シード × 150 評価・予算厳密一致） | **現行値（HEAD 一致）**（20 シード × 1,000 評価は §5.4.2 および `make paper-bench`） |
-| §5.8 | `analytical_verification.json` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF | AR=12 Helmbold 理論解照合・6DoF 平衡滑空解析解照合 | **現行値（HEAD 一致）**（`tools/eval_analytical_verification.py`） |
-| §5.8 | `failure_boundary_report.json` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF + Elastica | 手折り公差（エレボン／上反角 $\sigma=0..5^\circ$）・湿度剛性低下スイープ | **現行値（HEAD 一致）**（`tools/eval_failure_boundary.py`） |
-| §5.8 | `compute_cost_benchmark.json` | **`61fbdc6` (`git_dirty: false`)** | VLM + C99 6DoF | Stage 1〜4 中央値レイテンシ・OpenFOAM 比高速化倍率 | **現行値（HEAD 一致）**（`tools/benchmark_compute_cost.py`） |
+| §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`4ec6839` (`git_dirty: false`)** | VLM + C99 6DoF（`polhamus=geometry` + `vlm_3d` + Kirchhoff 付加質量） | 純粋 A4 `strict_v2`・7 変種（10 シード × 150 評価・予算厳密一致） | **現行値（HEAD 一致）**（20 シード × 1,000 評価は §5.4.2 および `make paper-bench`） |
+| §5.8 | `analytical_verification.json` | **`5ebdc84`** (PR `#188`) | VLM + C99 6DoF | AR=12 Helmbold 理論解照合・6DoF 平衡滑空解析解照合 | **現行値（HEAD 準拠）**（`tools/eval_analytical_verification.py`） |
+| §5.8 | `failure_boundary_report.json` | **`5ebdc84`** (PR `#188`) | VLM + C99 6DoF + Elastica | 手折り公差（エレボン／上反角 $\sigma=0..5^\circ$）・湿度剛性低下スイープ | **現行値（HEAD 準拠）**（`tools/eval_failure_boundary.py`） |
+| §5.8 | `compute_cost_benchmark.json` | **`9b67646`** | VLM + C99 6DoF | Stage 1〜4 中央値レイテンシ・OpenFOAM 比高速化倍率 | **現行準拠**（`tools/benchmark_compute_cost.py`） |
 | §5.4 | `vlm_grid_convergence.json` | `098fe65` | VLM + C99 6DoF | 純粋 A4 SSOT（`f61aff1` 以前） | **旧履歴**（`f61aff1` 以前の離散化誤差スナップショット） |
 | §5.5 | `cfd_80gsm_uncut_verification.json` | `558f839` | OpenFOAM v1912 (`kOmegaSSTLM`) | 現行 0 g 無切断・VM 制約粗格子（旧校正） | **旧履歴・要再検証**（最新校正・$y^+ \lesssim 1$ 再検証は Issue `#87` 管理下） |
 
@@ -239,19 +239,19 @@ PR `#166` で整備した `tools/verify_elites_with_cfd.py`（`prepare-audit` / 
   - `*` **`ld_rel` 対照群外れ値の原因と対策**: 対照群の `ld_rel` 平均 `+520797.1670` は、CFD $L/D \approx 0$ の対照 1 機が旧実装の分母下限 `1.0e-6` に当たった数値発散（順位ベースの MWU $p = 0.1212$ には影響なし）である。再発防止のため `tools/verify_elites_with_cfd.py` の `ld_rel` 分母下限を `0.5` へ引き上げ、Markdown 表に中央値列を追加した。
 
 ### 5.4 多シード基準ベンチマーク (`docs/data/paper_benchmarks.json`, `docs/data/paper_benchmarks.md`)
-現行クリーンツリー（commit `61fbdc6`, `git_dirty: false`, `--require-clean-tree`, `strict_v2=True`, 10 シード `42–51` × 厳密 `150` 評価 × 7 変種 = 70 ラン, 失敗 0 件）で再生成した同梱アーティファクト `docs/data/paper_benchmarks.json` / `.md`（図 `fig6_benchmark_boxplots.png` の直接ソース）の集計結果は以下の通りである（20 シード × 1,000 評価の大規模外部実行は §5.4.2 参照、同一条件の再実行は `make paper-bench`）:
+現行クリーンツリー（commit `4ec6839`, `git_dirty: false`, `polhamus_cm_model="geometry"`, `damping_model="vlm_3d"`, Kirchhoff コリオリ付加質量, `strict_v2=True`, 10 シード `42–51` × 厳密 `150` 評価 × 7 変種 = 70 ラン, 失敗 0 件）で再生成した同梱アーティファクト `docs/data/paper_benchmarks.json` / `.md`（図 `fig6_benchmark_boxplots.png` の直接ソース）の集計結果は以下の通りである（20 シード × 1,000 評価の大規模外部実行は §5.4.2 参照、同一条件の再実行は `make paper-bench`）:
 
 | Variant (`strict_v2=True`, 10 seeds × 150 evals) | Evals | Best Score (mean ± std) | QD Score (mean ± std) | Coverage | Stage 4 Robustness | Holm MW $p$ vs `full_milcy` (Best / QD / Rob) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `cma_me` | 150.0 | **`0.324 ± 0.008`** | **`4.396 ± 0.622`** | **`0.075`** | `0.371 ± 0.044` | **`0.0117`** / **`0.0117`** / `1.0000` |
-| `cma_es` | 150.0 | `0.323 ± 0.007` | `3.890 ± 0.307` | `0.066` | `0.358 ± 0.042` | **`0.0138`** / **`0.0138`** / `0.9096` |
-| `full_milcy` | 150.0 | `0.293 ± 0.016` | `2.844 ± 0.588` | `0.050` | `0.386 ± 0.050` | - |
-| `no_surrogate` | 150.0 | `0.273 ± 0.009` | `2.064 ± 0.330` | `0.038` | `0.399 ± 0.084` | **`0.0256`** / **`0.0469`** / `1.0000` |
-| `no_perturbation` | 150.0 | `0.289 ± 0.016` | `2.389 ± 0.576` | `0.043` | `0.369 ± 0.062` | `1.0000` / `0.3270` / `1.0000` |
-| `no_mcts` | 150.0 | `0.297 ± 0.016` | `2.666 ± 0.375` | `0.046` | `0.365 ± 0.040` | `1.0000` / `1.0000` / `1.0000` |
+| `cma_me` | 150.0 | `0.278 ± 0.005` | **`3.992 ± 0.449`** | **`0.076`** | `0.275 ± 0.034` | `1.0000` / **`0.0063`** / `1.0000` |
+| `cma_es` | 150.0 | **`0.282 ± 0.004`** | `3.813 ± 0.541` | `0.071` | `0.270 ± 0.045` | **`0.0224`** / **`0.0273`** / `1.0000` |
+| `full_milcy` | 150.0 | `0.274 ± 0.007` | `2.815 ± 0.503` | `0.052` | `0.292 ± 0.067` | - |
+| `no_surrogate` | 150.0 | `0.260 ± 0.012` | `1.935 ± 0.454` | `0.038` | `0.299 ± 0.060` | `0.0753` / **`0.0330`** / `1.0000` |
+| `no_perturbation` | 150.0 | `0.274 ± 0.007` | `2.707 ± 0.507` | `0.050` | `0.291 ± 0.075` | `1.0000` / `1.0000` / `1.0000` |
+| `no_mcts` | 150.0 | `0.276 ± 0.004` | `2.534 ± 0.425` | `0.047` | `0.288 ± 0.056` | `1.0000` / `1.0000` / `1.0000` |
 | `random_search` | 150.0 | `0.000 ± 0.000` | `0.000 ± 0.000` | `0.000` | `0.000 ± 0.000` | **`0.0015`** / **`0.0015`** / **`0.0015`** |
 
-- **現行 HEAD 手設計参照ベースライン（`strict_v2=True`, 80g/m²・無バラスト）**: `ref_classic_dart` Composite `0.2110`（AR `1.002`）、`ref_balanced_glider` `0.2253`（AR `0.984`）、`ref_wide_glider` `0.2285`（AR `0.959`）。低予算（150 評価）では `cma_me`・`cma_es` が `full_milcy` を有意に上回り、同時に `no_surrogate` は `full_milcy` より有意に劣化（SAIL 事前スクリーニングは低予算域で有効）した。
+- **現行 HEAD 手設計参照ベースライン（`strict_v2=True`, 80g/m²・無バラスト）**: `ref_classic_dart` Composite `0.2043`（AR `1.002`）、`ref_balanced_glider` `0.2163`（AR `0.984`）、`ref_wide_glider` `0.2176`（AR `0.959`）。低予算（150 評価）では `cma_me`・`cma_es` が QD Score で `full_milcy` を有意に上回り（Holm $p = 0.0063 / 0.0273$）、同時に `no_surrogate` は QD Score で `full_milcy` より有意に劣化（Holm $p = 0.0330$、SAIL 事前スクリーニングは低予算域で有効）した。
 
 **参考（旧履歴: 非 strict・`eb1fc47` 時点の 20 シード × 1,000 反復記録）**: 現行純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent ガセット SSOT（旧探索 AR 範囲 `[0.75, 1.85]` → 現行 `[0.62, 1.25]`、旧 `stability_range` `[0.10, 0.65]` → 再校正 `[0.00, 0.30]`、成分別 $C_{D0}(Re)$ スケーリング、C99 6DoF RK4、Stage 4 `12x6` 格子統一、一様箱 `random_search`、`feasible` サロゲート配線、Holm-Bonferroni 補正＋Cliff's $\delta$ 出力、commit `eb1fc47`）上で再実行した **20 シード（42–61）・1,000 反復（平均 992〜1,006 評価）・`duration_s = 6.0`** の大規模多シード比較・アブレーション実測結果（Issue `#81`、全 100 ラン失敗 0 件。先行する中規模 20 シード × 250 反復結果は同 Issue コメントに記録）:
 
@@ -305,7 +305,7 @@ PR `#160`〜`#163` マージ後のクリーンツリー（HEAD `54c9224`, `git_d
 - **強いベースラインとの比較（`[6-2]`）**: `full_milcy` は `cma_es` を QD・Coverage で有意に上回る（Cliff's $\delta = +0.970 / +0.963$, Holm $p < 10^{-4}$）一方、**`cma_me` は `full_milcy` を QD（`7.515` vs `5.785`, Cliff's $\delta = -0.980$, Holm $p < 10^{-4}$）および Coverage（`0.132` vs `0.095`, $\delta = -0.990$, Holm $p < 10^{-4}$）で有意に上回った**（Best は有意差なし、Holm $p = 0.1736$）。この結果はネガティブ所見として誠実に開示し、探索バックエンドとして CMA-ME の優位性を認める。
 - **マルチフィデリティアブレーション（`[6-3]`）**: 剛体翼学習→空力弾性正規再評価の **`no_aeroelastic`** が最大級の劣化（Best `0.256`, QD `1.373`, Cov `0.026`, Holm $p < 10^{-4}$, Cliff's $\delta = +1.000$）を示し、続いて **`no_stage25`**（Best/QD とも有意、Holm $p = 0.0141 / 0.0091$）、**`no_calibration`**（Best のみ有意、Holm $p = 0.0049$）が寄与を確認した。
 - **モデル不確実性アンサンブル（`[5-2]`、`60 機 × 23 モデル`, `--seed 42`）**: 非 strict では対公称平均 Kendall $\tau = 0.9200$（最小 `0.7175`）、全ペア平均 $\tau = 0.8764$、公称 vs `q10` $\tau = 0.8610$。`strict_v2` では対公称平均 $\tau = 0.7051$（$\ge 0.70$ を辛うじて達成）、全ペア平均 $\tau = 0.5639$、公称 vs `q10` $\tau = 0.8413$（公称スコアが `0.208–0.245` に密集するため一部事後サンプルで順位逆転あり）。目的関数 OAT 感度（30 機・$\pm 50\%$）は全 14 摂動で $\tau \ge 0.9954$・top-1 保存。
-- **3D 低 AR 見かけ質量影響（`[2-3]`、`--seed 42`）**: 非 strict（32 機）で平均 $m_{yy,\text{add}}/m = 0.935$、飛距離変化 `-0.493 m (-5.27%)`、距離順位 $\tau = 0.9839$ / $\rho = 0.9985$、`strict_v2`（48 機）で平均比率 `0.893`、飛距離変化 `+1.071 m (+13.34%)`、距離順位 $\tau = 0.9834$（スコア $\tau = 0.7967$）となり、絶対飛距離は数%〜十数%変化する一方、飛距離順位は強く保存された。
+- **3D 低 AR 見かけ質量影響（`[2-3]`・Issue `#173` Kirchhoff コリオリ反映後、`--seed 42`）**: 6DoF 運動方程式の対角並進・回転付加質量と Kirchhoff コリオリ結合（$-\boldsymbol{\omega} \times (\mathbf{M}_{\text{add}} \mathbf{v})$ および $-\boldsymbol{\omega} \times (\mathbf{I}_{\text{add}} \boldsymbol{\omega})$）を反映した現行 HEAD (`4ec6839`) の再評価では、非 strict（32 機）で平均 $m_{yy,\text{add}}/m = 0.94$、飛距離変化 `+0.187 m (+1.70%)`、距離順位 $\tau = 0.9960$ / $\rho = 0.9996$（スコア $\tau = 0.8105$ / $\rho = 0.9329$）、`strict_v2`（37 有効機）で平均比率 `0.90`、飛距離変化 `+0.158 m (+2.02%)`、距離順位 $\tau = 0.8679$ / $\rho = 0.9474$（スコア $\tau = 0.8589$ / $\rho = 0.9580$）となり、飛距離・スコアとも高順位相関が保存された。なお、非定常ポテンシャル流の Munk モーメント項（$-\mathbf{v} \times (\mathbf{M}_{\text{add}} \mathbf{v})$）は定常 VLM のピッチングモーメント $C_{m_\alpha}$ との二重計上を避けるため現行モデルには含めておらず、純粋な非定常分離モデルへの拡張は今後の課題とする。
 - **到達可能ニッチ推定（`[6-4]`、10,000 機一様ランダムコンパイル）**: 非 strict で Tier-0 通過 `9,871/10,000`（`98.71%`）・占有 `28/216` ビン（`13.0%`）、`strict_v2` で通過 `1,708/10,000`（`17.08%`）・占有 `4/216` ビン（`1.85%`、安定度スライス固定の下限推定）。
 
 ### 5.5 純粋 A4 80g/m²・無バラスト・厳格無切断 4-Valent 機体の Live OpenFOAM v1912 スポット検証 (`docs/data/cfd_80gsm_uncut_verification.json`)
