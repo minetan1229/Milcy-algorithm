@@ -111,20 +111,6 @@ class VLMPolar:
         return replace(self, cd0=max(float(self.cd0) * m, 0.008), cd0_lam=(None if self.cd0_lam is None else float(self.cd0_lam) * m), cd0_re_form=(None if self.cd0_re_form is None else float(self.cd0_re_form) * m), cd0_const=(None if self.cd0_const is None else float(self.cd0_const) * m))
 
 
-def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[float, float, float]]:
-    """Return barycentric weights (u, v, w) if (px, pz) lies inside tri projected to X-Z."""
-    x0, z0 = float(tri[0, 0]), float(tri[0, 2])
-    x1, z1 = float(tri[1, 0]), float(tri[1, 2])
-    x2, z2 = float(tri[2, 0]), float(tri[2, 2])
-    det = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
-    if abs(det) < 1e-12:
-        return None
-    u = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / det
-    v = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / det
-    w = 1.0 - u - v
-    if u >= -1e-6 and v >= -1e-6 and w >= -1e-6:
-        return u, v, w
-    return None
 
 
 def _triangulate_faces(
@@ -559,8 +545,6 @@ def extract_vlm_panels_from_faces(
         s_hat = s_vec / s_mag
         # Orient bound_a -> bound_b consistently along +Z (left: tip -> root, right: root -> tip)
         if side_key == "left":
-            if s_hat[2] < 0.0 and s_hat[1] > 0.0:
-                pass
             if float(np.dot(s_hat, np.array([0.0, -1.0, 1.0]))) < 0.0:
                 s_hat = -s_hat
         else:

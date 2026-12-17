@@ -30,6 +30,39 @@ def _rodrigues_3d(axis: np.ndarray, angle_rad: float) -> np.ndarray:
     return np.eye(3, dtype=float) + math.sin(angle_rad) * k_mat + (1.0 - math.cos(angle_rad)) * (k_mat @ k_mat)
 
 
+def _compute_4valent_gusset_frame(
+    v_u: float,
+    v_v: float,
+    wing_u: float,
+    winglet_angle_deg: float,
+    elevon_deg: float,
+    *,
+    on_keel: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    dx2 = (0.0 - v_v) * SHEET_LENGTH_M
+    dz2 = (wing_u - v_u) * SHEET_WIDTH_M
+    l2 = max(math.hypot(dx2, dz2), 1.0e-12)
+    e1 = np.array([1.0, 0.0, 0.0], dtype=float)
+    e2 = np.array([dx2 / l2, 0.0, dz2 / l2], dtype=float)
+    phi1 = math.radians(winglet_angle_deg)
+    phi2 = math.radians(elevon_deg) if on_keel else -math.radians(elevon_deg)
+    r_wl = _rodrigues_3d(e1, phi1)
+    r_el = _rodrigues_3d(e2, phi2)
+    v_img = (r_wl.T @ r_el) @ e1
+    w = v_img - e1
+    th4 = math.atan2(-float(w[0]), float(w[2]))
+    if (math.sin(th4) < 0.0) if on_keel else (math.sin(th4) > 0.0):
+        th4 += math.pi
+    e4 = np.array([math.cos(th4), 0.0, math.sin(th4)], dtype=float)
+    u_ref = e1 - float(np.dot(e1, e4)) * e4
+    v_ref = v_img - float(np.dot(v_img, e4)) * e4
+    phi4 = math.atan2(
+        float(np.dot(e4, np.cross(u_ref, v_ref))),
+        float(np.dot(u_ref, v_ref)),
+    )
+    return e1, e2, e4, r_wl, r_el, phi4
+
+
 def _solve_4valent_winglet_gusset_left(
     v_u: float,
     v_v: float,
@@ -46,29 +79,8 @@ def _solve_4valent_winglet_gusset_left(
     so the trailing shared seam along e3 = -e1 closes with 0.000000 mm gap.
     When on_keel=True (elevon_deg < 0), anchors the vertex on body_l so the upward winglet stays undeformed.
     """
-    dx2 = (0.0 - v_v) * SHEET_LENGTH_M
-    dz2 = (wing_u - v_u) * SHEET_WIDTH_M
-    l2 = math.hypot(dx2, dz2)
-    e2 = np.array([dx2 / l2, 0.0, dz2 / l2], dtype=float)
-    e1 = np.array([1.0, 0.0, 0.0], dtype=float)
-
-    phi1 = math.radians(winglet_angle_deg)
-    phi2 = math.radians(elevon_deg) if on_keel else -math.radians(elevon_deg)
-    r_wl = _rodrigues_3d(e1, phi1)
-    r_el = _rodrigues_3d(e2, phi2)
-
-    v_img = (r_wl.T @ r_el) @ e1
-    w = v_img - e1
-    th4 = math.atan2(-float(w[0]), float(w[2]))
-    if (math.sin(th4) < 0.0) if on_keel else (math.sin(th4) > 0.0):
-        th4 += math.pi
-    e4 = np.array([math.cos(th4), 0.0, math.sin(th4)], dtype=float)
-
-    u_ref = e1 - float(np.dot(e1, e4)) * e4
-    v_ref = v_img - float(np.dot(v_img, e4)) * e4
-    phi4 = math.atan2(
-        float(np.dot(e4, np.cross(u_ref, v_ref))),
-        float(np.dot(u_ref, v_ref)),
+    _, _, e4, _, _, phi4 = _compute_4valent_gusset_frame(
+        v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel,
     )
 
     du_ds = float(e4[2]) / SHEET_WIDTH_M
@@ -106,25 +118,10 @@ def validate_4valent_gusset_vertex(
     p0, p1, phi4_deg, is_up = _solve_4valent_winglet_gusset_left(
         v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel, u_limit=u_limit,
     )
-    dx2 = (0.0 - v_v) * SHEET_LENGTH_M
-    dz2 = (wing_u - v_u) * SHEET_WIDTH_M
-    l2 = max(math.hypot(dx2, dz2), 1.0e-12)
-    e1 = np.array([1.0, 0.0, 0.0], dtype=float)
-    e2 = np.array([dx2 / l2, 0.0, dz2 / l2], dtype=float)
+    e1, e2, e4, r_wl, r_el, phi4 = _compute_4valent_gusset_frame(
+        v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel,
+    )
     e3 = -e1
-    phi1 = math.radians(winglet_angle_deg)
-    phi2 = math.radians(elevon_deg) if on_keel else -math.radians(elevon_deg)
-    r_wl = _rodrigues_3d(e1, phi1)
-    r_el = _rodrigues_3d(e2, phi2)
-    v_img = (r_wl.T @ r_el) @ e1
-    w = v_img - e1
-    th4 = math.atan2(-float(w[0]), float(w[2]))
-    if (math.sin(th4) < 0.0) if on_keel else (math.sin(th4) > 0.0):
-        th4 += math.pi
-    e4 = np.array([math.cos(th4), 0.0, math.sin(th4)], dtype=float)
-    u_ref = e1 - float(np.dot(e1, e4)) * e4
-    v_ref = v_img - float(np.dot(v_img, e4)) * e4
-    phi4 = math.atan2(float(np.dot(e4, np.cross(u_ref, v_ref))), float(np.dot(u_ref, v_ref)))
     # Full SO(3) 4-crease loop closure: M = R(e2,-phi2) R(e1,phi1) R(e4,phi4) must be a pure rotation about e1 (closing e3=-e1)
     m_loop = r_el.T @ r_wl @ _rodrigues_3d(e4, phi4)
     phi3_rad = math.atan2(float(m_loop[2, 1]), float(m_loop[1, 1]))
