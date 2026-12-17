@@ -14,7 +14,6 @@ import argparse
 import contextlib
 import json
 import random
-import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,31 +32,8 @@ DEFAULT_TOLS_DEG: Tuple[float, ...] = (0.5, 1.5, 3.0, 5.0)
 
 
 def _git_meta() -> Dict[str, Any]:
-    commit = "unknown"
-    dirty = True
-    try:
-        commit = (
-            subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"],
-                cwd=str(REPO_ROOT),
-                stderr=subprocess.DEVNULL,
-            )
-            .decode()
-            .strip()
-        )
-        status = (
-            subprocess.check_output(
-                ["git", "status", "--porcelain"],
-                cwd=str(REPO_ROOT),
-                stderr=subprocess.DEVNULL,
-            )
-            .decode()
-            .strip()
-        )
-        dirty = bool(status)
-    except Exception:
-        pass
-    return {"git_commit": commit, "git_dirty": dirty}
+    from tools._common import git_meta
+    return git_meta(REPO_ROOT)
 
 
 @contextlib.contextmanager

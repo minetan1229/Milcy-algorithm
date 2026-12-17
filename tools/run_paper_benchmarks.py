@@ -121,17 +121,9 @@ def _make_archive() -> MAPElitesGridArchive:
     return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
 
 
-def _get_git_commit() -> str:
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=_REPO_ROOT,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return out or "unknown"
-    except Exception:
-        return "unknown"
+def _get_git_commit() -> tuple[str, bool]:
+    from tools._common import get_git_commit
+    return get_git_commit()
 
 
 def _get_git_dirty() -> bool:

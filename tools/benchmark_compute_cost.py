@@ -20,7 +20,6 @@ import json
 import os
 import platform
 import statistics
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -71,19 +70,9 @@ def _get_memory_gb() -> float:
         return 0.0
 
 
-def _get_git_commit() -> str:
-    try:
-        return (
-            subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"],
-                cwd=_REPO_ROOT,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            ).strip()
-            or "unknown"
-        )
-    except Exception:
-        return "unknown"
+def _get_git_commit() -> tuple[str, bool]:
+    from tools._common import get_git_commit
+    return get_git_commit()
 
 
 def _summarize_ms(samples_ms: Sequence[float]) -> Dict[str, Any]:
