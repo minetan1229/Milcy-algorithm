@@ -27,24 +27,17 @@ def test_iss82_csg_watertight_2manifold_stl_export_and_metrics(tmp_path: Path) -
     assert meta_prism["stl"]["csg_union_used"] is False
     assert meta_prism["stl"]["watertight_2manifold"] is False
 
-    try:
-        import manifold3d  # type: ignore[import-not-found]  # noqa: F401
-        has_m3d = True
-    except ImportError:
-        has_m3d = False
+    pytest.importorskip("manifold3d")
 
     stl_csg, meta_csg_p = export_candidate_to_stl(cand, tmp_path / "csg", thickness_m=0.0008, csg_union=True)
     meta_csg = json.loads(meta_csg_p.read_text(encoding="utf-8"))
     assert stl_csg.exists()
-    if has_m3d:
-        assert meta_csg["stl"]["csg_union_used"] is True
-        assert meta_csg["stl"]["watertight_2manifold"] is True
-        assert meta_csg["stl"]["component_count"] == 1
-        assert meta_csg["stl"]["volume_m3"] > 0.0
-        assert meta_csg["stl"]["surface_area_m2"] > 0.0
-        assert meta_csg["stl"]["triangle_count"] > 100
-    else:
-        assert meta_csg["stl"]["csg_union_used"] is False
+    assert meta_csg["stl"]["csg_union_used"] is True
+    assert meta_csg["stl"]["watertight_2manifold"] is True
+    assert meta_csg["stl"]["component_count"] == 1
+    assert meta_csg["stl"]["volume_m3"] > 0.0
+    assert meta_csg["stl"]["surface_area_m2"] > 0.0
+    assert meta_csg["stl"]["triangle_count"] > 100
 
 
 def test_iss82_csg_union_graceful_fallback_and_strict_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

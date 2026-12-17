@@ -33,7 +33,7 @@ help:
 	@echo "  make paper        Run figures, cost, sensitivity, and verify in sequence"
 	@echo "  make bench        Run multi-seed paper benchmarks (SEEDS=$(BENCH_SEEDS), ITERS=$(BENCH_ITERS))"
 	@echo "  make vlm-grid     Run VLM grid convergence sweep"
-	@echo "  make lint         Run ruff lint and mypy static checks"
+	@echo "  make lint         Run agent guard checks, ruff lint, and mypy static checks"
 
 test:
 	MPLBACKEND=$(MPLBACKEND) $(PYTEST) -q
@@ -102,5 +102,6 @@ vlm-grid:
 	MPLBACKEND=$(MPLBACKEND) $(PYTHON) tools/run_vlm_grid_convergence.py
 
 lint:
-	$(PYTHON) -m ruff check milcy tools tests
+	$(PYTHON) .agents/run_checks.py
+	$(PYTHON) -m ruff check .
 	$(PYTHON) -m mypy milcy
