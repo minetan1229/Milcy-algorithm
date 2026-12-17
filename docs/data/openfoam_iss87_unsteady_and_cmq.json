@@ -1,0 +1,122 @@
+{
+  "schema_version": "iss87_unsteady_and_cmq_v1",
+  "provenance": {
+    "issue": 87,
+    "comment": 14,
+    "code_commit": "03da309",
+    "pr": 187,
+    "openfoam_version": "OpenFOAM v2606 Windows",
+    "solver": "pimpleFoam",
+    "turbulence_model": "kOmegaSST",
+    "unsteady_preset": "wall-function",
+    "airframe": "pool_42_0404",
+    "speed_mps": 8.0
+  },
+  "stall_polar_2_1": {
+    "tail_fraction": 0.5,
+    "end_time_s": 0.3,
+    "vlm_evaluator": "evaluate_attached_aero_scalar",
+    "valid_vlm_alpha_range_deg": "< 14",
+    "rmse_14_to_24_deg": {
+      "cl": 0.1907,
+      "cd": 0.0431,
+      "cm_pitch": 0.2451
+    },
+    "cases": [
+      {
+        "alpha_deg": 14,
+        "cfd_cl": 0.3001,
+        "vlm_cl": 0.4256,
+        "cfd_cd": 0.0879,
+        "vlm_cd": 0.0683,
+        "cfd_cm": -0.0211,
+        "vlm_cm": 0.1075,
+        "cfd_ld": 3.41,
+        "vlm_ld": 6.23,
+        "cl_tail_std": 3.41e-05,
+        "converged": 1.0
+      },
+      {
+        "alpha_deg": 16,
+        "cfd_cl": 0.3486,
+        "vlm_cl": 0.4962,
+        "cfd_cd": 0.1124,
+        "vlm_cd": 0.0879,
+        "cfd_cm": -0.0251,
+        "vlm_cm": 0.138,
+        "cfd_ld": 3.1,
+        "vlm_ld": 5.65,
+        "cl_tail_std": 0.000145,
+        "converged": 1.0
+      },
+      {
+        "alpha_deg": 18,
+        "cfd_cl": 0.3957,
+        "vlm_cl": 0.5686,
+        "cfd_cd": 0.1403,
+        "vlm_cd": 0.1093,
+        "cfd_cm": -0.0286,
+        "vlm_cm": 0.1736,
+        "cfd_ld": 2.82,
+        "vlm_ld": 5.2,
+        "cl_tail_std": 0.00019,
+        "converged": 1.0
+      },
+      {
+        "alpha_deg": 20,
+        "cfd_cl": 0.4452,
+        "vlm_cl": 0.6426,
+        "cfd_cd": 0.1727,
+        "vlm_cd": 0.1323,
+        "cfd_cm": -0.0329,
+        "vlm_cm": 0.2145,
+        "cfd_ld": 2.58,
+        "vlm_ld": 4.86,
+        "cl_tail_std": 7.09e-05,
+        "converged": 1.0
+      },
+      {
+        "alpha_deg": 22,
+        "cfd_cl": 0.4961,
+        "vlm_cl": 0.7179,
+        "cfd_cd": 0.21,
+        "vlm_cd": 0.1566,
+        "cfd_cm": -0.0377,
+        "vlm_cm": 0.2609,
+        "cfd_ld": 2.36,
+        "vlm_ld": 4.59,
+        "cl_tail_std": 0.000151,
+        "converged": 1.0
+      },
+      {
+        "alpha_deg": 24,
+        "cfd_cl": 0.5441,
+        "vlm_cl": 0.7942,
+        "cfd_cd": 0.2506,
+        "vlm_cd": 0.1819,
+        "cfd_cm": -0.0419,
+        "vlm_cm": 0.3129,
+        "cfd_ld": 2.17,
+        "vlm_ld": 4.37,
+        "cl_tail_std": 0.000244,
+        "converged": 1.0
+      }
+    ]
+  },
+  "forced_pitch_cmq_2_2": {
+    "mpi_ranks": 12,
+    "end_time_s": 1.5,
+    "pitch_amplitude_deg": 2.0,
+    "pitch_freq_hz": 2.0,
+    "cm0": -0.0055380392418106,
+    "cm_alpha_per_rad": -0.10386150829118422,
+    "cm_q_plus_cm_alpha_dot": -0.39448760746873196,
+    "reduced_frequency_k": 0.21205750411731106,
+    "fit_rmse": 3.236821158729381e-05,
+    "fit_r2": 0.9999029702653786,
+    "n_samples": 2500.0,
+    "cycles_used": 1.999438380972918,
+    "sixdof_default_cm_q": -0.95,
+    "sixdof_default_policy": "retained_for_benchmark_reproducibility_with_overdamping_disclosure"
+  }
+}

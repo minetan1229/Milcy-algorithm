@@ -79,6 +79,7 @@ python tools/run_paper_benchmarks.py \
 | §5.2 | `cfd_vv_report.json` (厚み感度) | 未記録（歴史的記録） | OpenFOAM v1912 (`kOmegaSSTLM`) | **旧仕様 `grid_medium`** | **旧履歴**（旧バラスト・旧エレボン形状；§5.1 現行格子と非同一） |
 | §5.3 | `openfoam_calibration_report.json` / `config/cfd_calibration.json` | `7fc54cb` ベース → `dfd85bf` 反映 | OpenFOAM v1912 (`kOmegaSSTLM`) | 統一純粋 A4 21 ケース + プリズム層最適化 | **現行値（HEAD 一致）**（現行探索・評価の SSOT 校正ファイル） |
 | §5.3.2 | `openfoam_iss87_strict_8cases.jsonl` | `54c9224` (Issue `#87` / PR `#165`) | OpenFOAM v1912 + OF-12 `foamPostProcess` | 純粋 A4 CSG 水密 + 等方 GCI / 補償領域 2x / Tu 4 水準 | **現行準拠**（数値不確かさ $u_{\text{num}}$・Tu 系統誤差バジェット根拠） |
+| §5.3.2 | `openfoam_iss87_unsteady_and_cmq.json` | `03da309` (Issue `#87` / PR `#187`) | OpenFOAM v2606 (`pimpleFoam`, `kOmegaSST`, `wall-function`) | `pool_42_0404` 非定常失速ポーラー（$\alpha=14^\circ\text{--}24^\circ$）・実振幅 $2.0^\circ$ 強制ピッチ $C_{m_q}$ | **現行準拠**（VLM 適用限界 $\alpha<14^\circ$・$C_{m_q}+C_{m_{\dot{\alpha}}}=-0.3945$ 直接確認済み） |
 | §5.3.3 | `cfd_elite_audit_report.md` | `4e0ecfd` (Issue `#146` / `[5-1]`) | OpenFOAM (`kOmegaSSTLM`, 20 ケース) | `strict_v2` エリート 10 機 vs 対照 10 機（$U=8\text{ m/s}, \alpha=6^\circ$） | **現行準拠**（報酬ハッキング検定・L/D 過大評価なし確認済み） |
 | §5.4 | `paper_benchmarks.json` / `paper_benchmarks.md` | **`4ec6839` (`git_dirty: false`)** | VLM + C99 6DoF（`polhamus=geometry` + `vlm_3d` + Kirchhoff 付加質量） | 純粋 A4 `strict_v2`・7 変種（10 シード × 150 評価・予算厳密一致） | **現行値（HEAD 一致）**（20 シード × 1,000 評価は §5.4.2 および `make paper-bench`） |
 | §5.8 | `analytical_verification.json` | **`5ebdc84`** (PR `#188`) | VLM + C99 6DoF | AR=12 Helmbold 理論解照合・6DoF 平衡滑空解析解照合 | **現行値（HEAD 準拠）**（`tools/eval_analytical_verification.py`） |
@@ -207,10 +208,21 @@ PR `#163` で追加した厳密オプション（`block_mesh_scale`, `compensate
 - **非定常 `pimpleFoam` 失速ポーラー・強制ピッチ $C_{m_q}$・OF12 単独実行への対応と残課題（`[2-1]/[2-2]/[4-5]`）**:
   - `balanced` $\alpha = 18^\circ$（20.8 万セル、プリズム 10 層）の低 $Re$ 非定常 `pimpleFoam` ベンチでは薄肉プリズム層による $\Delta t \sim 10^{-6}\text{ s}$ 崩壊のため 2 コア 19 分で $t = 0.0011\text{ s}$（目標 `0.27 s` の `0.4%`）にとどまった。
   - これを受け **PR `#167`**（`4e0ecfd`）にて、OpenFOAM-12 ネイティブ辞書出力（`openfoam_flavor="foundation12"`：`surfaceFeaturesDict`・`snappyHexMeshDict` 新構文・`foamRun -solver incompressibleFluid`・緩和係数調整）および非定常壁関数プリセット（`--unsteady-preset wall-function`：`kOmegaSST`, `n_surface_layers=0`, `surface_refinement_level<=5`, `max_co=4.0`, `max_delta_t=0.002`）を実装した。OpenFOAM v1912 上の `cal_balanced_ballast12`（$\alpha = 18^\circ, U = 8\text{ m/s}$）での疎通検証では `checkMesh: Mesh OK.`（181,544 セル, `max_skewness = 3.22`）と $\Delta t \approx 3.5 \times 10^{-4}\text{ s}$（低 $Re$ プリズム層比約 350 倍改善）を確認した。
-  - **OpenFOAM v2606 Windows での非定常スイート完走と強制ピッチ $C_{m_q}$ 同定（Issue `#87` コメント #10–#11, 機体 `pool_42_0404`, `wall-function` プリセット）**:
-    - **高迎え角非定常失速ポーラー（`[2-1]`）**: `stall_pimple_a14`〜`stall_pimple_a24` の全 6 ケース（`endTime = 0.30 s`）が単一 OpenFOAM v2606 環境で正常完走（`EXIT=0`, $t_{\text{end}} \in [0.2999, 0.3001]\text{ s}$, 981–1,096 ステップ）し、高迎え角域における非定常計算の安定完走性を実証した（時間平均 $C_L/C_D/C_m$ の数値表抽出は未収録）。
-    - **強制ピッチ振動 $C_{m_q}$ 同定（`[2-2]`）**: `forced_pitch_cmq`（12 コア MPI 並列, `endTime = 1.50 s`, `EXIT=0`, `n_samples = 2236`, `cycles_used = 1.76`, $k = 0.2121$）が完走し、調和最小二乗フィットで `fit_rmse = 1.959e-06`・**`fit_r2 = 0.9987`** を達成した。実行時ケース辞書には (i) `oscillatingRotatingMotion` の `amplitude` 単位が度ではなくラジアンで出力されていた点（$180/\pi = 57.2958$ 倍過小、実効振幅 $0.0349^\circ$ の線形微小摂動域）、(ii) `parse_forced_pitch_coefficient_dat` の既定符号 `body_frame_sign = -1.0` が `parse_openfoam_force_coeffs`（`pitchAxis (0 0 1)` 機首上げ正）と反転していた点、(iii) `system/fvSolution` に `pcorr`/`pcorrFinal` が欠落していた点の 3 不具合が顕在化した。線形微小振幅域での厳密な単位・符号補正（$-180/\pi$）を適用した同定値は **$C_{m0} = -0.005548$、$C_{m_\alpha} = -0.1026\text{ rad}^{-1}$（静安定）、$C_{m_q} + C_{m_{\dot{\alpha}}} = -0.3952$**（生出力: `cm0=+0.005548`, `cm_alpha=+0.001790`, `cm_q+cm_alpha_dot=+0.006897`）となり、物理的な負のピッチ減衰が確認された一方、6DoF 既定値 `cm_q = -0.95` より絶対値が小さい点（過大減衰の可能性）を誠実に開示する。上記 3 不具合はいずれも `milcy/cfd/openfoam_case.py` および `tools/eval_forced_pitch_cmq.py` にて修正済みである。
-  - なお、大容量生ケースの Zenodo DOI アーカイブ（`[7-2]`）は論文投稿時の外部公開工程として管理する。
+  - **OpenFOAM v2606 Windows での非定常失速ポーラー抽出・VLM 比較および実振幅 $2.0^\circ$ 強制ピッチ $C_{m_q}$ 直接同定（Issue `#87` コメント #10–#14, PR `#187` 反映後, 機体 `pool_42_0404`, `wall-function` プリセット, 生データ: `docs/data/openfoam_iss87_unsteady_and_cmq.json`）**:
+    - **高迎え角非定常失速ポーラー（`[2-1]`）**: `stall_pimple_a14`〜`stall_pimple_a24` の全 6 ケース（`endTime = 0.30 s`, 全ケース `converged = 1.0`, 後半 50% 時間平均）と校正済み付着流 VLM（`evaluate_attached_aero_scalar`）の比較結果を以下に示す。
+
+| $\alpha$ (deg) | CFD $C_L$ | VLM $C_L$ | CFD $C_D$ | VLM $C_D$ | CFD $C_m$ | VLM $C_m$ | CFD $L/D$ | VLM $L/D$ | `cl_tail_std` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 14 | 0.3001 | 0.4256 | 0.0879 | 0.0683 | -0.0211 | +0.1075 | 3.41 | 6.23 | `3.41e-5` |
+| 16 | 0.3486 | 0.4962 | 0.1124 | 0.0879 | -0.0251 | +0.1380 | 3.10 | 5.65 | `1.45e-4` |
+| 18 | 0.3957 | 0.5686 | 0.1403 | 0.1093 | -0.0286 | +0.1736 | 2.82 | 5.20 | `1.90e-4` |
+| 20 | 0.4452 | 0.6426 | 0.1727 | 0.1323 | -0.0329 | +0.2145 | 2.58 | 4.86 | `7.09e-5` |
+| 22 | 0.4961 | 0.7179 | 0.2100 | 0.1566 | -0.0377 | +0.2609 | 2.36 | 4.59 | `1.51e-4` |
+| 24 | 0.5441 | 0.7942 | 0.2506 | 0.1819 | -0.0419 | +0.3129 | 2.17 | 4.37 | `2.44e-4` |
+
+      - 失速域（$\alpha = 14^\circ\text{--}24^\circ$）の付着流 VLM 対非定常 CFD RMSE は **`CL = 0.1907`, `CD = 0.0431`, `Cm = 0.2451`** であり、$\alpha = 14^\circ$ で既に $C_L$ 過大・$C_D$ 過小・$C_m$ 符号反転が生じるため、**付着流 VLM の適用迎え角範囲を $\alpha < 14^\circ$ と確定**する（高迎え角域は 6DoF ポストストール・ブレンド領域として扱う）。
+    - **実振幅 $2.0^\circ$ 強制ピッチ振動 $C_{m_q}$ 直接同定（`[2-2]`）**: PR `#187`（`oscillatingRotatingMotion` の度単位修正、`system/fvSolution` への `pcorr`/`pcorrFinal` 自動出力、`parse_forced_pitch_coefficient_dat` の `body_frame_sign = +1.0` 整合）反映後コードで `forced_pitch_cmq`（12 コア MPI 並列, `endTime = 1.50 s`, `EXIT=0`, `n_samples = 2500`, `cycles_used = 2.00`, $k = 0.2121$）を再実行し、**$C_{m0} = -0.005538$、$C_{m_\alpha} = -0.1039\text{ rad}^{-1}$（ピッチ静安定）、$C_{m_q} + C_{m_{\dot{\alpha}}} = -0.3945$（ピッチ動安定減衰）、`fit_rmse = 3.237e-05`、`fit_r2 = 0.999903`** を直接同定した（PR `#187` 前の $0.0349^\circ$ 線形補正値 `-0.3952` と `0.18%` 以内で一致）。なお、単一機体・単一条件での結合微係数 $C_{m_q} + C_{m_{\dot{\alpha}}}$ であり既存 20 シードベンチマーク（`4ec6839`）との再現性を保つため、現行 6DoF 既定値 `cm_q = -0.95` は据え置きとし、高ピッチ動応答における過大減衰の可能性を誠実に開示する。
+  - **Issue `#87` の残項目**: 単一 OpenFOAM バージョンでの §5.1〜§5.5 V&V 一括再生成（`[4-5]`）および大容量生ケースの Zenodo DOI アーカイブ（`[7-2]`）は、外部計算・論文投稿工程として継続管理する。
 
 #### 5.3.3 上位エリート 10 機 vs 対照 10 機の OpenFOAM CFD 監査・報酬ハッキング検定（Issue `#146` / `[5-1]`, `docs/data/cfd_elite_audit_report.md`）
 PR `#166` で整備した `tools/verify_elites_with_cfd.py`（`prepare-audit` / `analyze-audit`, `strict_v2` 適合エリート上位 10 機＋ランダムアーカイブ対照 10 機, $U = 8.0\text{ m/s}, \alpha = 6.0^\circ$）を用いて OpenFOAM 定常計算（20 ケース全完走、欠損 0）を実施し、VLM 予測誤差（`VLM - CFD`）の群間検定を行った。
