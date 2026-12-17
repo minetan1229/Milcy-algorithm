@@ -109,7 +109,7 @@ def test_iss177_openfoam_forced_pitch_amplitude_units_esi_vs_of12(tmp_path) -> N
     )
     dmd_esi = (c_esi / "constant" / "dynamicMeshDict").read_text(encoding="utf-8")
     dmd_of12 = (c_of12 / "constant" / "dynamicMeshDict").read_text(encoding="utf-8")
-    assert "amplitude   (0 0 2.00000000);" in dmd_esi
+    assert "amplitude   (0 0 2.000000);" in dmd_esi
     assert f"amplitude   (0 0 {math.radians(2.0):.8f});" in dmd_of12
 
 

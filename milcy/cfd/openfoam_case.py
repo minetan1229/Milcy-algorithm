@@ -398,6 +398,7 @@ boundaryField
         # ESI OpenFOAM oscillatingRotatingMotion applies Foam::degToRad(amplitude_) internally (expects degrees),
         # whereas Foundation OpenFOAM-12 reads amplitude directly in radians.
         amp_val = math.radians(float(forced_pitch_amplitude_deg)) if is_of12 else float(forced_pitch_amplitude_deg)
+        amp_str = f"{amp_val:.8f}" if is_of12 else f"{amp_val:.6f}"
         omega_pitch = 2.0 * math.pi * float(forced_pitch_freq_hz)
         (root / "constant" / "dynamicMeshDict").write_text(
             f"""FoamFile
@@ -414,7 +415,8 @@ solidBodyMotionFunction oscillatingRotatingMotion;
 oscillatingRotatingMotionCoeffs
 {{
     origin      ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
-    amplitude   (0 0 {amp_val:.8f});
+    // OpenFOAM ESI interprets amplitude in degrees; Foundation OF-12 reads radians
+    amplitude   (0 0 {amp_str});
     omega       {omega_pitch:.8f};
 }}
 """,
@@ -757,6 +759,7 @@ solvers
         $p;
         relTol          0;
     }
+__PCORR_SOLVER__
     "(U|k|omega|ReThetat|gammaInt)"
     {
         solver          smoothSolver;
@@ -796,7 +799,15 @@ relaxationFactors
         U               __RELAX_EQ__;
 __TURB_RELAX__    }
 }
-""".replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7").replace("__TURB_RESID__", "" if is_laminar else '        "(k|omega|ReThetat|gammaInt)" 1e-5;\n').replace("__TURB_RELAX__", '        "UFinal"        1.0;\n' if is_laminar else ('        k               __RELAX_EQ__;\n        omega           __RELAX_EQ__;\n        ReThetat        __RELAX_EQ__;\n        gammaInt        __RELAX_EQ__;\n        "(U|k|omega)Final" 1.0;\n        "(ReThetat|gammaInt)Final" 1.0;\n').replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7")),
+""".replace(
+            "__PCORR_SOLVER__",
+            (
+                "\n    pcorr\n    {\n        $p;\n        tolerance       1e-6;\n        relTol          0.01;\n    }"
+                "\n    pcorrFinal\n    {\n        $pcorr;\n        relTol          0;\n    }"
+                if has_dyn_pitch
+                else ""
+            ),
+        ).replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7").replace("__TURB_RESID__", "" if is_laminar else '        "(k|omega|ReThetat|gammaInt)" 1e-5;\n').replace("__TURB_RELAX__", '        "UFinal"        1.0;\n' if is_laminar else ('        k               __RELAX_EQ__;\n        omega           __RELAX_EQ__;\n        ReThetat        __RELAX_EQ__;\n        gammaInt        __RELAX_EQ__;\n        "(U|k|omega)Final" 1.0;\n        "(ReThetat|gammaInt)Final" 1.0;\n').replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7")),
         encoding="utf-8",
     )
 

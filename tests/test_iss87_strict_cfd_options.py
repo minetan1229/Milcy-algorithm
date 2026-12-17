@@ -130,11 +130,11 @@ def test_identify_cmq_harmonic_extraction_and_dat_parser(tmp_path: Path) -> None
     assert math.isclose(res["cm_q_plus_cm_alpha_dot"], true_cmq_tot, abs_tol=1e-6)
     assert res["fit_r2"] > 0.999999
 
-    # Also test OpenFOAM coefficient.dat parser (sign-flipped body frame)
+    # Also test OpenFOAM coefficient.dat parser (consistent +1.0 pitchAxis=(0 0 1) nose-up sign)
     dat = tmp_path / "coefficient.dat"
     lines = ["# Time Cd Cl CmPitch"]
     for ti, cmi in zip(t_jit, cm):
-        lines.append(f"{ti:.6f} 0.03 0.15 {-cmi:.8f}")
+        lines.append(f"{ti:.6f} 0.03 0.15 {cmi:.8f}")
     dat.write_text("\n".join(lines) + "\n", encoding="utf-8")
     parsed = parse_forced_pitch_coefficient_dat(
         dat,
