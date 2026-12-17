@@ -127,31 +127,6 @@ DEPTH_EPS: float = 2.0e-6
 #: depth buffer and belong to different structural features (e.g. left vs right winglets).
 MAX_LAYER_STACK_GAP_M: float = 0.015
 
-#: Archetype identifiers.
-ARCHETYPE_DART = "classic_dart"
-ARCHETYPE_NAKAMURA = "nakamura_lock"
-ARCHETYPE_SKY_KING = "sky_king"
-
-ARCHETYPE_LABELS: Dict[str, str] = {
-    ARCHETYPE_DART: "Classic Dart / やり飛行機",
-    ARCHETYPE_NAKAMURA: "Nakamura Lock / へそ飛行機",
-    ARCHETYPE_SKY_KING: "Sky King / 競技用グライダー",
-}
-
-#: Mapping from the legacy ``shape_flag`` to an origami archetype.
-SHAPE_FLAG_ARCHETYPE: Dict[int, str] = {
-    0: ARCHETYPE_DART,
-    1: ARCHETYPE_NAKAMURA,
-    2: ARCHETYPE_SKY_KING,
-}
-
-#: Reverse mapping of :data:`SHAPE_FLAG_ARCHETYPE`, so the catalogue does not
-#: have to search the mapping at every call (§P3-11).
-ARCHETYPE_SHAPE_FLAG: Dict[str, int] = {
-    archetype: flag for flag, archetype in SHAPE_FLAG_ARCHETYPE.items()
-}
-
-ARCHETYPES: Tuple[str, ...] = (ARCHETYPE_DART, ARCHETYPE_NAKAMURA, ARCHETYPE_SKY_KING)
 
 
 # --------------------------------------------------------------------------

@@ -297,9 +297,6 @@ def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
     return (mx * inv_a, my * inv_a, mz * inv_a), total_a
 
 
-
-
-
 # ---------------------------------------------------------------------------
 # 6. Planform area with overlap removal (silhouette projection)
 # ---------------------------------------------------------------------------

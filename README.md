@@ -10,7 +10,7 @@
 
 1. **Stage 1: 6〜24 工程パラメトリック折り紙文法 + MCTS (`milcy/origami/`)**
    - `milcy/interfaces.py` で許容折り工程数 `MIN_FOLD_STEPS = 6` 〜 `MAX_FOLD_STEPS = 24` を定義し、`ParametricOrigamiCompiler.compile_steps` は設定に応じて `9〜19` 工程の折り手順をコンパイルします。
-   - 折り紙展開図から 3D メッシュ (`FoldedFace.poly3d`) を構築し、川崎・前川定理、Gallivan 紙厚限界、把持部、自己貫通制約（Tier 0）を検証します。`strict_v2=True` モードではさらにヒンジ層貫通検査と積層上限（$\le 20$ 層）を課し、実機手折り可能性を担保します（非 strict モードでは無切断 4-Valent 対角エレボンガセットも利用可能）。
+   - 折り紙展開図から 3D メッシュ (`FoldedFace.poly3d`) を構築し、川崎・前川定理、Gallivan 紙厚限界、把持部、自己貫通制約（Tier 0）を検証します。`strict_v2=True` モードではさらにヒンジ層貫通検査と積層上限（$\le 20$ 層）を課し、実機手折り可能性を担保します（`milcy.cli` 既定では `strict_v2=True` かつ `allow_4valent_gusset=True` により SO(3) 検証済み無切断 4-Valent ガセットを有効化）。
 2. **Stage 2: 3D メッシュ直接 VLM + バッチ 6DoF + 3D MAP-Elites / CMA-ME (`milcy/aero/`, `milcy/search/`)**
    - `milcy/aero/vlm.py`: 折りたたまれた 3D ポリゴン群を直接馬蹄渦パネルへ変換し、ウィングレット・上反角・エレボン・キール・重心位置から $C_L(\alpha), C_{Di}(\alpha), C_m(\alpha)$ および横・方向安定微係数を算出します（`config/cfd_calibration.json` による OpenFOAM 4 パラメータ校正を適用）。
    - `milcy/aero/flight_6dof.py`: VLM 極曲線で駆動するエネルギー受動・単位クォータニオン `(B, 13)` 6DoF RK4 積分器です。

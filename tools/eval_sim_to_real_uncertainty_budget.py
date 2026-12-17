@@ -22,25 +22,27 @@ import dataclasses
 import json
 import math
 from datetime import datetime, timezone
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.aero.flight_6dof import LightweightFlight6DoF
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from tools.generate_a4_paper_figures import representative_strict_v2_config
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_JSON = REPO_ROOT / "docs" / "data" / "sim_to_real_uncertainty_budget.json"
 DEFAULT_OUT_MD = REPO_ROOT / "docs" / "SIM_TO_REAL_UNCERTAINTY_BUDGET.md"
 CFD_VV_JSON = REPO_ROOT / "docs" / "data" / "cfd_vv_report.json"
 CAL_REPORT_JSON = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"
 
-
 def _git_meta() -> Dict[str, Any]:
     from tools._common import git_meta
-    return git_meta(REPO_ROOT)
-
+    return git_meta()
 
 def _simulate_mid_distance(
     cand: Any,
@@ -63,7 +65,6 @@ def _simulate_mid_distance(
         inertia_kg_m2=cand.geometry.inertia_kg_m2,
     )
     return float(res.distance_m)
-
 
 def compute_uncertainty_budget(*, duration_s: float = 6.0) -> Dict[str, Any]:
     """Compute grounded Sim-to-Real glide-distance uncertainty budget."""
@@ -332,7 +333,6 @@ def compute_uncertainty_budget(*, duration_s: float = 6.0) -> Dict[str, Any]:
         "preregistered_pass_fail_criteria": preregistered_criteria,
     }
 
-
 def render_markdown_summary(report: Dict[str, Any]) -> str:
     """Format the uncertainty budget and pre-registered criteria as Markdown."""
     ref = report["reference_airframe"]
@@ -374,7 +374,6 @@ def render_markdown_summary(report: Dict[str, Any]) -> str:
     lines.append("")
     return "\n".join(lines)
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration-s", type=float, default=6.0)
@@ -396,7 +395,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"Linear=±{tot['linear_conservative_m']:.2f}m (±{tot['linear_conservative_pct']:.1f}%)"
     )
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -63,26 +63,15 @@ def _compute_4valent_gusset_frame(
     return e1, e2, e4, r_wl, r_el, phi4
 
 
-def _solve_4valent_winglet_gusset_left(
+def _clip_4valent_gusset_ray(
     v_u: float,
     v_v: float,
-    wing_u: float,
-    winglet_angle_deg: float,
-    elevon_deg: float,
+    e4: np.ndarray,
+    phi4: float,
     *,
     on_keel: bool = False,
     u_limit: float = 0.0,
 ) -> Tuple[Tuple[float, float], Tuple[float, float], float, bool]:
-    """Closed-form 4-valent rigid-origami gusset crease e4 at V=(v_u, v_v).
-
-    Solves R(e1, phi1) @ R(e4, phi4) @ e1 = R(e2, phi2) @ e1 in flat-sheet coordinates
-    so the trailing shared seam along e3 = -e1 closes with 0.000000 mm gap.
-    When on_keel=True (elevon_deg < 0), anchors the vertex on body_l so the upward winglet stays undeformed.
-    """
-    _, _, e4, _, _, phi4 = _compute_4valent_gusset_frame(
-        v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel,
-    )
-
     du_ds = float(e4[2]) / SHEET_WIDTH_M
     dv_ds = float(e4[0]) / SHEET_LENGTH_M
     s_cands = []
@@ -102,6 +91,28 @@ def _solve_4valent_winglet_gusset_left(
     return (u_hit, v_hit), (v_u, v_v), math.degrees(abs(phi4)), (phi4 >= 0.0)
 
 
+def _solve_4valent_winglet_gusset_left(
+    v_u: float,
+    v_v: float,
+    wing_u: float,
+    winglet_angle_deg: float,
+    elevon_deg: float,
+    *,
+    on_keel: bool = False,
+    u_limit: float = 0.0,
+) -> Tuple[Tuple[float, float], Tuple[float, float], float, bool]:
+    """Closed-form 4-valent rigid-origami gusset crease e4 at V=(v_u, v_v).
+
+    Solves R(e1, phi1) @ R(e4, phi4) @ e1 = R(e2, phi2) @ e1 in flat-sheet coordinates
+    so the trailing shared seam along e3 = -e1 closes with 0.000000 mm gap.
+    When on_keel=True (elevon_deg < 0), anchors the vertex on body_l so the upward winglet stays undeformed.
+    """
+    _, _, e4, _, _, phi4 = _compute_4valent_gusset_frame(
+        v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel,
+    )
+    return _clip_4valent_gusset_ray(v_u, v_v, e4, phi4, on_keel=on_keel, u_limit=u_limit)
+
+
 def validate_4valent_gusset_vertex(
     v_u: float,
     v_v: float,
@@ -115,11 +126,11 @@ def validate_4valent_gusset_vertex(
     max_gusset_fold_deg: float = 175.0,
 ) -> dict[str, object]:
     """Verify spherical closure, 360-deg sector sum, and non-sliver geometry of a 4-valent gusset."""
-    p0, p1, phi4_deg, is_up = _solve_4valent_winglet_gusset_left(
-        v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel, u_limit=u_limit,
-    )
     e1, e2, e4, r_wl, r_el, phi4 = _compute_4valent_gusset_frame(
         v_u, v_v, wing_u, winglet_angle_deg, elevon_deg, on_keel=on_keel,
+    )
+    p0, p1, phi4_deg, is_up = _clip_4valent_gusset_ray(
+        v_u, v_v, e4, phi4, on_keel=on_keel, u_limit=u_limit,
     )
     e3 = -e1
     # Full SO(3) 4-crease loop closure: M = R(e2,-phi2) R(e1,phi1) R(e4,phi4) must be a pure rotation about e1 (closing e3=-e1)

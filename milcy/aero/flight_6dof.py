@@ -1151,7 +1151,7 @@ def trace_6dof_trajectory(
     launch_pitch_deg: float,
     launch_altitude_m: float,
     inertia_kg_m2: Tuple[float, float, float],
-    inertia_products_kg_m2: Tuple[float, float, float],
+    inertia_products_kg_m2: Optional[Tuple[float, float, float]] = None,
     duration_s: float = 6.0,
     dt: float = 0.002,
 ) -> Tuple[np.ndarray, np.ndarray, float]:
@@ -1164,17 +1164,15 @@ def trace_6dof_trajectory(
     rho, g = sim.rho, sim.g
     steps = max(1, int(round(duration_s / dt)))
 
-    # Inertia matrix & inverse
-    ixx, iyy, izz = inertia_kg_m2
-    ixy, ixz, iyz = inertia_products_kg_m2
-    Im = np.array([[ixx, -ixy, -ixz], [-ixy, iyy, -iyz], [-ixz, -iyz, izz]], dtype=float)
-    Ii = np.linalg.inv(Im)
-    im00, im01, im02 = Im[0, 0], Im[0, 1], Im[0, 2]
-    im10, im11, im12 = Im[1, 0], Im[1, 1], Im[1, 2]
-    im20, im21, im22 = Im[2, 0], Im[2, 1], Im[2, 2]
-    ii00, ii01, ii02 = Ii[0, 0], Ii[0, 1], Ii[0, 2]
-    ii10, ii11, ii12 = Ii[1, 0], Ii[1, 1], Ii[1, 2]
-    ii20, ii21, ii22 = Ii[2, 0], Ii[2, 1], Ii[2, 2]
+    ixx, iyy, izz = (max(float(v), 1e-7) for v in inertia_kg_m2)
+    ixy, ixz, iyz = (0.0, 0.0, 0.0) if inertia_products_kg_m2 is None else (float(v) for v in inertia_products_kg_m2)
+    Im, Ii = _safe_symmetric_inertia_inv(ixx, iyy, izz, ixy, ixz, iyz)
+    im00, im01, im02 = float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2])
+    im10, im11, im12 = float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2])
+    im20, im21, im22 = float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2])
+    ii00, ii01, ii02 = float(Ii[0, 0]), float(Ii[0, 1]), float(Ii[0, 2])
+    ii10, ii11, ii12 = float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2])
+    ii20, ii21, ii22 = float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
 
     inv_m = 1.0 / max(float(mass_kg), 1e-4)
     s_ref, c_ref, b_ref = float(polar.ref_area_m2), float(polar.ref_chord_m), float(polar.ref_span_m)
@@ -1194,7 +1192,7 @@ def trace_6dof_trajectory(
     cm_q = float(getattr(polar, "cm_q", -0.95))
     cm_ad = float(getattr(polar, "cm_alpha_dot", -0.20))
     cn_r = float(getattr(polar, "cn_r", -0.22))
-    cl_b = float(polar.cl_beta) if polar.cl_beta is not None else (-0.08 - 0.12 * math.radians(float(polar.dihedral_deg)))
+    cl_b = float(polar.cl_beta) if polar.cl_beta is not None else (-0.8 * max(math.radians(float(polar.dihedral_deg)), -0.25))
     cn_b, cy_b, cl_r0, cn_y0 = float(polar.cn_beta), float(polar.cy_beta), float(polar.cl_roll0), float(polar.cn_yaw0)
     x_ac = cm_a / max(cl_a, 0.2)
     x_ac_pcm = x_ac + pcm
@@ -1315,6 +1313,8 @@ def trace_6dof_trajectory(
     for _ in range(steps):
         va_n = sqrt(vwx * vwx + vwy * vwy + vwz * vwz)
         l_dt = stiff_k * va_n
+        if math.isnan(l_dt):
+            break
         n_sub = 1 if l_dt <= 1.5 else (128 if l_dt >= 192.0 else max(2, min(128, ceil(l_dt / 1.5))))
         sdt, h, c6 = dt / float(n_sub), 0.5 * dt / float(n_sub), dt / (6.0 * float(n_sub))
         for _ in range(n_sub):
@@ -1338,6 +1338,12 @@ def trace_6dof_trajectory(
             qn2 = sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
             inv_qn2 = 1.0 / (1e-12 if qn2 < 1e-12 else qn2)
             qw, qx, qy, qz = qw * inv_qn2, qx * inv_qn2, qy * inv_qn2, qz * inv_qn2
+        if (
+            not math.isfinite(px + py + pz + vwx + vwy + vwz + p + q + r)
+            or (vwx * vwx + vwy * vwy + vwz * vwz) > 6400.0
+            or (p * p + q * q + r * r) > 8100.0
+        ):
+            break
         t_now += dt
         if py <= 0.0:
             xs.append(math.hypot(px, pz))

@@ -20,8 +20,13 @@ import json
 import math
 import random
 from datetime import datetime, timezone
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
 from scipy import stats
@@ -32,15 +37,12 @@ from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.mutation import mutate_parametric_config
 from tools.generate_a4_paper_figures import representative_strict_v2_config
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_JSON = REPO_ROOT / "docs" / "data" / "objective_saturation_report.json"
 DEFAULT_OUT_FIG = REPO_ROOT / "docs" / "figures" / "fig13_objective_saturation"
 
-
 def _git_meta() -> Dict[str, Any]:
     from tools._common import git_meta
-    return git_meta(REPO_ROOT)
-
+    return git_meta()
 
 def _check_anti_cheat_zero_reason(m: EvaluationMetric) -> Optional[str]:
     """Mirror milcy/interfaces.py anti-cheat zeroing guards verbatim."""
@@ -78,7 +80,6 @@ def _check_anti_cheat_zero_reason(m: EvaluationMetric) -> Optional[str]:
     if (float(m.distance_m) / float(m.flight_time_s)) > v_max_windless:
         return "windless_groundspeed_cap_exceeded"
     return None
-
 
 def decompose_metric_terms(m: EvaluationMetric) -> Dict[str, Any]:
     """Decompose EvaluationMetric.deterministic_score into unclamped & clamped terms."""
@@ -156,7 +157,6 @@ def decompose_metric_terms(m: EvaluationMetric) -> Dict[str, Any]:
         "status": str(m.status),
     }
 
-
 def _safe_spearman(x: Sequence[float], y: Sequence[float]) -> Optional[float]:
     xa = np.asarray(x, dtype=float)
     ya = np.asarray(y, dtype=float)
@@ -164,7 +164,6 @@ def _safe_spearman(x: Sequence[float], y: Sequence[float]) -> Optional[float]:
         return None
     rho, _ = stats.spearmanr(xa, ya)
     return float(rho) if math.isfinite(float(rho)) else None
-
 
 def _summarize_regime(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not records:
@@ -218,7 +217,6 @@ def _summarize_regime(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "low_speed": _term_stats(low_terms),
         "mid_speed": _term_stats(mid_terms),
     }
-
 
 def evaluate_saturation_regime(
     *,
@@ -296,7 +294,6 @@ def evaluate_saturation_regime(
         "records": records,
     }
 
-
 def render_saturation_figure(report: Dict[str, Any], out_stem: Path) -> Tuple[Path, Path]:
     """Render 2-panel saturation diagnostic figure (clamp rates & score distribution)."""
     import matplotlib
@@ -373,7 +370,6 @@ def render_saturation_figure(report: Dict[str, Any], out_stem: Path) -> Tuple[Pa
     plt.close(fig)
     return png_p, svg_p
 
-
 def run_report(
     *, n_target: int = 28, seed: int = 2026, duration_s: float = 5.0
 ) -> Dict[str, Any]:
@@ -406,7 +402,6 @@ def run_report(
         },
     }
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n-samples", type=int, default=28)
@@ -425,7 +420,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"[+] Wrote {args.out_json}, {png_p}, {svg_p}")
     print(f"    Diagnosis: {report['diagnosis']}")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -111,8 +111,6 @@ class VLMPolar:
         return replace(self, cd0=max(float(self.cd0) * m, 0.008), cd0_lam=(None if self.cd0_lam is None else float(self.cd0_lam) * m), cd0_re_form=(None if self.cd0_re_form is None else float(self.cd0_re_form) * m), cd0_const=(None if self.cd0_const is None else float(self.cd0_const) * m))
 
 
-
-
 def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[float, float, float]]:
     """Return barycentric weights (u, v, w) if (px, pz) lies inside tri projected to X-Z."""
     x0, z0 = float(tri[0, 0]), float(tri[0, 2])

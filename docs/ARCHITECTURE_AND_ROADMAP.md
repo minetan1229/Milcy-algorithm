@@ -102,8 +102,8 @@
 4. **方向 3: 物理逆算（$C_m(\alpha_{\text{trim}})=0$）による解析的トリム初期解の導入**
    - `milcy/trim/nelder_mead.py` に `estimate_analytical_trim_elevon_deg(polar, mass_kg, speed_mps)` を追加し、巡航揚力係数 $C_{L,\text{cruise}}$ とピッチモーメント釣り合い $C_m(\alpha_{\text{trim}})=0$ から必要エレボン角を解析推定。
    - 初期シンプレックスおよびリスタートアンカーにこの物理逆算解を組み込み、少ない反復数で高品質なトリムへ収束させる。
-5. **物理単調性テスト・回帰テストの固定 (`tests/aero/test_audit_regressions.py`)**
-   - ノーズバラスト増による $I_{zz}$・重心変化、キール／ウィングレット変化による `cn_beta` 応答、モデル摂動による耐性評価、解析トリム初期解の符号整合性を `pytest` で固定。
+5. **物理単調性テスト・回帰テストの固定 (`tests/test_audit_regressions.py`)**
+   - 多層ノーズ折り（無バラスト）による $I_{zz}$・重心変化、キール／ウィングレット変化による `cn_beta` 応答、モデル摂動による耐性評価、解析トリム初期解の符号整合性を `pytest` で固定。
 
 ---
 
@@ -116,7 +116,7 @@ Phase 1 の物理接続（実メッシュ慣性・横方向安定・摂動ワー
 2. **`run_batch_iterations` への島モデル・Curiosity・適応変異率統合 (`milcy/search/engine.py`)**
    - バッチ実行経路でも `_select_parent_curiosity`・`record_parent_outcome`・適応変異率・`_migrate_islands` を一貫適用し、GPU/CPU バッチ速度と QD 多様性を両立。
 3. **Stage 2.5 高忠実度 VLM 再評価ゲート (`milcy/aero/vlm.py`, `milcy/aero/benchmark.py`, `milcy/cli.py`)**
-   - Stage 2 探索は高速 `8×4` 格子を維持しつつ、Stage 3 トリム後の上位 `top_k` エリートのみ `12×6` 細密格子＋速度別 $Re$ ポーラ（`6.0 m/s` / `10.0 m/s`）で再評価（`evaluate_high_fidelity`）して最終出力を検証。
+   - Stage 2 探索は高速 `8×4` 格子を維持しつつ、Stage 3 トリム前のショートリスト候補を `12×6` 細密格子＋速度別 $Re$ ポーラ（`6.0 m/s` / `10.0 m/s`）で再評価（`evaluate_high_fidelity`）して上位 `top_k` を選抜し、Stage 3 トリムも `12×6` で実行。
 
 ---
 

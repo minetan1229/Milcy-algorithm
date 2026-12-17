@@ -19,8 +19,13 @@ import argparse
 import dataclasses
 import json
 from datetime import datetime, timezone
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.interfaces import (
@@ -32,14 +37,11 @@ from milcy.interfaces import (
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.trim.nelder_mead import NelderMeadTrimOptimizer
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_JSON = REPO_ROOT / "docs" / "data" / "hand_designs_trimmed_benchmark.json"
-
 
 def _git_meta() -> Dict[str, Any]:
     from tools._common import git_meta
-    return git_meta(REPO_ROOT)
-
+    return git_meta()
 
 def build_hand_design_suite() -> List[Tuple[str, str, ParametricOrigamiConfig]]:
     """Return 8 distinct pure-A4 80gsm hand-folded designs passing strict_v2 & aeroelastic checks."""
@@ -134,7 +136,6 @@ def build_hand_design_suite() -> List[Tuple[str, str, ParametricOrigamiConfig]]:
         ),
     ]
 
-
 def _dihedral_only_strict_v2_trim(
     cfg: ParametricOrigamiConfig,
     cid: str,
@@ -176,7 +177,6 @@ def _dihedral_only_strict_v2_trim(
         "elevon_deg": 0.0,
         "dihedral_deg": float(best_dihedral),
     }
-
 
 def evaluate_suite(
     *,
@@ -302,7 +302,6 @@ def evaluate_suite(
         "designs": results,
     }
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-iter", type=int, default=15)
@@ -333,7 +332,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(strict_v2_after={r['tier0_strict_v2_trimmed_ok']})"
         )
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

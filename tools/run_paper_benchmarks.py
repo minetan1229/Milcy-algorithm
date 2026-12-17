@@ -127,16 +127,8 @@ def _get_git_commit() -> str:
 
 
 def _get_git_dirty() -> bool:
-    try:
-        out = subprocess.check_output(
-            ["git", "status", "--porcelain"],
-            cwd=_REPO_ROOT,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return bool(out)
-    except Exception:
-        return False
+    from tools._common import get_git_dirty
+    return get_git_dirty(default_on_error=False)
 
 
 def _get_git_diff_sha256() -> str:

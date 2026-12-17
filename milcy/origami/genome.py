@@ -357,37 +357,6 @@ def _clamp(value: float, low: float, high: float) -> float:
     return low if value < low else (high if value > high else value)
 
 
-def _random_crease_line(rng: random.Random) -> Tuple[Vec2, Vec2]:
-    """A crease line drawn uniformly from the sheet."""
-    edge = rng.randrange(4)
-    t = rng.uniform(0.15, 0.85)
-    if edge == 0:
-        p0: Vec2 = (t, 0.0)
-    elif edge == 1:
-        p0 = (1.0, t)
-    elif edge == 2:
-        p0 = (1.0 - t, 1.0)
-    else:
-        p0 = (0.0, 1.0 - t)
-    angle = rng.uniform(0.0, math.pi)
-    length = rng.uniform(0.25, 1.2)
-    p1 = (
-        _clamp(p0[0] + length * math.cos(angle), 0.0, 1.0),
-        _clamp(p0[1] + length * math.sin(angle), 0.0, 1.0),
-    )
-    if abs(p1[0] - p0[0]) < 1.0e-6 and abs(p1[1] - p0[1]) < 1.0e-6:
-        p1 = (1.0 - p0[0], 1.0 - p0[1])
-    return p0, p1
-
-
-
-
-#: The crease families the generator can draw from.
-CREASE_FAMILIES: Tuple[str, ...] = ("keel", "diagonal", "cross", "spar", "free")
-
-
-
-
 def mutate_genome(
     genome: OrigamiGenome,
     rng: Optional[random.Random] = None,
@@ -405,8 +374,7 @@ def mutate_genome(
     * crease micro-movement - a crease endpoint is nudged within the sheet
       and clamped back into ``[0, 1]``.
 
-    The random-generation distribution of :func:`random_genome` is not
-    touched; this only produces a neighbouring individual of an existing
+    This only produces a neighbouring individual of an existing
     one, which a genetic algorithm uses for hill-climbing and repair.
     """
     rng = rng or random.Random()
@@ -448,10 +416,6 @@ def mutate_genome(
         strategy=genome.strategy,
         meta=dict(genome.meta),
     )
-
-
-
-
 
 
 def genome_from_creases(
@@ -507,8 +471,6 @@ def genome_from_creases(
         strategy="archetype",
         meta={"step_count": len(steps)},
     )
-
-
 
 
 def _fold_sense(value: Any, field: str, index: int) -> bool:

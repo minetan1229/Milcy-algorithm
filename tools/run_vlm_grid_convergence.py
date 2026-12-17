@@ -7,7 +7,6 @@ import argparse
 import json
 import math
 import random
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -44,16 +43,8 @@ DEFAULT_GRIDS: Tuple[Tuple[int, int], ...] = (
 
 
 def _git_short_commit() -> str:
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=REPO_ROOT,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return out or "unknown"
-    except Exception:
-        return "unknown"
+    from tools._common import get_git_commit
+    return get_git_commit()
 
 
 def _average_ranks(values: Sequence[float]) -> List[float]:

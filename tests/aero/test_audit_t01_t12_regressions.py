@@ -372,6 +372,7 @@ def test_t04_robustness_enforces_tier0_gate_on_unvalidated_invalid_candidate() -
     assert rep.details.get("error") == "tier0_invalid"
 
 
+@pytest.mark.benchmark
 def test_t04_stage25_shares_12x6_polar_cache_with_stage4_bit_exact_and_faster() -> None:
     """VN-06: evaluate_high_fidelity populates the 12x6 8.0 m/s VLM cache so Stage 4 skips redundant VLM solve."""
     adapter = OrigamiAdapter()
