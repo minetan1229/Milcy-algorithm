@@ -778,7 +778,7 @@ def test_t01_paper_verification_doc_factual_parity() -> None:
     import json
     from pathlib import Path
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     doc = (repo_root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md").read_text(encoding="utf-8")
     vv = json.loads((repo_root / "docs" / "data" / "cfd_vv_report.json").read_text(encoding="utf-8"))
 
@@ -1752,7 +1752,7 @@ def test_iss96_vlm_grid_convergence_artifact_and_stage_grid_ssot() -> None:
     from milcy.eval.robustness import STAGE4_DEFAULT_N_CHORD, STAGE4_DEFAULT_N_SPAN
     from tools.run_vlm_grid_convergence import spearman_rho
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     artifact = repo_root / "docs" / "data" / "vlm_grid_convergence.json"
     assert artifact.exists(), "docs/data/vlm_grid_convergence.json is missing"
     data = json.loads(artifact.read_text(encoding="utf-8"))

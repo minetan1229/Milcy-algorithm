@@ -319,7 +319,7 @@ def test_iss403_map_elites_ar_range_ssot_consistency() -> None:
     import yaml
     from tools.run_paper_benchmarks import ARCHIVE_BINS, ARCHIVE_RANGES
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     cfg = yaml.safe_load((repo_root / "config" / "milcy_map_elites.yaml").read_text(encoding="utf-8"))
     me = cfg["map_elites"]
     yaml_bins = tuple(int(x) for x in me["bins"])

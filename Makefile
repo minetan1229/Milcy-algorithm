@@ -40,10 +40,10 @@ test:
 
 verify:
 	MPLBACKEND=$(MPLBACKEND) $(PYTEST) -q \
-		tests/test_t16_paper_doc_consistency.py \
-		tests/test_iss502_cfd_vv_doc_parity.py \
-		tests/test_audit_phase5_polish.py \
-		tests/test_iss_505_openfoam_vv_suite.py
+		tests/doc_parity/test_t16_paper_doc_consistency.py \
+		tests/doc_parity/test_iss502_cfd_vv_doc_parity.py \
+		tests/doc_parity/test_audit_phase5_polish.py \
+		tests/cfd/test_iss_505_openfoam_vv_suite.py
 
 figures:
 	@script="$(FIGURES_SCRIPT)"; \

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import copy
 import time
 
@@ -65,6 +67,7 @@ def test_iss101_elevon_inboard_of_winglet_eliminates_winglet_crease_tear() -> No
         assert worst_strict < 1.0e-5
 
 
+@pytest.mark.benchmark
 def test_iss101_check_uncut_continuity_detects_tear_and_runs_fast() -> None:
     """O(|E_links|) continuity check must reject a torn mesh in Tier 0 and run in < 5ms."""
     adapter = OrigamiAdapter()

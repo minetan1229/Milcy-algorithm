@@ -761,7 +761,7 @@ def test_t10_w01_p05_verify_elites_decimal_alpha_dirs_do_not_collide(tmp_path: P
 
 # --- Consolidated from test_audit_t11_doc_calibration_parity.py ---
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_t11_p02_p03_divergent_cd_gci_is_null_and_doc_discloses_limitations() -> None:

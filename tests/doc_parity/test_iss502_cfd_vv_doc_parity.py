@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import json
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DOC_PATH = REPO_ROOT / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md"
 VV_JSON_PATH = REPO_ROOT / "docs" / "data" / "cfd_vv_report.json"
 CAL_JSON_PATH = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"

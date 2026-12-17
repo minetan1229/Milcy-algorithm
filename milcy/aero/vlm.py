@@ -113,6 +113,22 @@ class VLMPolar:
 
 
 
+def _point_in_tri_xz(px: float, pz: float, tri: np.ndarray) -> Optional[Tuple[float, float, float]]:
+    """Return barycentric weights (u, v, w) if (px, pz) lies inside tri projected to X-Z."""
+    x0, z0 = float(tri[0, 0]), float(tri[0, 2])
+    x1, z1 = float(tri[1, 0]), float(tri[1, 2])
+    x2, z2 = float(tri[2, 0]), float(tri[2, 2])
+    det = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+    if abs(det) < 1e-12:
+        return None
+    u = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / det
+    v = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / det
+    w = 1.0 - u - v
+    if u >= -1e-6 and v >= -1e-6 and w >= -1e-6:
+        return u, v, w
+    return None
+
+
 def _triangulate_faces(
     faces: Sequence[object], skip_winglet: bool = False
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:

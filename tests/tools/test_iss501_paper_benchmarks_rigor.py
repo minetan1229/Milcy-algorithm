@@ -9,7 +9,7 @@ from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from tools.run_paper_benchmarks import reference_hand_designs, run_paper_benchmarks
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_iss501_all_reference_hand_designs_pass_tier0_and_benchmark() -> None:

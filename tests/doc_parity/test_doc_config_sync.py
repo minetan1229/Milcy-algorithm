@@ -17,7 +17,7 @@ from typing import Dict, Tuple
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_YAML_PATH = REPO_ROOT / "config" / "milcy_map_elites.yaml"
 README_PATH = REPO_ROOT / "README.md"
 FLIGHT_6DOF_PATH = REPO_ROOT / "milcy" / "aero" / "flight_6dof.py"

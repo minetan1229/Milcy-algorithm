@@ -17,7 +17,7 @@ from milcy.cfd.calibration import (
 )
 from tools.calibrate_from_openfoam import _default_calibration_suite
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 CAL_REPORT_PATH = REPO_ROOT / "docs" / "data" / "openfoam_calibration_report.json"
 
 
