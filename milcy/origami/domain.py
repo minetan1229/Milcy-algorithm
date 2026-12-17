@@ -36,8 +36,6 @@ Navigation Guide (AI / Developer Map):
   - Physical/visual constants & 2D/3D vector helpers: top section
   - Core active pipeline (used by compiler.py / adapter.py / genome.py):
       Crease, Face, CreasePattern, FoldedFace, assign_layers, compile_creases, build_pattern_mesh
-  - Legacy / standalone archetype & aero-parameter helpers (not used in Stage 1-4 CLI):
-      _archetype_creases, archetype_catalog, apply_aeroelastic, extract_aero_parameters, apply_aero_parameters
 """
 
 from __future__ import annotations

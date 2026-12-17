@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "generated_utc": "2026-12-17T18:27:53.933765+00:00",
-  "git_commit": "e58d8e8",
+  "generated_utc": "2026-12-16T15:00:07.392220+00:00",
+  "git_commit": "5ebdc84",
   "vlm_high_ar_lifting_line": {
     "aspect_ratio": 11.999999999999998,
     "grid": "24x6",

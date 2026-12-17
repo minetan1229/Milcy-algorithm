@@ -19,22 +19,20 @@ sheet.  This module makes that programme the unit of design:
     the geometric filter: a folded sheet that has no grip (no keel under the
     centre, centre of gravity outside the grip, paper passing through
     itself) cannot be thrown by hand, so it is rejected *before* the
-    expensive 6-DoF evaluation runs. / / ``step_meshes``
-    the human facing side: the ordered table of "which line, which way, how
-    many degrees", the flat crease pattern with the mountains in red and the
-    valleys in blue, and the intermediate solid of every single step.
+    expensive 6-DoF evaluation runs.
+``step_meshes``
+    produces the intermediate folded solid after every single step.
 
-The folding engine itself lives in :mod:`physics.origami_domain`; this module
-adds the genome, the filter and the recipe on top of it.  Both are pure
+The folding engine itself lives in :mod:`milcy.origami.domain`; this module
+adds the genome, the filter, and step-mesh helpers on top of it.  Both are pure
 geometry: the flight dynamics is not touched.
 
 Navigation Guide (AI / Developer Map):
   - Core active pipeline (used by compiler.py / adapter.py / benchmark.py / stl_export.py / view_milcy_elite.py):
       FoldStep, OrigamiGenome, GripThresholds, genome_from_creases, fold_genome,
       detect_penetrations, adjacent_panel_pairs, evaluate_grip, step_meshes
-  - Legacy / standalone GA & SVG recipe helpers (not used in Stage 1-4 CLI):
-      random_genome, mutate_genome, crossover_genomes, repair_by_mutation,
-      genome_from_archetype, genome_to_aircraft_config, recipe_markdown, crease_pattern_svg
+  - Auxiliary helpers:
+      mutate_genome, genome_to_aircraft_config
 """
 
 from __future__ import annotations
@@ -509,8 +507,8 @@ def genome_from_dict(payload: Dict[str, Any]) -> OrigamiGenome:
     sign (positive = mountain, negative = valley) and keeps its magnitude,
     which is the invariant the :class:`FoldStep` documents.
 
-    The envelope of a ``{"genome": {...}}`` envelope (``{"genome": {...}}``) is
-    accepted as well, so a payload can be posted back as it was received.
+    A wrapped ``{"genome": {...}}`` envelope is accepted as well, so a
+    serialized payload can be posted back as it was received.
     """
     if not isinstance(payload, dict):
         raise ValueError("a genome payload must be an object")
