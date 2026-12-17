@@ -19,8 +19,7 @@ sheet.  This module makes that programme the unit of design:
     the geometric filter: a folded sheet that has no grip (no keel under the
     centre, centre of gravity outside the grip, paper passing through
     itself) cannot be thrown by hand, so it is rejected *before* the
-    expensive 6-DoF evaluation runs.
-``recipe_steps`` / ``crease_pattern_svg`` / ``step_meshes``
+    expensive 6-DoF evaluation runs. / / ``step_meshes``
     the human facing side: the ordered table of "which line, which way, how
     many degrees", the flat crease pattern with the mountains in red and the
     valleys in blue, and the intermediate solid of every single step.
@@ -510,7 +509,7 @@ def genome_from_dict(payload: Dict[str, Any]) -> OrigamiGenome:
     sign (positive = mountain, negative = valley) and keeps its magnitude,
     which is the invariant the :class:`FoldStep` documents.
 
-    The envelope of :func:`genome_payload` (``{"genome": {...}}``) is
+    The envelope of a ``{"genome": {...}}`` envelope (``{"genome": {...}}``) is
     accepted as well, so a payload can be posted back as it was received.
     """
     if not isinstance(payload, dict):

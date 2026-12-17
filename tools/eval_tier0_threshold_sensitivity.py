@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Sequence, Tuple
 
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -30,13 +31,16 @@ from milcy.origami import compiler as compiler_mod
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.mutation import mutate_parametric_config
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_JSON = REPO_ROOT / "docs" / "data" / "tier0_threshold_sensitivity.json"
 DEFAULT_ALPHAS: Tuple[float, ...] = (0.0, 0.15, 0.30, 0.60)
 DEFAULT_TOLS_DEG: Tuple[float, ...] = (0.5, 1.5, 3.0, 5.0)
 
+
 def _git_meta() -> Dict[str, Any]:
     from tools._common import git_meta
     return git_meta()
+
 
 @contextlib.contextmanager
 def _patched_tier0_thresholds(alpha: float, angle_tol_deg: float) -> Iterator[None]:
@@ -59,6 +63,7 @@ def _patched_tier0_thresholds(alpha: float, angle_tol_deg: float) -> Iterator[No
         adapter_mod._TIER0_LAYER_ALPHA = orig_alpha
         compiler_mod.check_vertex_kawasaki_maekawa = orig_km
 
+
 def build_candidate_pool(n_candidates: int = 80, seed: int = 2026) -> List[ParametricOrigamiConfig]:
     """Generate a deterministic pool of A4 origami configurations."""
     rng = random.Random(seed)
@@ -68,6 +73,7 @@ def build_candidate_pool(n_candidates: int = 80, seed: int = 2026) -> List[Param
         parent = rng.choice(pool[: min(len(pool), 12)])
         pool.append(mutate_parametric_config(parent, rng=rng, strict_v2=False))
     return pool
+
 
 def run_threshold_sweep(
     *,
@@ -136,6 +142,7 @@ def run_threshold_sweep(
         "grid": grid,
     }
 
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n-candidates", type=int, default=80)
@@ -158,6 +165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"accept={row['n_accepted']}/{row['n_total']} ({row['acceptance_rate']:.1%})"
         )
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

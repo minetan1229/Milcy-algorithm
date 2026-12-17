@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -27,13 +28,16 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np
 from scipy import stats
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT_JSON = REPO_ROOT / "docs" / "data" / "paper_benchmarks.json"
 DEFAULT_OUTPUT_JSON = REPO_ROOT / "docs" / "data" / "statistical_power_tost.json"
 DEFAULT_METRICS: Tuple[str, ...] = ("qd_score", "best_score", "coverage")
 
+
 def _git_meta() -> Dict[str, Any]:
     from tools._common import git_meta
     return git_meta()
+
 
 def cliffs_delta(x: np.ndarray, y: np.ndarray) -> float:
     """Compute Cliff's delta effect size in [-1, 1] for x vs y."""
@@ -44,6 +48,7 @@ def cliffs_delta(x: np.ndarray, y: np.ndarray) -> float:
     gt = int(np.sum(diff > 0))
     lt = int(np.sum(diff < 0))
     return float((gt - lt) / (nx * ny))
+
 
 def welch_tost(
     x: np.ndarray,
@@ -91,6 +96,7 @@ def welch_tost(
         "df_welch": float(df),
     }
 
+
 def posthoc_two_sample_power(
     d_abs: float,
     n1: int,
@@ -129,6 +135,7 @@ def posthoc_two_sample_power(
             hi = mid
     mde_80 = 0.5 * (lo + hi)
     return power, mde_80
+
 
 def analyze_benchmarks(
     benchmarks: Dict[str, Any],
@@ -225,6 +232,7 @@ def analyze_benchmarks(
         "comparisons": comparisons,
     }
 
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT_JSON)
@@ -249,6 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"TOST(±10%) p={t10.get('p_tost', float('nan')):.3f}"
         )
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

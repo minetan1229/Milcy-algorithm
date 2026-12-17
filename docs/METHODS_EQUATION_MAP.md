@@ -50,7 +50,7 @@
   既定スプリングバック係数は $s_{\text{spring}} = 1.8$。
 - **Eq. 3 — Gallivan 紙厚曲げ限界長** (`gallivan_min_fold_length_m`):
   $$L_{\min}(t, n) = \frac{\pi t}{6}(2^n + 4)(2^n - 1)$$
-  なお `validate_crease_pattern_physics`では $n_f = 5, 6$ の局所カラー／タック折りに応じた増分補正を適用し、$L_{\text{req}} \le L_{\text{avail}}$ を検証する。
+  なお `validate_crease_pattern_physics` では $n_f = 5, 6$ の局所カラー／タック折りに応じた増分補正を適用し、$L_{\text{req}} \le L_{\text{avail}}$ を検証する。
 - **Eq. 4 — 川崎の定理・前川の定理** (`check_vertex_kawasaki_maekawa`):
   次数 $2k \ge 4$ の内部平坦折り頂点において、セクタ角 $\theta_i$ と山谷符号 $s_i \in \{+1, -1\}$ が以下を満たすことを要求する（許容誤差 $\varepsilon_K = 1.5^\circ$）：
   $$\max\!\left(\left|\sum_{i:\text{even}} \theta_i - 180^\circ\right|,\ \left|\sum_{i:\text{odd}} \theta_i - 180^\circ\right|\right) \le 1.5^\circ, \qquad \left|\sum_{i=1}^{2k} s_i\right| = 2$$

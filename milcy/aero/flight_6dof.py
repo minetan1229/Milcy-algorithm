@@ -1162,7 +1162,8 @@ def trace_6dof_trajectory(
         math.fabs, math.ceil,
     )
     rho, g = sim.rho, sim.g
-    steps = max(1, int(round(duration_s / dt)))
+    dt = min(float(dt), 0.002)
+    steps = max(1, int(math.ceil(duration_s / dt)))
 
     ixx, iyy, izz = (max(float(v), 1e-7) for v in inertia_kg_m2)
     ixy, ixz, iyz = (0.0, 0.0, 0.0) if inertia_products_kg_m2 is None else (float(v) for v in inertia_products_kg_m2)
@@ -1339,7 +1340,7 @@ def trace_6dof_trajectory(
             inv_qn2 = 1.0 / (1e-12 if qn2 < 1e-12 else qn2)
             qw, qx, qy, qz = qw * inv_qn2, qx * inv_qn2, qy * inv_qn2, qz * inv_qn2
         if (
-            not math.isfinite(px + py + pz + vwx + vwy + vwz + p + q + r)
+            not math.isfinite(px + py + pz + vwx + vwy + vwz + qw + qx + qy + qz + p + q + r)
             or (vwx * vwx + vwy * vwy + vwz * vwz) > 6400.0
             or (p * p + q * q + r * r) > 8100.0
         ):

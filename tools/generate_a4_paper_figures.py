@@ -12,8 +12,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Any, Dict, Sequence, Tuple
+
+
+_REPO_ROOT_GUARD = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT_GUARD) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT_GUARD))
 
 from milcy.interfaces import (
     ParametricKeelSpec,

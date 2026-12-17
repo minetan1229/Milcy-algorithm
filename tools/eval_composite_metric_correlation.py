@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -32,12 +33,15 @@ from milcy.interfaces import ParametricOrigamiConfig
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
 from milcy.search.mutation import mutate_parametric_config
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_JSON = REPO_ROOT / "docs" / "data" / "composite_metric_correlation.json"
 DEFAULT_OUT_FIG = REPO_ROOT / "docs" / "figures" / "fig10_composite_metric_correlation"
+
 
 def _git_meta() -> Dict[str, Any]:
     from tools._common import git_meta
     return git_meta()
+
 
 def _bootstrap_spearman(
     x: Sequence[float],
@@ -87,9 +91,11 @@ def _bootstrap_spearman(
         "pearson_p": float(r_p),
     }
 
+
 def _reference_configs() -> List[Tuple[str, ParametricOrigamiConfig]]:
     base = ParametricOrigamiConfig()
     return [("default_a4_baseline", base)]
+
 
 def sample_and_evaluate(
     *,
@@ -185,6 +191,7 @@ def sample_and_evaluate(
         "records": records,
     }
 
+
 def render_correlation_figure(report: Dict[str, Any], out_stem: Path) -> Tuple[Path, Path]:
     """Render 2-panel scatter figure: Composite Score vs Distance D and Flight Time t."""
     import matplotlib
@@ -267,6 +274,7 @@ def render_correlation_figure(report: Dict[str, Any], out_stem: Path) -> Tuple[P
     plt.close(fig)
     return png_path, svg_path
 
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n-samples", type=int, default=48)
@@ -294,6 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"[{v['ci95_low']:.3f}, {v['ci95_high']:.3f}] (p={v['spearman_p']:.2e})"
         )
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
