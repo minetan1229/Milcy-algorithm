@@ -12,8 +12,8 @@
 
 ```text
 [Stage 1: milcy/origami/]
-  ParametricOrigamiConfig (機首・キール・主翼・ノーズバラスト)
-    -> 9〜17工程（Tier 0 許容 6〜24工程）OrigamiGenome + 2.5D/3D 折り畳みメッシュ (FoldedFace.poly3d)
+  ParametricOrigamiConfig (機首・キール・主翼・純粋 A4 80g/m²・無バラスト)
+    -> 9〜19工程（Tier 0 許容 6〜24工程）OrigamiGenome + 2.5D/3D 折り畳みメッシュ (FoldedFace.poly3d)
     -> Tier 0 物理ゲート (川崎・前川定理 / Gallivan 紙厚限界 / 3D 自己貫通 / キール把持)
     -> MCTS (UCB1-Tuned) による初期骨格シード生成
         |
@@ -22,7 +22,7 @@
   VLMSolver (構造化スパン×コード格子, 馬蹄渦 AIC + 後流ダウンウォッシュ, CPU/CUDA)
     -> VLMPolar キャッシュ (CL, CDi, Cm, Cl0, Cn0, 静安定余裕)
     -> LightweightFlight6DoF.simulate_batch (エネルギー受動 RK4, dt<=0.002s, 低速6m/s・中速10m/s)
-    -> 3D MAP-Elites (翼面荷重 [0.18,0.34] × 静安定余裕 [0.10,0.65] × アスペクト比 [0.75,1.85], 6×6×6 = 216 ニッチ)
+    -> 3D MAP-Elites / CMA-ME (翼面荷重 [0.14,0.24] × 静安定余裕 [0.00,0.30] × アスペクト比 [0.62,1.25], 6×6×6 = 216 ニッチ)
         |
         v
 [Stage 3: milcy/trim/]
@@ -102,7 +102,7 @@
 4. **方向 3: 物理逆算（$C_m(\alpha_{\text{trim}})=0$）による解析的トリム初期解の導入**
    - `milcy/trim/nelder_mead.py` に `estimate_analytical_trim_elevon_deg(polar, mass_kg, speed_mps)` を追加し、巡航揚力係数 $C_{L,\text{cruise}}$ とピッチモーメント釣り合い $C_m(\alpha_{\text{trim}})=0$ から必要エレボン角を解析推定。
    - 初期シンプレックスおよびリスタートアンカーにこの物理逆算解を組み込み、少ない反復数で高品質なトリムへ収束させる。
-5. **物理単調性テスト・回帰テストの固定 (`tests/test_audit_regressions.py`)**
+5. **物理単調性テスト・回帰テストの固定 (`tests/aero/test_audit_regressions.py`)**
    - ノーズバラスト増による $I_{zz}$・重心変化、キール／ウィングレット変化による `cn_beta` 応答、モデル摂動による耐性評価、解析トリム初期解の符号整合性を `pytest` で固定。
 
 ---

@@ -54,6 +54,7 @@ python -m milcy.cli --iterations 20 --seed 42
 - [論文用図表ディレクトリ](docs/figures/)
 - [アーキテクチャ & 開発ロードマップ](docs/ARCHITECTURE_AND_ROADMAP.md)
 - [エージェント運用規約・ガードレール](AGENTS.md)
+- [テストスイート構成・実行ガイド](tests/README.md)
 
 ## GPU・バッチ高速化
 
