@@ -9,6 +9,7 @@ Coordinate convention (matching milcy.aero.vlm and milcy.cfd.stl_export):
 from __future__ import annotations
 
 import math
+import re
 import stat
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -22,6 +23,57 @@ def _freestream_vector(speed_mps: float, alpha_deg: float, beta_deg: float) -> T
     uy = speed_mps * math.sin(a) * math.cos(b)
     uz = -speed_mps * math.sin(b)
     return ux, uy, uz
+
+
+def estimate_first_layer_thickness_m(
+    speed_mps: float,
+    ref_chord_m: float,
+    nu_m2_s: float = 1.5e-5,
+    target_yplus: float = 1.0,
+) -> Dict[str, float]:
+    """Estimate first prism-layer cell thickness (2 * y_cell_center) for target y+."""
+    u = float(speed_mps)
+    c = float(ref_chord_m)
+    nu = float(nu_m2_s)
+    yp = float(target_yplus)
+    for nm, vl in (("speed_mps", u), ("ref_chord_m", c), ("nu_m2_s", nu), ("target_yplus", yp)):
+        if not (math.isfinite(vl) and vl > 0.0):
+            raise ValueError(f"Invalid {nm}={vl!r}: must be finite and > 0")
+    re_c = max(u * c / nu, 1.0)
+    cf = max(1.328 / math.sqrt(re_c), 0.026 / (re_c ** (1.0 / 7.0)))
+    u_tau = u * math.sqrt(0.5 * cf)
+    first_cell_height = 2.0 * yp * nu / max(u_tau, 1.0e-12)
+    return {
+        "reynolds": re_c,
+        "cf": cf,
+        "u_tau": u_tau,
+        "first_layer_thickness_m": first_cell_height,
+        "min_thickness_m": 0.25 * first_cell_height,
+    }
+
+
+def estimate_surface_cell_size_m(
+    ref_chord_m: float,
+    domain_scale: float = 1.0,
+    block_mesh_scale: float = 1.0,
+    surface_refinement_level: int = 6,
+) -> Dict[str, float]:
+    """Estimate snappyHexMesh surface cell size (m) from blockMesh domain and refinement level."""
+    c = float(ref_chord_m)
+    ds = float(domain_scale)
+    bm = float(block_mesh_scale)
+    lvl = int(surface_refinement_level)
+    if not (math.isfinite(c) and c > 0.0 and math.isfinite(ds) and ds > 0.0 and math.isfinite(bm) and bm > 0.0):
+        raise ValueError("ref_chord_m, domain_scale, and block_mesh_scale must be finite and > 0")
+    nx_bm = max(16, int(round(48.0 * bm)))
+    dx_bg = (20.0 * c * ds) / float(nx_bm)
+    dx_surf = dx_bg / float(2 ** lvl)
+    return {
+        "nx_bm": float(nx_bm),
+        "dx_bg_m": dx_bg,
+        "dx_surf_m": dx_surf,
+        "min_resolvable_thickness_m": 2.0 * dx_surf,
+    }
 
 
 def generate_openfoam_case(
@@ -49,6 +101,10 @@ def generate_openfoam_case(
     openfoam_flavor: str = "esi",
     max_co: float = 1.0,
     max_delta_t: float = 0.0005,
+    target_yplus: Optional[float] = None,
+    enable_yplus_function_object: bool = True,
+    strict_checkmesh: bool = False,
+    expected_stl_thickness_m: Optional[float] = None,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -67,6 +123,22 @@ def generate_openfoam_case(
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
     if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 8):
         raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 8]")
+    if turbulence_model not in ("laminar", "kOmegaSST", "kOmegaSSTLM"):
+        raise ValueError(f"Unsupported turbulence_model={turbulence_model!r}. Use 'laminar', 'kOmegaSST', or 'kOmegaSSTLM'.")
+    if target_yplus is not None and (isinstance(target_yplus, bool) or not (math.isfinite(float(target_yplus)) and float(target_yplus) > 0.0)):
+        raise ValueError(f"Invalid target_yplus={target_yplus!r}: must be finite and > 0")
+    is_laminar = turbulence_model == "laminar"
+    if expected_stl_thickness_m is not None:
+        t_stl = float(expected_stl_thickness_m)
+        if not (math.isfinite(t_stl) and t_stl > 0.0):
+            raise ValueError(f"Invalid expected_stl_thickness_m={expected_stl_thickness_m!r}: must be finite and > 0")
+        mesh_res = estimate_surface_cell_size_m(ref_chord_m, domain_scale, block_mesh_scale, surface_refinement_level)
+        if strict_checkmesh and mesh_res["dx_surf_m"] > 0.5 * t_stl:
+            raise ValueError(
+                f"snappyHexMesh surface cell size ({mesh_res['dx_surf_m']*1e3:.3f} mm) exceeds 0.5 * STL thickness "
+                f"({t_stl*1e3:.3f} mm; need <= {0.5*t_stl*1e3:.3f} mm). Increase block_mesh_scale/surface_refinement_level "
+                "or use zero-thickness baffle meshing instead of solid-volume STL."
+            )
     if openfoam_flavor not in ("esi", "foundation12"):
         raise ValueError(f"Unsupported openfoam_flavor='{openfoam_flavor}'. Use 'esi' or 'foundation12'.")
     is_of12 = openfoam_flavor == "foundation12"
@@ -181,89 +253,90 @@ boundaryField
         encoding="utf-8",
     )
 
-    (root / "0" / "k").write_text(
-        f"""FoamFile
-{{
-    version     2.0;
-    format      ascii;
-    class       volScalarField;
-    object      k;
-}}
-dimensions      [0 2 -2 0 0 0 0];
-internalField   uniform {k_in:.6e};
-boundaryField
-{{
-    farfield
+    if not is_laminar:
+        (root / "0" / "k").write_text(
+            f"""FoamFile
     {{
-        type            inletOutlet;
-        inletValue      uniform {k_in:.6e};
-        value           uniform {k_in:.6e};
+        version     2.0;
+        format      ascii;
+        class       volScalarField;
+        object      k;
     }}
-    airframe
+    dimensions      [0 2 -2 0 0 0 0];
+    internalField   uniform {k_in:.6e};
+    boundaryField
     {{
-        type            {"kLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "kqRWallFunction"};
-        value           uniform {1.0e-10 if turbulence_model == "kOmegaSSTLM" else k_in:.6e};
+        farfield
+        {{
+            type            inletOutlet;
+            inletValue      uniform {k_in:.6e};
+            value           uniform {k_in:.6e};
+        }}
+        airframe
+        {{
+            type            {"kLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "kqRWallFunction"};
+            value           uniform {1.0e-10 if turbulence_model == "kOmegaSSTLM" else k_in:.6e};
+        }}
     }}
-}}
-""",
-        encoding="utf-8",
-    )
+    """,
+            encoding="utf-8",
+        )
 
-    (root / "0" / "omega").write_text(
-        f"""FoamFile
-{{
-    version     2.0;
-    format      ascii;
-    class       volScalarField;
-    object      omega;
-}}
-dimensions      [0 0 -1 0 0 0 0];
-internalField   uniform {omega_in:.6e};
-boundaryField
-{{
-    farfield
+        (root / "0" / "omega").write_text(
+            f"""FoamFile
     {{
-        type            inletOutlet;
-        inletValue      uniform {omega_in:.6e};
-        value           uniform {omega_in:.6e};
+        version     2.0;
+        format      ascii;
+        class       volScalarField;
+        object      omega;
     }}
-    airframe
+    dimensions      [0 0 -1 0 0 0 0];
+    internalField   uniform {omega_in:.6e};
+    boundaryField
     {{
-        type            omegaWallFunction;
-        value           uniform {omega_in:.6e};
+        farfield
+        {{
+            type            inletOutlet;
+            inletValue      uniform {omega_in:.6e};
+            value           uniform {omega_in:.6e};
+        }}
+        airframe
+        {{
+            type            omegaWallFunction;
+            value           uniform {omega_in:.6e};
+        }}
     }}
-}}
-""",
-        encoding="utf-8",
-    )
+    """,
+            encoding="utf-8",
+        )
 
-    nut_wall_bc = "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"
-    (root / "0" / "nut").write_text(
-        f"""FoamFile
-{{
-    version     2.0;
-    format      ascii;
-    class       volScalarField;
-    object      nut;
-}}
-dimensions      [0 2 -1 0 0 0 0];
-internalField   uniform 0;
-boundaryField
-{{
-    farfield
+        nut_wall_bc = "nutLowReWallFunction" if turbulence_model == "kOmegaSSTLM" else "nutUSpaldingWallFunction"
+        (root / "0" / "nut").write_text(
+            f"""FoamFile
     {{
-        type            calculated;
-        value           uniform 0;
+        version     2.0;
+        format      ascii;
+        class       volScalarField;
+        object      nut;
     }}
-    airframe
+    dimensions      [0 2 -1 0 0 0 0];
+    internalField   uniform 0;
+    boundaryField
     {{
-        type            {nut_wall_bc};
-        value           uniform 0;
+        farfield
+        {{
+            type            calculated;
+            value           uniform 0;
+        }}
+        airframe
+        {{
+            type            {nut_wall_bc};
+            value           uniform 0;
+        }}
     }}
-}}
-""",
-        encoding="utf-8",
-    )
+    """,
+            encoding="utf-8",
+        )
 
     # 2. constant/transportProperties (ESI) or constant/physicalProperties (Foundation OF12)
     (root / "constant" / ("physicalProperties" if is_of12 else "transportProperties")).write_text(
@@ -322,7 +395,10 @@ boundaryField
         )
 
     if has_dyn_pitch:
-        amp_deg = float(forced_pitch_amplitude_deg)
+        # ESI OpenFOAM oscillatingRotatingMotion applies Foam::degToRad(amplitude_) internally (expects degrees),
+        # whereas Foundation OpenFOAM-12 reads amplitude directly in radians.
+        amp_val = math.radians(float(forced_pitch_amplitude_deg)) if is_of12 else float(forced_pitch_amplitude_deg)
+        amp_str = f"{amp_val:.8f}" if is_of12 else f"{amp_val:.6f}"
         omega_pitch = 2.0 * math.pi * float(forced_pitch_freq_hz)
         (root / "constant" / "dynamicMeshDict").write_text(
             f"""FoamFile
@@ -339,14 +415,26 @@ solidBodyMotionFunction oscillatingRotatingMotion;
 oscillatingRotatingMotionCoeffs
 {{
     origin      ({cg_m[0]:.6f} {cg_m[1]:.6f} {cg_m[2]:.6f});
-    // OpenFOAM oscillatingRotatingMotion interprets amplitude in degrees (degToRad internally)
-    amplitude   (0 0 {amp_deg:.6f});
+    // OpenFOAM ESI interprets amplitude in degrees; Foundation OF-12 reads radians
+    amplitude   (0 0 {amp_str});
     omega       {omega_pitch:.8f};
 }}
 """,
             encoding="utf-8",
         )
 
+    turb_body = (
+        "simulationType  laminar;\n"
+        if is_laminar
+        else f"""simulationType  RAS;
+RAS
+{{
+    {"model" if is_of12 else "RASModel"}        {turbulence_model};
+    turbulence      on;
+    printCoeffs     on;
+}}
+"""
+    )
     (root / "constant" / ("momentumTransport" if is_of12 else "turbulenceProperties")).write_text(
         f"""FoamFile
 {{
@@ -355,14 +443,7 @@ oscillatingRotatingMotionCoeffs
     class       dictionary;
     object      {"momentumTransport" if is_of12 else "turbulenceProperties"};
 }}
-simulationType  RAS;
-RAS
-{{
-    {"model" if is_of12 else "RASModel"}        {turbulence_model};
-    turbulence      on;
-    printCoeffs     on;
-}}
-""",
+{turb_body}""",
         encoding="utf-8",
     )
 
@@ -516,17 +597,17 @@ snapControls
 }}
 addLayersControls
 {{
-    relativeSizes {"false" if turbulence_model == "kOmegaSSTLM" else "true"};
+    relativeSizes {"false" if (target_yplus is not None or turbulence_model == "kOmegaSSTLM") else "true"};
     layers
     {{
         airframe
         {{
-            nSurfaceLayers {int(n_surface_layers) if n_surface_layers is not None else (8 if turbulence_model == "kOmegaSSTLM" else 6)};
+            nSurfaceLayers {int(n_surface_layers) if n_surface_layers is not None else (8 if (target_yplus is not None or turbulence_model == "kOmegaSSTLM") else 6)};
         }}
     }}
-    expansionRatio {1.25 if turbulence_model == "kOmegaSSTLM" else 1.15};
-    {("firstLayerThickness 0.000015;" if surface_refinement_level >= 7 else "firstLayerThickness 0.000020;") if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;"}
-    minThickness {(0.000003 if surface_refinement_level >= 7 else 0.000005) if turbulence_model == "kOmegaSSTLM" else 0.05};
+    expansionRatio {1.25 if (target_yplus is not None or turbulence_model == "kOmegaSSTLM") else 1.15};
+    {(f"firstLayerThickness {estimate_first_layer_thickness_m(speed_mps, ref_chord_m, nu_m2_s, float(target_yplus))['first_layer_thickness_m']:.8f};") if target_yplus is not None else (("firstLayerThickness 0.000015;" if surface_refinement_level >= 7 else "firstLayerThickness 0.000020;") if turbulence_model == "kOmegaSSTLM" else "finalLayerThickness 0.20;")}
+    minThickness {(f"{estimate_first_layer_thickness_m(speed_mps, ref_chord_m, nu_m2_s, float(target_yplus))['min_thickness_m']:.8f}") if target_yplus is not None else ((0.000003 if surface_refinement_level >= 7 else 0.000005) if turbulence_model == "kOmegaSSTLM" else 0.05)};
     nGrow 0;
     featureAngle 130;
     nRelaxIter 3;
@@ -612,7 +693,14 @@ functions
         magUInf         {speed_mps:.6f};
         lRef            {ref_chord_m:.6f};
         Aref            {ref_area_m2:.6f};
-    }}
+    }}{"" if (is_laminar or not enable_yplus_function_object) else '''
+    yPlus
+    {
+        type            yPlus;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    writeTime;
+        patches         (airframe);
+    }'''}
 }}
 """,
         encoding="utf-8",
@@ -670,7 +758,8 @@ solvers
     {
         $p;
         relTol          0;
-    }__PCORR_SOLVER__
+    }
+__PCORR_SOLVER__
     "(U|k|omega|ReThetat|gammaInt)"
     {
         solver          smoothSolver;
@@ -694,8 +783,7 @@ SIMPLE
     {
         p               1e-5;
         U               1e-5;
-        "(k|omega|ReThetat|gammaInt)" 1e-5;
-    }
+__TURB_RESID__    }
 }
 PIMPLE
 {
@@ -709,13 +797,7 @@ relaxationFactors
     equations
     {
         U               __RELAX_EQ__;
-        k               __RELAX_EQ__;
-        omega           __RELAX_EQ__;
-        ReThetat        __RELAX_EQ__;
-        gammaInt        __RELAX_EQ__;
-        "(U|k|omega)Final" 1.0;
-        "(ReThetat|gammaInt)Final" 1.0;
-    }
+__TURB_RELAX__    }
 }
 """.replace(
             "__PCORR_SOLVER__",
@@ -725,11 +807,16 @@ relaxationFactors
                 if has_dyn_pitch
                 else ""
             ),
-        ).replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7"),
+        ).replace("__DYN_PIMPLE__", "    correctPhi       yes;\n    moveMeshOuterCorrectors yes;\n" if has_dyn_pitch else "").replace("__NONORTHO__", "2" if is_of12 else "1").replace("__RELAX_P__", "0.2" if is_of12 else "0.3").replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7").replace("__TURB_RESID__", "" if is_laminar else '        "(k|omega|ReThetat|gammaInt)" 1e-5;\n').replace("__TURB_RELAX__", '        "UFinal"        1.0;\n' if is_laminar else ('        k               __RELAX_EQ__;\n        omega           __RELAX_EQ__;\n        ReThetat        __RELAX_EQ__;\n        gammaInt        __RELAX_EQ__;\n        "(U|k|omega)Final" 1.0;\n        "(ReThetat|gammaInt)Final" 1.0;\n').replace("__RELAX_EQ__", "0.5" if is_of12 else "0.7")),
         encoding="utf-8",
     )
 
     # 7. Executable Allrun script
+    checkmesh_gate = (
+        'grep -q "Mesh OK." log.checkMesh || { echo "checkMesh failed quality gate"; exit 1; }\n'
+        if strict_checkmesh
+        else ""
+    )
     allrun = root / "Allrun"
     allrun.write_text(
         f"""#!/usr/bin/env bash
@@ -741,8 +828,8 @@ fi
 blockMesh
 {"surfaceFeatures" if is_of12 else "surfaceFeatureExtract"}
 snappyHexMesh -overwrite
-checkMesh -allGeometry -allTopology
-{"foamRun -solver incompressibleFluid" if is_of12 else solver}
+checkMesh -allGeometry -allTopology | tee log.checkMesh
+{checkmesh_gate}{"foamRun -solver incompressibleFluid" if is_of12 else solver}
 """,
         encoding="utf-8",
     )
@@ -886,4 +973,61 @@ def parse_openfoam_force_coeffs(
         "cl_drift_slope": cl_drift_slope,
         "cm_drift_slope": cm_drift_slope,
         "converged": converged,
+    }
+
+
+def parse_openfoam_checkmesh_log(
+    log_path: Path,
+    max_non_ortho_deg: float = 70.0,
+    max_skewness: float = 4.0,
+) -> Dict[str, object]:
+    """Parse OpenFOAM checkMesh output and enforce mesh-quality thresholds."""
+    txt = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    mesh_ok = "Mesh OK." in txt
+    m_no = re.search(r"Mesh non-orthogonality Max:\s*([0-9.eE+-]+)", txt)
+    m_sk = re.search(r"Max skewness\s*=\s*([0-9.eE+-]+)", txt)
+    max_no = float(m_no.group(1)) if m_no else float("nan")
+    max_sk = float(m_sk.group(1)) if m_sk else float("nan")
+    reasons: List[str] = []
+    if not mesh_ok:
+        reasons.append("checkMesh did not report 'Mesh OK.'")
+    if math.isfinite(max_no) and max_no > float(max_non_ortho_deg):
+        reasons.append(f"max non-orthogonality {max_no:.2f} deg > {max_non_ortho_deg:.1f} deg")
+    if math.isfinite(max_sk) and max_sk > float(max_skewness):
+        reasons.append(f"max skewness {max_sk:.2f} > {max_skewness:.1f}")
+    return {
+        "valid": len(reasons) == 0,
+        "mesh_ok": mesh_ok,
+        "max_non_orthogonality_deg": max_no,
+        "max_skewness": max_sk,
+        "reasons": reasons,
+    }
+
+
+def parse_openfoam_yplus(
+    yplus_dat_path: Path,
+    target_max_yplus: float = 5.0,
+    target_avg_yplus: float = 1.5,
+) -> Dict[str, float]:
+    """Parse OpenFOAM yPlus.dat functionObject output and verify wall-resolved y+ targets."""
+    rows: List[Tuple[float, float, float]] = []
+    for raw in Path(yplus_dat_path).read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 5:
+            try:
+                rows.append((float(parts[2]), float(parts[3]), float(parts[4])))
+            except ValueError:
+                continue
+    if not rows:
+        raise ValueError(f"No valid yPlus rows found in {yplus_dat_path}")
+    ymin, ymax, yavg = rows[-1]
+    passed = 1.0 if (ymax <= float(target_max_yplus) and yavg <= float(target_avg_yplus)) else 0.0
+    return {
+        "min_yplus": ymin,
+        "max_yplus": ymax,
+        "avg_yplus": yavg,
+        "valid": passed,
     }

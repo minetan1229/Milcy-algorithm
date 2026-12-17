@@ -26,12 +26,50 @@ def _snap_holdable_elevon(v: float) -> float:
     return v
 
 
+def _project_strict_v2_elevon(
+    elevon_deg: float,
+    *,
+    has_winglet: bool,
+    allow_4valent_gusset: bool,
+    wing_spec: ParametricWingSpec,
+    nose_spec: ParametricNoseSpec,
+    keel_spec: ParametricKeelSpec,
+) -> float:
+    """Project elevon deflection into the strict_v2 hand-foldable domain (C1 4-valent gusset aware)."""
+    if not has_winglet:
+        return _snap_holdable_elevon(elevon_deg)
+    if not allow_4valent_gusset:
+        return 0.0
+    if elevon_deg < 3.0:
+        return 0.0
+    cand_e = _clamp(elevon_deg, 6.0, 12.0)
+    from milcy.origami.layout import compute_origami_layout_params, validate_4valent_gusset_vertex
+    probe_cfg = ParametricOrigamiConfig(
+        nose=nose_spec,
+        keel=keel_spec,
+        wing=ParametricWingSpec(
+            wingspan_ratio=wing_spec.wingspan_ratio,
+            dihedral_deg=wing_spec.dihedral_deg,
+            elevon_left_deg=cand_e,
+            elevon_right_deg=cand_e,
+            winglet_angle_deg=wing_spec.winglet_angle_deg,
+            has_winglet=True,
+        ),
+    )
+    lp = compute_origami_layout_params(probe_cfg)
+    if not lp.has_winglet_eff:
+        return _snap_holdable_elevon(cand_e)
+    res = validate_4valent_gusset_vertex(lp.winglet_u, lp.elevon_v, lp.wing_u, lp.winglet_angle, cand_e)
+    return cand_e if bool(res.get("valid")) else 0.0
+
+
 def mutate_parametric_config(
     parent: ParametricOrigamiConfig,
     mutation_rate: float = 0.35,
     rng: Optional[random.Random] = None,
     *,
     strict_v2: bool = False,
+    allow_4valent_gusset: bool = False,
 ) -> ParametricOrigamiConfig:
     """Apply stochastic mutation to high-level origami parameters."""
     r = rng or random.Random()
@@ -89,10 +127,11 @@ def mutate_parametric_config(
     new_elevon_r = wing.elevon_right_deg
     if r.random() < mutation_rate:
         delta_e = r.gauss(0.0, 1.2)
-        new_elevon_l = _clamp(wing.elevon_left_deg + delta_e, -4.0, 8.0)
+        max_e = 12.0 if (strict_v2 and allow_4valent_gusset) else 8.0
+        new_elevon_l = _clamp(wing.elevon_left_deg + delta_e, -4.0, max_e)
         # Keep symmetric by default with occasional slight trim
         new_elevon_r = new_elevon_l if (r.random() > 0.15) else _clamp(
-            wing.elevon_right_deg + delta_e + r.gauss(0.0, 0.3), -4.0, 8.0
+            wing.elevon_right_deg + delta_e + r.gauss(0.0, 0.3), -4.0, max_e
         )
 
     new_winglet = wing.winglet_angle_deg
@@ -101,13 +140,30 @@ def mutate_parametric_config(
 
     new_has_winglet = (not wing.has_winglet) if (r.random() < 0.15 * mutation_rate) else wing.has_winglet
     if strict_v2:
-        if new_has_winglet:
-            # Simultaneous winglet + nonzero elevon creates a sub-3 mm 4-valent corner gusset.
-            new_elevon_l = 0.0
-            new_elevon_r = 0.0
-        else:
-            new_elevon_l = _snap_holdable_elevon(new_elevon_l)
-            new_elevon_r = _snap_holdable_elevon(new_elevon_r)
+        probe_wing = ParametricWingSpec(
+            wingspan_ratio=new_span,
+            dihedral_deg=new_dihedral,
+            elevon_left_deg=new_elevon_l,
+            elevon_right_deg=new_elevon_r,
+            winglet_angle_deg=new_winglet,
+            has_winglet=new_has_winglet,
+        )
+        new_elevon_l = _project_strict_v2_elevon(
+            new_elevon_l,
+            has_winglet=new_has_winglet,
+            allow_4valent_gusset=allow_4valent_gusset,
+            wing_spec=probe_wing,
+            nose_spec=mutated_nose,
+            keel_spec=mutated_keel,
+        )
+        new_elevon_r = _project_strict_v2_elevon(
+            new_elevon_r,
+            has_winglet=new_has_winglet,
+            allow_4valent_gusset=allow_4valent_gusset,
+            wing_spec=probe_wing,
+            nose_spec=mutated_nose,
+            keel_spec=mutated_keel,
+        )
 
     mutated_wing = ParametricWingSpec(
         wingspan_ratio=new_span,
@@ -126,7 +182,7 @@ def mutate_parametric_config(
         grain_angle_deg=parent.grain_angle_deg,
     )
     if child == parent:
-        if strict_v2 and new_has_winglet:
+        if strict_v2 and new_has_winglet and not allow_4valent_gusset:
             delta_d = r.choice([-0.8, 0.8])
             forced_d = _clamp(wing.dihedral_deg + delta_d, 0.0, 8.0)
             if abs(forced_d - wing.dihedral_deg) < 1.0e-9:
@@ -166,6 +222,7 @@ def crossover_parametric_config(
     rng: Optional[random.Random] = None,
     *,
     strict_v2: bool = False,
+    allow_4valent_gusset: bool = False,
 ) -> ParametricOrigamiConfig:
     """Blend/uniform crossover combining nose, keel, and wing traits from two elites."""
     r = rng or random.Random()
@@ -194,14 +251,29 @@ def crossover_parametric_config(
 
     wa, wb = parent_a.wing, parent_b.wing
     x_has_winglet = wa.has_winglet if r.random() < 0.5 else wb.has_winglet
-    elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, -4.0, 8.0)
-    elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, -4.0, 8.0)
+    max_xe = 12.0 if (strict_v2 and allow_4valent_gusset) else 8.0
+    elev_l = _clamp(w * wa.elevon_left_deg + (1.0 - w) * wb.elevon_left_deg, -4.0, max_xe)
+    elev_r = _clamp(w * wa.elevon_right_deg + (1.0 - w) * wb.elevon_right_deg, -4.0, max_xe)
+    x_span = _clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.88)
+    x_dih = _clamp(w * wa.dihedral_deg + (1.0 - w) * wb.dihedral_deg, 0.0, 8.0)
+    x_wl_ang = _clamp(w * wa.winglet_angle_deg + (1.0 - w) * wb.winglet_angle_deg, 15.0, 80.0)
     if strict_v2:
-        if x_has_winglet:
-            elev_l, elev_r = 0.0, 0.0
-        else:
-            elev_l = _snap_holdable_elevon(elev_l)
-            elev_r = _snap_holdable_elevon(elev_r)
+        x_probe = ParametricWingSpec(
+            wingspan_ratio=x_span,
+            dihedral_deg=x_dih,
+            elevon_left_deg=elev_l,
+            elevon_right_deg=elev_r,
+            winglet_angle_deg=x_wl_ang,
+            has_winglet=x_has_winglet,
+        )
+        elev_l = _project_strict_v2_elevon(
+            elev_l, has_winglet=x_has_winglet, allow_4valent_gusset=allow_4valent_gusset,
+            wing_spec=x_probe, nose_spec=nose, keel_spec=keel,
+        )
+        elev_r = _project_strict_v2_elevon(
+            elev_r, has_winglet=x_has_winglet, allow_4valent_gusset=allow_4valent_gusset,
+            wing_spec=x_probe, nose_spec=nose, keel_spec=keel,
+        )
     wing = ParametricWingSpec(
         wingspan_ratio=_clamp(w * wa.wingspan_ratio + (1.0 - w) * wb.wingspan_ratio, 0.55, 0.88),
         dihedral_deg=_clamp(w * wa.dihedral_deg + (1.0 - w) * wb.dihedral_deg, 0.0, 8.0),

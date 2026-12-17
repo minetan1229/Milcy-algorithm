@@ -45,7 +45,8 @@ def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
         if seeded >= target_n or (idx == max_attempts and engine.archive.cells):
             break
         strict_v2 = bool(getattr(engine.adapter, "strict_v2", False))
-        cfg = ParametricOrigamiConfig() if (idx == max_attempts and not strict_v2) else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng, strict_v2=strict_v2)
+        allow_gusset = bool(getattr(engine.adapter, "allow_4valent_gusset", False))
+        cfg = ParametricOrigamiConfig() if (idx == max_attempts and not strict_v2) else mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=1.0, rng=engine.rng, strict_v2=strict_v2, allow_4valent_gusset=allow_gusset)
         cand = engine.adapter.compile_candidate(cfg, candidate_id=f"rand-seed-{idx:03d}", include_macro=True)
         if not validate_tier0(cand)[0]:
             engine.surrogate.observe(cand.config, 0.0, feasible=False)
@@ -75,7 +76,8 @@ def run_pipeline(
     perturbation_weight: Optional[float] = None,
     use_mcts: bool = True,
     use_trim: bool = True,
-    strict_v2: bool = False,
+    strict_v2: bool = True,
+    allow_4valent_gusset: bool = True,
 ) -> Dict[str, Any]:
     """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
     cfg = _load_yaml_config(config_path)
@@ -104,7 +106,7 @@ def run_pipeline(
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    adapter = OrigamiAdapter(strict_v2=bool(strict_v2))
+    adapter = OrigamiAdapter(strict_v2=bool(strict_v2), allow_4valent_gusset=bool(allow_4valent_gusset))
     eff_pert_weight = float(bench_cfg.get("perturbation_weight", 0.25)) if perturbation_weight is None else float(perturbation_weight)
     eff_use_surrogate = bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate)
     benchmark = DeterministicFlightBenchmark(
@@ -216,6 +218,7 @@ def run_pipeline(
         "config_snapshot": {
             "use_surrogate": eff_use_surrogate,
             "strict_v2": bool(strict_v2),
+            "allow_4valent_gusset": bool(allow_4valent_gusset),
             "use_mcts": bool(use_mcts),
             "use_trim": bool(use_trim) and trim_iterations > 0,
             "perturbation_weight": float(benchmark.perturbation_weight),
@@ -249,7 +252,10 @@ def main() -> None:
     parser.add_argument("--no-mcts", action="store_true", help="Disable Stage 1 MCTS skeleton bootstrap")
     parser.add_argument("--no-trim", action="store_true", help="Disable Stage 3 Nelder-Mead trim optimization")
     parser.add_argument("--perturbation-weight", type=float, default=None, help="Override launch/aero perturbation weight")
-    parser.add_argument("--strict-v2", action="store_true", help="Enforce strict_v2 physical hand-foldability Tier-0 constraints")
+    parser.add_argument("--strict-v2", action="store_true", default=True, help="Enforce strict_v2 physical hand-foldability Tier-0 constraints (default: enabled)")
+    parser.add_argument("--no-strict-v2", dest="strict_v2", action="store_false", help="Disable strict_v2 physical hand-foldability Tier-0 constraints (legacy mode)")
+    parser.add_argument("--allow-4valent-gusset", action="store_true", default=True, help="Allow SO(3)-verified non-sliver 4-valent winglet-elevon gussets under strict_v2 (default: enabled)")
+    parser.add_argument("--no-4valent-gusset", dest="allow_4valent_gusset", action="store_false", help="Disallow 4-valent winglet-elevon gussets under strict_v2")
     args = parser.parse_args()
 
     res = run_pipeline(
@@ -268,6 +274,7 @@ def main() -> None:
         use_mcts=not args.no_mcts,
         use_trim=not args.no_trim,
         strict_v2=bool(args.strict_v2),
+        allow_4valent_gusset=bool(args.allow_4valent_gusset),
     )
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

@@ -15,13 +15,13 @@ MPLBACKEND ?= Agg
 # Overridable script entrypoints (auto-fallback scans tools/ if renamed)
 FIGURES_SCRIPT ?= tools/generate_paper_figures.py
 COST_SCRIPT ?= tools/benchmark_compute_cost.py
-SENSITIVITY_SCRIPT ?= tools/run_sensitivity_analysis.py
+SENSITIVITY_SCRIPT ?= tools/run_objective_sensitivity.py
 
 BENCH_SEEDS ?= 42,43,44,45,46,47,48,49,50,51
 BENCH_ITERS ?= 150
 OUTPUT_DIR ?= docs/data
 
-.PHONY: help test verify figures cost sensitivity paper bench vlm-grid lint
+.PHONY: help test verify figures cost sensitivity paper bench paper-bench vlm-grid lint
 
 help:
 	@echo "Milcy-algorithm reproduction targets:"
@@ -87,6 +87,15 @@ bench:
 	MPLBACKEND=$(MPLBACKEND) $(PYTHON) tools/run_paper_benchmarks.py \
 		--seeds $(BENCH_SEEDS) \
 		--iterations $(BENCH_ITERS) \
+		--output-dir $(OUTPUT_DIR)
+
+paper-bench:
+	MPLBACKEND=$(MPLBACKEND) $(PYTHON) tools/run_paper_benchmarks.py \
+		--seeds 42..61 \
+		--eval-budget 1000 \
+		--strict-v2 \
+		--variants cma_me,full_milcy,cma_es,no_surrogate,no_perturbation,no_mcts,random_search \
+		--require-clean-tree \
 		--output-dir $(OUTPUT_DIR)
 
 vlm-grid:

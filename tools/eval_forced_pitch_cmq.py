@@ -260,6 +260,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_id.add_argument("--speed", type=float, default=8.0)
     p_id.add_argument("--ref-chord", type=float, default=0.27)
     p_id.add_argument("--discard-cycles", type=float, default=1.0)
+    p_id.add_argument("--body-frame-sign", type=float, default=1.0, help="Sign multiplier on OpenFOAM CmPitch (+1.0 for pitchAxis=(0 0 1) nose-up positive)")
+    p_id.add_argument("--esi-radian-amplitude-bug", action="store_true", help="Re-interpret legacy ESI runs where radians were passed to degToRad(amplitude)")
 
     args = parser.parse_args(argv)
     if args.cmd == "generate-suite":
@@ -278,13 +280,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         print(json.dumps({"generated_count": len(out), "cases": out}, indent=2))
     else:
+        eff_amp_deg = float(args.pitch_amp_deg) * (math.pi / 180.0) if args.esi_radian_amplitude_bug else float(args.pitch_amp_deg)
         res = parse_forced_pitch_coefficient_dat(
             args.coeff_dat,
-            amplitude_deg=args.pitch_amp_deg,
+            amplitude_deg=eff_amp_deg,
             freq_hz=args.pitch_freq_hz,
             speed_mps=args.speed,
             ref_chord_m=args.ref_chord,
             discard_cycles=args.discard_cycles,
+            body_frame_sign=float(args.body_frame_sign),
         )
         print(json.dumps(res, indent=2))
     return 0

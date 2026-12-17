@@ -619,9 +619,17 @@ class LightweightFlight6DoF:
             fby = -drag_n * vhy + lift_n * ly + side_n * sy_y
             fbz = -drag_n * vhz + side_n * sy_z
 
+            if self.enable_added_mass:
+                ma_arr = (1.0 / inv_my_arr) - m
+                fbx_am = fbx + ma_arr * r * vy
+                fby_am = fby + ma_arr * (r * vx - p * vz)
+                fbz_am = fbz - ma_arr * p * vy
+            else:
+                fbx_am, fby_am, fbz_am = fbx, fby, fbz
+
             # Exact body-frame alpha_dot = (-vx * dv_by + vy * dv_bx) / (vx^2 + vy^2) for unsteady downwash lag
-            abx = fbx / m - r10 * self.g
-            aby = fby * inv_my_arr - m_over_my_arr * r11 * self.g
+            abx = fbx_am / m - r10 * self.g
+            aby = fby_am * inv_my_arr - m_over_my_arr * r11 * self.g
             dv_bx = abx + r * vy - q * vz
             dv_by = aby + p * vz - r * vx
             vxy_sq = xp.maximum(vx * vx + vy * vy, 0.25)
@@ -659,10 +667,15 @@ class LightweightFlight6DoF:
 
             d = xp.empty_like(state)
             d[:, 0:3] = vel
-            gyc = (1.0 - m_over_my_arr) * self.g * r11 if self.enable_added_mass else 0.0
-            d[:, 3] = (r00 * (fbx / m) + r01 * (fby * inv_my_arr) + r02 * (fbz / m) + r01 * gyc) if self.enable_added_mass else (fwx / m)
-            d[:, 4] = (r10 * (fbx / m) + r11 * (fby * inv_my_arr) + r12 * (fbz / m) - self.g + r11 * gyc) if self.enable_added_mass else (fwy / m - self.g)
-            d[:, 5] = (r20 * (fbx / m) + r21 * (fby * inv_my_arr) + r22 * (fbz / m) + r21 * gyc) if self.enable_added_mass else (fwz / m)
+            if self.enable_added_mass:
+                gyc = (1.0 - m_over_my_arr) * self.g * r11
+                d[:, 3] = r00 * (fbx_am / m) + r01 * (fby_am * inv_my_arr) + r02 * (fbz_am / m) + r01 * gyc
+                d[:, 4] = r10 * (fbx_am / m) + r11 * (fby_am * inv_my_arr) + r12 * (fbz_am / m) - self.g + r11 * gyc
+                d[:, 5] = r20 * (fbx_am / m) + r21 * (fby_am * inv_my_arr) + r22 * (fbz_am / m) + r21 * gyc
+            else:
+                d[:, 3] = fwx / m
+                d[:, 4] = fwy / m - self.g
+                d[:, 5] = fwz / m
             d[:, 6] = dqw
             d[:, 7] = dqx
             d[:, 8] = dqy
@@ -995,9 +1008,13 @@ class LightweightFlight6DoF:
                 fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
                 fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)
                 fbz = q_s * (-cd * vhz + cy_s * sz)
+                ma_s = (1.0 / inv_my - m_i) if self.enable_added_mass else 0.0
+                fbx_e = (fbx + ma_s * sr * vy) if self.enable_added_mass else fbx
+                fby_e = (fby + ma_s * (sr * vx - sp * vz)) if self.enable_added_mass else fby
+                fbz_e = (fbz - ma_s * sp * vy) if self.enable_added_mass else fbz
                 p_hat, y_hat, pt_hat = (sp + rg) * half_b * inv_s, sq * half_b * inv_s, sr * half_c * inv_s
                 if mov:
-                    ad_r = (-vx * (fby * inv_my - m_over_my * r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2)
+                    ad_r = (-vx * (fby_e * inv_my - m_over_my * r11 * g + sp * vz - sr * vx) + vy * (fbx_e * inv_m - r10 * g + sr * vy - sq * vz)) / (0.25 if vxy2 < 0.25 else vxy2)
                     ad_c = (-25.0 if ad_r < -25.0 else (25.0 if ad_r > 25.0 else ad_r)) * half_c * inv_s
                 else:
                     ad_c = 0.0
@@ -1010,9 +1027,9 @@ class LightweightFlight6DoF:
                 rz = q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ad_c) - (sp * hy - sq * hx)
                 return (
                     svx, svy, svz,
-                    (r00 * fbx * inv_m + r01 * fby * inv_my + r02 * fbz * inv_m + r01 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
-                    (r10 * fbx * inv_m + r11 * fby * inv_my + r12 * fbz * inv_m - g + r11 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
-                    (r20 * fbx * inv_m + r21 * fby * inv_my + r22 * fbz * inv_m + r21 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
+                    (r00 * fbx_e * inv_m + r01 * fby_e * inv_my + r02 * fbz_e * inv_m + r01 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
+                    (r10 * fbx_e * inv_m + r11 * fby_e * inv_my + r12 * fbz_e * inv_m - g + r11 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
+                    (r20 * fbx_e * inv_m + r21 * fby_e * inv_my + r22 * fbz_e * inv_m + r21 * (1.0 - m_over_my) * g * r11) if self.enable_added_mass else (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
                     0.5 * (-nx * sp - ny * sq - nz * sr),
                     0.5 * (nw * sp + ny * sr - nz * sq),
                     0.5 * (nw * sq - nx * sr + nz * sp),

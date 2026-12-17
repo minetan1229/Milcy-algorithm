@@ -162,10 +162,16 @@ class MAPElitesEngine:
             (c.descriptor is not None and c.descriptor.static_stability > 0.05)
             for _, c in self.archive.cells.values()
         )
+        _strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
         if not has_stable_seed:
             stable_cfg = ParametricOrigamiConfig(
-                nose=ParametricNoseSpec(fold_count=4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
-                wing=ParametricWingSpec(wingspan_ratio=0.58, dihedral_deg=3.5, elevon_left_deg=2.5, elevon_right_deg=2.5),
+                nose=ParametricNoseSpec(fold_count=3 if _strict_v2 else 4, taper_ratio=0.65, nose_length_ratio=0.28, nose_ballast_g=0.0),
+                wing=ParametricWingSpec(
+                    wingspan_ratio=0.58,
+                    dihedral_deg=3.5,
+                    elevon_left_deg=0.0 if _strict_v2 else 2.5,
+                    elevon_right_deg=0.0 if _strict_v2 else 2.5,
+                ),
                 paper_gsm=80.0,
             )
             stable_cand = self.adapter.compile_candidate(stable_cfg, candidate_id="init-stable-seed")
@@ -180,8 +186,13 @@ class MAPElitesEngine:
                     self._islands[0][b_idx] = stable_cand
 
         if not self.archive.cells:
+            fallback_cfg = (
+                mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=0.0, rng=self.rng, strict_v2=True)
+                if _strict_v2
+                else ParametricOrigamiConfig()
+            )
             default_cand = self.adapter.compile_candidate(
-                ParametricOrigamiConfig(), candidate_id="init-seed-001"
+                fallback_cfg, candidate_id="init-seed-001"
             )
             valid, _ = validate_tier0(default_cand)
             if valid and default_cand.geometry is not None and (default_cand.metadata.get("tier0_valid") is not False):
@@ -226,16 +237,18 @@ class MAPElitesEngine:
             for _ in range(pool_n):
                 base_cfg = parent.config
                 strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
+                allow_gusset = bool(getattr(self.adapter, "allow_4valent_gusset", False))
                 if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
                     _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
-                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2)
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2, allow_4valent_gusset=allow_gusset)
                 prop_cfgs.append(
                     mutate_parametric_config(
                         base_cfg,
                         mutation_rate=adaptive_rate,
                         rng=self.rng,
                         strict_v2=strict_v2,
+                        allow_4valent_gusset=allow_gusset,
                     )
                 )
             if use_sail and len(prop_cfgs) > 1:
@@ -281,8 +294,9 @@ class MAPElitesEngine:
         global_best = self.archive.get_global_best()
         if global_best is None:
             strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
+            allow_gusset = bool(getattr(self.adapter, "allow_4valent_gusset", False))
             fb_cfg = (
-                mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=0.0, rng=self.rng, strict_v2=True)
+                mutate_parametric_config(ParametricOrigamiConfig(), mutation_rate=0.0, rng=self.rng, strict_v2=True, allow_4valent_gusset=allow_gusset)
                 if strict_v2
                 else ParametricOrigamiConfig()
             )
@@ -332,15 +346,17 @@ class MAPElitesEngine:
                     continue
                 base_cfg = parent.config
                 strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
+                allow_gusset = bool(getattr(self.adapter, "allow_4valent_gusset", False))
                 if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
                     _, mate = self._select_parent_curiosity(island_idx)
                     if mate is not None and mate is not parent:
-                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2)
+                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2, allow_4valent_gusset=allow_gusset)
                 child_cfg = mutate_parametric_config(
                     base_cfg,
                     mutation_rate=adaptive_rate,
                     rng=self.rng,
                     strict_v2=strict_v2,
+                    allow_4valent_gusset=allow_gusset,
                 )
                 proposals.append((child_cfg, island_idx, parent_bin))
 

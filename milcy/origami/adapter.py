@@ -595,6 +595,7 @@ def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
     strict_v2: Optional[bool] = None,
+    allow_4valent_gusset: Optional[bool] = None,
 ) -> Tuple[bool, List[str]]:
     """Validate aircraft candidate against strict Tier 0 geometric & physics filter."""
     reasons: List[str] = []
@@ -741,6 +742,7 @@ def validate_tier0(
             f"Keel layers {geom.keel_layers} > max allowable {max_gl}"
         )
     use_v2 = bool(candidate.metadata.get("strict_v2", False)) if strict_v2 is None else bool(strict_v2)
+    use_gusset = bool(candidate.metadata.get("allow_4valent_gusset", False)) if allow_4valent_gusset is None else bool(allow_4valent_gusset)
     max_stack_layers = candidate.metadata.get("max_layers")
     if use_v2 and isinstance(max_stack_layers, (int, float)) and not isinstance(max_stack_layers, bool) and int(max_stack_layers) > max_gl:
         reasons.append(f"Max stack layers {int(max_stack_layers)} > max allowable {max_gl}")
@@ -919,12 +921,62 @@ def validate_tier0(
             creases = getattr(getattr(folded_v2, "pattern", None), "creases", ()) or ()
             min_crease_mm = None
             min_crease_key = ""
+            has_active_gusset = False
             for st in getattr(candidate.raw_genome, "steps", ()) or ():
                 st_lbl = str(getattr(st, "label", ""))
                 st_ang = abs(float(getattr(st, "fold_angle_deg", 0.0)))
                 if "gusset" in st_lbl.lower() and st_ang > 1.0e-3:
+                    has_active_gusset = True
+                    if not use_gusset:
+                        reasons.append(
+                            f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
+                        )
+            if has_active_gusset and use_gusset:
+                from milcy.origami.layout import compute_origami_layout_params, validate_4valent_gusset_vertex
+                lp = compute_origami_layout_params(candidate.config)
+                audits = []
+                for side_name, e_deg in (("left", lp.elevon_left), ("right", lp.elevon_right)):
+                    if abs(e_deg) > 1.0e-3 and lp.has_winglet_eff:
+                        w_u = lp.wing_u if side_name == "left" else (1.0 - lp.wing_r_nose)
+                        k_lim = lp.keel_offset_u if side_name == "left" else (1.0 - lp.keel_offset_u)
+                        if e_deg < -1.0e-6:
+                            res_g = validate_4valent_gusset_vertex(
+                                w_u, lp.elevon_v, lp.winglet_u, lp.wing_angle, e_deg, on_keel=True, u_limit=k_lim,
+                            )
+                        else:
+                            res_g = validate_4valent_gusset_vertex(
+                                lp.winglet_u, lp.elevon_v, w_u, lp.winglet_angle, e_deg,
+                            )
+                        audits.append({"side": side_name, **res_g})
+                        if not res_g["valid"]:
+                            g_rs = res_g.get("reasons")
+                            if isinstance(g_rs, list):
+                                reasons.extend(str(r) for r in g_rs)
+                candidate.metadata["gusset_audit"] = audits
+                pat_g = getattr(folded_v2, "pattern", None)
+                pat_faces_g = getattr(pat_g, "faces", ()) or ()
+                max_orth_g = 0.0
+                max_det_g = 0.0
+                for pf in pat_faces_g:
+                    rot_m = np.asarray(pf.rot, dtype=float)
+                    if rot_m.shape == (3, 3):
+                        max_orth_g = max(max_orth_g, float(np.linalg.norm(rot_m.T @ rot_m - np.eye(3), ord="fro")))
+                        max_det_g = max(max_det_g, abs(float(np.linalg.det(rot_m)) - 1.0))
+                tot_area_g = sum(float(getattr(ff, "area_m2", 0.0)) for ff in (getattr(folded_v2, "faces", ()) or ()))
+                a4_area_m2 = 0.210 * 0.297
+                area_rel_err_g = abs(tot_area_g - a4_area_m2) / a4_area_m2
+                slit_gap_g = float(candidate.metadata.get("elevon_slit_gap_mm", 0.0) or 0.0)
+                iso_ok = (max_orth_g < 1.0e-6) and (max_det_g < 1.0e-6) and (area_rel_err_g < 1.0e-3) and (slit_gap_g <= 1.0e-3)
+                candidate.metadata["gusset_isometry"] = {
+                    "valid": iso_ok,
+                    "max_orth_err": max_orth_g,
+                    "max_det_err": max_det_g,
+                    "area_rel_err": area_rel_err_g,
+                    "elevon_slit_gap_mm": slit_gap_g,
+                }
+                if not iso_ok:
                     reasons.append(
-                        f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
+                        f"4-valent gusset 3D isometry violation: orth={max_orth_g:.2e}, det={max_det_g:.2e}, area_rel={area_rel_err_g:.2e}, slit_mm={slit_gap_g:.3f}"
                     )
             for cr in creases:
                 if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
@@ -969,11 +1021,12 @@ class OrigamiAdapter:
         "paper_gsm": (50.0, 160.0),
     }
 
-    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False, domain_policy: str = "legacy") -> None:
+    def __init__(self, compiler: Optional[ParametricOrigamiCompiler] = None, *, strict_v2: bool = False, allow_4valent_gusset: bool = False, domain_policy: str = "legacy") -> None:
         if domain_policy not in ("legacy", "clamp", "strict"):
             raise ValueError(f"Unsupported domain_policy={domain_policy!r}; expected 'clamp' or 'strict'")
         self.compiler = compiler or ParametricOrigamiCompiler()
         self.strict_v2 = bool(strict_v2)
+        self.allow_4valent_gusset = bool(allow_4valent_gusset)
         self.domain_policy = str(domain_policy)
 
 
@@ -1168,6 +1221,8 @@ class OrigamiAdapter:
                 )
                 candidate.metadata["elevon_slit_gap_mm"] = round(float(_slit_mm), 4)
         candidate.metadata["strict_v2"] = _use_v2
+        _use_gusset = bool(kwargs.get("allow_4valent_gusset", self.allow_4valent_gusset))
+        candidate.metadata["allow_4valent_gusset"] = _use_gusset
         candidate.metadata["domain_policy"] = _policy
         candidate.metadata["clamped_genes"] = _clamped_genes
         candidate.metadata["gallivan_effective_length_m"] = float(_actual_nose_len_m)
@@ -1175,7 +1230,7 @@ class OrigamiAdapter:
             _layers_obj = getattr(geometry_obj, "layers", None)
             if _layers_obj is not None:
                 candidate.metadata["max_layers"] = int(getattr(_layers_obj, "max_layers", 0) or 0)
-            if _use_v2 and hasattr(geometry_obj, "pattern") and hasattr(geometry_obj, "faces"):
+            if hasattr(geometry_obj, "pattern") and hasattr(geometry_obj, "faces"):
                 _hinge_hits = detect_hinge_layer_penetrations(geometry_obj.pattern, geometry_obj.faces, _layers_obj)
                 candidate.metadata["hinge_penetrations"] = len(_hinge_hits)
                 if _hinge_hits and geometry is not None:
@@ -1186,7 +1241,7 @@ class OrigamiAdapter:
             candidate.metadata["fold_failed"] = True
             candidate.metadata["fold_error"] = fold_error
 
-        valid, reasons = validate_tier0(candidate, strict_v2=_use_v2)
+        valid, reasons = validate_tier0(candidate, strict_v2=_use_v2, allow_4valent_gusset=_use_gusset)
         if fold_failed:
             valid = False
             reasons.append(f"Fold engine failed for {cid}: {fold_error}")
@@ -1219,6 +1274,12 @@ class OrigamiAdapter:
         candidate: AircraftCandidate,
         thresholds: Optional[GripThresholds] = None,
         strict_v2: Optional[bool] = None,
+        allow_4valent_gusset: Optional[bool] = None,
     ) -> Tuple[bool, List[str]]:
         """Validate candidate against Tier 0 filters."""
-        return validate_tier0(candidate, thresholds=thresholds, strict_v2=self.strict_v2 if strict_v2 is None else strict_v2)
+        return validate_tier0(
+            candidate,
+            thresholds=thresholds,
+            strict_v2=self.strict_v2 if strict_v2 is None else strict_v2,
+            allow_4valent_gusset=self.allow_4valent_gusset if allow_4valent_gusset is None else allow_4valent_gusset,
+        )

@@ -96,6 +96,22 @@ def gallivan_min_fold_length_m(thickness_m: float, fold_count: int) -> float:
     return (math.pi * max(t_val, 1.0e-6) / 6.0) * (two_n + 4.0) * (two_n - 1.0)
 
 
+def gallivan_min_fold_length_for_plies_m(thickness_m: float, ply_count: int) -> float:
+    """Gallivan minimum bend length parameterized directly by local stacked ply count k."""
+    if isinstance(thickness_m, bool) or isinstance(ply_count, bool):
+        raise ValueError("thickness_m and ply_count must not be bool")
+    t_val = float(thickness_m)
+    if not math.isfinite(t_val) or t_val <= 0.0:
+        raise ValueError(f"thickness_m must be positive and finite, got {thickness_m!r}")
+    k_int = int(ply_count)
+    if k_int < 0:
+        raise ValueError(f"ply_count must be non-negative, got {ply_count!r}")
+    if k_int <= 1:
+        return 0.0
+    k = float(min(k_int, 1 << 20))
+    return (math.pi * max(t_val, 1.0e-6) / 6.0) * (k + 4.0) * (k - 1.0)
+
+
 @dataclass(frozen=True)
 class FoldabilityAuditResult:
     """Result of Kawasaki, Maekawa, and finite-thickness foldability validation."""
@@ -182,32 +198,27 @@ def validate_crease_pattern_physics(
             reasons=(str(exc),),
         )
     n_fc = int(nose_fold_count)
-    if n_fc <= 4:
-        required_len = gallivan_min_fold_length_m(thickness, n_fc)
-    elif n_fc == 5:
-        # 5th fold (nose_reinforce) folds inner collar sub-layers rather than full 32-ply halving
-        g4 = gallivan_min_fold_length_m(thickness, 4)
-        g5 = gallivan_min_fold_length_m(thickness, 5)
-        required_len = g4 + 0.60 * (g5 - g4)
-    elif n_fc == 6:
-        # 6th fold (nose_tuck) adds local 16-ply tuck bend allowance without halving to 64 plies
-        g4 = gallivan_min_fold_length_m(thickness, 4)
-        g5 = gallivan_min_fold_length_m(thickness, 5)
-        required_len = g4 + 0.60 * (g5 - g4) + 0.5 * math.pi * thickness * 16.0
-    else:
-        required_len = gallivan_min_fold_length_m(thickness, n_fc)
     if actual_nose_length_m is not None and math.isfinite(float(actual_nose_length_m)):
         available_len = max(1.0e-4, float(actual_nose_length_m))
     else:
         # Respect layout.py eff_nose_v >= 0.6465 clamp so nose_length_ratio cannot fabricate phantom space
         available_len = max(1.0e-4, min(float(nose_length_ratio), 1.0 - 0.6465) * SHEET_LENGTH_M)
-    thickness_ok = required_len <= available_len
-    if not thickness_ok:
-        reasons.append(
-            f"Paper thickness bend limit exceeded: {nose_fold_count} folds at "
-            f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
-            f"available nose length {available_len * 1000.0:.1f}mm"
+    max_replayed_plies = 1 << max(0, min(n_fc, 4)) if n_fc <= 4 else 0
+    if n_fc <= 4:
+        effective_plies = 1 << max(0, n_fc)
+        required_len = gallivan_min_fold_length_m(thickness, n_fc)
+    else:
+        # Nose-tip reinforce folds the 8-ply-per-side tip stack (+8) and tuck adds a 4-ply flap (+4)
+        extra_nose_plies = sum(
+            8 if str(s.label or "").startswith("nose_reinforce") else 4
+            for s in steps
+            if abs(float(s.fold_angle_deg)) >= 150.0
+            and str(s.label or "").endswith("_l")
+            and str(s.label or "").startswith(("nose_reinforce", "nose_tuck"))
         )
+        effective_plies = 16 + (extra_nose_plies if extra_nose_plies > 0 else 8 * (n_fc - 4))
+        required_len = gallivan_min_fold_length_for_plies_m(thickness, effective_plies)
+    thickness_ok = required_len <= available_len
 
     _NON_FLAT_3D_PREFIXES = ("wing_l", "wing_r", "winglet_l", "winglet_r", "elevon_l", "elevon_r", "elevon_gusset_l", "elevon_gusset_r")
     _INFINITE_NOSE_LABELS = frozenset((
@@ -317,6 +328,7 @@ def validate_crease_pattern_physics(
             if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
                 finite_uv_segments.append(seg)
     replayed_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
+    replay_failed = False
 
     # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
     # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
@@ -471,8 +483,39 @@ def validate_crease_pattern_physics(
                     )
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
-    except Exception:
-        pass
+        if kernel.polygons:
+            def _pip(px: float, py: float, verts: Sequence[Tuple[float, float]]) -> bool:
+                inside = False
+                nv = len(verts)
+                for idx_v in range(nv):
+                    x1, y1 = verts[idx_v]
+                    x2, y2 = verts[(idx_v + 1) % nv]
+                    if ((y1 > py) != (y2 > py)) and (px < (x2 - x1) * (py - y1) / (y2 - y1 + 1.0e-30) + x1):
+                        inside = not inside
+                return inside
+            for poly in kernel.polygons:
+                if not poly.vertices:
+                    continue
+                cx = sum(v[0] for v in poly.vertices) / float(len(poly.vertices))
+                cy = sum(v[1] for v in poly.vertices) / float(len(poly.vertices))
+                depth = sum(1 for q in kernel.polygons if q.vertices and _pip(cx, cy, q.vertices))
+                if depth > max_replayed_plies:
+                    max_replayed_plies = depth
+    except Exception as exc:
+        replay_failed = True
+        reasons.append(f"2.5D crease replay failed (fail-closed): {type(exc).__name__}: {exc}")
+    replayed_has_center = any("center" in str(s.label or "").lower() for s in flat_steps)
+    replayed_effective_plies = max_replayed_plies if replayed_has_center else 2 * max_replayed_plies
+    if n_fc > 4 and replayed_effective_plies > effective_plies:
+        effective_plies = replayed_effective_plies
+        required_len = gallivan_min_fold_length_for_plies_m(thickness, effective_plies)
+        thickness_ok = required_len <= available_len
+    if not thickness_ok:
+        reasons.append(
+            f"Paper thickness bend limit exceeded: {nose_fold_count} folds (local max {effective_plies} plies) at "
+            f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
+            f"available nose length {available_len * 1000.0:.1f}mm"
+        )
 
     vertex_merge_tol_m = 5.0e-4
 
@@ -614,7 +657,7 @@ def validate_crease_pattern_physics(
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
 
-    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0)
+    flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0) and (not replay_failed)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
         thickness_limit_ok=thickness_ok,
