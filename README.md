@@ -53,8 +53,6 @@ python -m milcy.cli --iterations 20 --seed 42
 - [学術論文向け検証・妥当性確認・限界開示ガイド](docs/PAPER_VERIFICATION_AND_LIMITATIONS.md)
 - [論文用図表ディレクトリ](docs/figures/)
 - [アーキテクチャ & 開発ロードマップ](docs/ARCHITECTURE_AND_ROADMAP.md)
-- [milcy プロジェクト実践ガイド](docs/MILCY_PROJECT_GUIDE.md)
-- [高校生でもわかる！AI紙飛行機研究所「milcy」完全入門](docs/MILCY_FOR_HIGH_SCHOOL.md)
 - [エージェント運用規約・ガードレール](AGENTS.md)
 
 ## GPU・バッチ高速化
