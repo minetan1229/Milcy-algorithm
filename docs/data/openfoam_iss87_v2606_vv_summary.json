@@ -1,0 +1,303 @@
+{
+  "schema_version": "1.0",
+  "issue": 87,
+  "source_comment_id": 7819920769,
+  "source_comment_url": "https://github.com/minetan1229/Milcy-algorithm/issues/87#issuecomment-7819920769",
+  "provenance": {
+    "git_head": "531055fbb24d0e6c270e143da37ff37bd9c123a7",
+    "openfoam_version": "OpenFOAM-v2606 (2606)",
+    "openfoam_build": "34e226dfe3-20211220",
+    "openfoam_arch": "LSB;label=32;scalar=64",
+    "platform": "Windows MinGW + MS-MPI",
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13700H (14 cores / 20 logical processors)",
+    "ram_bytes": 34090356736,
+    "ram_gib": 31.75,
+    "config_cfd_calibration_modified": false,
+    "commands": {
+      "calibration_21": "tools/calibrate_from_openfoam.py --end-time 250 --thickness-m 0.0008 --workers 3 --turbulence-model kOmegaSSTLM --surface-refinement-level 6 --no-write-config",
+      "vv_suite": "tools/run_openfoam_vv_suite.py --np 8 --end-time 250 --pimple-end-time 0.25 --pimple-max-co 5.0 --no-write-config"
+    }
+  },
+  "calibration_21_comparison": {
+    "v1912_baseline": {
+      "completed": 21,
+      "total": 21,
+      "mesh_ok": 0,
+      "max_skewness_range": [
+        1.847,
+        3.5433
+      ],
+      "yplus_avg_range": [
+        0.8638,
+        2.1542
+      ],
+      "yplus_avg_mean": 1.381,
+      "yplus_max_range": [
+        24.2206,
+        36.935
+      ],
+      "cl_rmse": 0.01427,
+      "cd_rmse": 0.00454,
+      "cm_rmse": 0.00453,
+      "loao_cv_cl_rmse": 0.01439,
+      "loao_cv_cd_rmse": 0.00496,
+      "loao_cv_cm_rmse": 0.00494,
+      "loao_cv_ld_spearman_rho": 0.9195,
+      "ld_spearman_rho": 0.9312,
+      "cm_sign_agreement": 0.8571428571428571,
+      "cm_sign_agreement_count": "18/21",
+      "parameters": {
+        "polhamus_kv": 1.203377,
+        "cd0_form_offset": 0.008128,
+        "oswald_efficiency_cap": 0.570589,
+        "x_ac_shift_c": 0.024846
+      }
+    },
+    "v2606_cal21_8layers": {
+      "completed": 21,
+      "total": 21,
+      "mesh_ok": 0,
+      "max_skewness_range": [
+        1.847,
+        3.5433
+      ],
+      "yplus_avg_range": [
+        0.8615,
+        2.1485
+      ],
+      "yplus_avg_mean": 1.3777,
+      "yplus_max_range": [
+        24.2188,
+        36.9337
+      ],
+      "cl_rmse": 0.01441,
+      "cd_rmse": 0.00451,
+      "cm_rmse": 0.00456,
+      "loao_cv_cl_rmse": 0.01453,
+      "loao_cv_cd_rmse": 0.00493,
+      "loao_cv_cm_rmse": 0.00498,
+      "loao_cv_ld_spearman_rho": 0.9234,
+      "ld_spearman_rho": 0.9338,
+      "cm_sign_agreement": 0.8571428571428571,
+      "cm_sign_agreement_count": "18/21",
+      "parameters": {
+        "polhamus_kv": 1.203074,
+        "cd0_form_offset": 0.00819,
+        "oswald_efficiency_cap": 0.571015,
+        "x_ac_shift_c": 0.024824
+      },
+      "delta_vs_v1912": {
+        "polhamus_kv": -0.000302,
+        "cd0_form_offset": 6.2e-05,
+        "oswald_efficiency_cap": 0.000426,
+        "x_ac_shift_c": -2.1e-05
+      }
+    },
+    "v2606_after_low_ar_12layers_refit": {
+      "completed": 21,
+      "total": 21,
+      "cl_rmse": 0.01444,
+      "cd_rmse": 0.00433,
+      "cm_rmse": 0.00454,
+      "loao_cv_cl_rmse": 0.01456,
+      "loao_cv_cd_rmse": 0.00473,
+      "loao_cv_cm_rmse": 0.00495,
+      "loao_cv_ld_spearman_rho": 0.8792,
+      "ld_spearman_rho": 0.9026,
+      "cm_sign_agreement": 0.8571428571428571,
+      "cm_sign_agreement_count": "18/21",
+      "parameters": {
+        "polhamus_kv": 1.200968,
+        "cd0_form_offset": 0.008602,
+        "oswald_efficiency_cap": 0.572343,
+        "x_ac_shift_c": 0.024176
+      },
+      "delta_vs_v1912": {
+        "polhamus_kv": -0.002409,
+        "cd0_form_offset": 0.000475,
+        "oswald_efficiency_cap": 0.001753,
+        "x_ac_shift_c": -0.00067
+      }
+    }
+  },
+  "vv_suite_v2606": {
+    "asme_gci": {
+      "design": "cal_balanced_ballast12",
+      "alpha_deg": 6.0,
+      "speed_ms": 8.0,
+      "r32": 1.9198,
+      "r21": 1.9164,
+      "grids": [
+        {
+          "name": "grid_coarse_asme",
+          "cells": 60981,
+          "yplus_avg": 25.263,
+          "yplus_max": 46.179,
+          "cl": 0.159438,
+          "cd": 0.022029,
+          "cm": -0.004825
+        },
+        {
+          "name": "grid_medium_asme",
+          "cells": 431492,
+          "yplus_avg": 1.539,
+          "yplus_max": 28.625,
+          "cl": 0.158247,
+          "cd": 0.029885,
+          "cm": 0.000479
+        },
+        {
+          "name": "grid_fine_asme",
+          "cells": 3036723,
+          "yplus_avg": 1.374,
+          "yplus_max": 16.375,
+          "cl": 0.160045,
+          "cd": 0.030464,
+          "cm": -0.000325
+        }
+      ],
+      "gci_fine": {
+        "cl": {
+          "gci_pct": 1.2611,
+          "convergence": "oscillatory",
+          "fs": 3.0,
+          "e21_rel_pct": 1.1234,
+          "extrapolated": 0.160718
+        },
+        "cd": {
+          "gci_pct": 0.1903,
+          "convergence": "monotonic",
+          "p_obs": 3.9986,
+          "fs": 1.25,
+          "e21_rel_pct": 1.8991,
+          "extrapolated": 0.03051
+        },
+        "cm": {
+          "gci_pct": 277.5767,
+          "convergence": "oscillatory",
+          "fs": 3.0,
+          "e21_abs": 0.000804,
+          "note": "near zero-crossing (Cm ~ -0.00033)"
+        }
+      }
+    },
+    "yplus_refined": {
+      "case": "grid_yplus_refined",
+      "n_layers": 14,
+      "surf_levels": [
+        6,
+        7
+      ],
+      "cells": 1343400,
+      "max_skewness": 2.0533,
+      "mesh_ok": false,
+      "yplus_min": 0.0218,
+      "yplus_avg": 1.9529,
+      "yplus_max": 20.2219,
+      "cl": 0.156739,
+      "cd": 0.03,
+      "cm": 0.001274,
+      "converged": 1.0
+    },
+    "pimple_vs_steady_a12": {
+      "design": "cal_balanced_ballast12",
+      "alpha_deg": 12.0,
+      "speed_ms": 8.0,
+      "cells": 383876,
+      "steady": {
+        "case": "a12_steady_vv",
+        "solver": "simpleFoam",
+        "end_time": 250,
+        "cl": 0.370696,
+        "cd": 0.092787,
+        "cm": -0.006717,
+        "yplus_avg": 1.6689,
+        "yplus_max": 28.4747
+      },
+      "unsteady": {
+        "case": "a12_pimple_unsteady",
+        "solver": "pimpleFoam",
+        "end_time_s": 0.25,
+        "max_co": 5.0,
+        "n_samples": 438,
+        "cl": 0.372213,
+        "cd": 0.093146,
+        "cm": -0.006975,
+        "cl_tail_std": 7.51e-06,
+        "cd_tail_std": 1.67e-06
+      },
+      "delta_pimple_minus_steady": {
+        "cl": 0.001517,
+        "cl_pct": 0.41,
+        "cd": 0.000359,
+        "cd_pct": 0.39,
+        "cm": -0.000258
+      }
+    },
+    "low_ar_12layers": [
+      {
+        "design": "cal_low_ar_dart_070",
+        "speed_ms": 6.0,
+        "alpha_deg": 4.0,
+        "cl": 0.0833,
+        "cd": 0.0223,
+        "cm": 0.0054,
+        "converged": true
+      },
+      {
+        "design": "cal_low_ar_dart_070",
+        "speed_ms": 8.0,
+        "alpha_deg": 8.0,
+        "cl": 0.1901,
+        "cd": 0.0429,
+        "cm": 0.0083,
+        "converged": true
+      },
+      {
+        "design": "cal_low_ar_dart_070",
+        "speed_ms": 10.0,
+        "alpha_deg": 4.0,
+        "cl": 0.0812,
+        "cd": 0.0201,
+        "cm": 0.0062,
+        "converged": true
+      },
+      {
+        "design": "cal_low_ar_dart_080",
+        "speed_ms": 6.0,
+        "alpha_deg": 4.0,
+        "cl": 0.0851,
+        "cd": 0.0226,
+        "cm": 0.0016,
+        "converged": true
+      },
+      {
+        "design": "cal_low_ar_dart_080",
+        "speed_ms": 8.0,
+        "alpha_deg": 8.0,
+        "cl": 0.1997,
+        "cd": 0.045,
+        "cm": -0.0021,
+        "converged": true
+      },
+      {
+        "design": "cal_low_ar_dart_080",
+        "speed_ms": 10.0,
+        "alpha_deg": 4.0,
+        "cl": 0.0852,
+        "cd": 0.0204,
+        "cm": 0.0018,
+        "converged": true
+      }
+    ]
+  },
+  "zenodo_archive_package": {
+    "local_path": "output/iss87_v2606_vv/milcy_iss87_cfd_archive_v2606.zip",
+    "file_count": 545,
+    "compressed_bytes": 4067822,
+    "compressed_mib": 3.88,
+    "uncompressed_bytes": 28725562,
+    "sha256": "96c736d3339029eed30b2c50c1ce2c7a9756146416823eaeec742ecbf98c4990",
+    "status": "packaged_locally_pending_zenodo_upload_doi"
+  }
+}
