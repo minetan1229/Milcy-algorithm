@@ -230,3 +230,11 @@ def test_iss175_cli_run_pipeline_defaults_to_strict_v2_c1_profile(tmp_path) -> N
     )
     assert summary["config_snapshot"]["strict_v2"] is True
     assert summary["config_snapshot"]["allow_4valent_gusset"] is True
+def test_iss175_strict_v2_default_config_passes_tier0_both_profiles() -> None:
+    """ParametricOrigamiConfig.strict_v2_default() must pass Tier 0 under both strict_v2 profiles."""
+    cfg = ParametricOrigamiConfig.strict_v2_default()
+    for allow_gusset in (False, True):
+        ad = OrigamiAdapter(strict_v2=True, allow_4valent_gusset=allow_gusset)
+        cand = ad.compile_candidate(cfg, candidate_id=f"strict_v2_default_{allow_gusset}", include_macro=False)
+        ok, reasons = ad.validate_tier0(cand)
+        assert ok is True, f"strict_v2_default failed for allow_4valent_gusset={allow_gusset}: {reasons}"

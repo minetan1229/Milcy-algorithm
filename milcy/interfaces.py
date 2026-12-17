@@ -370,6 +370,23 @@ class ParametricOrigamiConfig:
             grain_angle_deg=float(data.get("grain_angle_deg", 0.0)),
         )
 
+    @classmethod
+    def strict_v2_default(cls) -> "ParametricOrigamiConfig":
+        """Return a baseline configuration guaranteed to pass Tier 0 under strict_v2.
+
+        Unlike ``ParametricOrigamiConfig()`` (kept unchanged for legacy tests where
+        4-deg elevons with winglets create a <5 deg sliver gusset sector), this
+        helper zeroes elevon deflections so it passes Tier 0 under both
+        ``allow_4valent_gusset=False`` and ``allow_4valent_gusset=True``.
+        """
+        return cls(
+            wing=ParametricWingSpec(
+                elevon_left_deg=0.0,
+                elevon_right_deg=0.0,
+                has_winglet=True,
+            )
+        )
+
 
 # ============================================================================
 # 5. MCTS & SEARCH CANDIDATE
