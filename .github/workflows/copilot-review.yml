@@ -8,6 +8,10 @@ on:
 permissions:
   pull-requests: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   request-copilot-review:
     name: Request GitHub Copilot Review
