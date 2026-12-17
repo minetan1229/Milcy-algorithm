@@ -66,3 +66,5 @@ python -m milcy.cli --iterations 20 --seed 42
 pip install -e ".[gpu]"
 python -m milcy.cli --device cuda --batch-size 32 --iterations 200
 ```
+
+<!-- coderabbit verification check -->
