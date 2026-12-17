@@ -121,7 +121,7 @@ def _make_archive() -> MAPElitesGridArchive:
     return MAPElitesGridArchive(bins=ARCHIVE_BINS, ranges=ARCHIVE_RANGES)
 
 
-def _get_git_commit() -> tuple[str, bool]:
+def _get_git_commit() -> str:
     from tools._common import get_git_commit
     return get_git_commit()
 

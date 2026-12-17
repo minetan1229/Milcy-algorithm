@@ -4,37 +4,42 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def get_git_commit(repo_root: Optional[Path] = None) -> Tuple[str, bool]:
+def get_git_commit(repo_root: Optional[Path] = None) -> str:
     root = repo_root or _DEFAULT_REPO_ROOT
     try:
-        commit = subprocess.check_output(
+        out = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=root,
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        dirty = bool(
-            subprocess.check_output(
-                ["git", "status", "--porcelain"],
-                cwd=root,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            ).strip()
-        )
-        return commit, dirty
+        return out or "unknown"
     except Exception:
-        return "unknown", False
+        return "unknown"
 
 
-def git_head(repo_root: Optional[Path] = None) -> Tuple[str, bool]:
+def get_git_dirty(repo_root: Optional[Path] = None) -> bool:
+    root = repo_root or _DEFAULT_REPO_ROOT
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return bool(out)
+    except Exception:
+        return True
+
+
+def git_head(repo_root: Optional[Path] = None) -> str:
     return get_git_commit(repo_root)
 
 
 def git_meta(repo_root: Optional[Path] = None) -> Dict[str, object]:
-    commit, dirty = get_git_commit(repo_root)
-    return {"git_commit": commit, "git_dirty": dirty}
+    return {"git_commit": get_git_commit(repo_root), "git_dirty": get_git_dirty(repo_root)}

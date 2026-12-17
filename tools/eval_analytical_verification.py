@@ -21,7 +21,7 @@ from milcy.aero.vlm import VLMPolar
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _git_head() -> tuple[str, bool]:
+def _git_head() -> str:
     from tools._common import git_head
     return git_head()
 

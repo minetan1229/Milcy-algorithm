@@ -70,7 +70,7 @@ def _get_memory_gb() -> float:
         return 0.0
 
 
-def _get_git_commit() -> tuple[str, bool]:
+def _get_git_commit() -> str:
     from tools._common import get_git_commit
     return get_git_commit()
 
