@@ -176,39 +176,56 @@ def _segment_intersection_2d(
     return False, (0.0, 0.0)
 
 
-def validate_crease_pattern_physics(
+_NON_FLAT_3D_PREFIXES = (
+    "wing_l",
+    "wing_r",
+    "winglet_l",
+    "winglet_r",
+    "elevon_l",
+    "elevon_r",
+    "elevon_gusset_l",
+    "elevon_gusset_r",
+)
+_INFINITE_NOSE_LABELS = frozenset((
+    "nose_reinforce_l",
+    "nose_reinforce_r",
+    "nose_tuck_l",
+    "nose_tuck_r",
+))
+_UVSegment = Tuple[Tuple[float, float], Tuple[float, float], int]
+
+
+def _is_intentional_3d_step(st: FoldStep) -> bool:
+    lbl = str(st.label or "").lower()
+    return any(lbl.startswith(pref) for pref in _NON_FLAT_3D_PREFIXES)
+
+
+def _uv_mv_sense(st: FoldStep, left_partner_map: dict[str, FoldStep]) -> int:
+    lbl = str(st.label or "")
+    if lbl.endswith("_r") and st.group:
+        left_s = left_partner_map.get(lbl[:-2] + "_l")
+        if left_s is not None and abs(st.fold_angle_deg + left_s.fold_angle_deg) <= 1.0e-3:
+            return 1 if left_s.mountain else -1
+    return 1 if st.mountain else -1
+
+
+def _compute_gallivan_ply_requirement(
     steps: Sequence[FoldStep],
-    paper_gsm: float = 80.0,
-    nose_fold_count: int = 4,
-    nose_length_ratio: float = 0.28,
-    actual_nose_length_m: Optional[float] = None,
-) -> FoldabilityAuditResult:
-    """Audit a fold sequence for physical paper-thickness bend limits and flat-foldability."""
-    reasons: List[str] = []
-    try:
-        thickness = paper_thickness_m(paper_gsm)
-    except ValueError as exc:
-        return FoldabilityAuditResult(
-            flat_foldable_ok=False,
-            thickness_limit_ok=False,
-            kawasaki_max_error_deg=180.0,
-            maekawa_violations=0,
-            required_length_m=float("inf"),
-            available_length_m=0.0,
-            reasons=(str(exc),),
-        )
+    thickness: float,
+    nose_fold_count: int,
+    nose_length_ratio: float,
+    actual_nose_length_m: Optional[float],
+) -> Tuple[float, float, int, int]:
     n_fc = int(nose_fold_count)
     if actual_nose_length_m is not None and math.isfinite(float(actual_nose_length_m)):
         available_len = max(1.0e-4, float(actual_nose_length_m))
     else:
-        # Respect layout.py eff_nose_v >= 0.6465 clamp so nose_length_ratio cannot fabricate phantom space
         available_len = max(1.0e-4, min(float(nose_length_ratio), 1.0 - 0.6465) * SHEET_LENGTH_M)
     max_replayed_plies = 1 << max(0, min(n_fc, 4)) if n_fc <= 4 else 0
     if n_fc <= 4:
         effective_plies = 1 << max(0, n_fc)
         required_len = gallivan_min_fold_length_m(thickness, n_fc)
     else:
-        # Nose-tip reinforce folds the 8-ply-per-side tip stack (+8) and tuck adds a 4-ply flap (+4)
         extra_nose_plies = sum(
             8 if str(s.label or "").startswith("nose_reinforce") else 4
             for s in steps
@@ -218,44 +235,18 @@ def validate_crease_pattern_physics(
         )
         effective_plies = 16 + (extra_nose_plies if extra_nose_plies > 0 else 8 * (n_fc - 4))
         required_len = gallivan_min_fold_length_for_plies_m(thickness, effective_plies)
-    thickness_ok = required_len <= available_len
+    return available_len, required_len, effective_plies, max_replayed_plies
 
-    _NON_FLAT_3D_PREFIXES = ("wing_l", "wing_r", "winglet_l", "winglet_r", "elevon_l", "elevon_r", "elevon_gusset_l", "elevon_gusset_r")
-    _INFINITE_NOSE_LABELS = frozenset((
-        "nose_reinforce_l", "nose_reinforce_r",
-        "nose_tuck_l", "nose_tuck_r",
-    ))
 
-    def _is_intentional_3d_step(st: FoldStep) -> bool:
-        lbl = str(st.label or "").lower()
-        return any(lbl.startswith(pref) for pref in _NON_FLAT_3D_PREFIXES)
-
+def _validate_fold_step_values(steps: Sequence[FoldStep]) -> Optional[str]:
     for st in steps:
         vals_to_check: List[object] = [getattr(st, "fold_angle_deg", None)]
         cl = getattr(st, "crease_line", None)
         if not isinstance(cl, (tuple, list)) or len(cl) != 2:
-            reasons.append(f"Invalid crease_line structure at step {getattr(st, 'step_index', '?')}")
-            return FoldabilityAuditResult(
-                flat_foldable_ok=False,
-                thickness_limit_ok=thickness_ok,
-                kawasaki_max_error_deg=180.0,
-                maekawa_violations=1,
-                required_length_m=required_len,
-                available_length_m=available_len,
-                reasons=tuple(reasons),
-            )
+            return f"Invalid crease_line structure at step {getattr(st, 'step_index', '?')}"
         for pt in cl:
             if not isinstance(pt, (tuple, list)) or len(pt) != 2:
-                reasons.append(f"Invalid crease_line endpoint at step {getattr(st, 'step_index', '?')}")
-                return FoldabilityAuditResult(
-                    flat_foldable_ok=False,
-                    thickness_limit_ok=thickness_ok,
-                    kawasaki_max_error_deg=180.0,
-                    maekawa_violations=1,
-                    required_length_m=required_len,
-                    available_length_m=available_len,
-                    reasons=tuple(reasons),
-                )
+                return f"Invalid crease_line endpoint at step {getattr(st, 'step_index', '?')}"
             vals_to_check.extend((pt[0], pt[1]))
         for v_chk in vals_to_check:
             bad_val = v_chk is None or isinstance(v_chk, (bool, np.bool_))
@@ -265,76 +256,37 @@ def validate_crease_pattern_physics(
                 except (TypeError, ValueError):
                     bad_val = True
             if bad_val:
-                reasons.append(f"Non-finite or bool fold step value {v_chk!r} at step {getattr(st, 'step_index', '?')}")
-                return FoldabilityAuditResult(
-                    flat_foldable_ok=False,
-                    thickness_limit_ok=thickness_ok,
-                    kawasaki_max_error_deg=180.0,
-                    maekawa_violations=1,
-                    required_length_m=required_len,
-                    available_length_m=available_len,
-                    reasons=tuple(reasons),
-                )
+                return f"Non-finite or bool fold step value {v_chk!r} at step {getattr(st, 'step_index', '?')}"
+    return None
 
-    # Defect 4: Audit all near-flat steps (>= 135 deg) excluding intentional 3D wing/winglet/elevon folds,
-    # and separately check degree-1/degree-3 tearing topologies across all non-3D steps (> 1 deg).
-    flat_steps = [
-        s for s in steps
-        if abs(s.fold_angle_deg) >= 135.0 and not _is_intentional_3d_step(s)
-    ]
-    non_flat_non_3d_steps = [
-        s for s in steps
-        if 1.0 < abs(s.fold_angle_deg) < 135.0 and not _is_intentional_3d_step(s)
-    ]
 
-    # Defect 1: Separate 3D right-hand mirror sign (up=False on *_r bilateral steps) from true UV M/V polarity.
-    left_partner_map: dict[str, FoldStep] = {
-        str(s.label): s for s in flat_steps if str(s.label or "").endswith("_l")
-    }
+def _point_in_polygon_2d(px: float, py: float, verts: Sequence[Tuple[float, float]]) -> bool:
+    inside = False
+    nv = len(verts)
+    for idx_v in range(nv):
+        x1, y1 = verts[idx_v]
+        x2, y2 = verts[(idx_v + 1) % nv]
+        if ((y1 > py) != (y2 > py)) and (px < (x2 - x1) * (py - y1) / (y2 - y1 + 1.0e-30) + x1):
+            inside = not inside
+    return inside
 
-    def _uv_mv_sense(st: FoldStep) -> int:
-        lbl = str(st.label or "")
-        if lbl.endswith("_r") and st.group:
-            left_s = left_partner_map.get(lbl[:-2] + "_l")
-            if left_s is not None and abs(st.fold_angle_deg + left_s.fold_angle_deg) <= 1.0e-3:
-                return 1 if left_s.mountain else -1
-        return 1 if st.mountain else -1
 
-    # Find nose_lock intersection along body centerline so folded-over tip flips M/V polarity physically
-    nose_lock_v: Optional[float] = None
-    for s in flat_steps:
-        if str(s.label or "") in ("nose_lock_l", "nose_lock_r"):
-            nose_lock_v = float(s.crease_line[0][1])
-            break
-
-    raw_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
-    finite_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
-    for s in flat_steps:
-        lbl = str(s.label or "")
-        p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
-        p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
-        sense = _uv_mv_sense(s)
-        if lbl == "body" and nose_lock_v is not None and 0.0 < nose_lock_v < 1.0:
-            vm = nose_lock_v * SHEET_LENGTH_M
-            pm = (p0[0], vm)
-            raw_uv_segments.append((p0, pm, sense))
-            raw_uv_segments.append((pm, p1, -sense))
-            continue
-        seg = (p0, p1, sense)
-        if lbl not in _INFINITE_NOSE_LABELS:
-            raw_uv_segments.append(seg)
-            # Defect 2: Check ALL finite steps (including group-tagged steps) for isolated degree-1 dead-end slits,
-            # excluding compiled nose_lock_l/r defining stubs whose cutting span is governed by the 2.5D replay.
-            if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
-                finite_uv_segments.append(seg)
-    replayed_uv_segments: List[Tuple[Tuple[float, float], Tuple[float, float], int]] = []
-    replay_failed = False
-
-    # Replay sequential flat folds in 2.5D kernel to recover reflected UV crease lines on multi-ply layers.
-    # Restrict each step to polygons overlapping the finite crease segment so unilateral folds
-    # (e.g. left-only corner/collar folds) do not cut unrelated opposite-side layers.
+def _replay_flat_fold_uv_segments(
+    flat_steps: Sequence[FoldStep],
+    left_partner_map: dict[str, FoldStep],
+    initial_max_plies: int,
+) -> Tuple[List[_UVSegment], int, bool, Optional[str]]:
+    replayed_uv_segments: List[_UVSegment] = []
+    max_replayed_plies = initial_max_plies
     try:
-        from milcy.origami.kernel_25d import FoldedPolygon2D, Sequential2DOrigamiKernel, _matmul3, _matvec3, identity3, make_reflection_matrix
+        from milcy.origami.kernel_25d import (
+            FoldedPolygon2D,
+            Sequential2DOrigamiKernel,
+            _matmul3,
+            _matvec3,
+            identity3,
+            make_reflection_matrix,
+        )
 
         kernel = Sequential2DOrigamiKernel()
         id3 = identity3()
@@ -346,11 +298,10 @@ def validate_crease_pattern_physics(
             seg_len_uv = math.hypot(du, dv)
             if seg_len_uv < 1.0e-9:
                 continue
-            step_sense = _uv_mv_sense(s)
+            step_sense = _uv_mv_sense(s, left_partner_map)
             is_inf_nose = str(s.label or "") in _INFINITE_NOSE_LABELS
             seg_u_lo, seg_u_hi = min(u0, u1) - 1.0e-4, max(u0, u1) + 1.0e-4
             seg_v_lo, seg_v_hi = min(v0, v1) - 1.0e-4, max(v0, v1) + 1.0e-4
-            # Check all reflected layers (including even-bounce face_up=True layers) whose cut overlaps this segment
             work_u0, work_v0, work_du, work_dv = u0, v0, du, dv
             if is_inf_nose:
                 lbl_s = str(s.label or "")
@@ -390,7 +341,6 @@ def validate_crease_pattern_physics(
                 cu1, cv1 = cut_seg[1]
                 if max(cu0, cu1) < seg_u_lo or min(cu0, cu1) > seg_u_hi or max(cv0, cv1) < seg_v_lo or min(cv0, cv1) > seg_v_hi:
                     continue
-                # Clip cut_seg onto [0, 1] parameter interval of the finite crease segment
                 t0 = ((cu0 - u0) * du + (cv0 - v0) * dv) / (seg_len_uv * seg_len_uv)
                 t1 = ((cu1 - u0) * du + (cv1 - v0) * dv) / (seg_len_uv * seg_len_uv)
                 ta, tb = max(0.0, min(t0, t1)), min(1.0, max(t0, t1))
@@ -404,7 +354,6 @@ def validate_crease_pattern_physics(
                 mp1 = (uv1[0] * SHEET_WIDTH_M, uv1[1] * SHEET_LENGTH_M)
                 if math.hypot(mp1[0] - mp0[0], mp1[1] - mp0[1]) <= 1.0e-5:
                     continue
-                # On a flipped layer (face_up=False), mountain/valley sense reverses in flat UV space
                 eff_sense = step_sense if poly.face_up else -step_sense
                 raw_p0 = (u0 * SHEET_WIDTH_M, v0 * SHEET_LENGTH_M)
                 raw_p1 = (u1 * SHEET_WIDTH_M, v1 * SHEET_LENGTH_M)
@@ -413,8 +362,6 @@ def validate_crease_pattern_physics(
                     or min(math.hypot(mp1[0] - raw_p0[0], mp1[1] - raw_p0[1]), math.hypot(mp1[0] - raw_p1[0], mp1[1] - raw_p1[1])) > 2.0e-3
                 ):
                     replayed_uv_segments.append((mp0, mp1, eff_sense))
-            # Advance 2.5D kernel: symmetric crease-and-open folds (set_group_pair) split in place
-            # so subsequent left/right bilateral nose folds do not miss the left half.
             if s.set_group_pair is not None:
                 split_polys: List[FoldedPolygon2D] = []
                 for poly in kernel.polygons:
@@ -484,108 +431,93 @@ def validate_crease_pattern_physics(
                     kernel.next_fid += 1
                 kernel.polygons = next_polys
         if kernel.polygons:
-            def _pip(px: float, py: float, verts: Sequence[Tuple[float, float]]) -> bool:
-                inside = False
-                nv = len(verts)
-                for idx_v in range(nv):
-                    x1, y1 = verts[idx_v]
-                    x2, y2 = verts[(idx_v + 1) % nv]
-                    if ((y1 > py) != (y2 > py)) and (px < (x2 - x1) * (py - y1) / (y2 - y1 + 1.0e-30) + x1):
-                        inside = not inside
-                return inside
             for poly in kernel.polygons:
                 if not poly.vertices:
                     continue
                 cx = sum(v[0] for v in poly.vertices) / float(len(poly.vertices))
                 cy = sum(v[1] for v in poly.vertices) / float(len(poly.vertices))
-                depth = sum(1 for q in kernel.polygons if q.vertices and _pip(cx, cy, q.vertices))
+                depth = sum(1 for q in kernel.polygons if q.vertices and _point_in_polygon_2d(cx, cy, q.vertices))
                 if depth > max_replayed_plies:
                     max_replayed_plies = depth
     except Exception as exc:
-        replay_failed = True
-        reasons.append(f"2.5D crease replay failed (fail-closed): {type(exc).__name__}: {exc}")
-    replayed_has_center = any("center" in str(s.label or "").lower() for s in flat_steps)
-    replayed_effective_plies = max_replayed_plies if replayed_has_center else 2 * max_replayed_plies
-    if n_fc > 4 and replayed_effective_plies > effective_plies:
-        effective_plies = replayed_effective_plies
-        required_len = gallivan_min_fold_length_for_plies_m(thickness, effective_plies)
-        thickness_ok = required_len <= available_len
-    if not thickness_ok:
-        reasons.append(
-            f"Paper thickness bend limit exceeded: {nose_fold_count} folds (local max {effective_plies} plies) at "
-            f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
-            f"available nose length {available_len * 1000.0:.1f}mm"
-        )
+        return replayed_uv_segments, max_replayed_plies, True, f"2.5D crease replay failed (fail-closed): {type(exc).__name__}: {exc}"
+    return replayed_uv_segments, max_replayed_plies, False, None
 
+
+def _collect_vertex_clusters(
+    segs: Sequence[_UVSegment],
+    vertex_merge_tol_m: float = 5.0e-4,
+) -> List[Tuple[Tuple[float, float], List[Tuple[float, int]]]]:
+    clusters: List[Tuple[Tuple[float, float], List[Tuple[float, int]]]] = []
+    for i in range(len(segs)):
+        p0, p1, sense_i = segs[i]
+        for j in range(i + 1, len(segs)):
+            q0, q1, sense_j = segs[j]
+            hit, pt = _segment_intersection_2d(p0, p1, q0, q1)
+            if not hit:
+                continue
+            bmargin = 1.0e-4
+            if not (bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin):
+                continue
+            best_idx = -1
+            best_dist = vertex_merge_tol_m
+            for idx, (anchor, _) in enumerate(clusters):
+                dist = math.hypot(pt[0] - anchor[0], pt[1] - anchor[1])
+                if dist <= best_dist:
+                    best_dist = dist
+                    best_idx = idx
+            if best_idx >= 0:
+                rays = clusters[best_idx][1]
+            else:
+                rays = []
+                clusters.append((pt, rays))
+            seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
+            for end_pt, sense, seg_len in (
+                (p0, sense_i, seg_len_i),
+                (p1, sense_i, seg_len_i),
+                (q0, sense_j, seg_len_j),
+                (q1, sense_j, seg_len_j),
+            ):
+                if math.hypot(end_pt[0] - pt[0], end_pt[1] - pt[1]) <= 1.0e-5 * max(seg_len, 1.0):
+                    continue
+                ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
+                if not any(abs(((ang - a + 180.0) % 360.0) - 180.0) < 0.5 for a, _ in rays):
+                    rays.append((ang, sense))
+    return clusters
+
+
+def _audit_crease_vertex_topology(
+    flat_steps: Sequence[FoldStep],
+    non_flat_non_3d_steps: Sequence[FoldStep],
+    raw_uv_segments: Sequence[_UVSegment],
+    finite_uv_segments: Sequence[_UVSegment],
+    replayed_uv_segments: Sequence[_UVSegment],
+    reasons: List[str],
+) -> Tuple[float, int]:
     vertex_merge_tol_m = 5.0e-4
-
-    def _collect_vertex_clusters(
-        segs: Sequence[Tuple[Tuple[float, float], Tuple[float, float], int]],
-    ) -> List[Tuple[Tuple[float, float], List[Tuple[float, int]]]]:
-        clusters: List[Tuple[Tuple[float, float], List[Tuple[float, int]]]] = []
-        for i in range(len(segs)):
-            p0, p1, sense_i = segs[i]
-            for j in range(i + 1, len(segs)):
-                q0, q1, sense_j = segs[j]
-                hit, pt = _segment_intersection_2d(p0, p1, q0, q1)
-                if not hit:
-                    continue
-                bmargin = 1.0e-4
-                if not (bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin):
-                    continue
-                best_idx = -1
-                best_dist = vertex_merge_tol_m
-                for idx, (anchor, _) in enumerate(clusters):
-                    dist = math.hypot(pt[0] - anchor[0], pt[1] - anchor[1])
-                    if dist <= best_dist:
-                        best_dist = dist
-                        best_idx = idx
-                if best_idx >= 0:
-                    rays = clusters[best_idx][1]
-                else:
-                    rays = []
-                    clusters.append((pt, rays))
-                seg_len_i = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-                seg_len_j = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
-                for end_pt, sense, seg_len in (
-                    (p0, sense_i, seg_len_i),
-                    (p1, sense_i, seg_len_i),
-                    (q0, sense_j, seg_len_j),
-                    (q1, sense_j, seg_len_j),
-                ):
-                    if math.hypot(end_pt[0] - pt[0], end_pt[1] - pt[1]) <= 1.0e-5 * max(seg_len, 1.0):
-                        continue
-                    ang = math.degrees(math.atan2(end_pt[1] - pt[1], end_pt[0] - pt[0])) % 360.0
-                    if not any(abs(((ang - a + 180.0) % 360.0) - 180.0) < 0.5 for a, _ in rays):
-                        rays.append((ang, sense))
-        return clusters
-
-    # For a sequential ungrouped 2-fold quarter-fold where a single crease crosses an earlier fold,
-    # put 2.5D-replayed reflected segments before raw segments so the physically sign-flipped half wins (ISS-101).
-    # Otherwise check both raw_uv_segments and raw_uv_segments + replayed_uv_segments so explicit multi-step
-    # Maekawa violations and corrupted fc=5/6 nose creases are never masked (ISS-102).
     if not any(bool(s.group) for s in flat_steps) and replayed_uv_segments and len(flat_steps) == 2:
-        uv_segments = replayed_uv_segments + raw_uv_segments
-        vertex_clusters = _collect_vertex_clusters(uv_segments)
-        for anchor, rays in _collect_vertex_clusters(raw_uv_segments):
+        uv_segments = list(replayed_uv_segments) + list(raw_uv_segments)
+        vertex_clusters = _collect_vertex_clusters(uv_segments, vertex_merge_tol_m)
+        for anchor, rays in _collect_vertex_clusters(raw_uv_segments, vertex_merge_tol_m):
             if len(rays) < 4 or len(rays) % 2 != 0:
                 if not (len(rays) == 2 and abs(((rays[1][0] - rays[0][0]) % 360.0) - 180.0) <= 1.5):
                     vertex_clusters.append((anchor, rays))
     else:
-        uv_segments = raw_uv_segments + replayed_uv_segments
-        combined_clusters = _collect_vertex_clusters(uv_segments)
+        uv_segments = list(raw_uv_segments) + list(replayed_uv_segments)
+        combined_clusters = _collect_vertex_clusters(uv_segments, vertex_merge_tol_m)
         vertex_clusters = list(combined_clusters)
         if len(uv_segments) > len(raw_uv_segments):
-            for anchor, rays in _collect_vertex_clusters(raw_uv_segments):
-                # Keep raw-only clusters unless 2.5D replay completed a higher-degree vertex at the same anchor
+            for anchor, rays in _collect_vertex_clusters(raw_uv_segments, vertex_merge_tol_m):
                 superseded = any(
                     math.hypot(anchor[0] - ca[0], anchor[1] - ca[1]) <= vertex_merge_tol_m and len(cr) > len(rays)
                     for ca, cr in combined_clusters
                 )
                 if not superseded:
                     vertex_clusters.append((anchor, rays))
-    # Unconditionally catch isolated slits and degree-1 interior dead-end endpoints
+
     bmargin = 1.0e-4
+
     def _is_in(pt: Tuple[float, float]) -> bool:
         return bmargin < pt[0] < SHEET_WIDTH_M - bmargin and bmargin < pt[1] < SHEET_LENGTH_M - bmargin
 
@@ -599,7 +531,7 @@ def validate_crease_pattern_physics(
                 ang = math.degrees(math.atan2(other[1] - ep[1], other[0] - ep[0])) % 360.0
                 vertex_clusters.append((ep, [(ang, sense_i)]))
     if non_flat_non_3d_steps:
-        nf_segs = [
+        nf_segs: List[_UVSegment] = [
             (
                 (st.crease_line[0][0] * SHEET_WIDTH_M, st.crease_line[0][1] * SHEET_LENGTH_M),
                 (st.crease_line[1][0] * SHEET_WIDTH_M, st.crease_line[1][1] * SHEET_LENGTH_M),
@@ -607,7 +539,7 @@ def validate_crease_pattern_physics(
             )
             for st in non_flat_non_3d_steps
         ]
-        nf_clusters = _collect_vertex_clusters(nf_segs)
+        nf_clusters = _collect_vertex_clusters(nf_segs, vertex_merge_tol_m)
         nf_anchors = [anc for anc, _ in nf_clusters]
         for anc, rays in nf_clusters:
             if len(rays) == 3:
@@ -626,7 +558,6 @@ def validate_crease_pattern_physics(
         if not rays:
             continue
         rays.sort(key=lambda item: item[0])
-        # Two collinear opposite rays (180 deg apart) represent a straight crease, not a vertex.
         if len(rays) == 2:
             sep = (rays[1][0] - rays[0][0]) % 360.0
             if abs(sep - 180.0) <= 1.5:
@@ -656,7 +587,111 @@ def validate_crease_pattern_physics(
         if not m_ok:
             maekawa_violations += 1
             reasons.append(f"Maekawa theorem violation at vertex {vlabel}: |M - V| != 2")
+    return max_kawasaki_err, maekawa_violations
 
+
+def validate_crease_pattern_physics(
+    steps: Sequence[FoldStep],
+    paper_gsm: float = 80.0,
+    nose_fold_count: int = 4,
+    nose_length_ratio: float = 0.28,
+    actual_nose_length_m: Optional[float] = None,
+) -> FoldabilityAuditResult:
+    """Audit a fold sequence for physical paper-thickness bend limits and flat-foldability."""
+    reasons: List[str] = []
+    try:
+        thickness = paper_thickness_m(paper_gsm)
+    except ValueError as exc:
+        return FoldabilityAuditResult(
+            flat_foldable_ok=False,
+            thickness_limit_ok=False,
+            kawasaki_max_error_deg=180.0,
+            maekawa_violations=0,
+            required_length_m=float("inf"),
+            available_length_m=0.0,
+            reasons=(str(exc),),
+        )
+    n_fc = int(nose_fold_count)
+    available_len, required_len, effective_plies, max_replayed_plies = _compute_gallivan_ply_requirement(
+        steps, thickness, n_fc, nose_length_ratio, actual_nose_length_m
+    )
+    thickness_ok = required_len <= available_len
+
+    step_err = _validate_fold_step_values(steps)
+    if step_err is not None:
+        reasons.append(step_err)
+        return FoldabilityAuditResult(
+            flat_foldable_ok=False,
+            thickness_limit_ok=thickness_ok,
+            kawasaki_max_error_deg=180.0,
+            maekawa_violations=1,
+            required_length_m=required_len,
+            available_length_m=available_len,
+            reasons=tuple(reasons),
+        )
+
+    flat_steps = [
+        s for s in steps
+        if abs(s.fold_angle_deg) >= 135.0 and not _is_intentional_3d_step(s)
+    ]
+    non_flat_non_3d_steps = [
+        s for s in steps
+        if 1.0 < abs(s.fold_angle_deg) < 135.0 and not _is_intentional_3d_step(s)
+    ]
+    left_partner_map: dict[str, FoldStep] = {
+        str(s.label): s for s in flat_steps if str(s.label or "").endswith("_l")
+    }
+    nose_lock_v: Optional[float] = None
+    for s in flat_steps:
+        if str(s.label or "") in ("nose_lock_l", "nose_lock_r"):
+            nose_lock_v = float(s.crease_line[0][1])
+            break
+
+    raw_uv_segments: List[_UVSegment] = []
+    finite_uv_segments: List[_UVSegment] = []
+    for s in flat_steps:
+        lbl = str(s.label or "")
+        p0 = (s.crease_line[0][0] * SHEET_WIDTH_M, s.crease_line[0][1] * SHEET_LENGTH_M)
+        p1 = (s.crease_line[1][0] * SHEET_WIDTH_M, s.crease_line[1][1] * SHEET_LENGTH_M)
+        sense = _uv_mv_sense(s, left_partner_map)
+        if lbl == "body" and nose_lock_v is not None and 0.0 < nose_lock_v < 1.0:
+            pm = (p0[0], nose_lock_v * SHEET_LENGTH_M)
+            raw_uv_segments.append((p0, pm, sense))
+            raw_uv_segments.append((pm, p1, -sense))
+            continue
+        seg = (p0, p1, sense)
+        if lbl not in _INFINITE_NOSE_LABELS:
+            raw_uv_segments.append(seg)
+            if s.set_group_pair is None and lbl not in ("nose_lock_l", "nose_lock_r"):
+                finite_uv_segments.append(seg)
+
+    replayed_uv_segments, max_replayed_plies, replay_failed, replay_err = _replay_flat_fold_uv_segments(
+        flat_steps, left_partner_map, max_replayed_plies
+    )
+    if replay_err is not None:
+        reasons.append(replay_err)
+
+    replayed_has_center = any("center" in str(s.label or "").lower() for s in flat_steps)
+    replayed_effective_plies = max_replayed_plies if replayed_has_center else 2 * max_replayed_plies
+    if n_fc > 4 and replayed_effective_plies > effective_plies:
+        effective_plies = replayed_effective_plies
+        required_len = gallivan_min_fold_length_for_plies_m(thickness, effective_plies)
+        thickness_ok = required_len <= available_len
+    if not thickness_ok:
+        reasons.append(
+            f"Paper thickness bend limit exceeded: {nose_fold_count} folds (local max {effective_plies} plies) at "
+            f"{paper_gsm:.0f}gsm require {required_len * 1000.0:.1f}mm > "
+            f"available nose length {available_len * 1000.0:.1f}mm"
+        )
+
+    max_kawasaki_err, maekawa_violations = _audit_crease_vertex_topology(
+        flat_steps,
+        non_flat_non_3d_steps,
+        raw_uv_segments,
+        finite_uv_segments,
+        replayed_uv_segments,
+        reasons,
+    )
     flat_ok = (max_kawasaki_err <= 1.5) and (maekawa_violations == 0) and (not replay_failed)
     return FoldabilityAuditResult(
         flat_foldable_ok=flat_ok,
@@ -669,313 +704,304 @@ def validate_crease_pattern_physics(
     )
 
 
+def _u_at_v(seg: Tuple[Tuple[float, float], Tuple[float, float]], v: float, fb: float) -> float:
+    dv = seg[1][1] - seg[0][1]
+    if abs(dv) <= 1.0e-9:
+        return fb
+    t = (v - seg[0][1]) / dv
+    return max(0.0, min(1.0, seg[0][0] + t * (seg[1][0] - seg[0][0])))
+
+
+def _reflect_nose_pair_creases(
+    p: OrigamiLayoutParams,
+    ref_seg_l: Tuple[Tuple[float, float], Tuple[float, float]],
+    ref_seg_r: Tuple[Tuple[float, float], Tuple[float, float]],
+    u_offset: float,
+    v_anchor: float,
+    key_prefix: str,
+    level: int,
+    group_prefix: str,
+    set_group_prefix: str,
+) -> List[Crease]:
+    from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
+
+    m_l = make_reflection_matrix(
+        ref_seg_l[0],
+        (ref_seg_l[1][0] - ref_seg_l[0][0], ref_seg_l[1][1] - ref_seg_l[0][1]),
+        SHEET_WIDTH_M,
+        SHEET_LENGTH_M,
+    )
+    c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
+    base_l = (p.keel_offset_u - u_offset, v_anchor)
+    l_p0 = _clip_uv_point(matvec3(m_l, (base_l[0], base_l[1], 1.0))[:2])
+    l_p1 = _clip_uv_point(matvec3(m_l, (base_l[0] - 0.02 * c_du, base_l[1] - 0.02 * c_dv, 1.0))[:2])
+
+    m_r = make_reflection_matrix(
+        ref_seg_r[0],
+        (ref_seg_r[1][0] - ref_seg_r[0][0], ref_seg_r[1][1] - ref_seg_r[0][1]),
+        SHEET_WIDTH_M,
+        SHEET_LENGTH_M,
+    )
+    cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
+    base_r = (p.keel_offset_u + u_offset, v_anchor)
+    r_p1 = _clip_uv_point(matvec3(m_r, (base_r[0], base_r[1], 1.0))[:2])
+    r_p0 = _clip_uv_point(matvec3(m_r, (base_r[0] - 0.02 * cr_du, base_r[1] - 0.02 * cr_dv, 1.0))[:2])
+    return [
+        Crease(
+            key=f"{key_prefix}_l",
+            p0=l_p0,
+            p1=l_p1,
+            angle_deg=180.0,
+            side=-1,
+            up=True,
+            level=level,
+            groups=(f"{group_prefix}_l",),
+            set_group=f"{set_group_prefix}_l",
+        ),
+        Crease(
+            key=f"{key_prefix}_r",
+            p0=r_p0,
+            p1=r_p1,
+            angle_deg=180.0,
+            side=-1,
+            up=False,
+            level=level,
+            groups=(f"{group_prefix}_r",),
+            set_group=f"{set_group_prefix}_r",
+        ),
+    ]
+
+
+def _build_nose_creases(p: OrigamiLayoutParams) -> List[Crease]:
+    creases: List[Crease] = [
+        Crease(
+            key="body",
+            p0=(p.keel_offset_u, 0.0),
+            p1=(p.keel_offset_u, 1.0),
+            angle_deg=p.body_angle,
+            side=0,
+            up=True,
+            level=0,
+            set_group_pair=("body_l", "body_r"),
+            residual_deg=RESIDUAL_CREASE_DEG,
+        ),
+        Crease(
+            key="corner_l",
+            p0=p.crease_l[0],
+            p1=p.crease_l[1],
+            angle_deg=180.0,
+            side=1,
+            up=True,
+            level=1,
+            groups=("body_l",),
+            set_group="flap_l",
+        ),
+        Crease(
+            key="corner_r",
+            p0=p.crease_r[0],
+            p1=p.crease_r[1],
+            angle_deg=180.0,
+            side=1,
+            up=False,
+            level=1,
+            groups=("body_r",),
+            set_group="flap_r",
+        ),
+        Crease(
+            key="collar_l",
+            p0=p.collar_l[0],
+            p1=p.collar_l[1],
+            angle_deg=180.0,
+            side=1,
+            up=True,
+            level=2,
+            groups=("body_l", "flap_l"),
+            set_group="collar_l",
+        ),
+        Crease(
+            key="collar_r",
+            p0=p.collar_r[0],
+            p1=p.collar_r[1],
+            angle_deg=180.0,
+            side=1,
+            up=False,
+            level=2,
+            groups=("body_r", "flap_r"),
+            set_group="collar_r",
+        ),
+    ]
+    if p.fold_count >= 4:
+        nl_u_l = min(p.keel_offset_u - 0.01, _u_at_v(p.collar_l, p.tip_v, p.keel_offset_u - 0.04))
+        nl_u_r = max(p.keel_offset_u + 0.01, _u_at_v(p.collar_r, p.tip_v, p.keel_offset_u + 0.04))
+        creases.extend([
+            Crease(
+                key="nose_lock_l",
+                p0=(nl_u_l, p.tip_v),
+                p1=(p.keel_offset_u, p.tip_v),
+                angle_deg=180.0,
+                side=1,
+                up=True,
+                level=3,
+                groups=("body_l", "flap_l", "collar_l"),
+                set_group="nose_tip_l",
+            ),
+            Crease(
+                key="nose_lock_r",
+                p0=(nl_u_r, p.tip_v),
+                p1=(p.keel_offset_u, p.tip_v),
+                angle_deg=180.0,
+                side=-1,
+                up=False,
+                level=3,
+                groups=("body_r", "flap_r", "collar_r"),
+                set_group="nose_tip_r",
+            ),
+        ])
+    if p.fold_count >= 5:
+        creases.extend(
+            _reflect_nose_pair_creases(
+                p,
+                p.collar_l,
+                p.collar_r,
+                u_offset=0.01,
+                v_anchor=min(p.tip_v - 0.03, p.tip_v2 + 0.20),
+                key_prefix="nose_reinforce",
+                level=4,
+                group_prefix="collar",
+                set_group_prefix="nose_rf",
+            )
+        )
+    if p.fold_count >= 6:
+        creases.extend(
+            _reflect_nose_pair_creases(
+                p,
+                p.crease_l,
+                p.crease_r,
+                u_offset=0.02,
+                v_anchor=p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v),
+                key_prefix="nose_tuck",
+                level=5,
+                group_prefix="flap",
+                set_group_prefix="nose_tuck",
+            )
+        )
+    return creases
+
+
+def _build_wing_and_control_creases(p: OrigamiLayoutParams) -> List[Crease]:
+    left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l", "nose_tuck_l")
+    right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r", "nose_tuck_r")
+    wing_creases = [
+        Crease(
+            key="wing_l",
+            p0=(p.wing_u, 0.0),
+            p1=(p.wing_l_nose, 1.0),
+            angle_deg=p.wing_angle,
+            side=1,
+            up=False,
+            level=0,
+            groups=left_stack,
+            set_group="wing_l",
+        ),
+        Crease(
+            key="wing_r",
+            p0=(p.wing_r_nose, 0.0),
+            p1=(p.wing_r_nose, 1.0),
+            angle_deg=p.wing_angle,
+            side=-1,
+            up=False,
+            level=0,
+            groups=right_stack,
+            set_group="wing_r",
+        ),
+    ]
+    if p.has_winglet_eff:
+        wing_creases.extend([
+            Crease(
+                key="winglet_l",
+                p0=(p.winglet_u, 0.0),
+                p1=(p.winglet_u, p.winglet_v_top),
+                angle_deg=p.winglet_angle,
+                side=1,
+                up=True,
+                level=0,
+                groups=("wing_l",),
+                set_group="winglet_l",
+            ),
+            Crease(
+                key="winglet_r",
+                p0=(1.0 - p.winglet_u, 0.0),
+                p1=(1.0 - p.winglet_u, p.winglet_v_top),
+                angle_deg=p.winglet_angle,
+                side=-1,
+                up=True,
+                level=0,
+                groups=("wing_r",),
+                set_group="winglet_r",
+            ),
+        ])
+    wing_creases.extend([
+        Crease(
+            key="elevon_l",
+            p0=p.elevon_l_crease[0],
+            p1=p.elevon_l_crease[1],
+            angle_deg=abs(p.elevon_left),
+            side=-1,
+            up=p.elevon_left >= 0,
+            level=0,
+            groups=("wing_l",),
+            set_group="elevon_l",
+        ),
+        Crease(
+            key="elevon_r",
+            p0=p.elevon_r_crease[0],
+            p1=p.elevon_r_crease[1],
+            angle_deg=abs(p.elevon_right),
+            side=-1,
+            up=p.elevon_right >= 0,
+            level=0,
+            groups=("wing_r",),
+            set_group="elevon_r",
+        ),
+    ])
+    if p.elevon_gusset_l_crease is not None:
+        wing_creases.append(
+            Crease(
+                key="elevon_gusset_l",
+                p0=p.elevon_gusset_l_crease[0],
+                p1=p.elevon_gusset_l_crease[1],
+                angle_deg=p.elevon_gusset_l_angle_deg,
+                side=-1,
+                up=p.elevon_gusset_l_up,
+                level=0,
+                groups=(p.elevon_gusset_l_group,),
+                set_group="elevon_gusset_l",
+            )
+        )
+    if p.elevon_gusset_r_crease is not None:
+        wing_creases.append(
+            Crease(
+                key="elevon_gusset_r",
+                p0=p.elevon_gusset_r_crease[0],
+                p1=p.elevon_gusset_r_crease[1],
+                angle_deg=p.elevon_gusset_r_angle_deg,
+                side=-1,
+                up=p.elevon_gusset_r_up,
+                level=0,
+                groups=(p.elevon_gusset_r_group,),
+                set_group="elevon_gusset_r",
+            )
+        )
+    return wing_creases
+
+
 class ParametricOrigamiCompiler:
     """Compiles high-level parametric aircraft configs into 16-24 FoldStep sequences."""
 
     def compile_steps(self, config: ParametricOrigamiConfig) -> List[FoldStep]:
         """Compile the configuration into an ordered list of 16-24 FoldStep objects."""
         p = compute_origami_layout_params(config)
-
-        creases: List[Crease] = [
-            Crease(
-                key="body",
-                p0=(p.keel_offset_u, 0.0),
-                p1=(p.keel_offset_u, 1.0),
-                angle_deg=p.body_angle,
-                side=0,
-                up=True,
-                level=0,
-                set_group_pair=("body_l", "body_r"),
-                residual_deg=RESIDUAL_CREASE_DEG,
-            ),
-            Crease(
-                key="corner_l",
-                p0=p.crease_l[0],
-                p1=p.crease_l[1],
-                angle_deg=180.0,
-                side=1,
-                up=True,
-                level=1,
-                groups=("body_l",),
-                set_group="flap_l",
-            ),
-            Crease(
-                key="corner_r",
-                p0=p.crease_r[0],
-                p1=p.crease_r[1],
-                angle_deg=180.0,
-                side=1,
-                up=False,
-                level=1,
-                groups=("body_r",),
-                set_group="flap_r",
-            ),
-            Crease(
-                key="collar_l",
-                p0=p.collar_l[0],
-                p1=p.collar_l[1],
-                angle_deg=180.0,
-                side=1,
-                up=True,
-                level=2,
-                groups=("body_l", "flap_l"),
-                set_group="collar_l",
-            ),
-            Crease(
-                key="collar_r",
-                p0=p.collar_r[0],
-                p1=p.collar_r[1],
-                angle_deg=180.0,
-                side=1,
-                up=False,
-                level=2,
-                groups=("body_r", "flap_r"),
-                set_group="collar_r",
-            ),
-        ]
-
-        if p.fold_count >= 4:
-            # 4th fold: blunt nose-tip fold back spanning exact collar width at v=tip_v
-            def _u_at_v(seg: Tuple[Tuple[float, float], Tuple[float, float]], v: float, fb: float) -> float:
-                dv = seg[1][1] - seg[0][1]
-                if abs(dv) <= 1.0e-9:
-                    return fb
-                t = (v - seg[0][1]) / dv
-                return max(0.0, min(1.0, seg[0][0] + t * (seg[1][0] - seg[0][0])))
-
-            nl_u_l = min(p.keel_offset_u - 0.01, _u_at_v(p.collar_l, p.tip_v, p.keel_offset_u - 0.04))
-            nl_u_r = max(p.keel_offset_u + 0.01, _u_at_v(p.collar_r, p.tip_v, p.keel_offset_u + 0.04))
-            creases.extend([
-                Crease(
-                    key="nose_lock_l",
-                    p0=(nl_u_l, p.tip_v),
-                    p1=(p.keel_offset_u, p.tip_v),
-                    angle_deg=180.0,
-                    side=1,
-                    up=True,
-                    level=3,
-                    groups=("body_l", "flap_l", "collar_l"),
-                    set_group="nose_tip_l",
-                ),
-                Crease(
-                    key="nose_lock_r",
-                    p0=(nl_u_r, p.tip_v),
-                    p1=(p.keel_offset_u, p.tip_v),
-                    angle_deg=180.0,
-                    side=-1,
-                    up=False,
-                    level=3,
-                    groups=("body_r", "flap_r", "collar_r"),
-                    set_group="nose_tip_r",
-                ),
-            ])
-
-        # Wings and control surfaces (single unified crease per side using body_l/r as depth-1 reference)
-        left_stack = ("body_l", "flap_l", "collar_l", "nose_tip_l", "nose_rf_l", "nose_tuck_l")
-        right_stack = ("body_r", "flap_r", "collar_r", "nose_tip_r", "nose_rf_r", "nose_tuck_r")
-        wing_creases = [
-            Crease(
-                key="wing_l",
-                p0=(p.wing_u, 0.0),
-                p1=(p.wing_l_nose, 1.0),
-                angle_deg=p.wing_angle,
-                side=1,
-                up=False,
-                level=0,
-                groups=left_stack,
-                set_group="wing_l",
-            ),
-            Crease(
-                key="wing_r",
-                p0=(p.wing_r_nose, 0.0),
-                p1=(p.wing_r_nose, 1.0),
-                angle_deg=p.wing_angle,
-                side=-1,
-                up=False,
-                level=0,
-                groups=right_stack,
-                set_group="wing_r",
-            ),
-        ]
-        if p.has_winglet_eff:
-            wing_creases.extend([
-                Crease(
-                    key="winglet_l",
-                    p0=(p.winglet_u, 0.0),
-                    p1=(p.winglet_u, p.winglet_v_top),
-                    angle_deg=p.winglet_angle,
-                    side=1,
-                    up=True,
-                    level=0,
-                    groups=("wing_l",),
-                    set_group="winglet_l",
-                ),
-                Crease(
-                    key="winglet_r",
-                    p0=(1.0 - p.winglet_u, 0.0),
-                    p1=(1.0 - p.winglet_u, p.winglet_v_top),
-                    angle_deg=p.winglet_angle,
-                    side=-1,
-                    up=True,
-                    level=0,
-                    groups=("wing_r",),
-                    set_group="winglet_r",
-                ),
-            ])
-        wing_creases.extend([
-            Crease(
-                key="elevon_l",
-                p0=p.elevon_l_crease[0],
-                p1=p.elevon_l_crease[1],
-                angle_deg=abs(p.elevon_left),
-                side=-1,
-                up=p.elevon_left >= 0,
-                level=0,
-                groups=("wing_l",),
-                set_group="elevon_l",
-            ),
-            Crease(
-                key="elevon_r",
-                p0=p.elevon_r_crease[0],
-                p1=p.elevon_r_crease[1],
-                angle_deg=abs(p.elevon_right),
-                side=-1,
-                up=p.elevon_right >= 0,
-                level=0,
-                groups=("wing_r",),
-                set_group="elevon_r",
-            ),
-        ])
-        if p.elevon_gusset_l_crease is not None:
-            wing_creases.append(
-                Crease(
-                    key="elevon_gusset_l",
-                    p0=p.elevon_gusset_l_crease[0],
-                    p1=p.elevon_gusset_l_crease[1],
-                    angle_deg=p.elevon_gusset_l_angle_deg,
-                    side=-1,
-                    up=p.elevon_gusset_l_up,
-                    level=0,
-                    groups=(p.elevon_gusset_l_group,),
-                    set_group="elevon_gusset_l",
-                )
-            )
-        if p.elevon_gusset_r_crease is not None:
-            wing_creases.append(
-                Crease(
-                    key="elevon_gusset_r",
-                    p0=p.elevon_gusset_r_crease[0],
-                    p1=p.elevon_gusset_r_crease[1],
-                    angle_deg=p.elevon_gusset_r_angle_deg,
-                    side=-1,
-                    up=p.elevon_gusset_r_up,
-                    level=0,
-                    groups=(p.elevon_gusset_r_group,),
-                    set_group="elevon_gusset_r",
-                )
-            )
-
-        if p.fold_count >= 5:
-            # 5th fold: reflect a pure 3D vertical line (v=tip_v2) into collar_l's pre-image UV frame
-            # Applied before wing_folds (after nose_lock / body_keel_fold) so only the inner keel pocket tail folds strictly FORWARD (+X)
-            from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
-
-            m_col = make_reflection_matrix(
-                p.collar_l[0],
-                (p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]),
-                SHEET_WIDTH_M,
-                SHEET_LENGTH_M,
-            )
-            c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
-            b5 = (p.keel_offset_u - 0.01, min(p.tip_v - 0.03, p.tip_v2 + 0.20))
-            rf_p0 = _clip_uv_point(matvec3(m_col, (b5[0], b5[1], 1.0))[:2])
-            rf_p1 = _clip_uv_point(matvec3(m_col, (b5[0] - 0.02 * c_du, b5[1] - 0.02 * c_dv, 1.0))[:2])
-            m_col_r = make_reflection_matrix(
-                p.collar_r[0],
-                (p.collar_r[1][0] - p.collar_r[0][0], p.collar_r[1][1] - p.collar_r[0][1]),
-                SHEET_WIDTH_M,
-                SHEET_LENGTH_M,
-            )
-            cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
-            b5_r = (p.keel_offset_u + 0.01, b5[1])
-            rf_r1 = _clip_uv_point(matvec3(m_col_r, (b5_r[0], b5_r[1], 1.0))[:2])
-            rf_r0 = _clip_uv_point(matvec3(m_col_r, (b5_r[0] - 0.02 * cr_du, b5_r[1] - 0.02 * cr_dv, 1.0))[:2])
-            creases.extend([
-                Crease(
-                    key="nose_reinforce_l",
-                    p0=rf_p0,
-                    p1=rf_p1,
-                    angle_deg=180.0,
-                    side=-1,
-                    up=True,
-                    level=4,
-                    groups=("collar_l",),
-                    set_group="nose_rf_l",
-                ),
-                Crease(
-                    key="nose_reinforce_r",
-                    p0=rf_r0,
-                    p1=rf_r1,
-                    angle_deg=180.0,
-                    side=-1,
-                    up=False,
-                    level=4,
-                    groups=("collar_r",),
-                    set_group="nose_rf_r",
-                ),
-            ])
-
-        if p.fold_count >= 6:
-            # 6th fold: reflect a pure 3D vertical line (v=tip_v3) into flap_l's pre-image UV frame
-            # Applied before wing_folds (after nose_lock / body_keel_fold) so only the inner keel corner-flap tail folds strictly FORWARD (+X)
-            from milcy.origami.kernel_25d import make_reflection_matrix, matvec3
-
-            m_crn = make_reflection_matrix(
-                p.crease_l[0],
-                (p.crease_l[1][0] - p.crease_l[0][0], p.crease_l[1][1] - p.crease_l[0][1]),
-                SHEET_WIDTH_M,
-                SHEET_LENGTH_M,
-            )
-            c_du, c_dv = p.collar_l[1][0] - p.collar_l[0][0], p.collar_l[1][1] - p.collar_l[0][1]
-            b6 = (p.keel_offset_u - 0.02, p.eff_nose_v + 0.50 * (p.tip_v - p.eff_nose_v))
-            tk_p0 = _clip_uv_point(matvec3(m_crn, (b6[0], b6[1], 1.0))[:2])
-            tk_p1 = _clip_uv_point(matvec3(m_crn, (b6[0] - 0.02 * c_du, b6[1] - 0.02 * c_dv, 1.0))[:2])
-            m_crn_r = make_reflection_matrix(
-                p.crease_r[0],
-                (p.crease_r[1][0] - p.crease_r[0][0], p.crease_r[1][1] - p.crease_r[0][1]),
-                SHEET_WIDTH_M,
-                SHEET_LENGTH_M,
-            )
-            cr_du, cr_dv = p.collar_r[0][0] - p.collar_r[1][0], p.collar_r[0][1] - p.collar_r[1][1]
-            b6_r = (p.keel_offset_u + 0.02, b6[1])
-            tk_r1 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0], b6_r[1], 1.0))[:2])
-            tk_r0 = _clip_uv_point(matvec3(m_crn_r, (b6_r[0] - 0.02 * cr_du, b6_r[1] - 0.02 * cr_dv, 1.0))[:2])
-            creases.extend([
-                Crease(
-                    key="nose_tuck_l",
-                    p0=tk_p0,
-                    p1=tk_p1,
-                    angle_deg=180.0,
-                    side=-1,
-                    up=True,
-                    level=5,
-                    groups=("flap_l",),
-                    set_group="nose_tuck_l",
-                ),
-                Crease(
-                    key="nose_tuck_r",
-                    p0=tk_r0,
-                    p1=tk_r1,
-                    angle_deg=180.0,
-                    side=-1,
-                    up=False,
-                    level=5,
-                    groups=("flap_r",),
-                    set_group="nose_tuck_r",
-                ),
-            ])
-
-        creases.extend(wing_creases)
+        creases = _build_nose_creases(p) + _build_wing_and_control_creases(p)
         g = genome_from_creases(creases, key="v3_origami")
         steps = list(g.steps)
         if len(steps) > MAX_FOLD_STEPS:
@@ -986,6 +1012,7 @@ class ParametricOrigamiCompiler:
         """Compatibility fallback to 2.5D kernel macro origami compiler."""
         from milcy.origami.kernel_25d import compile_macro_origami
         return compile_macro_origami(config)
+
 
 def compile_steps(config: ParametricOrigamiConfig) -> List[FoldStep]:
     compiler = ParametricOrigamiCompiler()
