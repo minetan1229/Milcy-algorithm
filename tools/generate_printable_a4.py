@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A4 Printable Origami Aircraft Sheet & Folding Manual Generator.
 
-Generates high-resolution (300 DPI) printable A4 images (PNG) and vector sheets (SVG)
-for origami aircraft designs produced by the milcy optimization loop.
+Generates high-resolution (300 DPI) printable A4 images (PNG), vector sheets (SVG),
+and 2-page 1:1 duplex PDF sheets (front + back) for origami aircraft designs.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from tools._a4_geometry import (
     PreparedA4Sheet,
+    VALID_FLIP_EDGES,
     build_folding_instructions as build_folding_instructions,
     build_tuning_tip_text as _build_tuning_tip_text,
     clip_nose_crease_segment as _clip_nose_crease_segment,
@@ -26,12 +27,15 @@ from tools._a4_geometry import (
     format_benchmark_subtitle as _format_benchmark_subtitle,
     is_finite_real_number as _is_finite_real_number,
     prepare_a4_sheet,
+    transform_creases_for_back_side as transform_creases_for_back_side,
+    transform_point_for_back_side as transform_point_for_back_side,
 )
 from tools._a4_renderer import (
     HAS_MATPLOTLIB as HAS_MATPLOTLIB,
     render_fullsize_figure,
     render_manual_figure,
     render_preview_figure,
+    save_duplex_pdf,
     save_figure,
     setup_japanese_font as setup_japanese_font,
 )
@@ -58,6 +62,10 @@ def render_a4_printable_sheet(
     out_path: Path,
     include_manual_page: bool = True,
     dpi: int = 300,
+    *,
+    duplex: bool = False,
+    flip_edge: str = "long",
+    export_duplex_pdf: bool = False,
 ) -> Path:
     """Generate high-resolution printable A4 paper airplane folding template."""
     sheet = prepare_a4_sheet(cand_data, warn_strict_v2=True)
@@ -72,7 +80,34 @@ def render_a4_printable_sheet(
     print(f"[+] Successfully exported printable A4 sheet (Page 1): {out_path.resolve()}")
 
     full_path = out_path.parent / f"{out_path.stem}_max_fullsize.png"
-    render_a4_max_fullsize_sheet(sheet.cand_data, full_path, dpi=dpi, _prepared=sheet)
+    render_a4_max_fullsize_sheet(
+        sheet.cand_data,
+        full_path,
+        dpi=dpi,
+        show_registration=duplex,
+        _prepared=sheet,
+    )
+
+    if duplex:
+        back_path = out_path.parent / f"{out_path.stem}_max_fullsize_back.png"
+        render_a4_max_fullsize_back_sheet(
+            sheet.cand_data,
+            back_path,
+            flip_edge=flip_edge,
+            dpi=dpi,
+            show_registration=True,
+            _prepared=sheet,
+        )
+
+    if duplex or export_duplex_pdf:
+        pdf_path = out_path.parent / f"{out_path.stem}_duplex_a4.pdf"
+        render_a4_duplex_pdf(
+            sheet.cand_data,
+            pdf_path,
+            flip_edge=flip_edge,
+            dpi=dpi,
+            _prepared=sheet,
+        )
 
     if include_manual_page:
         guide_path = out_path.parent / f"{out_path.stem}_manual.png"
@@ -86,13 +121,52 @@ def render_a4_max_fullsize_sheet(
     out_path: Path,
     dpi: int = 300,
     *,
+    show_registration: bool = False,
     _prepared: Optional[PreparedA4Sheet] = None,
 ) -> Path:
     """Generate 100% full-bleed maximal A4 paper aircraft sheet (exact 210mm x 297mm canvas)."""
     sheet = _prepared if _prepared is not None else prepare_a4_sheet(cand_data, warn_strict_v2=True)
-    fig = render_fullsize_figure(sheet, dpi=dpi)
+    fig = render_fullsize_figure(sheet, dpi=dpi, side="front", show_registration=show_registration)
     save_figure(fig, out_path, dpi=dpi)
     print(f"[+] Successfully exported full-bleed A4 max size sheet: {out_path.resolve()}")
+    return out_path
+
+
+def render_a4_max_fullsize_back_sheet(
+    cand_data: Dict[str, Any],
+    out_path: Path,
+    *,
+    flip_edge: str = "long",
+    dpi: int = 300,
+    show_registration: bool = True,
+    _prepared: Optional[PreparedA4Sheet] = None,
+) -> Path:
+    """Generate mirrored 100% full-bleed A4 back-side sheet with inverted mountain/valley polarity."""
+    sheet = _prepared if _prepared is not None else prepare_a4_sheet(cand_data, warn_strict_v2=True)
+    fig = render_fullsize_figure(
+        sheet,
+        dpi=dpi,
+        side="back",
+        flip_edge=flip_edge,
+        show_registration=show_registration,
+    )
+    save_figure(fig, out_path, dpi=dpi)
+    print(f"[+] Successfully exported full-bleed A4 back-side sheet ({flip_edge}): {out_path.resolve()}")
+    return out_path
+
+
+def render_a4_duplex_pdf(
+    cand_data: Dict[str, Any],
+    out_path: Path,
+    *,
+    flip_edge: str = "long",
+    dpi: int = 300,
+    _prepared: Optional[PreparedA4Sheet] = None,
+) -> Path:
+    """Generate a 2-page 1:1 A4 duplex PDF (Page 1: Front, Page 2: Back)."""
+    sheet = _prepared if _prepared is not None else prepare_a4_sheet(cand_data, warn_strict_v2=True)
+    save_duplex_pdf(sheet, out_path, flip_edge=flip_edge, dpi=dpi)
+    print(f"[+] Successfully exported 2-page A4 duplex PDF ({flip_edge}): {out_path.resolve()}")
     return out_path
 
 
@@ -109,7 +183,7 @@ def render_a4_step_manual(
     return out_path
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="A4 Printable Origami Template & Manual Generator")
     parser.add_argument(
         "--json",
@@ -129,7 +203,24 @@ def main() -> int:
         default=300,
         help="Print resolution DPI (default: 300 for crisp printing)",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--duplex",
+        action="store_true",
+        help="Export mirrored back-side PNG (*_max_fullsize_back.png) and 2-page 1:1 duplex PDF (*_duplex_a4.pdf)",
+    )
+    parser.add_argument(
+        "--duplex-pdf",
+        action="store_true",
+        help="Export 2-page 1:1 A4 duplex PDF (*_duplex_a4.pdf)",
+    )
+    parser.add_argument(
+        "--flip-edge",
+        type=str,
+        choices=VALID_FLIP_EDGES,
+        default="long",
+        help="Duplex printer flip orientation: 'long' (long-edge / portrait standard) or 'short' (short-edge)",
+    )
+    args = parser.parse_args(argv)
 
     json_path = Path(args.json)
     out_path = Path(args.out)
@@ -139,7 +230,15 @@ def main() -> int:
         return 1
 
     cand_data = load_candidate_data(json_path)
-    render_a4_printable_sheet(cand_data, out_path, include_manual_page=True, dpi=args.dpi)
+    render_a4_printable_sheet(
+        cand_data,
+        out_path,
+        include_manual_page=True,
+        dpi=args.dpi,
+        duplex=args.duplex,
+        flip_edge=args.flip_edge,
+        export_duplex_pdf=args.duplex_pdf,
+    )
     return 0
 
 

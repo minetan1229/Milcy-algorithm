@@ -1,4 +1,4 @@
-"""Matplotlib rendering helpers for A4 preview, 1:1 full-size sheets, and folding manuals."""
+"""Matplotlib rendering helpers for A4 preview, 1:1 full-size front/back sheets, duplex PDF, and manuals."""
 
 from __future__ import annotations
 
@@ -9,11 +9,17 @@ from typing import Any, Dict, Optional, Sequence
 from milcy.interfaces import ParametricOrigamiConfig
 from tools._a4_geometry import (
     A4_HEIGHT_IN,
+    A4_HEIGHT_MM,
     A4_WIDTH_IN,
+    A4_WIDTH_MM,
     CreaseSegment,
     PreparedA4Sheet,
+    back_keel_offset_u,
     build_tuning_tip_text,
     format_benchmark_subtitle,
+    transform_creases_for_back_side,
+    transform_point_for_back_side,
+    validate_flip_edge,
 )
 
 try:
@@ -23,6 +29,7 @@ try:
     import matplotlib.patches as patches
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
+    from matplotlib.backends.backend_pdf import PdfPages
 
     HAS_MATPLOTLIB = True
 except ImportError:
@@ -114,6 +121,45 @@ def draw_creases_on_axes(
             )
 
 
+def _draw_registration_marks(ax: Any, *, side: str, flip_edge: str) -> None:
+    margin_u = 5.0 / A4_WIDTH_MM
+    margin_v = 5.0 / A4_HEIGHT_MM
+    arm_u = 3.0 / A4_WIDTH_MM
+    arm_v = 3.0 / A4_HEIGHT_MM
+
+    for cu in (margin_u, 1.0 - margin_u):
+        for cv in (margin_v, 1.0 - margin_v):
+            ax.plot([cu - arm_u, cu + arm_u], [cv, cv], color="#475569", linewidth=0.9, zorder=4)
+            ax.plot([cu, cu], [cv - arm_v, cv + arm_v], color="#475569", linewidth=0.9, zorder=4)
+
+    bar_len_u = 50.0 / A4_WIDTH_MM
+    p_start = (0.05, 0.045)
+    p_end = (0.05 + bar_len_u, 0.045)
+    if side == "back":
+        p_start = transform_point_for_back_side(p_start, flip_edge=flip_edge)
+        p_end = transform_point_for_back_side(p_end, flip_edge=flip_edge)
+
+    u0, u1 = sorted((p_start[0], p_end[0]))
+    v_bar = p_start[1]
+    tick_v = 1.5 / A4_HEIGHT_MM
+    ax.plot([u0, u1], [v_bar, v_bar], color="#334155", linewidth=1.2, zorder=6)
+    ax.plot([u0, u0], [v_bar - tick_v, v_bar + tick_v], color="#334155", linewidth=1.2, zorder=6)
+    ax.plot([u1, u1], [v_bar - tick_v, v_bar + tick_v], color="#334155", linewidth=1.2, zorder=6)
+    label_v = v_bar + (2.5 / A4_HEIGHT_MM) if v_bar < 0.5 else v_bar - (2.5 / A4_HEIGHT_MM)
+    va_align = "bottom" if v_bar < 0.5 else "top"
+    ax.text(
+        0.5 * (u0 + u1),
+        label_v,
+        "50 mm (100%確認)",
+        fontsize=6.8,
+        fontweight="bold",
+        color="#334155",
+        ha="center",
+        va=va_align,
+        zorder=6,
+    )
+
+
 def render_preview_figure(
     sheet: PreparedA4Sheet,
     *,
@@ -191,12 +237,26 @@ def render_fullsize_figure(
     sheet: PreparedA4Sheet,
     *,
     dpi: int = 300,
+    side: str = "front",
+    flip_edge: str = "long",
+    show_registration: bool = False,
     creases: Optional[Sequence[CreaseSegment]] = None,
     keel_u: Optional[float] = None,
 ) -> Any:
     _require_matplotlib()
-    active_creases = sheet.creases if creases is None else creases
-    active_keel_u = sheet.keel_offset_u if keel_u is None else keel_u
+    if side not in ("front", "back"):
+        raise ValueError(f"Unsupported side={side!r}; expected 'front' or 'back'")
+    mode = validate_flip_edge(flip_edge)
+
+    if creases is not None:
+        active_creases = creases
+        active_keel_u = sheet.keel_offset_u if keel_u is None else keel_u
+    elif side == "back":
+        active_creases = transform_creases_for_back_side(sheet.creases, flip_edge=mode)
+        active_keel_u = back_keel_offset_u(sheet.keel_offset_u, flip_edge=mode)
+    else:
+        active_creases = sheet.creases
+        active_keel_u = sheet.keel_offset_u
 
     fig = plt.figure(figsize=(A4_WIDTH_IN, A4_HEIGHT_IN), dpi=dpi)
     ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
@@ -209,31 +269,82 @@ def render_fullsize_figure(
 
     draw_creases_on_axes(ax, active_creases, variant="fullsize", keel_u=active_keel_u)
 
+    if show_registration:
+        _draw_registration_marks(ax, side=side, flip_edge=mode)
+
+    nose_box = dict(boxstyle="round,pad=0.2", facecolor="#f0f9ff", edgecolor="#bae6fd", alpha=0.85)
+    tail_box = dict(boxstyle="round,pad=0.2", facecolor="#f8fafc", edgecolor="#e2e8f0", alpha=0.85)
+
+    if side == "front":
+        top_text = "▲ 機首先端 (NOSE) | 表面 (FRONT)" if show_registration else "▲ 機首先端 (NOSE)"
+        bottom_text = (
+            "▼ 翼後縁 (TRAILING EDGE) | 原寸A4 表面 (赤:山折り / 青:谷折り)"
+            if show_registration
+            else "▼ 翼後縁 (TRAILING EDGE) | 最大A4原寸 (赤:山折り / 青:谷折り)"
+        )
+        top_color, top_box = "#0284c7", nose_box
+        bottom_color, bottom_box = "#64748b", tail_box
+    elif mode == "long":
+        top_text = "▲ 機首先端 (NOSE) | 裏面 (BACK・長辺とじ反転)"
+        bottom_text = "▼ 翼後縁 (TRAILING EDGE) | 原寸A4 裏面 (赤:山折り / 青:谷折り・表裏極性反転済)"
+        top_color, top_box = "#0284c7", nose_box
+        bottom_color, bottom_box = "#64748b", tail_box
+    else:
+        top_text = "▲ 翼後縁 (TRAILING EDGE) | 原寸A4 裏面 (赤:山折り / 青:谷折り・表裏極性反転済)"
+        bottom_text = "▼ 機首先端 (NOSE) | 裏面 (BACK・短辺とじ反転)"
+        top_color, top_box = "#64748b", tail_box
+        bottom_color, bottom_box = "#0284c7", nose_box
+
     ax.text(
         0.5,
         0.988,
-        "▲ 機首先端 (NOSE)",
-        fontsize=8.5,
+        top_text,
+        fontsize=8.2,
         fontweight="bold",
-        color="#0284c7",
+        color=top_color,
         ha="center",
         va="top",
-        bbox=dict(boxstyle="round,pad=0.2", facecolor="#f0f9ff", edgecolor="#bae6fd", alpha=0.85),
+        bbox=top_box,
         zorder=6,
     )
     ax.text(
         0.5,
         0.012,
-        "▼ 翼後縁 (TRAILING EDGE) | 最大A4原寸 (赤:山折り / 青:谷折り)",
-        fontsize=8.0,
+        bottom_text,
+        fontsize=7.8,
         fontweight="bold",
-        color="#64748b",
+        color=bottom_color,
         ha="center",
         va="bottom",
-        bbox=dict(boxstyle="round,pad=0.2", facecolor="#f8fafc", edgecolor="#e2e8f0", alpha=0.85),
+        bbox=bottom_box,
         zorder=6,
     )
     return fig
+
+
+def save_duplex_pdf(
+    sheet: PreparedA4Sheet,
+    out_path: Path,
+    *,
+    flip_edge: str = "long",
+    dpi: int = 300,
+) -> Path:
+    """Export a 2-page 1:1 A4 PDF (Page 1: Front, Page 2: Back) ready for duplex printing."""
+    _require_matplotlib()
+    mode = validate_flip_edge(flip_edge)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(out_path) as pdf:
+        for side in ("front", "back"):
+            fig = render_fullsize_figure(
+                sheet,
+                dpi=dpi,
+                side=side,
+                flip_edge=mode,
+                show_registration=True,
+            )
+            pdf.savefig(fig, dpi=dpi, facecolor="#ffffff")
+            plt.close(fig)
+    return out_path
 
 
 def render_manual_figure(

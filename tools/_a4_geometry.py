@@ -395,3 +395,55 @@ def prepare_a4_sheet(
         instructions=instructions,
         keel_offset_u=float(cfg.keel.crease_offset_u),
     )
+
+
+VALID_FLIP_EDGES: Tuple[str, str] = ("long", "short")
+
+
+def validate_flip_edge(flip_edge: str) -> str:
+    mode = str(flip_edge).strip().lower()
+    if mode not in VALID_FLIP_EDGES:
+        raise ValueError(f"Unsupported flip_edge={flip_edge!r}; expected one of {VALID_FLIP_EDGES}")
+    return mode
+
+
+def transform_point_for_back_side(
+    pt: Tuple[float, float],
+    *,
+    flip_edge: str = "long",
+) -> Tuple[float, float]:
+    """Map front-face normalized A4 coordinates (u, v) to back-face coordinates."""
+    mode = validate_flip_edge(flip_edge)
+    u, v = float(pt[0]), float(pt[1])
+    if mode == "long":
+        return (1.0 - u, v)
+    return (u, 1.0 - v)
+
+
+def back_keel_offset_u(keel_offset_u: float, *, flip_edge: str = "long") -> float:
+    mode = validate_flip_edge(flip_edge)
+    u_k = float(keel_offset_u)
+    return (1.0 - u_k) if mode == "long" else u_k
+
+
+def transform_creases_for_back_side(
+    creases: Sequence[CreaseSegment],
+    *,
+    flip_edge: str = "long",
+) -> Tuple[CreaseSegment, ...]:
+    """Mirror crease coordinates for duplex back-side printing and invert mountain/valley polarity."""
+    mode = validate_flip_edge(flip_edge)
+    return tuple(
+        CreaseSegment(
+            p0=transform_point_for_back_side(seg.p0, flip_edge=mode),
+            p1=transform_point_for_back_side(seg.p1, flip_edge=mode),
+            label=seg.label,
+            is_mountain=not seg.is_mountain,
+            badge=seg.badge,
+            fold_name=seg.fold_name,
+            is_elevon=seg.is_elevon,
+            is_gusset=seg.is_gusset,
+            is_primary=seg.is_primary,
+        )
+        for seg in creases
+    )
