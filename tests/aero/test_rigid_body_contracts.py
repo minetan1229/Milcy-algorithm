@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 
@@ -90,6 +91,16 @@ def test_simulate_batch_rejects_inertia_triangle_inequality_without_crashing() -
     )[0]
     assert res_diag.status == "invalid_input"
 
+    res_micro = sim.simulate_batch(
+        [polar],
+        [0.005],
+        [8.0],
+        inertias_kg_m2=[(1.0e-13, 1.0e-13, 5.0e-13)],
+        duration_s=0.5,
+        dt=0.002,
+    )[0]
+    assert res_micro.status == "invalid_input"
+
     res_eig = sim.simulate_batch(
         [polar],
         [0.005],
@@ -100,6 +111,40 @@ def test_simulate_batch_rejects_inertia_triangle_inequality_without_crashing() -
         dt=0.002,
     )[0]
     assert res_eig.status == "invalid_input"
+
+    res_default_diag_bad_prod = sim.simulate_batch(
+        [polar],
+        [0.005],
+        [8.0],
+        inertias_kg_m2=None,
+        inertia_products_kg_m2=[(1.0, 0.0, 0.0)],
+        duration_s=0.5,
+        dt=0.002,
+    )[0]
+    assert res_default_diag_bad_prod.status == "invalid_input"
+
+    bad_short_inertia: Any = [(1.0e-5, 1.0e-5)]
+    res_short_inertia = sim.simulate_batch(
+        [polar],
+        [0.005],
+        [8.0],
+        inertias_kg_m2=bad_short_inertia,
+        duration_s=0.5,
+        dt=0.002,
+    )[0]
+    assert res_short_inertia.status == "invalid_input"
+
+    bad_short_prod: Any = [(0.0, 0.0)]
+    res_short_prod = sim.simulate_batch(
+        [polar],
+        [0.005],
+        [8.0],
+        inertias_kg_m2=[(1.2e-5, 2.5e-5, 2.0e-5)],
+        inertia_products_kg_m2=bad_short_prod,
+        duration_s=0.5,
+        dt=0.002,
+    )[0]
+    assert res_short_prod.status == "invalid_input"
 
     res_mixed = sim.simulate_batch(
         [polar, polar],
@@ -168,3 +213,37 @@ def test_trace_6dof_trajectory_added_mass_parity() -> None:
     assert not np.allclose(xs_on, xs_off)
     assert math.isclose(float(xs_on[-1]), sim_res.distance_m, rel_tol=1.0e-5, abs_tol=1.0e-4)
     assert math.isclose(t_on, sim_res.flight_time_s, rel_tol=1.0e-5, abs_tol=3.0e-3)
+
+
+def test_trace_6dof_trajectory_added_mass_3d_asymmetric_parity() -> None:
+    polar = _make_polar(cl_roll0=0.04, cn_yaw0=-0.02)
+    inertia = (1.2e-5, 2.5e-5, 2.0e-5)
+    products = (1.5e-6, -1.0e-6, 1.2e-6)
+
+    xs_on, _, t_on = trace_6dof_trajectory(
+        polar=polar,
+        mass_kg=0.005,
+        launch_speed_mps=8.0,
+        launch_pitch_deg=5.0,
+        launch_altitude_m=1.5,
+        inertia_kg_m2=inertia,
+        inertia_products_kg_m2=products,
+        duration_s=2.0,
+        dt=0.002,
+        enable_added_mass=True,
+    )
+    sim_on = LightweightFlight6DoF(device="cpu", enable_added_mass=True)
+    sim_res = sim_on.simulate_batch(
+        [polar],
+        [0.005],
+        [8.0],
+        launch_pitches_deg=[5.0],
+        launch_altitudes_m=[1.5],
+        inertias_kg_m2=[inertia],
+        inertia_products_kg_m2=[products],
+        duration_s=2.0,
+        dt=0.002,
+    )[0]
+    assert sim_res.status != "invalid_input"
+    assert math.isclose(float(xs_on[-1]), sim_res.distance_m, rel_tol=1.0e-9, abs_tol=1.0e-9)
+    assert math.isclose(t_on, sim_res.flight_time_s, rel_tol=1.0e-9, abs_tol=1.0e-9)

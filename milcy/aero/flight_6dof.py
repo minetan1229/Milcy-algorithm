@@ -111,7 +111,7 @@ def _safe_symmetric_inertia_inv(
     """Return strictly positive-definite 3x3 inertia matrix I and its inverse I^{-1}."""
     if not (math.isfinite(ixx) and math.isfinite(iyy) and math.isfinite(izz)) or ixx <= 0.0 or iyy <= 0.0 or izz <= 0.0:
         raise ValueError(f"Principal moments of inertia must be positive and finite, got {(ixx, iyy, izz)}")
-    tol = 1.0e-12 * max(ixx, iyy, izz, 1.0)
+    tol = 1.0e-12 * max(ixx, iyy, izz)
     if (ixx + iyy + tol < izz) or (iyy + izz + tol < ixx) or (izz + ixx + tol < iyy):
         raise ValueError(f"Inertia tensor {(ixx, iyy, izz)} violates rigid-body triangle inequality")
     mat = np.array(
@@ -327,12 +327,18 @@ class LightweightFlight6DoF:
                 and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
                 and float(p_i.cy_beta) <= 0.0
                 and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
-                and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
-                and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
+                and (inert_i is None or (len(inert_i) == 3 and all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i)))
+                and (prod_i is None or (len(prod_i) == 3 and all(math.isfinite(float(pv)) for pv in prod_i)))
             )
-            if ok_i and inert_i is not None:
-                ixx_c, iyy_c, izz_c = float(inert_i[0]), float(inert_i[1]), float(inert_i[2])
-                tol_c = 1.0e-12 * max(ixx_c, iyy_c, izz_c, 1.0)
+            if ok_i and (inert_i is not None or prod_i is not None):
+                if inert_i is not None:
+                    ixx_c, iyy_c, izz_c = float(inert_i[0]), float(inert_i[1]), float(inert_i[2])
+                else:
+                    b_c, c_c, m_c = float(p_i.ref_span_m), float(p_i.ref_chord_m), float(m_i)
+                    ixx_c = max(m_c * b_c * b_c / 12.0, 1.0e-7)
+                    iyy_c = max(m_c * (b_c * b_c + c_c * c_c) / 12.0, 1.0e-7)
+                    izz_c = max(m_c * c_c * c_c / 12.0, 1.0e-7)
+                tol_c = 1.0e-12 * max(ixx_c, iyy_c, izz_c)
                 if (ixx_c + iyy_c + tol_c < izz_c) or (iyy_c + izz_c + tol_c < ixx_c) or (izz_c + ixx_c + tol_c < iyy_c):
                     ok_i = False
                 elif prod_i is not None:
