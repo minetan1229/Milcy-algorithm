@@ -839,6 +839,12 @@ class VLMSolver:
         Invariant: fixed body-axis wake ``wake_dir = (-1.0, 0.0, 0.0)`` makes AIC, wake_mat,
         and the 2-point Gauss-Legendre Trefftz operator K_T independent of alpha.
         """
+        if (
+            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
+            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
+            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
+        ):
+            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
         wake_dir = (-1.0, 0.0, 0.0)
         assert wake_dir == (-1.0, 0.0, 0.0)
         n_pan = len(panels)
@@ -870,12 +876,6 @@ class VLMSolver:
         except np.linalg.LinAlgError:
             gamma_all, *_ = np.linalg.lstsq(aic_eff, rhs_all, rcond=None)
 
-        if (
-            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
-            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
-            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
-        ):
-            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
         q_dyn = 0.5 * self.rho * v_solve * v_solve
         s_ref = max(float(ref_area_m2), 1e-12)
         c_ref = max(float(ref_chord_m), 1e-9)
