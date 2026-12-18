@@ -17,6 +17,7 @@ A4_WIDTH_MM = 210.0
 A4_HEIGHT_MM = 297.0
 A4_WIDTH_IN = A4_WIDTH_MM / 25.4
 A4_HEIGHT_IN = A4_HEIGHT_MM / 25.4
+VALID_FLIP_EDGES: Tuple[str, str] = ("long", "short")
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,6 @@ class CreaseSegment:
     label: str
     is_mountain: bool
     badge: str
-    fold_name: str
     is_elevon: bool
     is_gusset: bool
     is_primary: bool
@@ -41,6 +41,13 @@ class PreparedA4Sheet:
     creases: Tuple[CreaseSegment, ...]
     instructions: Tuple[Dict[str, str], ...]
     keel_offset_u: float
+
+
+def validate_flip_edge(flip_edge: str) -> str:
+    mode = str(flip_edge).strip().lower()
+    if mode not in VALID_FLIP_EDGES:
+        raise ValueError(f"Unsupported flip_edge={flip_edge!r}; expected one of {VALID_FLIP_EDGES}")
+    return mode
 
 
 def clip_nose_crease_segment(
@@ -107,16 +114,29 @@ def clip_segment_below_collar(
     return p0, p1
 
 
-def normalize_candidate_data(cand_data: Dict[str, Any]) -> Dict[str, Any]:
+def normalize_candidate_data(cand_data: Any) -> Dict[str, Any]:
     """Unwrap summary.json top_results[0] and validate required config dictionary."""
+    if not isinstance(cand_data, dict):
+        raise ValueError("Candidate JSON must be a dictionary")
     if "top_results" in cand_data and isinstance(cand_data["top_results"], list):
         if not cand_data["top_results"]:
             raise ValueError("summary.json contains an empty top_results list")
-        cand_data = cand_data["top_results"][0]
+        first = cand_data["top_results"][0]
+        if not isinstance(first, dict):
+            raise ValueError("summary.json top_results[0] must be a dictionary")
+        cand_data = first
     cfg_d = cand_data.get("config")
     if not isinstance(cfg_d, dict) or not cfg_d:
         raise ValueError("Candidate JSON is missing required 'config' dictionary")
     return cand_data
+
+
+def _resolve_effective_keel_offset_u(genome_steps: Sequence[Any], cfg: ParametricOrigamiConfig) -> float:
+    for st in genome_steps:
+        if "body" in str(getattr(st, "label", "")).lower():
+            p0, p1 = st.crease_line
+            return 0.5 * (float(p0[0]) + float(p1[0]))
+    return max(0.48, min(0.52, float(cfg.keel.crease_offset_u)))
 
 
 def _append_ballast_instruction(
@@ -258,7 +278,7 @@ def build_folding_instructions(cand_data: Dict[str, Any]) -> List[Dict[str, str]
             "type": "山折り (Mountain)" if elevon >= 0.0 else "谷折り (Valley)",
             "title": f"後縁斜めリフレックス折り＋ガセット（無切断・{elevon}°）",
             "desc": (
-                f"主翼後縁の斜め折り線（{'赤線' if elevon >= 0.0 else '青線'}）⑧⑨とウィングレット後端ガセット折り線に沿って、"
+                f"主翼後縁の斜め折り線（{'緑破線' if elevon >= 0.0 else '緑点線'}）⑧⑨とウィングレット後端ガセット折り線に沿って、"
                 f"切り込みなしで{elevon}度{'上向き' if elevon >= 0.0 else '下向き'}に折り上げます。"
             ),
         },
@@ -308,12 +328,18 @@ def build_tuning_tip_text(dihedral_deg: float) -> str:
 def extract_front_creases(
     genome_steps: Sequence[Any],
     cfg: ParametricOrigamiConfig,
+    *,
+    keel_offset_u: Optional[float] = None,
 ) -> Tuple[CreaseSegment, ...]:
     """Extract clipped front-face creases with resolved canonical mountain/valley styles and badges."""
     badge_map = build_dynamic_badge_map(genome_steps)
     collar_l_pts = next((st.crease_line for st in genome_steps if "collar_l" in str(st.label).lower()), None)
     collar_r_pts = next((st.crease_line for st in genome_steps if "collar_r" in str(st.label).lower()), None)
-    keel_offset_u = float(cfg.keel.crease_offset_u)
+    effective_keel_u = (
+        float(keel_offset_u)
+        if keel_offset_u is not None
+        else _resolve_effective_keel_offset_u(genome_steps, cfg)
+    )
     nose_length_ratio = float(cfg.nose.nose_length_ratio)
 
     segments: List[CreaseSegment] = []
@@ -329,14 +355,14 @@ def extract_front_creases(
                 p1,
                 is_left=slabel.endswith("_l"),
                 nose_length_ratio=nose_length_ratio,
-                keel_offset_u=keel_offset_u,
+                keel_offset_u=effective_keel_u,
             )
         if ("wing_l" in slabel or "winglet_l" in slabel) and collar_l_pts is not None:
             p0, p1 = clip_segment_below_collar(p0, p1, collar_l_pts)
         elif ("wing_r" in slabel or "winglet_r" in slabel) and collar_r_pts is not None:
             p0, p1 = clip_segment_below_collar(p0, p1, collar_r_pts)
 
-        is_mtn, badge_num, fold_name = resolve_step_crease_style(
+        is_mtn, badge_num, _ = resolve_step_crease_style(
             label,
             step.mountain,
             cfg.wing,
@@ -349,7 +375,6 @@ def extract_front_creases(
                 label=label,
                 is_mountain=bool(is_mtn),
                 badge=str(badge_num),
-                fold_name=str(fold_name),
                 is_elevon=("elevon" in slabel),
                 is_gusset=("gusset" in slabel),
                 is_primary=("body" in slabel or "wing" in slabel or "corner" in slabel),
@@ -374,6 +399,7 @@ def prepare_a4_sheet(
     else:
         adapter = OrigamiAdapter()
         cand = adapter.compile_candidate(cfg, candidate_id=cid)
+
     if warn_strict_v2:
         ok_v2, reasons_v2 = validate_tier0(cand, strict_v2=True)
         if not ok_v2:
@@ -384,7 +410,8 @@ def prepare_a4_sheet(
             )
 
     compiled_dict = cand.to_dict()
-    creases = extract_front_creases(cand.raw_genome.steps, cfg)
+    effective_keel_u = _resolve_effective_keel_offset_u(cand.raw_genome.steps, cfg)
+    creases = extract_front_creases(cand.raw_genome.steps, cfg, keel_offset_u=effective_keel_u)
     instructions = tuple(build_folding_instructions(compiled_dict))
     return PreparedA4Sheet(
         candidate_id=cid,
@@ -393,18 +420,8 @@ def prepare_a4_sheet(
         compiled_dict=compiled_dict,
         creases=creases,
         instructions=instructions,
-        keel_offset_u=float(cfg.keel.crease_offset_u),
+        keel_offset_u=effective_keel_u,
     )
-
-
-VALID_FLIP_EDGES: Tuple[str, str] = ("long", "short")
-
-
-def validate_flip_edge(flip_edge: str) -> str:
-    mode = str(flip_edge).strip().lower()
-    if mode not in VALID_FLIP_EDGES:
-        raise ValueError(f"Unsupported flip_edge={flip_edge!r}; expected one of {VALID_FLIP_EDGES}")
-    return mode
 
 
 def transform_point_for_back_side(
@@ -440,7 +457,6 @@ def transform_creases_for_back_side(
             label=seg.label,
             is_mountain=not seg.is_mountain,
             badge=seg.badge,
-            fold_name=seg.fold_name,
             is_elevon=seg.is_elevon,
             is_gusset=seg.is_gusset,
             is_primary=seg.is_primary,

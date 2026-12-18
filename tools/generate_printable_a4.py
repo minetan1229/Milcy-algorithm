@@ -23,9 +23,7 @@ from tools._a4_geometry import (
     build_folding_instructions as build_folding_instructions,
     build_tuning_tip_text as _build_tuning_tip_text,
     clip_nose_crease_segment as _clip_nose_crease_segment,
-    clip_segment_below_collar as _clip_segment_below_collar,
     format_benchmark_subtitle as _format_benchmark_subtitle,
-    is_finite_real_number as _is_finite_real_number,
     prepare_a4_sheet,
     transform_creases_for_back_side as transform_creases_for_back_side,
     transform_point_for_back_side as transform_point_for_back_side,
@@ -44,6 +42,29 @@ from tools._crease_style import (
     _resolve_step_crease_style as _resolve_step_crease_style,
     resolve_canonical_crease_style as resolve_canonical_crease_style,
 )
+
+__all__ = [
+    "HAS_MATPLOTLIB",
+    "PAGE1_FOOTER_TEXT",
+    "PAGE1_TITLE_TEXT",
+    "_build_dynamic_badge_map",
+    "_build_tuning_tip_text",
+    "_clip_nose_crease_segment",
+    "_format_benchmark_subtitle",
+    "_resolve_step_crease_style",
+    "build_folding_instructions",
+    "load_candidate_data",
+    "main",
+    "render_a4_duplex_pdf",
+    "render_a4_max_fullsize_back_sheet",
+    "render_a4_max_fullsize_sheet",
+    "render_a4_printable_sheet",
+    "render_a4_step_manual",
+    "resolve_canonical_crease_style",
+    "setup_japanese_font",
+    "transform_creases_for_back_side",
+    "transform_point_for_back_side",
+]
 
 PAGE1_TITLE_TEXT = "milcy A4 折り図テンプレート（84%縮小・参照用プレビュー）"
 PAGE1_FOOTER_TEXT = (
@@ -69,11 +90,17 @@ def render_a4_printable_sheet(
 ) -> Path:
     """Generate high-resolution printable A4 paper airplane folding template."""
     sheet = prepare_a4_sheet(cand_data, warn_strict_v2=True)
+    footer_text = PAGE1_FOOTER_TEXT
+    if duplex or export_duplex_pdf:
+        flip_label = "長辺とじ" if str(flip_edge).strip().lower() == "long" else "短辺とじ"
+        footer_text = (
+            f"{PAGE1_FOOTER_TEXT} 両面印刷は *_duplex_a4.pdf（100%等倍・{flip_label}）を使用してください。"
+        )
 
     fig = render_preview_figure(
         sheet,
         title_text=PAGE1_TITLE_TEXT,
-        footer_text=PAGE1_FOOTER_TEXT,
+        footer_text=footer_text,
         dpi=dpi,
     )
     save_figure(fig, out_path, dpi=dpi)
