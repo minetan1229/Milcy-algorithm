@@ -197,6 +197,26 @@ def _compute_n_sub_vectorized(xp: Any, lam_dt: Any) -> Any:
     )
 
 
+def _parse_dynamic_flex_param(flex_p: Any) -> Optional[Tuple[float, float, float, float]]:
+    """Validate (v_ref, cd0_delta, cl_beta_delta, ind_k_delta) and return (1/v_ref^2, cd0_d, clb_d, indk_d) or None."""
+    if not isinstance(flex_p, (tuple, list, np.ndarray)) or len(flex_p) != 4:
+        return None
+    if any(isinstance(fv, (bool, np.bool_)) for fv in flex_p):
+        return None
+    try:
+        v_ref, cd0_d, clb_d, indk_d = (float(flex_p[0]), float(flex_p[1]), float(flex_p[2]), float(flex_p[3]))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(v_ref) and math.isfinite(cd0_d) and math.isfinite(clb_d) and math.isfinite(indk_d)):
+        return None
+    if v_ref <= 0.0 or cd0_d < 0.0 or indk_d < 0.0:
+        return None
+    v_ref2 = v_ref * v_ref
+    if not (v_ref2 > 0.0 and math.isfinite(1.0 / v_ref2)):
+        return None
+    return (1.0 / v_ref2, cd0_d, clb_d, indk_d)
+
+
 def compute_low_ar_added_mass_inertia(rho: float, area_m2: float, chord_m: float, span_m: float) -> Tuple[float, float, float]:
     """3D low-AR flat-plate normal added mass m_yy and roll/pitch added inertias (Ixx_add, Izz_add)."""
     s, b = max(float(area_m2), 1.0e-9), max(float(span_m), 1.0e-6)
@@ -288,7 +308,6 @@ class LightweightFlight6DoF:
                 or any(_is_bool_like(wc) for wc in w_i)
                 or (inert_i is not None and any(_is_bool_like(iv) for iv in inert_i))
                 or (prod_i is not None and any(_is_bool_like(pv) for pv in prod_i))
-                or (flex_i is not None and any(_is_bool_like(fv) for fv in flex_i))
             ):
                 continue
             m_i = float(raw_m)
@@ -338,16 +357,7 @@ class LightweightFlight6DoF:
                 and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
                 and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
                 and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
-                and (
-                    flex_i is None
-                    or (
-                        len(flex_i) == 4
-                        and all(math.isfinite(float(fv)) for fv in flex_i)
-                        and float(flex_i[0]) > 0.0
-                        and float(flex_i[1]) >= 0.0
-                        and float(flex_i[3]) >= 0.0
-                    )
-                )
+                and (flex_i is None or _parse_dynamic_flex_param(flex_i) is not None)
             )
             if ok_i and inert_i is not None and prod_i is not None:
                 ixx_c, iyy_c, izz_c = float(inert_i[0]), float(inert_i[1]), float(inert_i[2])
@@ -468,10 +478,9 @@ class LightweightFlight6DoF:
             for i in range(B):
                 fp = dynamic_flex_params[i]
                 if fp is not None:
-                    flex_np[i, 0] = 1.0 / (float(fp[0]) * float(fp[0]))
-                    flex_np[i, 1] = float(fp[1])
-                    flex_np[i, 2] = float(fp[2])
-                    flex_np[i, 3] = float(fp[3])
+                    parsed_fp = _parse_dynamic_flex_param(fp)
+                    assert parsed_fp is not None
+                    flex_np[i, 0], flex_np[i, 1], flex_np[i, 2], flex_np[i, 3] = parsed_fp
         flex_inv_v2_arr = xp.asarray(flex_np[:, 0], dtype=xp.float64)
         flex_cd0_arr = xp.asarray(flex_np[:, 1], dtype=xp.float64)
         flex_clb_arr = xp.asarray(flex_np[:, 2], dtype=xp.float64)
@@ -762,7 +771,7 @@ class LightweightFlight6DoF:
                         out_y[di], out_t[di], out_max_alt[di], out_max_roll[di], out_steady[di], out_ld_sum[di], out_skim[di], out_tot[di], out_land[di], out_crash[di], out_div[di] = y[~active], flight_t[~active], max_alt[~active], max_roll[~active], steady_steps[~active], steady_ld_sum[~active], skim_steps[~active], total_steps[~active], landed[~active], crashed[~active], diverged[~active]
                 k = active
                 orig_idx, y, base_wind, gust_amp, gust_s1, gust_s2, gust_state, roll_gust_state, zero_roll_gust = orig_idx[k], y[k], base_wind[k], gust_amp[k], gust_s1[k], gust_s2[k], gust_state[k], roll_gust_state[k], zero_roll_gust[k]
-                inv_my_arr, m_over_my_arr = inv_my_arr[k], m_over_my_arr[k]
+                inv_my_arr, m_over_my_arr, flex_inv_v2_arr, flex_cd0_arr, flex_clb_arr, flex_indk_arr = inv_my_arr[k], m_over_my_arr[k], flex_inv_v2_arr[k], flex_cd0_arr[k], flex_clb_arr[k], flex_indk_arr[k]
                 m, s_ref, c_ref, b_ref, cl0, cl_alpha, cm0, cm_alpha, cd0, induced_k, cl_max, a_stall, cl_roll0, cn_yaw0, polhamus_kv, polhamus_cm_arr = m[k], s_ref[k], c_ref[k], b_ref[k], cl0[k], cl_alpha[k], cm0[k], cm_alpha[k], cd0[k], induced_k[k], cl_max[k], a_stall[k], cl_roll0[k], cn_yaw0[k], polhamus_kv[k], polhamus_cm_arr[k]
                 cm_q_arr, cm_adot_arr, cl_p_arr, cn_r_arr, ref_speed_arr, cd0_re_exp_arr, has_cd0_comp_arr, cd0_lam_arr, cd0_rf_arr, cd0_const_arr, cl_beta, cn_beta, cy_beta, I_mat, I_inv, inv_stall_span, x_ac_rel, sm_post, lam_dt_coeff_arr = cm_q_arr[k], cm_adot_arr[k], cl_p_arr[k], cn_r_arr[k], ref_speed_arr[k], cd0_re_exp_arr[k], has_cd0_comp_arr[k], cd0_lam_arr[k], cd0_rf_arr[k], cd0_const_arr[k], cl_beta[k], cn_beta[k], cy_beta[k], I_mat[k], I_inv[k], inv_stall_span[k], x_ac_rel[k], sm_post[k], lam_dt_coeff_arr[k]
                 flight_t, max_alt, max_roll, steady_steps, steady_ld_sum, skim_steps, total_steps, active, landed, crashed, diverged = flight_t[k], max_alt[k], max_roll[k], steady_steps[k], steady_ld_sum[k], skim_steps[k], total_steps[k], active[k], landed[k], crashed[k], diverged[k]
@@ -1177,6 +1186,7 @@ class LightweightFlight6DoF:
         seed: int = 42,
         inertia_kg_m2: Optional[Tuple[float, float, float]] = None,
         inertia_products_kg_m2: Optional[Tuple[float, float, float]] = None,
+        dynamic_flex_param: Optional[Tuple[float, float, float, float]] = None,
     ) -> FlightSummary:
         """Single-trajectory wrapper delegating to vectorized ``simulate_batch``."""
         return self.simulate_batch(
@@ -1194,6 +1204,7 @@ class LightweightFlight6DoF:
             seeds=[seed],
             inertias_kg_m2=[inertia_kg_m2] if inertia_kg_m2 is not None else None,
             inertia_products_kg_m2=[inertia_products_kg_m2] if inertia_products_kg_m2 is not None else None,
+            dynamic_flex_params=[dynamic_flex_param] if dynamic_flex_param is not None else None,
         )[0]
 
 
@@ -1249,11 +1260,13 @@ def trace_6dof_trajectory(
     cn_r = float(getattr(polar, "cn_r", -0.22))
     cl_b = float(polar.cl_beta) if polar.cl_beta is not None else (-0.8 * max(math.radians(float(polar.dihedral_deg)), -0.25))
     cn_b, cy_b, cl_r0, cn_y0 = float(polar.cn_beta), float(polar.cy_beta), float(polar.cl_roll0), float(polar.cn_yaw0)
-    f_inv_v2, f_cd0_d, f_clb_d, f_indk_d = (
-        (1.0 / (float(dynamic_flex_param[0]) ** 2), float(dynamic_flex_param[1]), float(dynamic_flex_param[2]), float(dynamic_flex_param[3]))
-        if dynamic_flex_param is not None and float(dynamic_flex_param[0]) > 0.0
-        else (0.0, 0.0, 0.0, 0.0)
-    )
+    if dynamic_flex_param is not None:
+        parsed_tr_flex = _parse_dynamic_flex_param(dynamic_flex_param)
+        if parsed_tr_flex is None:
+            raise ValueError(f"Invalid dynamic_flex_param={dynamic_flex_param!r}")
+        f_inv_v2, f_cd0_d, f_clb_d, f_indk_d = parsed_tr_flex
+    else:
+        f_inv_v2, f_cd0_d, f_clb_d, f_indk_d = (0.0, 0.0, 0.0, 0.0)
     x_ac = cm_a / max(cl_a, 0.2)
     x_ac_pcm = x_ac + pcm
     sm_raw = -x_ac / 0.18

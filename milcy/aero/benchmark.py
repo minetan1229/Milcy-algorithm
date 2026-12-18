@@ -156,7 +156,7 @@ class DeterministicFlightBenchmark:
         use_component_re_scaling: bool = True,
         damping_model: str = "vlm_3d",
         dynamic_aeroelastic_flex: bool = False,
-        enable_added_mass: bool = False,
+        enable_added_mass: Optional[bool] = None,
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
@@ -164,9 +164,18 @@ class DeterministicFlightBenchmark:
         self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
         self.use_component_re_scaling = bool(use_component_re_scaling)
         self.dynamic_aeroelastic_flex = bool(dynamic_aeroelastic_flex)
-        self.enable_added_mass = bool(enable_added_mass)
         self.vlm = vlm_solver or VLMSolver(device=device, damping_model=damping_model)
-        self.sim = flight_sim or LightweightFlight6DoF(device=device, enable_added_mass=self.enable_added_mass)
+        if flight_sim is not None:
+            sim_am = bool(getattr(flight_sim, "enable_added_mass", False))
+            if enable_added_mass is not None and bool(enable_added_mass) != sim_am:
+                raise ValueError(
+                    f"Conflicting enable_added_mass={enable_added_mass!r} for injected flight_sim (enable_added_mass={sim_am!r})"
+                )
+            self.enable_added_mass = sim_am
+            self.sim = flight_sim
+        else:
+            self.enable_added_mass = bool(enable_added_mass) if enable_added_mass is not None else False
+            self.sim = LightweightFlight6DoF(device=device, enable_added_mass=self.enable_added_mass)
 
     def build_polar(
         self,

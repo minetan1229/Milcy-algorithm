@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 import numpy as np
+import pytest
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.aero.flight_6dof import (
@@ -101,6 +102,21 @@ def test_dynamic_flex_c99_python_scalar_vectorized_and_tracer_parity() -> None:
     sim_c99 = LightweightFlight6DoF(device="cpu", enable_added_mass=True)
     res_c99 = sim_c99.simulate_batch(**kwargs)[0]  # type: ignore[arg-type]
 
+    res_single = sim_c99.simulate(
+        polar=polar,
+        mass_kg=0.005,
+        launch_speed_mps=9.5,
+        launch_pitch_deg=5.0,
+        launch_altitude_m=1.5,
+        inertia_kg_m2=inertia,
+        inertia_products_kg_m2=products,
+        dynamic_flex_param=flex_p,
+        duration_s=2.0,
+        dt=0.002,
+    )
+    assert res_single.distance_m == res_c99.distance_m
+    assert res_single.flight_time_s == res_c99.flight_time_s
+
     sim_py = LightweightFlight6DoF(device="cpu", enable_added_mass=True)
     sim_py._USE_C99_KERNEL = False
     res_py = sim_py.simulate_batch(**kwargs)[0]  # type: ignore[arg-type]
@@ -138,17 +154,47 @@ def test_dynamic_flex_c99_python_scalar_vectorized_and_tracer_parity() -> None:
     assert math.isclose(t_tr, res_no_am.flight_time_s, rel_tol=1.0e-9, abs_tol=1.0e-9)
 
 
+def test_dynamic_flex_vectorized_compaction_mixed_batch_parity() -> None:
+    polar = _make_polar()
+    flex_a = (10.0, 0.002, -0.25, 0.15)
+    flex_b = (8.0, 0.0015, -0.15, 0.10)
+    kwargs = dict(
+        polars=[polar] * 6,
+        masses_kg=[0.005] * 6,
+        launch_speeds_mps=[5.0, 6.0, 7.0, 9.5, 10.0, 11.0],
+        launch_pitches_deg=[-15.0, -10.0, -5.0, 5.0, 8.0, 10.0],
+        launch_altitudes_m=[0.2, 0.3, 0.4, 2.0, 2.5, 3.0],
+        dynamic_flex_params=[flex_a, None, flex_b, flex_a, None, flex_b],
+        duration_s=2.0,
+        dt=0.002,
+    )
+
+    sim_c99 = LightweightFlight6DoF(device="cpu", enable_added_mass=True)
+    res_c99 = sim_c99.simulate_batch(**kwargs)  # type: ignore[arg-type]
+
+    sim_vec = LightweightFlight6DoF(device="cpu", enable_added_mass=True)
+    sim_vec._SCALAR_FASTPATH_MAX_BATCH = 0
+    res_vec = sim_vec.simulate_batch(**kwargs)  # type: ignore[arg-type]
+
+    for i in range(6):
+        assert res_c99[i].status == res_vec[i].status
+        assert math.isclose(res_c99[i].distance_m, res_vec[i].distance_m, rel_tol=1.0e-9, abs_tol=1.0e-9)
+        assert math.isclose(res_c99[i].flight_time_s, res_vec[i].flight_time_s, rel_tol=1.0e-9, abs_tol=1.0e-9)
+
+
 def test_dynamic_flex_invalid_inputs_rejected() -> None:
     sim = LightweightFlight6DoF(device="cpu")
     polar = _make_polar()
     bad_cases: list[Any] = [
         (0.0, 0.002, -0.1, 0.1),
         (-5.0, 0.002, -0.1, 0.1),
+        (1.0e-200, 0.002, -0.1, 0.1),
         (10.0, -0.001, -0.1, 0.1),
         (10.0, 0.002, -0.1, -0.05),
         (10.0, float("nan"), -0.1, 0.1),
         (True, 0.002, -0.1, 0.1),
         (10.0, 0.002, -0.1),
+        10.0,
     ]
     for bad in bad_cases:
         res = sim.simulate_batch(
@@ -160,6 +206,19 @@ def test_dynamic_flex_invalid_inputs_rejected() -> None:
             dt=0.002,
         )[0]
         assert res.status == "invalid_input"
+
+        with pytest.raises(ValueError, match="Invalid dynamic_flex_param"):
+            trace_6dof_trajectory(
+                polar=polar,
+                mass_kg=0.005,
+                launch_speed_mps=8.0,
+                launch_pitch_deg=5.0,
+                launch_altitude_m=1.5,
+                inertia_kg_m2=(1.2e-5, 2.5e-5, 2.0e-5),
+                duration_s=0.2,
+                dt=0.002,
+                dynamic_flex_param=bad,
+            )
 
 
 def test_benchmark_dynamic_aeroelastic_flex_and_added_mass_optin() -> None:
@@ -173,6 +232,12 @@ def test_benchmark_dynamic_aeroelastic_flex_and_added_mass_optin() -> None:
     bench_off = DeterministicFlightBenchmark(device="cpu", dynamic_aeroelastic_flex=False, enable_added_mass=False)
     bench_dyn = DeterministicFlightBenchmark(device="cpu", dynamic_aeroelastic_flex=True, enable_added_mass=False)
     bench_both = DeterministicFlightBenchmark(device="cpu", dynamic_aeroelastic_flex=True, enable_added_mass=True)
+
+    injected_am = LightweightFlight6DoF(device="cpu", enable_added_mass=True)
+    bench_inherit = DeterministicFlightBenchmark(device="cpu", flight_sim=injected_am)
+    assert bench_inherit.enable_added_mass is True
+    with pytest.raises(ValueError, match="Conflicting enable_added_mass"):
+        DeterministicFlightBenchmark(device="cpu", flight_sim=injected_am, enable_added_mass=False)
 
     r_def = bench_def.evaluate_batch([cand_v1])[0]
     r_off = bench_off.evaluate_batch([cand_v1_explicit])[0]
