@@ -151,9 +151,10 @@ VLM 極曲線構築・6DoF 積分・OpenFOAM 校正の 3 箇所すべてが同�
 
 ### 2.8 見かけ質量および `strict_v2` 手折り物理制約（拡張仕様）
 
-- **Eq. 27 — 3D 低 AR 平板見かけ質量・付加慣性** (`compute_low_ar_added_mass_inertia`, `milcy/aero/flight_6dof.py`):
-  アスペクト比 $\text{AR} = b^2 / S$、3D 低 AR 補正係数 $k_3 = \text{AR} / \sqrt{1 + \text{AR}^2}$ に対し、法線方向見かけ質量およびロール・ピッチ付加慣性モーメントを以下で定義する（既定 `enable_added_mass=False`、オプトイン有効）：
-  $$m_{yy,\text{add}} = \frac{\pi}{4}\rho S c\, k_3, \qquad I_{xx,\text{add}} = \frac{\pi}{64}\frac{\rho S b^2 c}{\sqrt{1 + \text{AR}^2}}, \qquad I_{zz,\text{add}} = \frac{\pi}{64}\rho S c^3\, k_3$$
+- **Eq. 27 — 3D 低 AR 平板見かけ質量・付加慣性および動圧連動準静的空力弾性** (`compute_low_ar_added_mass_inertia`, `milcy/aero/flight_6dof.py` / `milcy/aero/benchmark.py`):
+  平均幾何翼弦 $c_{\text{mean}} = S / b$、アスペクト比 $\text{AR} = b^2 / S$、3D 補正係数 $k_3 = \text{AR} / \sqrt{1 + \text{AR}^2}$、ロール補間係数 $k_{\text{roll}} = \text{AR} / \sqrt{(8/3)^2 + \text{AR}^2}$ に対し、細長体極限（$\text{AR}\to 0$）と 2D ストリップ極限（$\text{AR}\to\infty$）の双方に一致する見かけ質量・付加慣性を以下で定義する（既定 `enable_added_mass=False`、オプトイン有効）：
+  $$m_{yy,\text{add}} = \frac{\pi}{4}\rho S c_{\text{mean}}\, k_3, \qquad I_{xx,\text{add}} = \frac{\pi}{48}\rho S b^2 c_{\text{mean}}\, k_{\text{roll}}, \qquad I_{zz,\text{add}} = \frac{\pi}{64}\rho S c_{\text{mean}}^3\, k_3$$
+  また `dynamic_aeroelastic_flex=True` 指定時は、各 RK4 ステップの瞬時対気速度 $v$ に応じた動圧比 $f_q(v) = \min(1.5,\, v^2 / v_{\text{flex,ref}}^2)$ により $C_{D0}$・$k_i$・$C_{l,\beta}$ の準静的たわみ補正を連続更新する。
 - **Eq. 28 — `strict_v2` 手折り物理制約ゲート** (`validate_tier0`, `milcy/origami/adapter.py`):
   純粋 A4 `80 g/m²` 手折り製作可能性を保証するため、`strict_v2=True` 時に以下を強制する：
   $$|\delta_{\text{elevon}}| \in \{0\} \cup [2.0^\circ, \infty), \quad L_{\text{crease}} \ge L_{\min,\text{hand}}, \quad w_{\text{face}} = \frac{2 A_{\text{face}}}{e_{\max}} \ge w_{\min,\text{hand}}, \quad N_{\text{layers}} \le 20$$
