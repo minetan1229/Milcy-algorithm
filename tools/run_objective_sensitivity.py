@@ -16,7 +16,6 @@ import argparse
 import datetime
 import json
 import math
-import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -83,18 +82,8 @@ BASELINE_CONSTANTS: Dict[str, Dict[str, Any]] = {
 
 
 def _get_git_commit() -> str:
-    try:
-        return (
-            subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"],
-                cwd=_REPO_ROOT,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            ).strip()
-            or "unknown"
-        )
-    except Exception:
-        return "unknown"
+    from tools._common import get_git_commit
+    return get_git_commit()
 
 
 def _parameterized_deterministic_score(m: EvaluationMetric, params: Dict[str, float]) -> float:

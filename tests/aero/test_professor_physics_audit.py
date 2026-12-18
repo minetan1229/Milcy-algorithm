@@ -16,7 +16,7 @@ from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
 from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import ParametricOrigamiCompiler
 from milcy.origami.kernel_25d import compile_macro_origami
-from milcy.origami.validation_fixes import elastica_cantilever_tip
+from milcy.aero.aeroelastic import elastica_cantilever_tip
 
 
 class _Face:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DOC_PATH = REPO_ROOT / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md"
 VV_JSON_PATH = REPO_ROOT / "docs" / "data" / "cfd_vv_report.json"
 PHASE_B_JSON_PATH = REPO_ROOT / "docs" / "data" / "cfd_vv_phase_b_report.json"

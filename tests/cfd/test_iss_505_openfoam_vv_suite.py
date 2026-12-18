@@ -225,7 +225,7 @@ def test_80gsm_uncut_live_cfd_verification_json_and_doc_parity() -> None:
     import json
     import math
 
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = Path(__file__).resolve().parent.parent.parent
     json_path = repo_root / "docs" / "data" / "cfd_80gsm_uncut_verification.json"
     doc_path = repo_root / "docs" / "PAPER_VERIFICATION_AND_LIMITATIONS.md"
 
@@ -295,7 +295,7 @@ def test_iss405_asme_gci_no_overflow_phase_b_warning_and_latex_parity() -> None:
     from pathlib import Path
     from tools.run_openfoam_vv_suite import compute_asme_gci
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     vv = json.loads((repo_root / "docs" / "data" / "cfd_vv_report.json").read_text(encoding="utf-8"))
     n3 = vv["cases"]["grid_coarse"]["cells"]
     n2 = vv["cases"]["grid_medium"]["cells"]

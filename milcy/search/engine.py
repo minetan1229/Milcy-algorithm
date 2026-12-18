@@ -204,6 +204,47 @@ class MAPElitesEngine:
                     b_idx = self.archive.get_bin_index(default_cand.descriptor)
                     self._islands[0][b_idx] = default_cand
 
+    def _propose_child_config(
+        self,
+        island_idx: int,
+        parent: AircraftCandidate,
+        adaptive_rate: float,
+    ) -> ParametricOrigamiConfig:
+        base_cfg = parent.config
+        strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
+        allow_gusset = bool(getattr(self.adapter, "allow_4valent_gusset", False))
+        if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
+            _, mate = self._select_parent_curiosity(island_idx)
+            if mate is not None and mate is not parent:
+                base_cfg = crossover_parametric_config(
+                    parent.config,
+                    mate.config,
+                    rng=self.rng,
+                    strict_v2=strict_v2,
+                    allow_4valent_gusset=allow_gusset,
+                )
+        return mutate_parametric_config(
+            base_cfg,
+            mutation_rate=adaptive_rate,
+            rng=self.rng,
+            strict_v2=strict_v2,
+            allow_4valent_gusset=allow_gusset,
+        )
+
+    def _record_evaluated_candidate(
+        self,
+        island_idx: int,
+        parent_bin: Optional[Tuple[int, int, int]],
+        candidate: AircraftCandidate,
+    ) -> bool:
+        bench_ok = bool(candidate.benchmark is not None and candidate.benchmark.valid)
+        obs_score = candidate.benchmark.composite_score if bench_ok and candidate.benchmark is not None else 0.0
+        self.surrogate.observe(candidate.config, obs_score, feasible=bench_ok)
+        improved = self.archive.add_candidate(candidate)
+        self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
+        self._update_island(island_idx, candidate)
+        return improved
+
     def run_iterations(
         self,
         iterations: int = 50,
@@ -235,22 +276,7 @@ class MAPElitesEngine:
             pool_n = self.surrogate_oversample if use_sail else 1
             prop_cfgs: List[ParametricOrigamiConfig] = []
             for _ in range(pool_n):
-                base_cfg = parent.config
-                strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
-                allow_gusset = bool(getattr(self.adapter, "allow_4valent_gusset", False))
-                if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
-                    _, mate = self._select_parent_curiosity(island_idx)
-                    if mate is not None and mate is not parent:
-                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2, allow_4valent_gusset=allow_gusset)
-                prop_cfgs.append(
-                    mutate_parametric_config(
-                        base_cfg,
-                        mutation_rate=adaptive_rate,
-                        rng=self.rng,
-                        strict_v2=strict_v2,
-                        allow_4valent_gusset=allow_gusset,
-                    )
-                )
+                prop_cfgs.append(self._propose_child_config(island_idx, parent, adaptive_rate))
             if use_sail and len(prop_cfgs) > 1:
                 best_idx = self.surrogate.select_top_indices(
                     prop_cfgs, k=1, kappa=self.surrogate_ucb_kappa
@@ -270,14 +296,7 @@ class MAPElitesEngine:
                 continue
 
             self.benchmark.evaluate_candidate(candidate)
-            bench_ok = bool(candidate.benchmark is not None and candidate.benchmark.valid)
-            obs_score = candidate.benchmark.composite_score if (candidate.benchmark is not None and candidate.benchmark.valid) else 0.0
-            self.surrogate.observe(candidate.config, obs_score, feasible=bench_ok)
-            improved = self.archive.add_candidate(candidate)
-            self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
-
-            # Update local island independently of global archive dominance to preserve island diversity
-            self._update_island(island_idx, candidate)
+            improved = self._record_evaluated_candidate(island_idx, parent_bin, candidate)
             if improved:
                 stagnation_steps = 0
             else:
@@ -344,20 +363,7 @@ class MAPElitesEngine:
                 parent_bin, parent = self._select_parent_curiosity(island_idx)
                 if parent is None:
                     continue
-                base_cfg = parent.config
-                strict_v2 = bool(getattr(self.adapter, "strict_v2", False))
-                allow_gusset = bool(getattr(self.adapter, "allow_4valent_gusset", False))
-                if len(self._islands[island_idx]) >= 2 and self.rng.random() < 0.30:
-                    _, mate = self._select_parent_curiosity(island_idx)
-                    if mate is not None and mate is not parent:
-                        base_cfg = crossover_parametric_config(parent.config, mate.config, rng=self.rng, strict_v2=strict_v2, allow_4valent_gusset=allow_gusset)
-                child_cfg = mutate_parametric_config(
-                    base_cfg,
-                    mutation_rate=adaptive_rate,
-                    rng=self.rng,
-                    strict_v2=strict_v2,
-                    allow_4valent_gusset=allow_gusset,
-                )
+                child_cfg = self._propose_child_config(island_idx, parent, adaptive_rate)
                 proposals.append((child_cfg, island_idx, parent_bin))
 
             if use_sail and len(proposals) > step_n:
@@ -412,13 +418,7 @@ class MAPElitesEngine:
                     for c in batch_cands:
                         self.benchmark.evaluate_candidate(c)
                 for island_idx, parent_bin, c in batch_items:
-                    bench_ok = bool(c.benchmark is not None and c.benchmark.valid)
-                    obs_score = c.benchmark.composite_score if (c.benchmark is not None and c.benchmark.valid) else 0.0
-                    self.surrogate.observe(c.config, obs_score, feasible=bench_ok)
-                    improved = self.archive.add_candidate(c)
-                    self._record_island_outcome(island_idx, parent_bin, succeeded=improved)
-                    self._update_island(island_idx, c)
-                    if improved:
+                    if self._record_evaluated_candidate(island_idx, parent_bin, c):
                         batch_improved = True
             stagnation_steps = 0 if batch_improved else (stagnation_steps + 1)
 

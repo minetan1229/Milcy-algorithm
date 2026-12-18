@@ -15,7 +15,7 @@ from tools._crease_style import resolve_step_crease_style
 from tools.analyze_sim_to_real import CSV_FIELDNAMES, analyze_trials
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_phase5_sim_to_real_markdown_rho_no_cr(tmp_path: Path) -> None:

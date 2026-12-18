@@ -559,8 +559,6 @@ def extract_vlm_panels_from_faces(
         s_hat = s_vec / s_mag
         # Orient bound_a -> bound_b consistently along +Z (left: tip -> root, right: root -> tip)
         if side_key == "left":
-            if s_hat[2] < 0.0 and s_hat[1] > 0.0:
-                pass
             if float(np.dot(s_hat, np.array([0.0, -1.0, 1.0]))) < 0.0:
                 s_hat = -s_hat
         else:

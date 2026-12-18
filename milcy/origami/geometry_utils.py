@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, List, Sequence, Tuple
 import numpy as np
 
 HAS_SHAPELY = importlib.util.find_spec("shapely") is not None
@@ -295,29 +295,6 @@ def area_weighted_centroid_3d(poly: Sequence[Vec3]) -> Tuple[Vec3, float]:
         return (0.0, 0.0, 0.0), 0.0
     inv_a = 1.0 / total_a
     return (mx * inv_a, my * inv_a, mz * inv_a), total_a
-
-
-def origami_to_frd_inertia(tensor_orig: Sequence[Sequence[float]]) -> Dict[str, float]:
-    """Transform inertia tensor from origami frame to FRD frame.
-
-    Origami frame: x=forward (nose), y=up, z=span (right wing)
-    FRD frame:     x=forward, y=right, z=down
-
-    Rotation: R = [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
-    I_frd = R @ I_orig @ R.T
-    """
-    I = np.asarray(tensor_orig, dtype=np.float64)
-    R = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]], dtype=np.float64)
-    I_frd = R @ I @ R.T
-    return {
-        "roll_inertia_kgm2": max(float(I_frd[0, 0]), 1.0e-12),   # I_xx (unchanged)
-        "pitch_inertia_kgm2": max(float(I_frd[1, 1]), 1.0e-12),  # I_yy = old I_zz
-        "yaw_inertia_kgm2": max(float(I_frd[2, 2]), 1.0e-12),    # I_zz = old I_yy
-        "inertia_xy_kgm2": float(I_frd[0, 1]),
-        "inertia_xz_kgm2": float(I_frd[0, 2]),
-        "inertia_yz_kgm2": float(I_frd[1, 2]),
-    }
-
 
 
 # ---------------------------------------------------------------------------

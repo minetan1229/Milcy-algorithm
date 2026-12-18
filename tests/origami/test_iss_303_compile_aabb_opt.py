@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import copy
 import random
 import time
@@ -83,6 +85,7 @@ def test_validate_tier0_cache_invalidates_on_tampered_penetrations_genome_or_con
     assert ok_after_cfg_change is True, f"Cache failed to invalidate on config mutation: {reasons_cfg}"
 
 
+@pytest.mark.benchmark
 def test_repeat_validate_tier0_and_strict_intersections_parity_and_speed() -> None:
     """Repeat validate_tier0 must be sub-millisecond and match fresh validation across diverse configs."""
     adapter = OrigamiAdapter()

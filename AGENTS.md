@@ -10,7 +10,6 @@
   - `milcy/origami/adapter.py`: `ParametricOrigamiConfig` → 3D メッシュ変換・慣性テンソル算出・Tier 0 ゲート。
   - `milcy/origami/mcts.py`: UCB1 ベース MCTS 骨格探索。
   - `milcy/origami/domain.py` / `milcy/origami/genome.py`: 折り紙幾何モデル・層順序解決・把持/自己貫通・メッシュ構築（巨大ファイルのため AST 索引で絞って読む）。
-  - `milcy/origami/validation_fixes.py`: 幾何/空力弾性ユーティリティ互換ファサード。
 - `milcy/aero/`: 3D VLM ソルバー（`milcy/aero/vlm.py`、構造化格子サンプリングを維持）、エネルギー受動・単位クォータニオン `(B, 13)` 6DoF RK4 積分器（`milcy/aero/flight_6dof.py`）、無風水平射出ベンチマーク（`milcy/aero/benchmark.py`）、NumPy/CuPy バックエンド選択（`milcy/aero/backend.py`）。
 - `milcy/search/`・`milcy/trim/`・`milcy/eval/`: 3D MAP-Elites（`engine.py`, `grid.py`, `mutation.py`, `surrogate.py`）、Nelder-Mead トリム最適化（`nelder_mead.py`）、Stage 4 頑健性評価（`robustness.py`）。
 - `milcy/cfd/`・`config/cfd_calibration.json`: 薄肉 STL 出力（`stl_export.py`）、OpenFOAM ケース生成/パーサ（`openfoam_case.py`）、VLM 4 パラメータ校正（`calibration.py`）。

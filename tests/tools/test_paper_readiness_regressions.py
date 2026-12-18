@@ -189,7 +189,7 @@ def test_aeroelastic_foreshortening_feedback_in_benchmark() -> None:
 
 def test_docstrings_have_no_unimplemented_claims() -> None:
     """Core aero/CFD modules must not claim unimplemented freestream wake or forced-oscillation CFD."""
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = Path(__file__).resolve().parent.parent.parent
     vlm_src = (repo_root / "milcy" / "aero" / "vlm.py").read_text(encoding="utf-8")
     cal_src = (repo_root / "milcy" / "cfd" / "calibration.py").read_text(encoding="utf-8")
     assert "freestream-aligned wake" not in vlm_src
@@ -218,7 +218,7 @@ def test_recalibrated_cfd_profile_and_vv_artifacts_are_valid() -> None:
     """Recalibrated config/cfd_calibration.json must be free of 2mm blunt bias and kv bound-hit."""
     import json
 
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = Path(__file__).resolve().parent.parent.parent
     prof = load_calibration_profile()
     assert 0.5 < prof.polhamus_kv < 2.4
     assert 0.002 < prof.cd0_form_offset < 0.020

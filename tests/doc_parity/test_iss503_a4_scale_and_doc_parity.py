@@ -11,7 +11,7 @@ from tools.generate_printable_a4 import (
     _format_benchmark_subtitle,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_iss503_unevaluated_json_uses_na_not_fabricated_numbers() -> None:

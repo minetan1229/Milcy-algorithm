@@ -27,7 +27,7 @@ from milcy.origami.adapter import OrigamiAdapter
 from milcy.origami.compiler import ParametricOrigamiCompiler, validate_crease_pattern_physics
 from milcy.origami.genome import FoldStep
 from milcy.origami.kernel_25d import compile_macro_origami
-from milcy.origami.validation_fixes import elastica_cantilever_tip
+from milcy.aero.aeroelastic import elastica_cantilever_tip
 from milcy.search.surrogate import RBFSurrogateModel, extract_config_features
 from milcy.trim.nelder_mead import estimate_analytical_trim_elevon_deg
 from tools.generate_printable_a4 import build_folding_instructions, render_a4_step_manual
