@@ -111,7 +111,7 @@ def _safe_symmetric_inertia_inv(
     """Return strictly positive-definite 3x3 inertia matrix I and its inverse I^{-1}."""
     if not (math.isfinite(ixx) and math.isfinite(iyy) and math.isfinite(izz)) or ixx <= 0.0 or iyy <= 0.0 or izz <= 0.0:
         raise ValueError(f"Principal moments of inertia must be positive and finite, got {(ixx, iyy, izz)}")
-    tol = 1.0e-12 * max(ixx, iyy, izz, 1.0)
+    tol = 1.0e-12 * max(ixx, iyy, izz)
     if (ixx + iyy + tol < izz) or (iyy + izz + tol < ixx) or (izz + ixx + tol < iyy):
         raise ValueError(f"Inertia tensor {(ixx, iyy, izz)} violates rigid-body triangle inequality")
     mat = np.array(
@@ -327,16 +327,27 @@ class LightweightFlight6DoF:
                 and (getattr(p_i, "cn_r", -0.22) is None or float(getattr(p_i, "cn_r", -0.22)) <= 0.0)
                 and float(p_i.cy_beta) <= 0.0
                 and (getattr(p_i, "ref_speed_mps", 8.0) is None or float(getattr(p_i, "ref_speed_mps", 8.0)) > 0.0)
-                and (inert_i is None or all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i))
-                and (prod_i is None or all(math.isfinite(float(pv)) for pv in prod_i))
+                and (inert_i is None or (len(inert_i) == 3 and all(math.isfinite(float(iv)) and float(iv) > 0.0 for iv in inert_i)))
+                and (prod_i is None or (len(prod_i) == 3 and all(math.isfinite(float(pv)) for pv in prod_i)))
             )
-            if ok_i and inert_i is not None and prod_i is not None:
-                ixx_c, iyy_c, izz_c = float(inert_i[0]), float(inert_i[1]), float(inert_i[2])
-                ixy_c, ixz_c, iyz_c = float(prod_i[0]), float(prod_i[1]), float(prod_i[2])
-                mat_c = np.array([[ixx_c, ixy_c, ixz_c], [ixy_c, iyy_c, iyz_c], [ixz_c, iyz_c, izz_c]], dtype=np.float64)
-                tr_c = ixx_c + iyy_c + izz_c
-                if float(np.min(np.linalg.eigvalsh(mat_c))) <= 1.0e-12 * tr_c:
+            if ok_i and (inert_i is not None or prod_i is not None):
+                if inert_i is not None:
+                    ixx_c, iyy_c, izz_c = float(inert_i[0]), float(inert_i[1]), float(inert_i[2])
+                else:
+                    b_c, c_c, m_c = float(p_i.ref_span_m), float(p_i.ref_chord_m), float(m_i)
+                    ixx_c = max(m_c * b_c * b_c / 12.0, 1.0e-7)
+                    iyy_c = max(m_c * (b_c * b_c + c_c * c_c) / 12.0, 1.0e-7)
+                    izz_c = max(m_c * c_c * c_c / 12.0, 1.0e-7)
+                tol_c = 1.0e-12 * max(ixx_c, iyy_c, izz_c)
+                if (ixx_c + iyy_c + tol_c < izz_c) or (iyy_c + izz_c + tol_c < ixx_c) or (izz_c + ixx_c + tol_c < iyy_c):
                     ok_i = False
+                elif prod_i is not None:
+                    ixy_c, ixz_c, iyz_c = float(prod_i[0]), float(prod_i[1]), float(prod_i[2])
+                    mat_c = np.array([[ixx_c, ixy_c, ixz_c], [ixy_c, iyy_c, iyz_c], [ixz_c, iyz_c, izz_c]], dtype=np.float64)
+                    eigs_c = np.linalg.eigvalsh(mat_c)
+                    tr_c = ixx_c + iyy_c + izz_c
+                    if float(eigs_c[0]) <= 1.0e-12 * tr_c or float(eigs_c[0] + eigs_c[1]) + tol_c < float(eigs_c[2]):
+                        ok_i = False
             if ok_i:
                 valid_idx.append(i)
 
@@ -1154,9 +1165,10 @@ def trace_6dof_trajectory(
     inertia_products_kg_m2: Optional[Tuple[float, float, float]] = None,
     duration_s: float = 6.0,
     dt: float = 0.002,
+    enable_added_mass: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, float]:
     """Exact scalar RK4 6DoF trajectory tracer matching LightweightFlight6DoF."""
-    sim = LightweightFlight6DoF(device="cpu")
+    sim = LightweightFlight6DoF(device="cpu", enable_added_mass=enable_added_mass)
     sqrt, sin, cos, tan, atan2, asin, fabs, ceil = (
         math.sqrt, math.sin, math.cos, math.tan, math.atan2, math.asin,
         math.fabs, math.ceil,
@@ -1165,9 +1177,17 @@ def trace_6dof_trajectory(
     dt = min(float(dt), 0.002)
     steps = max(1, int(math.ceil(duration_s / dt)))
 
+    s_ref, c_ref, b_ref = float(polar.ref_area_m2), float(polar.ref_chord_m), float(polar.ref_span_m)
     ixx, iyy, izz = (max(float(v), 1e-7) for v in inertia_kg_m2)
     ixy, ixz, iyz = (0.0, 0.0, 0.0) if inertia_products_kg_m2 is None else (float(v) for v in inertia_products_kg_m2)
     Im, Ii = _safe_symmetric_inertia_inv(ixx, iyy, izz, ixy, ixz, iyz)
+    m_add = 0.0
+    if enable_added_mass:
+        m_add, ixx_a, izz_a = compute_low_ar_added_mass_inertia(rho, s_ref, c_ref, b_ref)
+        Im = Im.copy()
+        Im[0, 0] += ixx_a
+        Im[2, 2] += izz_a
+        Ii = np.linalg.inv(Im)
     im00, im01, im02 = float(Im[0, 0]), float(Im[0, 1]), float(Im[0, 2])
     im10, im11, im12 = float(Im[1, 0]), float(Im[1, 1]), float(Im[1, 2])
     im20, im21, im22 = float(Im[2, 0]), float(Im[2, 1]), float(Im[2, 2])
@@ -1175,8 +1195,10 @@ def trace_6dof_trajectory(
     ii10, ii11, ii12 = float(Ii[1, 0]), float(Ii[1, 1]), float(Ii[1, 2])
     ii20, ii21, ii22 = float(Ii[2, 0]), float(Ii[2, 1]), float(Ii[2, 2])
 
-    inv_m = 1.0 / max(float(mass_kg), 1e-4)
-    s_ref, c_ref, b_ref = float(polar.ref_area_m2), float(polar.ref_chord_m), float(polar.ref_span_m)
+    m_eff = max(float(mass_kg), 1e-4)
+    inv_m = 1.0 / m_eff
+    inv_my = 1.0 / (m_eff + m_add)
+    m_over_my = m_eff * inv_my
     cl0, cl_a, cd0, ind_k = float(polar.cl0), float(polar.cl_alpha), float(polar.cd0), float(polar.induced_k)
     cm0, cm_a, cl_mx = float(polar.cm0), float(polar.cm_alpha), float(polar.cl_max)
     a_st = math.radians(float(polar.stall_alpha_deg))
@@ -1283,9 +1305,12 @@ def trace_6dof_trajectory(
         fbx = q_s * (-cd * vhx + cl * lx + cy_s * sx)
         fby = q_s * (-cd * vhy + cl * ly + cy_s * sy)
         fbz = q_s * (-cd * vhz + cy_s * sz)
+        fbx_e = (fbx + m_add * sr * vy) if enable_added_mass else fbx
+        fby_e = (fby + m_add * (sr * vx - sp * vz)) if enable_added_mass else fby
+        fbz_e = (fbz - m_add * sp * vy) if enable_added_mass else fbz
         p_hat, y_hat, pt_hat = sp * half_b * inv_s, sq * half_b * inv_s, sr * half_c * inv_s
         if mov:
-            ad_r = (-vx * (fby * inv_m - r11 * g + sp * vz - sr * vx) + vy * (fbx * inv_m - r10 * g + sr * vy - sq * vz)) / max(0.25, vxy2)
+            ad_r = (-vx * (fby_e * inv_my - m_over_my * r11 * g + sp * vz - sr * vx) + vy * (fbx_e * inv_m - r10 * g + sr * vy - sq * vz)) / max(0.25, vxy2)
             ad_c = max(-25.0, min(25.0, ad_r)) * half_c * inv_s
         else:
             ad_c = 0.0
@@ -1297,9 +1322,9 @@ def trace_6dof_trajectory(
         rz = q_s * c_ref * (cm_st + cm_q * pt_hat + cm_ad * ad_c) - (sp * hy - sq * hx)
         return (
             svx, svy, svz,
-            (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
-            (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
-            (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
+            (r00 * fbx_e * inv_m + r01 * fby_e * inv_my + r02 * fbz_e * inv_m + r01 * (1.0 - m_over_my) * g * r11) if enable_added_mass else (r00 * fbx + r01 * fby + r02 * fbz) * inv_m,
+            (r10 * fbx_e * inv_m + r11 * fby_e * inv_my + r12 * fbz_e * inv_m - g + r11 * (1.0 - m_over_my) * g * r11) if enable_added_mass else (r10 * fbx + r11 * fby + r12 * fbz) * inv_m - g,
+            (r20 * fbx_e * inv_m + r21 * fby_e * inv_my + r22 * fbz_e * inv_m + r21 * (1.0 - m_over_my) * g * r11) if enable_added_mass else (r20 * fbx + r21 * fby + r22 * fbz) * inv_m,
             0.5 * (-nx * sp - ny * sq - nz * sr),
             0.5 * (nw * sp + ny * sr - nz * sq),
             0.5 * (nw * sq - nx * sr + nz * sp),
