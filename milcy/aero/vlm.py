@@ -1121,7 +1121,7 @@ class VLMSolver:
         ny_sq = norms[:, 1] ** 2
         x_arm_nc = float(np.sum(areas * ny_sq * x_mid_rel)) / max(s_ref * c_ref, 1.0e-7)
         cl_adot_nc = math.pi * ar_safe / math.sqrt(ar_safe * ar_safe + 4.0)
-        cm_adot_val = float(np.clip(cl_adot_nc * x_arm_nc, -0.50, 0.20))
+        cm_adot_val = float(np.clip(cl_adot_nc * x_arm_nc, -0.50, 0.0))
         return {"cm_q": cm_q_val, "cl_p": cl_p_val, "cm_alpha_dot": cm_adot_val}
 
     def evaluate_mesh(
