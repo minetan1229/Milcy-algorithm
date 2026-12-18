@@ -59,86 +59,34 @@ def _bootstrap_random_population(engine: MAPElitesEngine, count: int) -> None:
             seeded += 1
 
 
-def run_pipeline(
-    iterations: int = 30,
-    seed: int = 42,
-    output_dir: str = "output/milcy",
-    top_k: int = 3,
-    trim_iterations: int = 10,
-    bootstrap_count: int = 5,
-    mcts_iterations: int = 20,
-    config_path: Optional[str] = None,
-    device: str = "auto",
-    batch_size: int = 8,
-    grid_bins: Optional[Tuple[int, int, int]] = None,
-    grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
-    use_surrogate: Optional[bool] = None,
-    perturbation_weight: Optional[float] = None,
-    use_mcts: bool = True,
-    use_trim: bool = True,
-    strict_v2: bool = True,
-    allow_4valent_gusset: bool = True,
-) -> Dict[str, Any]:
-    """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
-    cfg = _load_yaml_config(config_path)
-    me_cfg = cfg.get("map_elites", {})
-    bench_cfg = cfg.get("benchmark", {})
-    trim_cfg = cfg.get("trim", {})
-    surr_cfg = cfg.get("surrogate", {})
-
+def _resolve_grid_settings(
+    me_cfg: Dict[str, Any],
+    grid_bins: Optional[Tuple[int, int, int]],
+    grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]],
+) -> Tuple[Tuple[int, int, int], Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]:
     if grid_bins is not None:
-        bins: Tuple[int, int, int] = grid_bins
+        bins = grid_bins
     else:
         raw_bins = [int(x) for x in me_cfg.get("bins", [6, 6, 6])]
         bins = (raw_bins[0], raw_bins[1], raw_bins[2])
-    if grid_ranges is None:
-        wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.14, 0.24])]
-        st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.30])]
-        ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.62, 1.25])]
-        ranges: Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]] = (
-            (wl_raw[0], wl_raw[1]),
-            (st_raw[0], st_raw[1]),
-            (ar_raw[0], ar_raw[1]),
-        )
-    else:
-        ranges = grid_ranges
-
-    out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-
-    adapter = OrigamiAdapter(strict_v2=bool(strict_v2), allow_4valent_gusset=bool(allow_4valent_gusset))
-    eff_pert_weight = float(bench_cfg.get("perturbation_weight", 0.25)) if perturbation_weight is None else float(perturbation_weight)
-    eff_use_surrogate = bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate)
-    benchmark = DeterministicFlightBenchmark(
-        duration_s=float(bench_cfg.get("duration_s", 6.0)),
-        dt=float(bench_cfg.get("dt", 0.002)),
-        device=device,
-        perturbation_weight=eff_pert_weight,
+    if grid_ranges is not None:
+        return bins, grid_ranges
+    wl_raw = [float(x) for x in me_cfg.get("wing_loading_range", [0.14, 0.24])]
+    st_raw = [float(x) for x in me_cfg.get("stability_range", [0.00, 0.30])]
+    ar_raw = [float(x) for x in me_cfg.get("aspect_ratio_range", [0.62, 1.25])]
+    ranges = (
+        (wl_raw[0], wl_raw[1]),
+        (st_raw[0], st_raw[1]),
+        (ar_raw[0], ar_raw[1]),
     )
-    archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
-    engine = MAPElitesEngine(
-        archive=archive,
-        benchmark=benchmark,
-        adapter=adapter,
-        seed=seed,
-        use_surrogate=eff_use_surrogate,
-        surrogate_oversample=int(surr_cfg.get("oversample", 3)),
-        surrogate_ucb_kappa=float(surr_cfg.get("ucb_kappa", 0.5)),
-        surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
-    )
+    return bins, ranges
 
-    # Stage 1 & 2: MCTS (or random non-MCTS) bootstrap + 3D MAP-Elites illumination
-    if use_mcts and bootstrap_count > 0:
-        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
-    elif not use_mcts:
-        _bootstrap_random_population(engine, count=max(1, bootstrap_count))
-    eff_iters = iterations if (use_mcts or engine.archive.cells) else 0
-    if eff_iters > 0 and hasattr(engine, 'run_batch_iterations') and batch_size > 1:
-        engine.run_batch_iterations(eff_iters, batch_size=batch_size)
-    elif eff_iters > 0:
-        engine.run_iterations(eff_iters)
 
-    # Stage 2.5 shortlist re-ranking on 12x6 VLM before Stage 3 top-k truncation (prevents rank inversion)
+def _shortlist_and_rerank(
+    archive: MAPElitesGridArchive,
+    benchmark: DeterministicFlightBenchmark,
+    top_k: int,
+) -> list[Any]:
     all_elites = sorted(
         archive.get_elites(),
         key=lambda c: c.benchmark.composite_score if c.benchmark else 0.0,
@@ -149,13 +97,24 @@ def run_pipeline(
     for cand in shortlist:
         if cand.metadata.get("vlm_polar", {}).get("high_fidelity_lattice") != "12x6":
             cand.benchmark = benchmark.evaluate_high_fidelity(cand, n_span=12, n_chord=6)
-    valid_shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
-    shortlist = valid_shortlist
+    shortlist = [c for c in shortlist if c.benchmark is not None and c.benchmark.valid]
     shortlist.sort(
         key=lambda c: c.benchmark.composite_score if (c.benchmark and c.benchmark.valid) else 0.0,
         reverse=True,
     )
-    elites = shortlist[:top_k]
+    return shortlist[:top_k]
+
+
+def _trim_and_export_elites(
+    elites: list[Any],
+    adapter: OrigamiAdapter,
+    benchmark: DeterministicFlightBenchmark,
+    trim_cfg: Dict[str, Any],
+    trim_iterations: int,
+    use_trim: bool,
+    seed: int,
+    out: Path,
+) -> list[Dict[str, Any]]:
     elevon_bounds = tuple(float(x) for x in trim_cfg.get("elevon_bounds", [-4.0, 8.0]))
     dihedral_bounds = tuple(float(x) for x in trim_cfg.get("dihedral_bounds", [0.0, 8.0]))
     trimmer = NelderMeadTrimOptimizer(
@@ -194,15 +153,79 @@ def run_pipeline(
         }
         exported.append(entry)
 
-    # Re-sort descending after trim optimization so rank order matches final composite_score
     exported.sort(key=lambda e: (float(e.get("composite_score", 0.0)), float(e.get("robustness_score", 0.0))), reverse=True)
-
-    # Export individual elite_rank{i}_{cid}.json files for tools/view_milcy_elite.py compatibility
     for rank, entry in enumerate(exported, start=1):
         cid = entry["candidate_id"]
         (out / f"elite_rank{rank}_{cid}.json").write_text(
             json.dumps(entry, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+    return exported
+
+
+def run_pipeline(
+    iterations: int = 30,
+    seed: int = 42,
+    output_dir: str = "output/milcy",
+    top_k: int = 3,
+    trim_iterations: int = 10,
+    bootstrap_count: int = 5,
+    mcts_iterations: int = 20,
+    config_path: Optional[str] = None,
+    device: str = "auto",
+    batch_size: int = 8,
+    grid_bins: Optional[Tuple[int, int, int]] = None,
+    grid_ranges: Optional[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = None,
+    use_surrogate: Optional[bool] = None,
+    perturbation_weight: Optional[float] = None,
+    use_mcts: bool = True,
+    use_trim: bool = True,
+    strict_v2: bool = True,
+    allow_4valent_gusset: bool = True,
+) -> Dict[str, Any]:
+    """Execute the full 4-stage Milcy morphogenetic QD pipeline."""
+    cfg = _load_yaml_config(config_path)
+    me_cfg = cfg.get("map_elites", {})
+    bench_cfg = cfg.get("benchmark", {})
+    trim_cfg = cfg.get("trim", {})
+    surr_cfg = cfg.get("surrogate", {})
+
+    bins, ranges = _resolve_grid_settings(me_cfg, grid_bins, grid_ranges)
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    adapter = OrigamiAdapter(strict_v2=bool(strict_v2), allow_4valent_gusset=bool(allow_4valent_gusset))
+    eff_pert_weight = float(bench_cfg.get("perturbation_weight", 0.25)) if perturbation_weight is None else float(perturbation_weight)
+    eff_use_surrogate = bool(surr_cfg.get("enabled", True)) if use_surrogate is None else bool(use_surrogate)
+    benchmark = DeterministicFlightBenchmark(
+        duration_s=float(bench_cfg.get("duration_s", 6.0)),
+        dt=float(bench_cfg.get("dt", 0.002)),
+        device=device,
+        perturbation_weight=eff_pert_weight,
+    )
+    archive = MAPElitesGridArchive(bins=bins, ranges=ranges)
+    engine = MAPElitesEngine(
+        archive=archive,
+        benchmark=benchmark,
+        adapter=adapter,
+        seed=seed,
+        use_surrogate=eff_use_surrogate,
+        surrogate_oversample=int(surr_cfg.get("oversample", 3)),
+        surrogate_ucb_kappa=float(surr_cfg.get("ucb_kappa", 0.5)),
+        surrogate_min_samples=int(surr_cfg.get("min_samples", 12)),
+    )
+
+    if use_mcts and bootstrap_count > 0:
+        engine.bootstrap_population(count=bootstrap_count, mcts_iterations=mcts_iterations)
+    elif not use_mcts:
+        _bootstrap_random_population(engine, count=max(1, bootstrap_count))
+    eff_iters = iterations if (use_mcts or engine.archive.cells) else 0
+    if eff_iters > 0 and hasattr(engine, "run_batch_iterations") and batch_size > 1:
+        engine.run_batch_iterations(eff_iters, batch_size=batch_size)
+    elif eff_iters > 0:
+        engine.run_iterations(eff_iters)
+
+    elites = _shortlist_and_rerank(archive, benchmark, top_k)
+    exported = _trim_and_export_elites(elites, adapter, benchmark, trim_cfg, trim_iterations, use_trim, seed, out)
 
     archive_elites = archive.get_elites()
     qd_score = float(sum(max(0.0, float(c.benchmark.composite_score)) for c in archive_elites if c.benchmark is not None and math.isfinite(float(c.benchmark.composite_score))))
