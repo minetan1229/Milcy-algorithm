@@ -674,18 +674,32 @@ class DeterministicFlightBenchmark:
             )
             candidate.benchmark = res_flex_fail
             return res_flex_fail
-        cl_beta_hf_flex = (
-            max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-            if polar_mid.cl_beta is not None
-            else None
-        )
-        polar_mid_flex = replace(
-            polar_mid.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
-            dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
-            cl_beta=cl_beta_hf_flex,
-            induced_k=polar_mid.induced_k / foreshorten_eff,
-        )
+        flex_cd0_delta = 0.004 * min(tip_ratio, 0.5)
+        flex_clb_delta = -0.8 * math.radians(flex_dih_deg)
+        flex_indk_delta = polar_mid.induced_k * (1.0 / foreshorten_eff - 1.0)
+        if self.dynamic_aeroelastic_flex:
+            polar_mid_flex = polar_mid
+            dyn_flex_slot: Optional[Tuple[float, float, float, float]] = (
+                self.MID_SPEED_MPS,
+                flex_cd0_delta,
+                flex_clb_delta,
+                flex_indk_delta,
+            )
+        else:
+            cl_beta_hf_flex = (
+                max(-0.60, min(0.20, float(polar_mid.cl_beta) + flex_clb_delta))
+                if polar_mid.cl_beta is not None
+                else None
+            )
+            polar_mid_flex = replace(
+                polar_mid.with_cd0_delta(flex_cd0_delta),
+                dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
+                cl_beta=cl_beta_hf_flex,
+                induced_k=polar_mid.induced_k / foreshorten_eff,
+            )
+            dyn_flex_slot = None
         polars = [polar_low, polar_mid_flex]
+        dynamic_flex_list: List[Optional[Tuple[float, float, float, float]]] = [dyn_flex_slot, dyn_flex_slot]
         speeds = [self.LOW_SPEED_MPS, self.MID_SPEED_MPS]
         pitches = [self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG]
         rolls = [0.0, 0.0]
@@ -720,6 +734,7 @@ class DeterministicFlightBenchmark:
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
                 ),
             ])
+            dynamic_flex_list.extend([dyn_flex_slot, dyn_flex_slot, dyn_flex_slot])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
             pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
             rolls.extend([0.0, 4.0, -4.0])
@@ -735,6 +750,7 @@ class DeterministicFlightBenchmark:
             dt=self.dt,
             inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
             inertia_products_kg_m2=[geom.inertia_products_kg_m2] * len(polars),
+            dynamic_flex_params=dynamic_flex_list if self.dynamic_aeroelastic_flex else None,
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])

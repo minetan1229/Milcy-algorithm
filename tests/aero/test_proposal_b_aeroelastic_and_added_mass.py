@@ -253,3 +253,19 @@ def test_benchmark_dynamic_aeroelastic_flex_and_added_mass_optin() -> None:
     assert not math.isclose(r_dyn.mid_speed.distance_m, r_def.mid_speed.distance_m, rel_tol=1.0e-5)
     assert np.isfinite(r_both.composite_score) and r_both.composite_score > 0.0
     assert not math.isclose(r_both.mid_speed.distance_m, r_dyn.mid_speed.distance_m, rel_tol=1.0e-4)
+
+
+def test_benchmark_high_fidelity_respects_dynamic_aeroelastic_flex() -> None:
+    adapter = OrigamiAdapter()
+    cand_static = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="propb-hf-static", include_macro=False)
+    cand_dyn = adapter.compile_candidate(ParametricOrigamiConfig(), candidate_id="propb-hf-dyn", include_macro=False)
+
+    bench_static = DeterministicFlightBenchmark(device="cpu", dynamic_aeroelastic_flex=False, enable_added_mass=False)
+    bench_dyn = DeterministicFlightBenchmark(device="cpu", dynamic_aeroelastic_flex=True, enable_added_mass=False)
+
+    r_static = bench_static.evaluate_high_fidelity(cand_static)
+    r_dyn = bench_dyn.evaluate_high_fidelity(cand_dyn)
+
+    assert r_static.valid and r_dyn.valid
+    assert not math.isclose(r_dyn.low_speed.distance_m, r_static.low_speed.distance_m, rel_tol=1.0e-5)
+    assert not math.isclose(r_dyn.mid_speed.distance_m, r_static.mid_speed.distance_m, rel_tol=1.0e-5)
