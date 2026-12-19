@@ -56,6 +56,7 @@ typedef struct {
     double im00, im01, im02, im10, im11, im12, im20, im21, im22;
     double ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22;
     double inv_my, m_over_my;
+    double f_inv_v2, f_cd0_d, f_clb_d, f_indk_d;
     int cl_mx_nan;
     int has_cd0_c;
 } TrajParams;
@@ -109,6 +110,15 @@ static inline void deriv_scalar(
     } else {
         cd0_d = tp->cd0 * s_e;
     }
+    double ind_k_e = tp->ind_k;
+    double cl_b_e = tp->cl_b;
+    if (tp->f_inv_v2 > 0.0) {
+        double fq_s = mov ? (spd * spd * tp->f_inv_v2) : 0.0;
+        if (fq_s > 1.5) fq_s = 1.5;
+        cd0_d += fq_s * tp->f_cd0_d;
+        ind_k_e = tp->ind_k + fq_s * tp->f_indk_d;
+        cl_b_e = clamp_d(tp->cl_b + fq_s * tp->f_clb_d, -0.60, 0.20);
+    }
 
     double ts = (fabs(alpha) - tp->a_st) * tp->inv_st;
     double cl, cd_t, cm_st;
@@ -129,7 +139,7 @@ static inline void deriv_scalar(
         }
         double cl_v = cl_a_ - cl_lin_eff;
         double cd_v = (cl_v == 0.0) ? 0.0 : fabs(cl_v * tan(clamp_d(alpha, -1.2, 1.2)));
-        double cd_a_ = cd0_d + tp->ind_k * (cl_lin_eff * cl_lin_eff) + cd_v;
+        double cd_a_ = cd0_d + ind_k_e * (cl_lin_eff * cl_lin_eff) + cd_v;
         double cm_a_ = tp->cm0 + tp->cm_a * alpha + tp->x_ac_pcm * cl_v;
         if (ts <= 0.0) {
             cl = cl_a_;
@@ -194,7 +204,7 @@ static inline void deriv_scalar(
     double hy = tp->im10 * sp + tp->im11 * sq + tp->im12 * sr;
     double hz = tp->im20 * sp + tp->im21 * sq + tp->im22 * sr;
 
-    double rx = q_s * tp->b_ref * (tp->cl_r0 + tp->cl_b * beta + tp->cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy);
+    double rx = q_s * tp->b_ref * (tp->cl_r0 + cl_b_e * beta + tp->cl_p * p_hat - 0.25 * cl * y_hat) - (sq * hz - sr * hy);
     double ry = q_s * tp->b_ref * (tp->cn_y0 + tp->cn_b * beta + tp->cn_r * y_hat + 0.125 * cl * p_hat) - (sr * hx - sp * hz);
     double rz = q_s * tp->c_ref * (cm_st + tp->cm_q * pt_hat + tp->cm_ad * ad_c) - (sp * hy - sq * hx);
 
@@ -235,7 +245,7 @@ MILCY_EXPORT void simulate_batch_rk4_c99(
     const double d_c2 = (1.0 - sqrt(3.0)) / sqrt(2.0);
 
     for (int i = 0; i < B; ++i) {
-        const double *pr = params_flat + (size_t)i * 56;
+        const double *pr = params_flat + (size_t)i * 60;
         const int32_t *fl = flags_flat + (size_t)i * 2;
         TrajParams tp;
         tp.inv_m = pr[0]; tp.s_ref = pr[1]; tp.c_ref = pr[2]; tp.b_ref = pr[3];
@@ -257,6 +267,7 @@ MILCY_EXPORT void simulate_batch_rk4_c99(
         tp.ii10 = pr[48]; tp.ii11 = pr[49]; tp.ii12 = pr[50];
         tp.ii20 = pr[51]; tp.ii21 = pr[52]; tp.ii22 = pr[53];
         tp.inv_my = pr[54]; tp.m_over_my = pr[55];
+        tp.f_inv_v2 = pr[56]; tp.f_cd0_d = pr[57]; tp.f_clb_d = pr[58]; tp.f_indk_d = pr[59];
         tp.cl_mx_nan = (int)fl[0];
         tp.has_cd0_c = (int)fl[1];
 
@@ -542,6 +553,7 @@ def run_c99_scalar_batch(
     noise_np: Optional[np.ndarray],
     compiler: Optional[str] = None,
     enable_added_mass: bool = False,
+    flex_np: Optional[np.ndarray] = None,
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Execute the batch of scalar RK4 trajectories in C99; returns (out_f, out_i) or None if unavailable."""
     lib = get_c99_rk4_kernel(compiler=compiler)
@@ -549,7 +561,7 @@ def run_c99_scalar_batch(
         return None
 
     isfinite, isnan, fabs, sqrt = math.isfinite, math.isnan, math.fabs, math.sqrt
-    params = np.empty((B, 56), dtype=np.float64)
+    params = np.empty((B, 60), dtype=np.float64)
     flags = np.empty((B, 2), dtype=np.int32)
     gust_arr = np.empty((B, 14), dtype=np.float64)
 
@@ -615,6 +627,10 @@ def run_c99_scalar_batch(
             x_ac_pcm, cm_pl_c, half_rho_s, half_b, half_c, stiff_k,
             im00, im01, im02, im10, im11, im12, im20, im21, im22,
             ii00, ii01, ii02, ii10, ii11, ii12, ii20, ii21, ii22, inv_my, m_over_my,
+            float(flex_np[i, 0]) if flex_np is not None else 0.0,
+            float(flex_np[i, 1]) if flex_np is not None else 0.0,
+            float(flex_np[i, 2]) if flex_np is not None else 0.0,
+            float(flex_np[i, 3]) if flex_np is not None else 0.0,
         )
         flags[i, 0] = 1 if cl_mx_nan else 0
         flags[i, 1] = 1 if has_cd0_c else 0

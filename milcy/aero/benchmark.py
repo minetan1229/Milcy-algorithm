@@ -155,14 +155,27 @@ class DeterministicFlightBenchmark:
         perturbation_weight: float = 0.25,
         use_component_re_scaling: bool = True,
         damping_model: str = "vlm_3d",
+        dynamic_aeroelastic_flex: bool = False,
+        enable_added_mass: Optional[bool] = None,
     ) -> None:
         self.duration_s = float(duration_s)
         self.dt = float(dt)
         self.device = device
         self.perturbation_weight = max(0.0, min(1.0, float(perturbation_weight)))
         self.use_component_re_scaling = bool(use_component_re_scaling)
+        self.dynamic_aeroelastic_flex = bool(dynamic_aeroelastic_flex)
         self.vlm = vlm_solver or VLMSolver(device=device, damping_model=damping_model)
-        self.sim = flight_sim or LightweightFlight6DoF(device=device)
+        if flight_sim is not None:
+            sim_am = bool(getattr(flight_sim, "enable_added_mass", False))
+            if enable_added_mass is not None and bool(enable_added_mass) != sim_am:
+                raise ValueError(
+                    f"Conflicting enable_added_mass={enable_added_mass!r} for injected flight_sim (enable_added_mass={sim_am!r})"
+                )
+            self.enable_added_mass = sim_am
+            self.sim = flight_sim
+        else:
+            self.enable_added_mass = bool(enable_added_mass) if enable_added_mass is not None else False
+            self.sim = LightweightFlight6DoF(device=device, enable_added_mass=self.enable_added_mass)
 
     def build_polar(
         self,
@@ -318,6 +331,7 @@ class DeterministicFlightBenchmark:
         batch_speeds: List[float] = []
         batch_pitches: List[float] = []
         batch_rolls: List[float] = []
+        batch_dynamic_flex: List[Optional[Tuple[float, float, float, float]]] = []
 
         for idx, cand in enumerate(candidates):
             geom = cand.geometry
@@ -384,22 +398,36 @@ class DeterministicFlightBenchmark:
             polar_low = polar_for_re.with_speed_rescaled_cd0(self.LOW_SPEED_MPS)
             polar_mid_re = polar_for_re.with_speed_rescaled_cd0(self.MID_SPEED_MPS)
             cd0_low_re, cd0_mid_re = polar_low.cd0, polar_mid_re.cd0
-            cl_beta_flex = (
-                max(-0.60, min(0.20, float(polar.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-                if polar.cl_beta is not None
-                else None
-            )
-            polar_mid_flex = replace(
-                polar_mid_re.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
-                dihedral_deg=polar.dihedral_deg + flex_dih_deg,
-                cl_beta=cl_beta_flex,
-                induced_k=polar.induced_k / foreshorten_eff,
-            )
+            flex_cd0_delta = 0.004 * min(tip_ratio, 0.5)
+            flex_clb_delta = -0.8 * math.radians(flex_dih_deg)
+            flex_indk_delta = polar.induced_k * (1.0 / foreshorten_eff - 1.0)
+            if self.dynamic_aeroelastic_flex:
+                polar_mid_flex = polar_mid_re
+                dyn_flex_slot: Optional[Tuple[float, float, float, float]] = (
+                    self.MID_SPEED_MPS,
+                    flex_cd0_delta,
+                    flex_clb_delta,
+                    flex_indk_delta,
+                )
+            else:
+                cl_beta_flex = (
+                    max(-0.60, min(0.20, float(polar.cl_beta) + flex_clb_delta))
+                    if polar.cl_beta is not None
+                    else None
+                )
+                polar_mid_flex = replace(
+                    polar_mid_re.with_cd0_delta(flex_cd0_delta),
+                    dihedral_deg=polar.dihedral_deg + flex_dih_deg,
+                    cl_beta=cl_beta_flex,
+                    induced_k=polar.induced_k / foreshorten_eff,
+                )
+                dyn_flex_slot = None
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
             batch_base_polars.append((polar, cd0_low_re, cd0_mid_re))
             # Nominal low-speed & mid-speed (with aeroelastic wing flex) flights
             batch_polars.extend([polar_low, polar_mid_flex])
+            batch_dynamic_flex.extend([dyn_flex_slot, dyn_flex_slot])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
             batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2])
             batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
@@ -444,6 +472,7 @@ class DeterministicFlightBenchmark:
                 batch_speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
                 batch_pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
                 batch_rolls.extend([0.0, 4.0, -4.0])
+                batch_dynamic_flex.extend([dyn_flex_slot, dyn_flex_slot, dyn_flex_slot])
 
         if batch_polars:
             summaries = self.sim.simulate_batch(
@@ -457,6 +486,7 @@ class DeterministicFlightBenchmark:
                 dt=self.dt,
                 inertias_kg_m2=batch_inertias,
                 inertia_products_kg_m2=batch_inertia_products,
+                dynamic_flex_params=batch_dynamic_flex if self.dynamic_aeroelastic_flex else None,
             )
             for k, idx in enumerate(batch_indices):
                 cand = candidates[idx]
@@ -644,18 +674,32 @@ class DeterministicFlightBenchmark:
             )
             candidate.benchmark = res_flex_fail
             return res_flex_fail
-        cl_beta_hf_flex = (
-            max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
-            if polar_mid.cl_beta is not None
-            else None
-        )
-        polar_mid_flex = replace(
-            polar_mid.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
-            dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
-            cl_beta=cl_beta_hf_flex,
-            induced_k=polar_mid.induced_k / foreshorten_eff,
-        )
+        flex_cd0_delta = 0.004 * min(tip_ratio, 0.5)
+        flex_clb_delta = -0.8 * math.radians(flex_dih_deg)
+        flex_indk_delta = polar_mid.induced_k * (1.0 / foreshorten_eff - 1.0)
+        if self.dynamic_aeroelastic_flex:
+            polar_mid_flex = polar_mid
+            dyn_flex_slot: Optional[Tuple[float, float, float, float]] = (
+                self.MID_SPEED_MPS,
+                flex_cd0_delta,
+                flex_clb_delta,
+                flex_indk_delta,
+            )
+        else:
+            cl_beta_hf_flex = (
+                max(-0.60, min(0.20, float(polar_mid.cl_beta) + flex_clb_delta))
+                if polar_mid.cl_beta is not None
+                else None
+            )
+            polar_mid_flex = replace(
+                polar_mid.with_cd0_delta(flex_cd0_delta),
+                dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
+                cl_beta=cl_beta_hf_flex,
+                induced_k=polar_mid.induced_k / foreshorten_eff,
+            )
+            dyn_flex_slot = None
         polars = [polar_low, polar_mid_flex]
+        dynamic_flex_list: List[Optional[Tuple[float, float, float, float]]] = [dyn_flex_slot, dyn_flex_slot]
         speeds = [self.LOW_SPEED_MPS, self.MID_SPEED_MPS]
         pitches = [self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG]
         rolls = [0.0, 0.0]
@@ -690,6 +734,7 @@ class DeterministicFlightBenchmark:
                     cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
                 ),
             ])
+            dynamic_flex_list.extend([dyn_flex_slot, dyn_flex_slot, dyn_flex_slot])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
             pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
             rolls.extend([0.0, 4.0, -4.0])
@@ -705,6 +750,7 @@ class DeterministicFlightBenchmark:
             dt=self.dt,
             inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
             inertia_products_kg_m2=[geom.inertia_products_kg_m2] * len(polars),
+            dynamic_flex_params=dynamic_flex_list if self.dynamic_aeroelastic_flex else None,
         )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
