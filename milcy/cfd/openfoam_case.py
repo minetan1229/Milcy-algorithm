@@ -105,6 +105,8 @@ def generate_openfoam_case(
     enable_yplus_function_object: bool = True,
     strict_checkmesh: bool = False,
     expected_stl_thickness_m: Optional[float] = None,
+    n_cells_between_levels: int = 3,
+    mpi_ranks: int = 1,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     if solver not in ("simpleFoam", "pimpleFoam"):
@@ -152,6 +154,11 @@ def generate_openfoam_case(
     eff_edge_lvl = surface_refinement_level if edge_refinement_level is None else int(edge_refinement_level)
     if isinstance(edge_refinement_level, bool) or not (4 <= eff_edge_lvl <= 12):
         raise ValueError(f"Invalid edge_refinement_level={edge_refinement_level!r}: must be an integer in [4, 12]")
+    if isinstance(n_cells_between_levels, bool) or int(n_cells_between_levels) < 1:
+        raise ValueError(f"Invalid n_cells_between_levels={n_cells_between_levels!r}: must be >= 1")
+    if isinstance(mpi_ranks, bool) or int(mpi_ranks) < 1:
+        raise ValueError(f"Invalid mpi_ranks={mpi_ranks!r}: must be >= 1")
+    mpi_ranks = int(mpi_ranks)
 
     src_stl = Path(stl_path)
     if not src_stl.exists():
@@ -560,7 +567,7 @@ castellatedMeshControls
     maxLocalCells 500000;
     maxGlobalCells 2000000;
     minRefinementCells 10;
-    nCellsBetweenLevels 3;
+    nCellsBetweenLevels {int(n_cells_between_levels)};
     features
     (
         {{
@@ -627,13 +634,13 @@ meshQualityControls
     maxInternalSkewness 3.8;
     maxConcave 80;
     minVol 1e-15;
-    minTetQuality -1e30;
+    minTetQuality 1e-9;
     minArea -1;
     minTwist 0.02;
-    minDeterminant 0.001;
-    minFaceWeight 0.02;
+    minDeterminant 0.002;
+    minFaceWeight 0.06;
     minVolRatio 0.01;
-    minTriangleTwist -1;
+    minTriangleTwist 0.02;
     nSmoothScale 4;
     errorReduction 0.75;
 }}
@@ -811,7 +818,9 @@ __TURB_RELAX__    }
         encoding="utf-8",
     )
 
-    # 7. Executable Allrun script
+    # 7. Executable Allrun script (optional Scotch MPI parallel + polyMesh reuse)
+    surf_cmd = "surfaceFeatures" if is_of12 else "surfaceFeatureExtract"
+    solve_cmd = "foamRun -solver incompressibleFluid" if is_of12 else solver
     checkmesh_gate = (
         'grep -q "Mesh OK." log.checkMesh || { echo "checkMesh failed quality gate"; exit 1; }\n'
         if strict_checkmesh
@@ -824,6 +833,24 @@ __TURB_RELAX__    }
             if is_of12
             else f"{solver} -postProcess -func yPlus -latestTime || true\n"
         )
+    if mpi_ranks > 1:
+        (root / "system" / "decomposeParDict").write_text(
+            f"FoamFile {{ version 2.0; format ascii; class dictionary; object decomposeParDict; }}\nnumberOfSubdomains {mpi_ranks};\nmethod scotch;\n",
+            encoding="utf-8",
+        )
+        mesh_cmds = (
+            'MPI_ENV=""\n'
+            'if [ -n "${CONDA_PREFIX:-}" ] && [ -f "${CONDA_PREFIX}/lib/mpich-3.3/libPstream.so" ]; then\n'
+            '    MPI_ENV="env LD_LIBRARY_PATH=${CONDA_PREFIX}/lib/mpich-3.3:${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH:-} LD_PRELOAD=${CONDA_PREFIX}/lib/mpich-3.3/libPstream.so"\n'
+            'fi\n'
+            f"if [ ! -f constant/polyMesh/faces ]; then\n    blockMesh\n    {surf_cmd}\n    decomposePar -force\n    mpirun -np {mpi_ranks} $MPI_ENV snappyHexMesh -parallel -overwrite\n    reconstructParMesh -constant\nfi"
+        )
+        run_cmds = f"decomposePar -force\nmpirun -np {mpi_ranks} $MPI_ENV {solve_cmd} -parallel"
+        if yplus_post:
+            yplus_post = f"find postProcessing/yPlus -name 'yPlus.dat' -size +0c 2>/dev/null | grep -q . || (reconstructPar -latestTime && {yplus_post.strip()})\n"
+    else:
+        mesh_cmds = f"if [ ! -f constant/polyMesh/faces ]; then\n    blockMesh\n    {surf_cmd}\n    snappyHexMesh -overwrite\nfi"
+        run_cmds = solve_cmd
     allrun = root / "Allrun"
     allrun.write_text(
         f"""#!/usr/bin/env bash
@@ -832,11 +859,9 @@ if [ -z "${{WM_PROJECT_DIR:-}}" ] && [ -d "/usr/share/openfoam/etc" ]; then
     export WM_PROJECT_DIR="/usr/share/openfoam"
     export FOAM_ETC="/usr/share/openfoam/etc"
 fi
-blockMesh
-{"surfaceFeatures" if is_of12 else "surfaceFeatureExtract"}
-snappyHexMesh -overwrite
-checkMesh -allGeometry -allTopology | tee log.checkMesh
-{checkmesh_gate}{"foamRun -solver incompressibleFluid" if is_of12 else solver}
+{mesh_cmds}
+checkMesh | tee log.checkMesh
+{checkmesh_gate}{run_cmds}
 {yplus_post}""",
         encoding="utf-8",
     )

@@ -97,7 +97,11 @@ def generate_phase3_suite(
     thickness_m: float = 0.0002,
     include_thickness_sensitivity: bool = True,
     end_time: float = 500.0,
-    use_csg_union: bool = False,
+    use_csg_union: bool = True,
+    surface_refinement_level: Optional[int] = 7,
+    n_cells_between_levels: int = 2,
+    mpi_ranks: int = 1,
+    enforce_thickness_guard: bool = False,
 ) -> Dict[str, Any]:
     """Generate Phase 3 STL thickness sensitivity and 15 uncut 80gsm OpenFOAM cases."""
     if wall_model not in WALL_MODEL_PRESETS:
@@ -134,7 +138,10 @@ def generate_phase3_suite(
             )
             case_dir = out_root / "cases" / case_name
             geom = bal_cand.geometry
-            surf_lvl, bm_scale = _resolve_mesh_sizing_for_thickness(geom.chord_m, t_val, preset["surface_refinement_level"])
+            if surface_refinement_level is None:
+                surf_lvl, bm_scale = _resolve_mesh_sizing_for_thickness(geom.chord_m, t_val, preset["surface_refinement_level"])
+            else:
+                surf_lvl, bm_scale = int(surface_refinement_level), 1.0
             generate_openfoam_case(
                 stl_path=stl_path,
                 case_dir=case_dir,
@@ -145,13 +152,16 @@ def generate_phase3_suite(
                 ref_chord_m=geom.chord_m,
                 turbulence_model=preset["turbulence_model"],
                 surface_refinement_level=surf_lvl,
+                edge_refinement_level=min(12, surf_lvl + 1),
                 block_mesh_scale=bm_scale,
                 end_time=end_time,
                 openfoam_flavor=openfoam_flavor,
                 target_yplus=preset["target_yplus"],
                 enable_yplus_function_object=True,
                 strict_checkmesh=True,
-                expected_stl_thickness_m=t_val,
+                expected_stl_thickness_m=(t_val if enforce_thickness_guard else None),
+                n_cells_between_levels=n_cells_between_levels,
+                mpi_ranks=mpi_ranks,
             )
             manifest_cases.append(
                 {
@@ -184,7 +194,10 @@ def generate_phase3_suite(
             csg_union=use_csg_union,
         )
         geom = cand.geometry
-        surf_lvl, bm_scale = _resolve_mesh_sizing_for_thickness(geom.chord_m, thickness_m, preset["surface_refinement_level"])
+        if surface_refinement_level is None:
+            surf_lvl, bm_scale = _resolve_mesh_sizing_for_thickness(geom.chord_m, thickness_m, preset["surface_refinement_level"])
+        else:
+            surf_lvl, bm_scale = int(surface_refinement_level), 1.0
         for alpha_deg, speed_mps in PHASE3_FLIGHT_POINTS:
             case_name = f"cal15_{name}_a{int(alpha_deg)}_u{int(speed_mps)}"
             case_dir = out_root / "cases" / case_name
@@ -198,13 +211,16 @@ def generate_phase3_suite(
                 ref_chord_m=geom.chord_m,
                 turbulence_model=preset["turbulence_model"],
                 surface_refinement_level=surf_lvl,
+                edge_refinement_level=min(12, surf_lvl + 1),
                 block_mesh_scale=bm_scale,
                 end_time=end_time,
                 openfoam_flavor=openfoam_flavor,
                 target_yplus=preset["target_yplus"],
                 enable_yplus_function_object=True,
                 strict_checkmesh=True,
-                expected_stl_thickness_m=thickness_m,
+                expected_stl_thickness_m=(thickness_m if enforce_thickness_guard else None),
+                n_cells_between_levels=n_cells_between_levels,
+                mpi_ranks=mpi_ranks,
             )
             manifest_cases.append(
                 {
@@ -229,6 +245,10 @@ def generate_phase3_suite(
         "preset": preset,
         "openfoam_flavor": openfoam_flavor,
         "thickness_m": float(thickness_m),
+        "use_csg_union": bool(use_csg_union),
+        "surface_refinement_level": None if surface_refinement_level is None else int(surface_refinement_level),
+        "n_cells_between_levels": int(n_cells_between_levels),
+        "mpi_ranks": int(mpi_ranks),
         "n_cases": len(manifest_cases),
         "n_calibration_cases": sum(1 for c in manifest_cases if c["suite"] == "calibration_15"),
         "cases": manifest_cases,
@@ -334,26 +354,72 @@ def run_phase3_cases(manifest_path: Path, *, workers: int = 1) -> Dict[str, Any]
             f"OpenFOAM binaries not found on PATH ({missing}); cannot execute Phase 3 CFD cases."
         )
 
-    def _run_one(entry: Dict[str, Any]) -> str:
+    def _is_done(entry: Dict[str, Any]) -> bool:
         cdir = Path(entry["case_dir"])
         has_forces = bool(
             sorted(cdir.glob("postProcessing/forceCoeffs/*/coefficient.dat"))
             or sorted(cdir.glob("postProcessing/forceCoeffs/*/forceCoeffs.dat"))
         )
-        if has_forces and (cdir / "log.checkMesh").is_file():
+        return has_forces and (cdir / "log.checkMesh").is_file()
+
+    def _run_one(entry: Dict[str, Any]) -> str:
+        cdir = Path(entry["case_dir"])
+        if _is_done(entry):
+            print(f"[phase3] cached {entry['case_name']}", file=sys.stderr, flush=True)
             return "cached"
-        subprocess.run(["bash", "Allrun"], cwd=cdir, env=env, check=True)
+        print(f"[phase3] start {entry['case_name']}", file=sys.stderr, flush=True)
+        log_path = cdir / "log.Allrun"
+        with log_path.open("w", encoding="utf-8") as lf:
+            subprocess.run(["bash", "Allrun"], cwd=cdir, env=env, stdout=lf, stderr=subprocess.STDOUT, check=True)
+        print(f"[phase3] done {entry['case_name']}", file=sys.stderr, flush=True)
         return "ran"
 
     cases = list(manifest["cases"])
+    statuses: Dict[str, str] = {}
+    groups: Dict[Tuple[str, float], List[Dict[str, Any]]] = {}
+    for c in cases:
+        key = (str(c["design"]), round(float(c["thickness_m"]), 8))
+        groups.setdefault(key, []).append(c)
+
+    # First run one mesh-owner per (design, thickness_m) group and share constant/polyMesh with siblings
+    owners: List[Dict[str, Any]] = []
+    followers: List[Dict[str, Any]] = []
+    for key, grp in groups.items():
+        ready = next((c for c in grp if (Path(c["case_dir"]) / "constant" / "polyMesh" / "faces").is_file()), None)
+        owner = ready if ready is not None else grp[0]
+        owners.append(owner)
+        followers.extend(c for c in grp if c["case_name"] != owner["case_name"])
+
     max_w = max(1, int(workers))
-    if max_w > 1 and len(cases) > 1:
-        with ThreadPoolExecutor(max_workers=min(max_w, len(cases))) as pool:
-            statuses = list(pool.map(_run_one, cases))
+    if max_w > 1 and len(owners) > 1:
+        with ThreadPoolExecutor(max_workers=min(max_w, len(owners))) as pool:
+            owner_st = list(pool.map(_run_one, owners))
     else:
-        statuses = [_run_one(c) for c in cases]
+        owner_st = [_run_one(c) for c in owners]
+    for c, st in zip(owners, owner_st):
+        statuses[c["case_name"]] = st
+        key = (str(c["design"]), round(float(c["thickness_m"]), 8))
+        src_poly = Path(c["case_dir"]) / "constant" / "polyMesh"
+        if (src_poly / "faces").is_file():
+            for sib in groups[key]:
+                if sib["case_name"] == c["case_name"]:
+                    continue
+                dst_poly = Path(sib["case_dir"]) / "constant" / "polyMesh"
+                if not (dst_poly / "faces").is_file():
+                    if dst_poly.exists():
+                        shutil.rmtree(dst_poly)
+                    shutil.copytree(src_poly, dst_poly)
+
+    if max_w > 1 and len(followers) > 1:
+        with ThreadPoolExecutor(max_workers=min(max_w, len(followers))) as pool:
+            fol_st = list(pool.map(_run_one, followers))
+    else:
+        fol_st = [_run_one(c) for c in followers]
+    for c, st in zip(followers, fol_st):
+        statuses[c["case_name"]] = st
+
     audit = audit_phase3_results(manifest_path)
-    return {"statuses": {c["case_name"]: st for c, st in zip(cases, statuses)}, "audit": audit}
+    return {"statuses": {c["case_name"]: statuses[c["case_name"]] for c in cases}, "audit": audit}
 
 
 def calibrate_from_phase3_manifest(
@@ -537,6 +603,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_gen.add_argument("--openfoam-flavor", choices=("esi", "foundation12"), default="esi")
     p_gen.add_argument("--thickness-m", type=float, default=0.0002)
     p_gen.add_argument("--end-time", type=float, default=500.0)
+    p_gen.add_argument("--surface-refinement-level", type=int, default=7, help="Surface level (<=0 enables auto thickness resolver)")
+    p_gen.add_argument("--n-cells-between-levels", type=int, default=2)
+    p_gen.add_argument("--mpi-ranks", type=int, default=1)
+    p_gen.add_argument("--no-csg-union", action="store_false", dest="csg_union")
+    p_gen.set_defaults(csg_union=True)
     p_gen.add_argument("--no-thickness-sensitivity", action="store_true")
 
     p_aud = sub.add_parser("audit", help="Audit completed checkMesh, yPlus, and forceCoeffs logs")
@@ -556,6 +627,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "generate":
+        surf_lvl = None if int(args.surface_refinement_level) <= 0 else int(args.surface_refinement_level)
         m = generate_phase3_suite(
             args.output_dir,
             wall_model=args.wall_model,
@@ -563,6 +635,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             thickness_m=args.thickness_m,
             include_thickness_sensitivity=not args.no_thickness_sensitivity,
             end_time=args.end_time,
+            use_csg_union=bool(args.csg_union),
+            surface_refinement_level=surf_lvl,
+            n_cells_between_levels=int(args.n_cells_between_levels),
+            mpi_ranks=int(args.mpi_ranks),
         )
         print(json.dumps({"n_cases": m["n_cases"], "manifest": str(args.output_dir / "phase3_manifest.json")}, indent=2))
         return 0

@@ -139,3 +139,30 @@ def test_phase3_audit_and_calibration_on_valid_outputs(tmp_path: Path) -> None:
     bad_rep = audit_phase3_results(manifest_file)
     assert bad_rep["passed_mesh"] == 14
     assert bad_rep["ready_for_recalibration"] is False
+
+
+def test_phase3_mpi_ranks_and_mesh_quality_controls(tmp_path: Path) -> None:
+    manifest = generate_phase3_suite(
+        tmp_path / "phase3_mpi",
+        wall_model="all_yplus_sst",
+        openfoam_flavor="esi",
+        thickness_m=0.0002,
+        include_thickness_sensitivity=False,
+        end_time=100.0,
+        surface_refinement_level=7,
+        n_cells_between_levels=2,
+        mpi_ranks=8,
+    )
+    assert manifest["mpi_ranks"] == 8
+    assert manifest["n_cells_between_levels"] == 2
+    cdir = Path(manifest["cases"][0]["case_dir"])
+    snappy = (cdir / "system" / "snappyHexMeshDict").read_text(encoding="utf-8")
+    assert "nCellsBetweenLevels 2;" in snappy
+    assert "minTetQuality 1e-9;" in snappy
+    assert "minFaceWeight 0.06;" in snappy
+    decomp = (cdir / "system" / "decomposeParDict").read_text(encoding="utf-8")
+    assert "numberOfSubdomains 8;" in decomp
+    allrun = (cdir / "Allrun").read_text(encoding="utf-8")
+    assert "mpirun -np 8" in allrun
+    assert "-parallel" in allrun
+
