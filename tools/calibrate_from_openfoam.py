@@ -797,6 +797,7 @@ def main() -> None:
             workers=args.workers,
             csg_union=not args.no_csg_union,
             output_report_path=Path(args.output_report) if args.output_report else None,
+            surface_refinement_level=args.surface_refinement_level,
         )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 

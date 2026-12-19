@@ -2,13 +2,45 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
+
+import pytest
 
 from tools.run_iss176_phase3_cfd_pipeline import (
     audit_phase3_results,
+    calibrate_from_phase3_manifest,
     evaluate_x_ac_sensitivity,
     generate_phase3_suite,
 )
+
+
+def _write_mock_openfoam_outputs(
+    case_dir: Path,
+    *,
+    yplus_max: float = 12.0,
+    skewness: float = 2.1,
+    cl: float = 0.22,
+    cd: float = 0.035,
+    cm_pitch: float = -0.015,
+) -> None:
+    (case_dir / "log.checkMesh").write_text(
+        f"Mesh non-orthogonality Max: 48.0 average: 9.5\nMax skewness = {skewness} OK.\nMesh OK.\n",
+        encoding="utf-8",
+    )
+    yp_dir = case_dir / "postProcessing" / "yPlus" / "500"
+    yp_dir.mkdir(parents=True, exist_ok=True)
+    (yp_dir / "yPlus.dat").write_text(
+        f"# Time patch min max average\n500 airframe 0.05 {yplus_max} 1.40\n",
+        encoding="utf-8",
+    )
+    fc_dir = case_dir / "postProcessing" / "forceCoeffs" / "0"
+    fc_dir.mkdir(parents=True, exist_ok=True)
+    rows = ["# Time Cd Cs Cl CmRoll CmPitch CmYaw"]
+    for t in range(485, 501):
+        rows.append(f"{t} {cd} 0.0 {cl} 0.0 {cm_pitch} 0.0")
+    (fc_dir / "coefficient.dat").write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
 def test_phase3_pipeline_generates_15_calibration_plus_3_thickness_cases(tmp_path: Path) -> None:
@@ -27,14 +59,22 @@ def test_phase3_pipeline_generates_15_calibration_plus_3_thickness_cases(tmp_pat
     for entry in manifest["cases"]:
         cdir = Path(entry["case_dir"])
         assert (cdir / "system" / "controlDict").is_file()
-        assert (cdir / "Allrun").is_file()
+        allrun = (cdir / "Allrun").read_text(encoding="utf-8")
+        assert "-postProcess -func yPlus -latestTime" in allrun
         assert Path(entry["stl_path"]).is_file()
+        bm_txt = (cdir / "system" / "blockMeshDict").read_text(encoding="utf-8")
+        m_bm = re.search(r"\((\d+)\s+(\d+)\s+(\d+)\)", bm_txt)
+        assert m_bm is not None
+        bm_cells = int(m_bm.group(1)) * int(m_bm.group(2)) * int(m_bm.group(3))
+        assert bm_cells <= 250_000, f"Background blockMesh bloated to {bm_cells} cells for {entry['case_name']}"
 
     # Before OpenFOAM execution, audit must fail closed (ready_for_recalibration=False)
     rep = audit_phase3_results(manifest_file)
     assert rep["total_cases"] == 18
     assert rep["passed_mesh"] == 0
     assert rep["ready_for_recalibration"] is False
+    with pytest.raises(RuntimeError, match="ready_for_recalibration=False"):
+        calibrate_from_phase3_manifest(manifest_file, write_config=False)
 
 
 def test_phase3_pipeline_low_re_lm_preset_and_x_ac_sensitivity(tmp_path: Path) -> None:
@@ -49,6 +89,53 @@ def test_phase3_pipeline_low_re_lm_preset_and_x_ac_sensitivity(tmp_path: Path) -
     assert manifest["n_cases"] == 15
     assert manifest["preset"]["turbulence_model"] == "kOmegaSSTLM"
     assert manifest["preset"]["yplus_max_gate"] == 1.5
+    allrun0 = (Path(manifest["cases"][0]["case_dir"]) / "Allrun").read_text(encoding="utf-8")
+    assert "foamPostProcess -solver incompressibleFluid -func yPlus -latestTime" in allrun0
 
     sens = evaluate_x_ac_sensitivity(delta_x_ac=0.01)
     assert sens["scores"]["nominal"] > 0.0
+
+
+def test_phase3_audit_and_calibration_on_valid_outputs(tmp_path: Path) -> None:
+    manifest = generate_phase3_suite(
+        tmp_path / "phase3_cal",
+        wall_model="all_yplus_sst",
+        openfoam_flavor="esi",
+        thickness_m=0.0002,
+        include_thickness_sensitivity=False,
+        end_time=500.0,
+    )
+    manifest_file = tmp_path / "phase3_cal" / "phase3_manifest.json"
+    for idx, entry in enumerate(manifest["cases"]):
+        a_rad = float(entry["alpha_deg"]) * 0.017453292519943295
+        _write_mock_openfoam_outputs(
+            Path(entry["case_dir"]),
+            yplus_max=18.5,
+            skewness=2.2,
+            cl=0.08 + 1.6 * a_rad,
+            cd=0.018 + 0.35 * a_rad * a_rad,
+            cm_pitch=-0.012 - 0.15 * a_rad + 1e-4 * idx,
+        )
+
+    rep = audit_phase3_results(manifest_file)
+    assert rep["passed_mesh"] == 15
+    assert rep["passed_yplus"] == 15
+    assert rep["parsed_forces"] == 15
+    assert rep["ready_for_recalibration"] is True
+
+    # Calibration must succeed in dry-run (no production overwrite) and emit finite metrics
+    out_report = tmp_path / "phase3_cal_report.json"
+    cal_rep = calibrate_from_phase3_manifest(manifest_file, write_config=False, output_report_path=out_report)
+    assert cal_rep["total_cfd_cases"] == 15
+    assert out_report.is_file()
+    saved = json.loads(out_report.read_text(encoding="utf-8"))
+    assert saved["after_cfd_fitted"]["cl_rmse"] >= 0.0
+
+    # High skewness (> 4.0) or excessive y+ must fail audit
+    (Path(manifest["cases"][0]["case_dir"]) / "log.checkMesh").write_text(
+        "Mesh non-orthogonality Max: 48.0 average: 9.5\nMax skewness = 4.5\nMesh OK.\n",
+        encoding="utf-8",
+    )
+    bad_rep = audit_phase3_results(manifest_file)
+    assert bad_rep["passed_mesh"] == 14
+    assert bad_rep["ready_for_recalibration"] is False

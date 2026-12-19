@@ -121,8 +121,8 @@ def generate_openfoam_case(
         raise ValueError(f"Invalid end_time={end_time!r}: must be finite and > 0")
     if n_surface_layers is not None and (isinstance(n_surface_layers, bool) or not isinstance(n_surface_layers, int) or n_surface_layers < 0):
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
-    if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 8):
-        raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 8]")
+    if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 11):
+        raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 11]")
     if turbulence_model not in ("laminar", "kOmegaSST", "kOmegaSSTLM"):
         raise ValueError(f"Unsupported turbulence_model={turbulence_model!r}. Use 'laminar', 'kOmegaSST', or 'kOmegaSSTLM'.")
     if target_yplus is not None and (isinstance(target_yplus, bool) or not (math.isfinite(float(target_yplus)) and float(target_yplus) > 0.0)):
@@ -150,8 +150,8 @@ def generate_openfoam_case(
     if float(forced_pitch_amplitude_deg) > 0.0 and solver != "pimpleFoam":
         raise ValueError("Forced pitch oscillation requires solver='pimpleFoam'")
     eff_edge_lvl = surface_refinement_level if edge_refinement_level is None else int(edge_refinement_level)
-    if isinstance(edge_refinement_level, bool) or not (4 <= eff_edge_lvl <= 9):
-        raise ValueError(f"Invalid edge_refinement_level={edge_refinement_level!r}: must be an integer in [4, 9]")
+    if isinstance(edge_refinement_level, bool) or not (4 <= eff_edge_lvl <= 12):
+        raise ValueError(f"Invalid edge_refinement_level={edge_refinement_level!r}: must be an integer in [4, 12]")
 
     src_stl = Path(stl_path)
     if not src_stl.exists():
@@ -817,6 +817,13 @@ __TURB_RELAX__    }
         if strict_checkmesh
         else ""
     )
+    yplus_post = ""
+    if not is_laminar and enable_yplus_function_object:
+        yplus_post = (
+            "foamPostProcess -solver incompressibleFluid -func yPlus -latestTime || true\n"
+            if is_of12
+            else f"{solver} -postProcess -func yPlus -latestTime || true\n"
+        )
     allrun = root / "Allrun"
     allrun.write_text(
         f"""#!/usr/bin/env bash
@@ -830,7 +837,7 @@ blockMesh
 snappyHexMesh -overwrite
 checkMesh -allGeometry -allTopology | tee log.checkMesh
 {checkmesh_gate}{"foamRun -solver incompressibleFluid" if is_of12 else solver}
-""",
+{yplus_post}""",
         encoding="utf-8",
     )
     allrun.chmod(allrun.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
