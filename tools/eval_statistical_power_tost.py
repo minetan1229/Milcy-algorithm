@@ -15,10 +15,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 from datetime import datetime, timezone
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
 from scipy import stats
@@ -30,31 +35,8 @@ DEFAULT_METRICS: Tuple[str, ...] = ("qd_score", "best_score", "coverage")
 
 
 def _git_meta() -> Dict[str, Any]:
-    commit = "unknown"
-    dirty = True
-    try:
-        commit = (
-            subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"],
-                cwd=str(REPO_ROOT),
-                stderr=subprocess.DEVNULL,
-            )
-            .decode()
-            .strip()
-        )
-        status = (
-            subprocess.check_output(
-                ["git", "status", "--porcelain"],
-                cwd=str(REPO_ROOT),
-                stderr=subprocess.DEVNULL,
-            )
-            .decode()
-            .strip()
-        )
-        dirty = bool(status)
-    except Exception:
-        pass
-    return {"git_commit": commit, "git_dirty": dirty}
+    from tools._common import git_meta
+    return git_meta()
 
 
 def cliffs_delta(x: np.ndarray, y: np.ndarray) -> float:

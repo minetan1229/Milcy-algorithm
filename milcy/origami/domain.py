@@ -36,8 +36,6 @@ Navigation Guide (AI / Developer Map):
   - Physical/visual constants & 2D/3D vector helpers: top section
   - Core active pipeline (used by compiler.py / adapter.py / genome.py):
       Crease, Face, CreasePattern, FoldedFace, assign_layers, compile_creases, build_pattern_mesh
-  - Legacy / standalone archetype & aero-parameter helpers (not used in Stage 1-4 CLI):
-      _archetype_creases, archetype_catalog, apply_aeroelastic, extract_aero_parameters, apply_aero_parameters
 """
 
 from __future__ import annotations
@@ -127,31 +125,6 @@ DEPTH_EPS: float = 2.0e-6
 #: depth buffer and belong to different structural features (e.g. left vs right winglets).
 MAX_LAYER_STACK_GAP_M: float = 0.015
 
-#: Archetype identifiers.
-ARCHETYPE_DART = "classic_dart"
-ARCHETYPE_NAKAMURA = "nakamura_lock"
-ARCHETYPE_SKY_KING = "sky_king"
-
-ARCHETYPE_LABELS: Dict[str, str] = {
-    ARCHETYPE_DART: "Classic Dart / やり飛行機",
-    ARCHETYPE_NAKAMURA: "Nakamura Lock / へそ飛行機",
-    ARCHETYPE_SKY_KING: "Sky King / 競技用グライダー",
-}
-
-#: Mapping from the legacy ``shape_flag`` to an origami archetype.
-SHAPE_FLAG_ARCHETYPE: Dict[int, str] = {
-    0: ARCHETYPE_DART,
-    1: ARCHETYPE_NAKAMURA,
-    2: ARCHETYPE_SKY_KING,
-}
-
-#: Reverse mapping of :data:`SHAPE_FLAG_ARCHETYPE`, so the catalogue does not
-#: have to search the mapping at every call (§P3-11).
-ARCHETYPE_SHAPE_FLAG: Dict[str, int] = {
-    archetype: flag for flag, archetype in SHAPE_FLAG_ARCHETYPE.items()
-}
-
-ARCHETYPES: Tuple[str, ...] = (ARCHETYPE_DART, ARCHETYPE_NAKAMURA, ARCHETYPE_SKY_KING)
 
 
 # --------------------------------------------------------------------------
@@ -1629,26 +1602,6 @@ def _roll_samples(
     return samples
 
 
-def build_mesh(
-    archetype: str,
-    alpha: float = 1.0,
-    params: Optional[Dict[str, float]] = None,
-    scale: float = 1.0,
-    span_m: Optional[float] = None,
-) -> OrigamiMesh:
-    """Build the folded origami mesh of one archetype.
-
-    ``alpha`` is the folding progression: ``0`` is the flat sheet, ``1`` the
-    fully folded aeroplane.  ``scale`` multiplies the whole model, ``span_m``
-    scales it so that the *wing span of the folded model* matches the given
-    value exactly (the folded span is narrower than the sheet it was cut
-    from, so scaling by the sheet width would undersize the aeroplane).
-    """
-    alpha = max(0.0, min(1.0, float(alpha)))
-    pattern = build_pattern(archetype, params, alpha)
-    return build_pattern_mesh(pattern, alpha, scale, archetype, span_m)
-
-
 def compile_creases(
     creases: Sequence[Crease],
     sheet: Optional[Sequence[Vec2]] = None,
@@ -2307,83 +2260,7 @@ def mesh_payload(mesh: OrigamiMesh) -> Dict[str, Any]:
     }
 
 
-def apply_aeroelastic(
-    mesh: OrigamiMesh, bend_deg: float = 0.0, twist_deg: float = 0.0
-) -> OrigamiMesh:
-    """Deform a mesh with the passive aero-elastic bending and twist.
 
-    The deformation is driven by the per-vertex elastic weight (spanwise
-    station of the wing) and twist weight (chordwise station), so the
-    deformation is C1 continuous and the keel stays rigid.
-
-    This is a **utility of the aero-elastic pipeline and of the unit tests**,
-    not part of the production render path: the renderer keeps the mesh
-    undeformed and transports the physical values to the shader instead
-    (§A-15, the physics stays one-directional).  Calling it therefore changes
-    the geometry on purpose and only where the caller asks for it.
-    """
-    if bend_deg == 0.0 and twist_deg == 0.0:
-        return mesh
-    bend = math.radians(bend_deg)
-    twist = math.radians(twist_deg)
-    positions: List[Vec3] = []
-    for index, point in enumerate(mesh.positions):
-        elastic = mesh.elastic_weights[index]
-        chord = mesh.twist_weights[index]
-        normal = mesh.normals[index]
-        offset = elastic * elastic * bend * 0.25
-        lateral = elastic * chord * twist
-        positions.append(
-            (
-                point[0] + normal[0] * lateral,
-                point[1] + normal[1] * lateral + offset,
-                point[2] + normal[2] * lateral,
-            )
-        )
-    mesh.positions = positions
-    return mesh
-
-
-def build_pattern(
-    archetype: str,
-    params: Optional[Dict[str, float]] = None,
-    alpha: float = 1.0,
-) -> CreasePattern:
-    """Compile the flat crease pattern of one archetype."""
-    params = params or {}
-    keel_beta = float(params.get("keel_beta_deg", KEEL_V_GAP_DEG))
-    fold_leading = float(params.get("fold_leading_deg", 0.0))
-    fold_tip = float(params.get("fold_tip_deg", 0.0))
-    elevon = float(params.get("elevon_deg", 0.0))
-    fold_trailing = float(params.get("fold_trailing_deg", 15.0))
-    dihedral = float(params.get("dihedral_deg", 5.0))
-    creases = _archetype_creases(
-        archetype, keel_beta, fold_leading, fold_tip, elevon, fold_trailing, dihedral
-    )
-    sheet = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-    return _compile_pattern(
-        archetype, ARCHETYPE_LABELS.get(archetype, archetype), sheet, creases, alpha
-    )
-
-
-#: Wing-crease sweep in sheet-u units from the tip to the nose end.
-#: Matches ``_LEADING_SWEEP_U`` used for the wing fold (sheet units).
-_LEADING_SWEEP_U: float = 0.05
-
-#: Reference mean chord for f/c normalisation (m).  Origami geometry only;
-#: consumed via :func:`extract_aero_parameters`.
-_REFERENCE_MAC_M: float = 0.10
-
-
-# Public aliases for cross-module origami layout & compiler usage
 corner_crease = _corner_crease
 mirror_crease = _mirror_crease
 collar_crease = _collar_crease
-
-# Backward-compatible re-exports from extracted legacy archetypes module
-from milcy.origami._legacy_archetypes import (  # noqa: E402
-    _archetype_creases as _archetype_creases,
-    apply_aero_parameters as apply_aero_parameters,
-    archetype_catalog as archetype_catalog,
-    extract_aero_parameters as extract_aero_parameters,
-)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import subprocess
 from datetime import datetime, timezone
 import sys
 from pathlib import Path
@@ -23,10 +22,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _git_head() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, text=True).strip()
-    except Exception:
-        return "unknown"
+    from tools._common import git_head
+    return git_head()
 
 
 def run_analytical_verification() -> Dict[str, Any]:

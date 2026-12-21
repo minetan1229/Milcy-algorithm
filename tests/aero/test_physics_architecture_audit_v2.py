@@ -293,7 +293,7 @@ def test_p2_follower_load_elastica_and_specific_energy_score_and_backend_cache()
     """Follower-load elastica must remain inextensible; deterministic_score uses specific energy height & timeout penalty."""
     from milcy.aero.backend import resolve_backend
     from milcy.interfaces import EvaluationMetric
-    from milcy.origami.validation_fixes import elastica_cantilever_tip
+    from milcy.aero.aeroelastic import elastica_cantilever_tip
 
     z_f, y_f, th_f = elastica_cantilever_tip(0.10, 1.5, 1.0e-3, n_steps=60, follower_load=True)
     assert 0.0 < z_f < 0.10 and 0.0 < y_f < 0.10 and math.hypot(z_f, y_f) <= 0.10 + 1.0e-9
@@ -319,7 +319,7 @@ def test_iss403_map_elites_ar_range_ssot_consistency() -> None:
     import yaml
     from tools.run_paper_benchmarks import ARCHIVE_BINS, ARCHIVE_RANGES
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     cfg = yaml.safe_load((repo_root / "config" / "milcy_map_elites.yaml").read_text(encoding="utf-8"))
     me = cfg["map_elites"]
     yaml_bins = tuple(int(x) for x in me["bins"])

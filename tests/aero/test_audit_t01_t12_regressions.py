@@ -372,6 +372,7 @@ def test_t04_robustness_enforces_tier0_gate_on_unvalidated_invalid_candidate() -
     assert rep.details.get("error") == "tier0_invalid"
 
 
+@pytest.mark.benchmark
 def test_t04_stage25_shares_12x6_polar_cache_with_stage4_bit_exact_and_faster() -> None:
     """VN-06: evaluate_high_fidelity populates the 12x6 8.0 m/s VLM cache so Stage 4 skips redundant VLM solve."""
     adapter = OrigamiAdapter()
@@ -761,7 +762,7 @@ def test_t10_w01_p05_verify_elites_decimal_alpha_dirs_do_not_collide(tmp_path: P
 
 # --- Consolidated from test_audit_t11_doc_calibration_parity.py ---
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_t11_p02_p03_divergent_cd_gci_is_null_and_doc_discloses_limitations() -> None:

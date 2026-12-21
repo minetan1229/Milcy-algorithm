@@ -166,3 +166,78 @@ def test_phase3_mpi_ranks_and_mesh_quality_controls(tmp_path: Path) -> None:
     assert "mpirun -np 8" in allrun
     assert "-parallel" in allrun
 
+
+
+def test_allrun_foundation12_mpi_uses_reconstructpar_and_mesh_marker(tmp_path: Path) -> None:
+    from milcy.cfd.openfoam_case import generate_openfoam_case
+
+    stl = tmp_path / "dummy.stl"
+    stl.write_text("solid s\nendsolid s\n", encoding="utf-8")
+    of12_dir = tmp_path / "of12_mpi"
+    esi_dir = tmp_path / "esi_mpi"
+    generate_openfoam_case(
+        stl_path=stl,
+        case_dir=of12_dir,
+        speed_mps=8.0,
+        alpha_deg=4.0,
+        cg_m=(0.0, 0.0, 0.0),
+        ref_area_m2=0.04,
+        ref_chord_m=0.25,
+        openfoam_flavor="foundation12",
+        mpi_ranks=4,
+    )
+    generate_openfoam_case(
+        stl_path=stl,
+        case_dir=esi_dir,
+        speed_mps=8.0,
+        alpha_deg=4.0,
+        cg_m=(0.0, 0.0, 0.0),
+        ref_area_m2=0.04,
+        ref_chord_m=0.25,
+        openfoam_flavor="esi",
+        mpi_ranks=4,
+    )
+    of12_allrun = (of12_dir / "Allrun").read_text(encoding="utf-8")
+    esi_allrun = (esi_dir / "Allrun").read_text(encoding="utf-8")
+    assert "reconstructPar -constant -noFields" in of12_allrun
+    assert "reconstructParMesh" not in of12_allrun
+    assert "reconstructParMesh -constant" in esi_allrun
+    assert "constant/polyMesh/.milcy_mesh_complete" in of12_allrun
+    assert "constant/polyMesh/faces" not in of12_allrun
+    assert "touch .milcy_run_complete" in of12_allrun
+
+
+def test_invalidate_stale_case_outputs_clears_changed_fingerprint(tmp_path: Path) -> None:
+    from tools.run_iss176_phase3_cfd_pipeline import (
+        _case_config_fingerprint,
+        _invalidate_stale_case_outputs,
+    )
+
+    cdir = tmp_path / "case1"
+    (cdir / "constant" / "polyMesh").mkdir(parents=True)
+    (cdir / "postProcessing" / "forceCoeffs" / "0").mkdir(parents=True)
+    (cdir / "constant" / "polyMesh" / ".milcy_mesh_complete").write_text("", encoding="utf-8")
+    (cdir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat").write_text("1 0.5 0.1\n", encoding="utf-8")
+    (cdir / "log.checkMesh").write_text("Mesh OK.\n", encoding="utf-8")
+    (cdir / ".milcy_run_complete").write_text("", encoding="utf-8")
+
+    fp7 = _case_config_fingerprint(
+        design="d", thickness_m=2e-4, alpha_deg=4.0, speed_mps=8.0,
+        surface_refinement_level=7, block_mesh_scale=1.0,
+        openfoam_flavor="esi", turbulence_model="kOmegaSST",
+        target_yplus=1.0, n_cells_between_levels=3, mpi_ranks=1,
+        end_time=400.0, use_csg_union=True,
+    )
+    fp8 = _case_config_fingerprint(
+        design="d", thickness_m=2e-4, alpha_deg=4.0, speed_mps=8.0,
+        surface_refinement_level=8, block_mesh_scale=1.0,
+        openfoam_flavor="esi", turbulence_model="kOmegaSST",
+        target_yplus=1.0, n_cells_between_levels=3, mpi_ranks=1,
+        end_time=400.0, use_csg_union=True,
+    )
+    assert fp7 != fp8
+    _invalidate_stale_case_outputs(cdir, fp7)
+    assert not (cdir / "constant" / "polyMesh").exists()
+    assert not (cdir / "postProcessing").exists()
+    assert not (cdir / ".milcy_run_complete").exists()
+    assert (cdir / ".milcy_case_fingerprint").read_text(encoding="utf-8").strip() == fp7

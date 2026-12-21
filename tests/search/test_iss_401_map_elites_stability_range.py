@@ -14,7 +14,7 @@ from milcy.search.grid import MAPElitesGridArchive
 
 def test_map_elites_stability_range_ssot_across_yaml_grid_and_cli() -> None:
     """YAML config, MAPElitesGridArchive default, CLI fallback, and paper benchmark helper must agree on [0.00, 0.30]."""
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     cfg_path = repo_root / "config" / "milcy_map_elites.yaml"
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     yaml_st = tuple(float(x) for x in data["map_elites"]["stability_range"])

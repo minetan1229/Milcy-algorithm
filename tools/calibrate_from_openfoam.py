@@ -378,7 +378,7 @@ def run_openfoam_calibration(
         )
 
         # Build polyMesh once per airframe (geometry is invariant across speed/alpha sweeps)
-        mesh_template_dir = cand_dir / "_mesh_template"
+        mesh_template_dir = cand_dir / f"_mesh_template_L{surface_refinement_level}"
         checkmesh_log = mesh_template_dir / "log.checkMesh"
         if not (mesh_template_dir / "constant" / "polyMesh").is_dir():
             t_mesh = time.time()
@@ -412,7 +412,7 @@ def run_openfoam_calibration(
 
         def _run_sweep(item: Tuple[float, float]) -> Tuple[float, float, Path]:
             spd, alp = item
-            c_dir = cand_dir / f"u{spd:.0f}_a{alp:+.0f}"
+            c_dir = cand_dir / f"u{spd:.0f}_a{alp:+.0f}_L{surface_refinement_level}"
             coeff_f = c_dir / "postProcessing" / "forceCoeffs" / "0" / "coefficient.dat"
             if not coeff_f.exists():
                 t_sw = time.time()

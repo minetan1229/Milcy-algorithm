@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import time
 
 from milcy.interfaces import ParametricNoseSpec, ParametricOrigamiConfig
@@ -44,6 +46,7 @@ def test_iss102_kernel_25d_z_layer_stack_front_positive_convention() -> None:
     assert moved_val and all(z > 0 for z in moved_val)
 
 
+@pytest.mark.benchmark
 def test_iss102_bilateral_25d_replay_canonical_configs_pass_fast() -> None:
     """Canonical fc=3..6 configs must pass flat-foldability audit fast (<5ms) without left-half misses."""
     comp = ParametricOrigamiCompiler()

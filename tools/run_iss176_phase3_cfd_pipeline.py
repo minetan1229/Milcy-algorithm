@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import hashlib
 import os
 import shutil
 import subprocess
@@ -20,6 +21,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+
+
+_REPO_ROOT_GUARD = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT_GUARD) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT_GUARD))
 
 from milcy.aero.benchmark import DeterministicFlightBenchmark
 from milcy.aero.vlm import VLMSolver, extract_vlm_panels_from_faces
@@ -142,6 +148,22 @@ def generate_phase3_suite(
                 surf_lvl, bm_scale = _resolve_mesh_sizing_for_thickness(geom.chord_m, t_val, preset["surface_refinement_level"])
             else:
                 surf_lvl, bm_scale = int(surface_refinement_level), 1.0
+            fp_a = _case_config_fingerprint(
+                design="ref_balanced_glider",
+                thickness_m=t_val,
+                alpha_deg=8.0,
+                speed_mps=8.0,
+                surface_refinement_level=surf_lvl,
+                block_mesh_scale=bm_scale,
+                openfoam_flavor=openfoam_flavor,
+                turbulence_model=preset["turbulence_model"],
+                target_yplus=preset["target_yplus"],
+                n_cells_between_levels=n_cells_between_levels,
+                mpi_ranks=mpi_ranks,
+                end_time=end_time,
+                use_csg_union=use_csg_union,
+            )
+            _invalidate_stale_case_outputs(case_dir, fp_a)
             generate_openfoam_case(
                 stl_path=stl_path,
                 case_dir=case_dir,
@@ -178,6 +200,7 @@ def generate_phase3_suite(
                     "block_mesh_scale": float(bm_scale),
                     "case_dir": case_dir.as_posix(),
                     "stl_path": stl_path.as_posix(),
+                    "config_fingerprint": fp_a,
                 }
             )
 
@@ -201,6 +224,22 @@ def generate_phase3_suite(
         for alpha_deg, speed_mps in PHASE3_FLIGHT_POINTS:
             case_name = f"cal15_{name}_a{int(alpha_deg)}_u{int(speed_mps)}"
             case_dir = out_root / "cases" / case_name
+            fp_val = _case_config_fingerprint(
+                design=name,
+                thickness_m=thickness_m,
+                alpha_deg=alpha_deg,
+                speed_mps=speed_mps,
+                surface_refinement_level=surf_lvl,
+                block_mesh_scale=bm_scale,
+                openfoam_flavor=openfoam_flavor,
+                turbulence_model=preset["turbulence_model"],
+                target_yplus=preset["target_yplus"],
+                n_cells_between_levels=n_cells_between_levels,
+                mpi_ranks=mpi_ranks,
+                end_time=end_time,
+                use_csg_union=use_csg_union,
+            )
+            _invalidate_stale_case_outputs(case_dir, fp_val)
             generate_openfoam_case(
                 stl_path=stl_path,
                 case_dir=case_dir,
@@ -237,6 +276,7 @@ def generate_phase3_suite(
                     "block_mesh_scale": float(bm_scale),
                     "case_dir": case_dir.as_posix(),
                     "stl_path": stl_path.as_posix(),
+                    "config_fingerprint": fp_val,
                 }
             )
 
@@ -338,6 +378,61 @@ def audit_phase3_results(manifest_path: Path) -> Dict[str, Any]:
     }
 
 
+
+def _case_config_fingerprint(
+    *,
+    design: str,
+    thickness_m: float,
+    alpha_deg: float,
+    speed_mps: float,
+    surface_refinement_level: int,
+    block_mesh_scale: float,
+    openfoam_flavor: str,
+    turbulence_model: str,
+    target_yplus: Optional[float],
+    n_cells_between_levels: int,
+    mpi_ranks: int,
+    end_time: float,
+    use_csg_union: bool,
+) -> str:
+    payload = {
+        "design": str(design),
+        "thickness_m": round(float(thickness_m), 9),
+        "alpha_deg": float(alpha_deg),
+        "speed_mps": float(speed_mps),
+        "surface_refinement_level": int(surface_refinement_level),
+        "block_mesh_scale": float(block_mesh_scale),
+        "openfoam_flavor": str(openfoam_flavor),
+        "turbulence_model": str(turbulence_model),
+        "target_yplus": None if target_yplus is None else float(target_yplus),
+        "n_cells_between_levels": int(n_cells_between_levels),
+        "mpi_ranks": int(mpi_ranks),
+        "end_time": float(end_time),
+        "use_csg_union": bool(use_csg_union),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _invalidate_stale_case_outputs(case_dir: Path, expected_fp: str) -> None:
+    fp_file = case_dir / ".milcy_case_fingerprint"
+    current_fp = fp_file.read_text(encoding="utf-8").strip() if fp_file.is_file() else None
+    if current_fp == expected_fp:
+        return
+    for dname in ("postProcessing",):
+        dp = case_dir / dname
+        if dp.exists():
+            shutil.rmtree(dp)
+    poly_dir = case_dir / "constant" / "polyMesh"
+    if poly_dir.exists():
+        shutil.rmtree(poly_dir)
+    for fname in ("log.checkMesh", "log.Allrun", ".milcy_run_complete"):
+        fp = case_dir / fname
+        if fp.exists():
+            fp.unlink()
+    case_dir.mkdir(parents=True, exist_ok=True)
+    fp_file.write_text(expected_fp + "\n", encoding="utf-8")
+
+
 def run_phase3_cases(manifest_path: Path, *, workers: int = 1) -> Dict[str, Any]:
     """Execute generated OpenFOAM Allrun scripts for pending cases in phase3_manifest.json."""
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -354,13 +449,34 @@ def run_phase3_cases(manifest_path: Path, *, workers: int = 1) -> Dict[str, Any]
             f"OpenFOAM binaries not found on PATH ({missing}); cannot execute Phase 3 CFD cases."
         )
 
+    turb_model = str(manifest.get("preset", {}).get("turbulence_model", "kOmegaSST"))
+
     def _is_done(entry: Dict[str, Any]) -> bool:
         cdir = Path(entry["case_dir"])
-        has_forces = bool(
-            sorted(cdir.glob("postProcessing/forceCoeffs/*/coefficient.dat"))
-            or sorted(cdir.glob("postProcessing/forceCoeffs/*/forceCoeffs.dat"))
-        )
-        return has_forces and (cdir / "log.checkMesh").is_file()
+        expected_fp = entry.get("config_fingerprint")
+        if expected_fp is not None:
+            fp_file = cdir / ".milcy_case_fingerprint"
+            if not fp_file.is_file() or fp_file.read_text(encoding="utf-8").strip() != str(expected_fp):
+                return False
+        if not (cdir / ".milcy_run_complete").is_file() or not (cdir / "log.checkMesh").is_file():
+            return False
+        force_files = [
+            p for p in (
+                list(cdir.glob("postProcessing/forceCoeffs/*/coefficient.dat"))
+                + list(cdir.glob("postProcessing/forceCoeffs/*/forceCoeffs.dat"))
+            )
+            if p.is_file() and p.stat().st_size > 0
+        ]
+        if not force_files:
+            return False
+        if turb_model != "laminar":
+            yplus_files = [
+                p for p in cdir.glob("postProcessing/yPlus/*/yPlus.dat")
+                if p.is_file() and p.stat().st_size > 0
+            ]
+            if not yplus_files:
+                return False
+        return True
 
     def _run_one(entry: Dict[str, Any]) -> str:
         cdir = Path(entry["case_dir"])
@@ -385,7 +501,7 @@ def run_phase3_cases(manifest_path: Path, *, workers: int = 1) -> Dict[str, Any]
     owners: List[Dict[str, Any]] = []
     followers: List[Dict[str, Any]] = []
     for key, grp in groups.items():
-        ready = next((c for c in grp if (Path(c["case_dir"]) / "constant" / "polyMesh" / "faces").is_file()), None)
+        ready = next((c for c in grp if (Path(c["case_dir"]) / "constant" / "polyMesh" / ".milcy_mesh_complete").is_file()), None)
         owner = ready if ready is not None else grp[0]
         owners.append(owner)
         followers.extend(c for c in grp if c["case_name"] != owner["case_name"])
@@ -400,12 +516,12 @@ def run_phase3_cases(manifest_path: Path, *, workers: int = 1) -> Dict[str, Any]
         statuses[c["case_name"]] = st
         key = (str(c["design"]), round(float(c["thickness_m"]), 8))
         src_poly = Path(c["case_dir"]) / "constant" / "polyMesh"
-        if (src_poly / "faces").is_file():
+        if (src_poly / ".milcy_mesh_complete").is_file():
             for sib in groups[key]:
                 if sib["case_name"] == c["case_name"]:
                     continue
                 dst_poly = Path(sib["case_dir"]) / "constant" / "polyMesh"
-                if not (dst_poly / "faces").is_file():
+                if not (dst_poly / ".milcy_mesh_complete").is_file():
                     if dst_poly.exists():
                         shutil.rmtree(dst_poly)
                     shutil.copytree(src_poly, dst_poly)

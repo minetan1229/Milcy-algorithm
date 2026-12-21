@@ -12,8 +12,8 @@
 
 ```text
 [Stage 1: milcy/origami/]
-  ParametricOrigamiConfig (機首・キール・主翼・ノーズバラスト)
-    -> 9〜17工程（Tier 0 許容 6〜24工程）OrigamiGenome + 2.5D/3D 折り畳みメッシュ (FoldedFace.poly3d)
+  ParametricOrigamiConfig (機首・キール・主翼・純粋 A4 80g/m²・無バラスト)
+    -> 9〜19工程（Tier 0 許容 6〜24工程）OrigamiGenome + 2.5D/3D 折り畳みメッシュ (FoldedFace.poly3d)
     -> Tier 0 物理ゲート (川崎・前川定理 / Gallivan 紙厚限界 / 3D 自己貫通 / キール把持)
     -> MCTS (UCB1-Tuned) による初期骨格シード生成
         |
@@ -22,7 +22,7 @@
   VLMSolver (構造化スパン×コード格子, 馬蹄渦 AIC + 後流ダウンウォッシュ, CPU/CUDA)
     -> VLMPolar キャッシュ (CL, CDi, Cm, Cl0, Cn0, 静安定余裕)
     -> LightweightFlight6DoF.simulate_batch (エネルギー受動 RK4, dt<=0.002s, 低速6m/s・中速10m/s)
-    -> 3D MAP-Elites (翼面荷重 [0.18,0.34] × 静安定余裕 [0.10,0.65] × アスペクト比 [0.75,1.85], 6×6×6 = 216 ニッチ)
+    -> 3D MAP-Elites / CMA-ME (翼面荷重 [0.14,0.24] × 静安定余裕 [0.00,0.30] × アスペクト比 [0.62,1.25], 6×6×6 = 216 ニッチ)
         |
         v
 [Stage 3: milcy/trim/]
@@ -103,7 +103,7 @@
    - `milcy/trim/nelder_mead.py` に `estimate_analytical_trim_elevon_deg(polar, mass_kg, speed_mps)` を追加し、巡航揚力係数 $C_{L,\text{cruise}}$ とピッチモーメント釣り合い $C_m(\alpha_{\text{trim}})=0$ から必要エレボン角を解析推定。
    - 初期シンプレックスおよびリスタートアンカーにこの物理逆算解を組み込み、少ない反復数で高品質なトリムへ収束させる。
 5. **物理単調性テスト・回帰テストの固定 (`tests/test_audit_regressions.py`)**
-   - ノーズバラスト増による $I_{zz}$・重心変化、キール／ウィングレット変化による `cn_beta` 応答、モデル摂動による耐性評価、解析トリム初期解の符号整合性を `pytest` で固定。
+   - 多層ノーズ折り（無バラスト）による $I_{zz}$・重心変化、キール／ウィングレット変化による `cn_beta` 応答、モデル摂動による耐性評価、解析トリム初期解の符号整合性を `pytest` で固定。
 
 ---
 
@@ -116,7 +116,7 @@ Phase 1 の物理接続（実メッシュ慣性・横方向安定・摂動ワー
 2. **`run_batch_iterations` への島モデル・Curiosity・適応変異率統合 (`milcy/search/engine.py`)**
    - バッチ実行経路でも `_select_parent_curiosity`・`record_parent_outcome`・適応変異率・`_migrate_islands` を一貫適用し、GPU/CPU バッチ速度と QD 多様性を両立。
 3. **Stage 2.5 高忠実度 VLM 再評価ゲート (`milcy/aero/vlm.py`, `milcy/aero/benchmark.py`, `milcy/cli.py`)**
-   - Stage 2 探索は高速 `8×4` 格子を維持しつつ、Stage 3 トリム後の上位 `top_k` エリートのみ `12×6` 細密格子＋速度別 $Re$ ポーラ（`6.0 m/s` / `10.0 m/s`）で再評価（`evaluate_high_fidelity`）して最終出力を検証。
+   - Stage 2 探索は高速 `8×4` 格子を維持しつつ、Stage 3 トリム前のショートリスト候補を `12×6` 細密格子＋速度別 $Re$ ポーラ（`6.0 m/s` / `10.0 m/s`）で再評価（`evaluate_high_fidelity`）して上位 `top_k` を選抜し、Stage 3 トリムも `12×6` で実行。
 
 ---
 

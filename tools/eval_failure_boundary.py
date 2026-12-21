@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
 import sys
@@ -25,10 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _git_head() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, text=True).strip()
-    except Exception:
-        return "unknown"
+    from tools._common import git_head
+    return git_head()
 
 
 def run_failure_boundary_analysis(n_samples: int = 12, seed: int = 42) -> Dict[str, Any]:

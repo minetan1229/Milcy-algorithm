@@ -173,6 +173,7 @@ def test_iss109_automatic_pure_python_fallback_when_compiler_missing(monkeypatch
     assert res_fallback[0].distance_m > 0.0
 
 
+@pytest.mark.benchmark
 def test_iss109_small_batch_c99_speedup() -> None:
     """#109 AC2: Small batches (B=1..3) with C99 kernel must achieve substantial wall-clock speedup over Pure Python."""
     if get_c99_rk4_kernel() is None:
