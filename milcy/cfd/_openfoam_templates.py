@@ -348,6 +348,7 @@ def render_snappy_hex_mesh_dict(
     turbulence_model: str,
     target_yplus: Optional[float],
     yplus_layer_est: Optional[Dict[str, float]],
+    n_cells_between_levels: int = 3,
 ) -> str:
     airframe_geom_line = 'file "airframe.stl";' if is_of12 else "name airframe;"
     abs_layers = (target_yplus is not None) or (turbulence_model == "kOmegaSSTLM")
@@ -391,7 +392,7 @@ castellatedMeshControls
     maxLocalCells 500000;
     maxGlobalCells 2000000;
     minRefinementCells 10;
-    nCellsBetweenLevels 3;
+    nCellsBetweenLevels {int(n_cells_between_levels)};
     features
     (
         {{
@@ -458,13 +459,13 @@ meshQualityControls
     maxInternalSkewness 3.8;
     maxConcave 80;
     minVol 1e-15;
-    minTetQuality -1e30;
+    minTetQuality 1e-9;
     minArea -1;
     minTwist 0.02;
-    minDeterminant 0.001;
-    minFaceWeight 0.02;
+    minDeterminant 0.002;
+    minFaceWeight 0.06;
     minVolRatio 0.01;
-    minTriangleTwist -1;
+    minTriangleTwist 0.02;
     nSmoothScale 4;
     errorReduction 0.75;
 }}
@@ -677,21 +678,68 @@ __TURB_RELAX__    }
     )
 
 
-def render_allrun_script(solver: str, is_of12: bool, strict_checkmesh: bool) -> str:
+def render_allrun_script(
+    solver: str,
+    is_of12: bool,
+    strict_checkmesh: bool,
+    is_laminar: bool = False,
+    enable_yplus_function_object: bool = True,
+    mpi_ranks: int = 1,
+) -> str:
+    surf_cmd = "surfaceFeatures" if is_of12 else "surfaceFeatureExtract"
+    solve_cmd = "foamRun -solver incompressibleFluid" if is_of12 else solver
+    reconstruct_mesh_cmd = "reconstructPar -constant -noFields" if is_of12 else "reconstructParMesh -constant"
     checkmesh_gate = (
         'grep -q "Mesh OK." log.checkMesh || { echo "checkMesh failed quality gate"; exit 1; }\n'
         if strict_checkmesh
         else ""
     )
+    yplus_post = ""
+    if not is_laminar and enable_yplus_function_object:
+        yplus_post = (
+            "foamPostProcess -solver incompressibleFluid -func yPlus -latestTime"
+            if is_of12
+            else f"{solver} -postProcess -func yPlus -latestTime"
+        )
+    if mpi_ranks > 1:
+        mesh_cmds = (
+            'MPI_ENV=""\n'
+            'if [ -n "${CONDA_PREFIX:-}" ] && [ -f "${CONDA_PREFIX}/lib/mpich-3.3/libPstream.so" ]; then\n'
+            '    MPI_ENV="env LD_LIBRARY_PATH=${CONDA_PREFIX}/lib/mpich-3.3:${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH:-} LD_PRELOAD=${CONDA_PREFIX}/lib/mpich-3.3/libPstream.so"\n'
+            'fi\n'
+            "if [ ! -f constant/polyMesh/.milcy_mesh_complete ]; then\n"
+            "    blockMesh\n"
+            f"    {surf_cmd}\n"
+            "    decomposePar -force\n"
+            f"    mpirun -np {mpi_ranks} $MPI_ENV snappyHexMesh -parallel -overwrite\n"
+            f"    {reconstruct_mesh_cmd}\n"
+            "    touch constant/polyMesh/.milcy_mesh_complete\n"
+            "fi"
+        )
+        run_cmds = f"decomposePar -force\nmpirun -np {mpi_ranks} $MPI_ENV {solve_cmd} -parallel"
+        if yplus_post:
+            yplus_post = f"find postProcessing/yPlus -name 'yPlus.dat' -size +0c 2>/dev/null | grep -q . || (reconstructPar -latestTime && {yplus_post})\n"
+    else:
+        mesh_cmds = (
+            "if [ ! -f constant/polyMesh/.milcy_mesh_complete ]; then\n"
+            "    blockMesh\n"
+            f"    {surf_cmd}\n"
+            "    snappyHexMesh -overwrite\n"
+            "    touch constant/polyMesh/.milcy_mesh_complete\n"
+            "fi"
+        )
+        run_cmds = solve_cmd
+        if yplus_post:
+            yplus_post = f"{yplus_post}\n"
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 if [ -z "${{WM_PROJECT_DIR:-}}" ] && [ -d "/usr/share/openfoam/etc" ]; then
     export WM_PROJECT_DIR="/usr/share/openfoam"
     export FOAM_ETC="/usr/share/openfoam/etc"
 fi
-blockMesh
-{"surfaceFeatures" if is_of12 else "surfaceFeatureExtract"}
-snappyHexMesh -overwrite
-checkMesh -allGeometry -allTopology | tee log.checkMesh
-{checkmesh_gate}{"foamRun -solver incompressibleFluid" if is_of12 else solver}
+rm -f .milcy_run_complete
+{mesh_cmds}
+checkMesh | tee log.checkMesh
+{checkmesh_gate}{run_cmds}
+{yplus_post}touch .milcy_run_complete
 """

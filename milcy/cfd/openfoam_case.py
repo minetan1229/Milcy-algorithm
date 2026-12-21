@@ -118,6 +118,8 @@ def _validate_openfoam_case_args(
     target_yplus: Optional[float],
     strict_checkmesh: bool,
     expected_stl_thickness_m: Optional[float],
+    n_cells_between_levels: int = 3,
+    mpi_ranks: int = 1,
 ) -> int:
     if solver not in ("simpleFoam", "pimpleFoam"):
         raise ValueError(f"Unsupported OpenFOAM solver '{solver}'. Use 'simpleFoam' or 'pimpleFoam'.")
@@ -133,8 +135,8 @@ def _validate_openfoam_case_args(
         raise ValueError(f"Invalid end_time={end_time!r}: must be finite and > 0")
     if n_surface_layers is not None and (isinstance(n_surface_layers, bool) or not isinstance(n_surface_layers, int) or n_surface_layers < 0):
         raise ValueError(f"Invalid n_surface_layers={n_surface_layers!r}: must be an integer >= 0")
-    if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 8):
-        raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 8]")
+    if isinstance(surface_refinement_level, bool) or not isinstance(surface_refinement_level, int) or not (4 <= surface_refinement_level <= 11):
+        raise ValueError(f"Invalid surface_refinement_level={surface_refinement_level!r}: must be an integer in [4, 11]")
     if turbulence_model not in ("laminar", "kOmegaSST", "kOmegaSSTLM"):
         raise ValueError(f"Unsupported turbulence_model={turbulence_model!r}. Use 'laminar', 'kOmegaSST', or 'kOmegaSSTLM'.")
     if target_yplus is not None and (isinstance(target_yplus, bool) or not (math.isfinite(float(target_yplus)) and float(target_yplus) > 0.0)):
@@ -160,8 +162,12 @@ def _validate_openfoam_case_args(
     if float(forced_pitch_amplitude_deg) > 0.0 and solver != "pimpleFoam":
         raise ValueError("Forced pitch oscillation requires solver='pimpleFoam'")
     eff_edge_lvl = surface_refinement_level if edge_refinement_level is None else int(edge_refinement_level)
-    if isinstance(edge_refinement_level, bool) or not (4 <= eff_edge_lvl <= 9):
-        raise ValueError(f"Invalid edge_refinement_level={edge_refinement_level!r}: must be an integer in [4, 9]")
+    if isinstance(edge_refinement_level, bool) or not (4 <= eff_edge_lvl <= 12):
+        raise ValueError(f"Invalid edge_refinement_level={edge_refinement_level!r}: must be an integer in [4, 12]")
+    if isinstance(n_cells_between_levels, bool) or int(n_cells_between_levels) < 1:
+        raise ValueError(f"Invalid n_cells_between_levels={n_cells_between_levels!r}: must be >= 1")
+    if isinstance(mpi_ranks, bool) or int(mpi_ranks) < 1:
+        raise ValueError(f"Invalid mpi_ranks={mpi_ranks!r}: must be >= 1")
     return eff_edge_lvl
 
 
@@ -194,6 +200,8 @@ def generate_openfoam_case(
     enable_yplus_function_object: bool = True,
     strict_checkmesh: bool = False,
     expected_stl_thickness_m: Optional[float] = None,
+    n_cells_between_levels: int = 3,
+    mpi_ranks: int = 1,
 ) -> Path:
     """Create a complete, runnable OpenFOAM case directory for viscous 3D calibration."""
     eff_edge_lvl = _validate_openfoam_case_args(
@@ -221,6 +229,8 @@ def generate_openfoam_case(
         target_yplus=target_yplus,
         strict_checkmesh=strict_checkmesh,
         expected_stl_thickness_m=expected_stl_thickness_m,
+        n_cells_between_levels=n_cells_between_levels,
+        mpi_ranks=mpi_ranks,
     )
     is_laminar = turbulence_model == "laminar"
     is_of12 = openfoam_flavor == "foundation12"
@@ -317,6 +327,7 @@ def generate_openfoam_case(
             turbulence_model=turbulence_model,
             target_yplus=target_yplus,
             yplus_layer_est=yplus_layer_est,
+            n_cells_between_levels=int(n_cells_between_levels),
         ),
         encoding="utf-8",
     )
@@ -341,8 +352,23 @@ def generate_openfoam_case(
     (root / "system" / "fvSchemes").write_text(render_fv_schemes(solver), encoding="utf-8")
     (root / "system" / "fvSolution").write_text(render_fv_solution(has_dyn_pitch, is_of12, is_laminar), encoding="utf-8")
 
+    if int(mpi_ranks) > 1:
+        (root / "system" / "decomposeParDict").write_text(
+            f"FoamFile {{ version 2.0; format ascii; class dictionary; object decomposeParDict; }}\nnumberOfSubdomains {int(mpi_ranks)};\nmethod scotch;\n",
+            encoding="utf-8",
+        )
     allrun = root / "Allrun"
-    allrun.write_text(render_allrun_script(solver, is_of12, strict_checkmesh), encoding="utf-8")
+    allrun.write_text(
+        render_allrun_script(
+            solver,
+            is_of12,
+            strict_checkmesh,
+            is_laminar=is_laminar,
+            enable_yplus_function_object=enable_yplus_function_object,
+            mpi_ranks=int(mpi_ranks),
+        ),
+        encoding="utf-8",
+    )
     allrun.chmod(allrun.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return root
 
