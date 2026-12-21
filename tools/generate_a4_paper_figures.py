@@ -14,8 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any, Dict, Sequence, Tuple
-
+from typing import Sequence, Tuple
 
 _REPO_ROOT_GUARD = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT_GUARD) not in sys.path:
@@ -28,8 +27,8 @@ from milcy.interfaces import (
     ParametricWingSpec,
 )
 from milcy.origami.adapter import OrigamiAdapter, validate_tier0
+from tools._a4_geometry import prepare_a4_sheet
 from tools.generate_printable_a4 import (
-    build_folding_instructions,
     render_a4_max_fullsize_sheet,
     render_a4_step_manual,
 )
@@ -83,11 +82,7 @@ def generate_a4_paper_figures(
     if not ok_v2:
         raise RuntimeError(f"Representative config failed strict_v2: {reasons_v2}")
 
-    cand_data: Dict[str, Any] = {
-        "candidate_id": cand.candidate_id,
-        "config": cfg.to_dict(),
-    }
-    instructions = build_folding_instructions(cand_data)
+    sheet = prepare_a4_sheet(cand.to_dict(), warn_strict_v2=False, compiled_candidate=cand)
 
     crease_stem.parent.mkdir(parents=True, exist_ok=True)
     steps_stem.parent.mkdir(parents=True, exist_ok=True)
@@ -97,10 +92,10 @@ def generate_a4_paper_figures(
     steps_png = steps_stem.with_suffix(".png")
     steps_svg = steps_stem.with_suffix(".svg")
 
-    render_a4_max_fullsize_sheet(cand_data, crease_png, dpi=dpi)
-    render_a4_max_fullsize_sheet(cand_data, crease_svg, dpi=dpi)
-    render_a4_step_manual(cand_data, instructions, steps_png, dpi=dpi)
-    render_a4_step_manual(cand_data, instructions, steps_svg, dpi=dpi)
+    render_a4_max_fullsize_sheet(sheet.cand_data, crease_png, dpi=dpi, _prepared=sheet)
+    render_a4_max_fullsize_sheet(sheet.cand_data, crease_svg, dpi=dpi, _prepared=sheet)
+    render_a4_step_manual(sheet.compiled_dict, list(sheet.instructions), steps_png, dpi=dpi)
+    render_a4_step_manual(sheet.compiled_dict, list(sheet.instructions), steps_svg, dpi=dpi)
 
     return crease_png, crease_svg, steps_png, steps_svg
 

@@ -591,6 +591,305 @@ def extract_airframe_geometry(
     )
 
 
+def _parse_nonneg_int(raw: Any) -> Tuple[bool, Optional[int]]:
+    if raw is None or isinstance(raw, (bool, np.bool_)):
+        return True, None
+    try:
+        val_f = float(raw)
+    except (TypeError, ValueError):
+        return True, None
+    if not math.isfinite(val_f) or val_f < 0.0 or val_f != int(val_f):
+        return True, None
+    return False, int(val_f)
+
+
+def _invalid_nonneg(value: Any) -> bool:
+    if value is None or isinstance(value, bool):
+        return True
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return True
+    return (not math.isfinite(f)) or f < 0.0
+
+
+def _validate_tier0_config(cfg: Any, reasons: List[str]) -> None:
+    cfg_fields: List[Tuple[str, Any]] = [
+        ("paper_gsm", getattr(cfg, "paper_gsm", None)),
+        ("grain_angle_deg", getattr(cfg, "grain_angle_deg", None)),
+    ]
+    nose_cfg = getattr(cfg, "nose", None)
+    if nose_cfg is not None:
+        cfg_fields.extend([
+            ("nose.fold_count", getattr(nose_cfg, "fold_count", None)),
+            ("nose.nose_ballast_g", getattr(nose_cfg, "nose_ballast_g", None)),
+            ("nose.nose_length_ratio", getattr(nose_cfg, "nose_length_ratio", None)),
+            ("nose.taper_ratio", getattr(nose_cfg, "taper_ratio", None)),
+        ])
+    keel_cfg = getattr(cfg, "keel", None)
+    if keel_cfg is not None:
+        cfg_fields.extend([
+            ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", None)),
+            ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", None)),
+        ])
+    wing_cfg = getattr(cfg, "wing", None)
+    if wing_cfg is not None:
+        cfg_fields.extend([
+            ("wing.wingspan_ratio", getattr(wing_cfg, "wingspan_ratio", None)),
+            ("wing.dihedral_deg", getattr(wing_cfg, "dihedral_deg", None)),
+            ("wing.elevon_left_deg", getattr(wing_cfg, "elevon_left_deg", None)),
+            ("wing.elevon_right_deg", getattr(wing_cfg, "elevon_right_deg", None)),
+            ("wing.winglet_angle_deg", getattr(wing_cfg, "winglet_angle_deg", None)),
+        ])
+    for fname, fval in cfg_fields:
+        if fval is None or isinstance(fval, (bool, np.bool_)):
+            reasons.append(f"Invalid config parameter {fname}: {fval!r}")
+            continue
+        try:
+            fnum = float(fval)
+        except (TypeError, ValueError):
+            reasons.append(f"Invalid config parameter {fname}: {fval!r}")
+            continue
+        if not math.isfinite(fnum):
+            reasons.append(f"Non-finite config parameter {fname}: {fval!r}")
+            continue
+        if fname == "paper_gsm" and not (79.0 <= fnum <= 81.0):
+            reasons.append(f"paper_gsm {fnum:.2f} violates pure A4 80gsm standard [79.0, 81.0]")
+        elif fname == "nose.nose_ballast_g" and abs(fnum) > 1.0e-9:
+            reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
+        elif fname == "grain_angle_deg" and abs(fnum) > 1.0e-6:
+            reasons.append(f"grain_angle_deg {fnum:.2f} violates standard A4 longitudinal grain policy (must be 0.0)")
+        elif fname == "nose.fold_count" and fnum != int(fnum):
+            reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
+
+    checked_names = {fname for fname, _ in cfg_fields}
+
+    def _check_config_finite(obj: Any, prefix: str = "") -> None:
+        if obj is None or isinstance(obj, (bool, np.bool_, str, bytes)):
+            return
+        if isinstance(obj, (int, float, np.integer, np.floating)):
+            if prefix not in checked_names and not math.isfinite(float(obj)):
+                reasons.append(f"Non-finite config parameter {prefix}: {obj!r}")
+            return
+        if isinstance(obj, (tuple, list)):
+            for idx, item in enumerate(obj):
+                _check_config_finite(item, f"{prefix}[{idx}]")
+            return
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                _check_config_finite(v, f"{prefix}.{k}" if prefix else str(k))
+            return
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            for f in dataclasses.fields(obj):
+                _check_config_finite(getattr(obj, f.name), f"{prefix}.{f.name}" if prefix else f.name)
+            return
+        if hasattr(obj, "__dict__"):
+            for k, v in vars(obj).items():
+                if not str(k).startswith("_"):
+                    _check_config_finite(v, f"{prefix}.{k}" if prefix else str(k))
+
+    _check_config_finite(cfg)
+
+
+def _validate_tier0_mesh_penetrations(candidate: AircraftCandidate, reasons: List[str]) -> None:
+    genome = candidate.raw_genome
+    if genome is None:
+        return
+    try:
+        if hasattr(genome, "faces") and genome.faces is not None:
+            if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
+                adj = getattr(genome, "_cached_adj_pairs", None)
+                if adj is None:
+                    adj = adjacent_panel_pairs(genome.pattern)
+                    setattr(genome, "_cached_adj_pairs", adj)
+                sep = separated_polygons(genome, alpha=_TIER0_LAYER_ALPHA)
+                hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
+            else:
+                hits = detect_penetrations(genome.faces)
+            if len(hits) > 0:
+                reasons.append(
+                    f"Mesh self-penetration detected: {len(hits)} face pairs intersect"
+                )
+            return
+
+        cached_fold = getattr(candidate, "_folded_cache", None)
+        if (
+            isinstance(cached_fold, tuple)
+            and len(cached_fold) == 2
+            and cached_fold[0] == candidate.config
+        ):
+            geometry_obj = cached_fold[1]
+        else:
+            geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
+            setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
+        gc = getattr(candidate, "_tier0_grip_cache", None)
+        if (
+            isinstance(gc, tuple)
+            and len(gc) == 5
+            and gc[0] == candidate.config
+            and gc[1] is candidate.raw_genome
+            and gc[2] is candidate.geometry
+            and candidate.geometry is not None
+            and int(candidate.geometry.penetrations) == gc[3]
+        ):
+            p_raw: Any = gc[4]
+        else:
+            cached_adj = getattr(geometry_obj, "_cached_adj_pairs", None)
+            if cached_adj is None:
+                cached_adj = adjacent_panel_pairs(geometry_obj.pattern)
+                setattr(geometry_obj, "_cached_adj_pairs", cached_adj)
+            p_hits = detect_penetrations(
+                geometry_obj.faces,
+                adjacency=cached_adj,
+                polygons=separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA),
+            )
+            p_raw = len(p_hits)
+            if candidate.geometry is not None:
+                setattr(
+                    candidate,
+                    "_tier0_grip_cache",
+                    (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw),
+                )
+        p_invalid, p_count = _parse_nonneg_int(p_raw)
+        if p_invalid:
+            reasons.append(f"Invalid penetrations from grip report: {p_raw!r}")
+        elif p_count is not None and p_count > 0:
+            reasons.append(f"Mesh self-penetration detected: {p_count} face pairs intersect")
+    except Exception:
+        reasons.append("Penetration re-validation failed during mesh evaluation")
+
+
+def _validate_strict_v2_gusset_isometry(
+    candidate: AircraftCandidate,
+    folded_v2: Any,
+    reasons: List[str],
+) -> None:
+    from milcy.origami.layout import compute_origami_layout_params, validate_4valent_gusset_vertex
+
+    lp = compute_origami_layout_params(candidate.config)
+    audits = []
+    for side_name, e_deg in (("left", lp.elevon_left), ("right", lp.elevon_right)):
+        if abs(e_deg) > 1.0e-3 and lp.has_winglet_eff:
+            w_u = lp.wing_u if side_name == "left" else (1.0 - lp.wing_r_nose)
+            k_lim = lp.keel_offset_u if side_name == "left" else (1.0 - lp.keel_offset_u)
+            if e_deg < -1.0e-6:
+                res_g = validate_4valent_gusset_vertex(
+                    w_u, lp.elevon_v, lp.winglet_u, lp.wing_angle, e_deg, on_keel=True, u_limit=k_lim,
+                )
+            else:
+                res_g = validate_4valent_gusset_vertex(
+                    lp.winglet_u, lp.elevon_v, w_u, lp.winglet_angle, e_deg,
+                )
+            audits.append({"side": side_name, **res_g})
+            if not res_g["valid"]:
+                g_rs = res_g.get("reasons")
+                if isinstance(g_rs, list):
+                    reasons.extend(str(r) for r in g_rs)
+    candidate.metadata["gusset_audit"] = audits
+    pat_g = getattr(folded_v2, "pattern", None)
+    pat_faces_g = getattr(pat_g, "faces", ()) or ()
+    max_orth_g = 0.0
+    max_det_g = 0.0
+    for pf in pat_faces_g:
+        rot_m = np.asarray(pf.rot, dtype=float)
+        if rot_m.shape == (3, 3):
+            max_orth_g = max(max_orth_g, float(np.linalg.norm(rot_m.T @ rot_m - np.eye(3), ord="fro")))
+            max_det_g = max(max_det_g, abs(float(np.linalg.det(rot_m)) - 1.0))
+    tot_area_g = sum(float(getattr(ff, "area_m2", 0.0)) for ff in (getattr(folded_v2, "faces", ()) or ()))
+    a4_area_m2 = 0.210 * 0.297
+    area_rel_err_g = abs(tot_area_g - a4_area_m2) / a4_area_m2
+    slit_gap_g = float(candidate.metadata.get("elevon_slit_gap_mm", 0.0) or 0.0)
+    iso_ok = (max_orth_g < 1.0e-6) and (max_det_g < 1.0e-6) and (area_rel_err_g < 1.0e-3) and (slit_gap_g <= 1.0e-3)
+    candidate.metadata["gusset_isometry"] = {
+        "valid": iso_ok,
+        "max_orth_err": max_orth_g,
+        "max_det_err": max_det_g,
+        "area_rel_err": area_rel_err_g,
+        "elevon_slit_gap_mm": slit_gap_g,
+    }
+    if not iso_ok:
+        reasons.append(
+            f"4-valent gusset 3D isometry violation: orth={max_orth_g:.2e}, det={max_det_g:.2e}, area_rel={area_rel_err_g:.2e}, slit_mm={slit_gap_g:.3f}"
+        )
+
+
+def _validate_strict_v2_hand_foldability(
+    candidate: AircraftCandidate,
+    use_gusset: bool,
+    reasons: List[str],
+) -> None:
+    cfg = getattr(candidate, "config", None)
+    if cfg is not None and getattr(cfg, "wing", None) is not None:
+        for ename in ("elevon_left_deg", "elevon_right_deg"):
+            eval_deg = getattr(cfg.wing, ename, 0.0)
+            if isinstance(eval_deg, (int, float)) and not isinstance(eval_deg, bool) and math.isfinite(float(eval_deg)):
+                ae = abs(float(eval_deg))
+                if 1.0e-6 < ae < MIN_HOLDABLE_ELEVON_DEG:
+                    reasons.append(
+                        f"Hand-foldability violation: {ename}={float(eval_deg):.2f} deg is below paper springback floor ({MIN_HOLDABLE_ELEVON_DEG:.1f} deg; use 0.0 or >= {MIN_HOLDABLE_ELEVON_DEG:.1f} deg)"
+                    )
+    folded_v2 = None
+    cached_fold = getattr(candidate, "_folded_cache", None)
+    if isinstance(cached_fold, tuple) and len(cached_fold) == 2 and cached_fold[0] == candidate.config:
+        folded_v2 = cached_fold[1]
+    elif candidate.raw_genome is not None:
+        if hasattr(candidate.raw_genome, "faces") and getattr(candidate.raw_genome, "pattern", None) is not None:
+            folded_v2 = candidate.raw_genome
+        else:
+            try:
+                folded_v2 = fold_genome(candidate.raw_genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
+                setattr(candidate, "_folded_cache", (candidate.config, folded_v2))
+            except Exception:
+                folded_v2 = None
+    if folded_v2 is None:
+        return
+
+    w_mm, h_mm = 210.0, 297.0
+    creases = getattr(getattr(folded_v2, "pattern", None), "creases", ()) or ()
+    has_active_gusset = False
+    for st in getattr(candidate.raw_genome, "steps", ()) or ():
+        st_lbl = str(getattr(st, "label", ""))
+        st_ang = abs(float(getattr(st, "fold_angle_deg", 0.0)))
+        if "gusset" in st_lbl.lower() and st_ang > 1.0e-3:
+            has_active_gusset = True
+            if not use_gusset:
+                reasons.append(
+                    f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
+                )
+    if has_active_gusset and use_gusset:
+        _validate_strict_v2_gusset_isometry(candidate, folded_v2, reasons)
+
+    min_crease_mm = None
+    min_crease_key = ""
+    for cr in creases:
+        if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
+            continue
+        L_mm = math.hypot((cr.p1[0] - cr.p0[0]) * w_mm, (cr.p1[1] - cr.p0[1]) * h_mm)
+        if min_crease_mm is None or L_mm < min_crease_mm:
+            min_crease_mm, min_crease_key = L_mm, str(getattr(cr, "key", ""))
+    if min_crease_mm is not None and min_crease_mm < MIN_HAND_FOLD_CREASE_LENGTH_MM:
+        reasons.append(
+            f"Hand-foldability violation: crease {min_crease_key} length {min_crease_mm:.2f} mm < min {MIN_HAND_FOLD_CREASE_LENGTH_MM:.1f} mm"
+        )
+
+    min_face_w_mm = None
+    for face in getattr(folded_v2, "faces", ()) or ():
+        pts = np.asarray(face.poly3d, dtype=float) * 1000.0
+        if pts.shape[0] < 3:
+            continue
+        p0 = pts[0]
+        area = sum(0.5 * float(np.linalg.norm(np.cross(pts[i] - p0, pts[i + 1] - p0))) for i in range(1, pts.shape[0] - 1))
+        max_e = max(float(np.linalg.norm(pts[(i + 1) % pts.shape[0]] - pts[i])) for i in range(pts.shape[0]))
+        if max_e > 1.0e-9:
+            w_eq = 2.0 * area / max_e
+            if min_face_w_mm is None or w_eq < min_face_w_mm:
+                min_face_w_mm = w_eq
+    if min_face_w_mm is not None and min_face_w_mm < MIN_HAND_FOLD_FACE_WIDTH_MM:
+        reasons.append(
+            f"Hand-foldability violation: minimum panel/gusset width {min_face_w_mm:.2f} mm < min {MIN_HAND_FOLD_FACE_WIDTH_MM:.1f} mm"
+        )
+
+
 def validate_tier0(
     candidate: AircraftCandidate,
     thresholds: Optional[GripThresholds] = None,
@@ -601,81 +900,7 @@ def validate_tier0(
     reasons: List[str] = []
     cfg = getattr(candidate, "config", None)
     if cfg is not None:
-        cfg_fields = [
-            ("paper_gsm", getattr(cfg, "paper_gsm", None)),
-            ("grain_angle_deg", getattr(cfg, "grain_angle_deg", None)),
-        ]
-        nose_cfg = getattr(cfg, "nose", None)
-        if nose_cfg is not None:
-            cfg_fields.extend([
-                ("nose.fold_count", getattr(nose_cfg, "fold_count", None)),
-                ("nose.nose_ballast_g", getattr(nose_cfg, "nose_ballast_g", None)),
-                ("nose.nose_length_ratio", getattr(nose_cfg, "nose_length_ratio", None)),
-                ("nose.taper_ratio", getattr(nose_cfg, "taper_ratio", None)),
-            ])
-        keel_cfg = getattr(cfg, "keel", None)
-        if keel_cfg is not None:
-            cfg_fields.extend([
-                ("keel.keel_depth_ratio", getattr(keel_cfg, "keel_depth_ratio", None)),
-                ("keel.crease_offset_u", getattr(keel_cfg, "crease_offset_u", None)),
-            ])
-        wing_cfg = getattr(cfg, "wing", None)
-        if wing_cfg is not None:
-            cfg_fields.extend([
-                ("wing.wingspan_ratio", getattr(wing_cfg, "wingspan_ratio", None)),
-                ("wing.dihedral_deg", getattr(wing_cfg, "dihedral_deg", None)),
-                ("wing.elevon_left_deg", getattr(wing_cfg, "elevon_left_deg", None)),
-                ("wing.elevon_right_deg", getattr(wing_cfg, "elevon_right_deg", None)),
-                ("wing.winglet_angle_deg", getattr(wing_cfg, "winglet_angle_deg", None)),
-            ])
-        for fname, fval in cfg_fields:
-            if fval is None or isinstance(fval, (bool, np.bool_)):
-                reasons.append(f"Invalid config parameter {fname}: {fval!r}")
-                continue
-            try:
-                fnum = float(fval)
-            except (TypeError, ValueError):
-                reasons.append(f"Invalid config parameter {fname}: {fval!r}")
-                continue
-            if not math.isfinite(fnum):
-                reasons.append(f"Non-finite config parameter {fname}: {fval!r}")
-                continue
-            if fname == "paper_gsm" and not (79.0 <= fnum <= 81.0):
-                reasons.append(f"paper_gsm {fnum:.2f} violates pure A4 80gsm standard [79.0, 81.0]")
-            elif fname == "nose.nose_ballast_g" and abs(fnum) > 1.0e-9:
-                reasons.append(f"nose_ballast_g {fnum:.3f} violates pure-paper zero-ballast policy (must be 0.0)")
-            elif fname == "grain_angle_deg" and abs(fnum) > 1.0e-6:
-                reasons.append(f"grain_angle_deg {fnum:.2f} violates standard A4 longitudinal grain policy (must be 0.0)")
-            elif fname == "nose.fold_count" and fnum != int(fnum):
-                reasons.append(f"nose.fold_count {fval!r} must be a finite integer")
-
-        checked_names = {fname for fname, _ in cfg_fields}
-
-        def _check_config_finite(obj: Any, prefix: str = "") -> None:
-            if obj is None or isinstance(obj, (bool, np.bool_, str, bytes)):
-                return
-            if isinstance(obj, (int, float, np.integer, np.floating)):
-                if prefix not in checked_names and not math.isfinite(float(obj)):
-                    reasons.append(f"Non-finite config parameter {prefix}: {obj!r}")
-                return
-            if isinstance(obj, (tuple, list)):
-                for idx, item in enumerate(obj):
-                    _check_config_finite(item, f"{prefix}[{idx}]")
-                return
-            if isinstance(obj, dict):
-                for k, v in obj.items():
-                    _check_config_finite(v, f"{prefix}.{k}" if prefix else str(k))
-                return
-            if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-                for f in dataclasses.fields(obj):
-                    _check_config_finite(getattr(obj, f.name), f"{prefix}.{f.name}" if prefix else f.name)
-                return
-            if hasattr(obj, "__dict__"):
-                for k, v in vars(obj).items():
-                    if not str(k).startswith("_"):
-                        _check_config_finite(v, f"{prefix}.{k}" if prefix else str(k))
-
-        _check_config_finite(cfg)
+        _validate_tier0_config(cfg, reasons)
     if candidate.step_count < MIN_FOLD_STEPS:
         reasons.append(
             f"Step count {candidate.step_count} is below minimum requirement {MIN_FOLD_STEPS}"
@@ -700,29 +925,12 @@ def validate_tier0(
         max_penetrations=0,
     )
 
-    def _invalid_nonneg(value: Any) -> bool:
-        if value is None or isinstance(value, bool):
-            return True
-        try:
-            f = float(value)
-        except (TypeError, ValueError):
-            return True
-        if not math.isfinite(f) or f < 0.0:
-            return True
-        return False
-
     if _invalid_nonneg(geom.keel_height_m):
-        reasons.append(
-            f"Invalid keel height value: {geom.keel_height_m!r}"
-        )
+        reasons.append(f"Invalid keel height value: {geom.keel_height_m!r}")
     if _invalid_nonneg(geom.keel_length_m):
-        reasons.append(
-            f"Invalid keel length value: {geom.keel_length_m!r}"
-        )
+        reasons.append(f"Invalid keel length value: {geom.keel_length_m!r}")
     if _invalid_nonneg(geom.keel_layers):
-        reasons.append(
-            f"Invalid keel layers value: {geom.keel_layers!r}"
-        )
+        reasons.append(f"Invalid keel layers value: {geom.keel_layers!r}")
 
     if not _invalid_nonneg(geom.keel_height_m) and geom.keel_height_m < active_thresh.min_grip_height_m:
         reasons.append(
@@ -746,26 +954,11 @@ def validate_tier0(
     max_stack_layers = candidate.metadata.get("max_layers")
     if use_v2 and isinstance(max_stack_layers, (int, float)) and not isinstance(max_stack_layers, bool) and int(max_stack_layers) > max_gl:
         reasons.append(f"Max stack layers {int(max_stack_layers)} > max allowable {max_gl}")
+
     pen_raw = getattr(geom, "penetrations", None)
-    pen_count: Optional[int] = None
-    pen_invalid = False
-    if pen_raw is None or isinstance(pen_raw, (bool, np.bool_)):
-        pen_invalid = True
-    else:
-        try:
-            pen_f = float(pen_raw)
-        except (TypeError, ValueError):
-            pen_invalid = True
-            pen_f = None
-        if pen_f is not None:
-            if not math.isfinite(pen_f) or pen_f < 0.0 or pen_f != int(pen_f):
-                pen_invalid = True
-            else:
-                pen_count = int(pen_f)
+    pen_invalid, pen_count = _parse_nonneg_int(pen_raw)
     if pen_invalid:
-        reasons.append(
-            f"Invalid penetrations value: {pen_raw!r}"
-        )
+        reasons.append(f"Invalid penetrations value: {pen_raw!r}")
     elif pen_count is not None and pen_count > active_thresh.max_penetrations:
         reasons.append(
             f"Self-intersection detected: {pen_count} penetration(s) > max allowed {active_thresh.max_penetrations}"
@@ -816,194 +1009,14 @@ def validate_tier0(
     except (TypeError, ValueError, AttributeError):
         reasons.append("Non-finite or degenerate physical geometry dimensions")
 
-    # 4. Mesh penetration check (self-intersection)
-    # Use the penetration count from the grip report or detect_penetrations if available
     if candidate.raw_genome is not None:
-        try:
-            genome = candidate.raw_genome
-            if hasattr(genome, "faces") and genome.faces is not None:
-                if isinstance(getattr(getattr(genome, "pattern", None), "faces", None), (list, tuple)):
-                    adj = getattr(genome, "_cached_adj_pairs", None)
-                    if adj is None:
-                        adj = adjacent_panel_pairs(genome.pattern)
-                        setattr(genome, "_cached_adj_pairs", adj)
-                    sep = separated_polygons(genome, alpha=_TIER0_LAYER_ALPHA)
-                    hits = detect_penetrations(genome.faces, adjacency=adj, polygons=sep)
-                else:
-                    hits = detect_penetrations(genome.faces)
-                if len(hits) > 0:
-                    reasons.append(
-                        f"Mesh self-penetration detected: {len(hits)} face pairs intersect"
-                    )
-            else:
-                cached_fold = getattr(candidate, "_folded_cache", None)
-                if (
-                    isinstance(cached_fold, tuple)
-                    and len(cached_fold) == 2
-                    and cached_fold[0] == candidate.config
-                ):
-                    geometry_obj = cached_fold[1]
-                else:
-                    geometry_obj = fold_genome(genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
-                    setattr(candidate, "_folded_cache", (candidate.config, geometry_obj))
-                gc = getattr(candidate, "_tier0_grip_cache", None)
-                if isinstance(gc, tuple) and len(gc) == 5 and gc[0] == candidate.config and gc[1] is candidate.raw_genome and gc[2] is candidate.geometry and candidate.geometry is not None and int(candidate.geometry.penetrations) == gc[3]:
-                    p_raw = gc[4]
-                else:
-                    cached_adj = getattr(geometry_obj, "_cached_adj_pairs", None)
-                    if cached_adj is None:
-                        cached_adj = adjacent_panel_pairs(geometry_obj.pattern)
-                        setattr(geometry_obj, "_cached_adj_pairs", cached_adj)
-                    p_hits = detect_penetrations(
-                        geometry_obj.faces,
-                        adjacency=cached_adj,
-                        polygons=separated_polygons(geometry_obj, alpha=_TIER0_LAYER_ALPHA),
-                    )
-                    p_raw = len(p_hits)
-                    if candidate.geometry is not None:
-                        setattr(candidate, "_tier0_grip_cache", (candidate.config, candidate.raw_genome, candidate.geometry, int(candidate.geometry.penetrations), p_raw))
-                p_invalid = False
-                p_count: Optional[int] = None
-                if p_raw is None or isinstance(p_raw, (bool, np.bool_)):
-                    p_invalid = True
-                else:
-                    try:
-                        p_f = float(p_raw)
-                    except (TypeError, ValueError):
-                        p_invalid = True
-                        p_f = None
-                    if p_f is not None:
-                        if not math.isfinite(p_f) or p_f < 0.0 or p_f != int(p_f):
-                            p_invalid = True
-                        else:
-                            p_count = int(p_f)
-                if p_invalid:
-                    reasons.append(
-                        f"Invalid penetrations from grip report: {p_raw!r}"
-                    )
-                elif p_count is not None and p_count > 0:
-                    reasons.append(
-                        f"Mesh self-penetration detected: {p_count} face pairs intersect"
-                    )
-        except Exception:
-            reasons.append("Penetration re-validation failed during mesh evaluation")
+        _validate_tier0_mesh_penetrations(candidate, reasons)
 
-    # Post-ballast CG must remain physically inside the A4 nose envelope
     if not all(math.isfinite(float(v)) for v in geom.cg_m) or abs(float(geom.cg_m[0])) > 0.5 * 0.297:
         reasons.append(f"CG x={geom.cg_m[0]:.4f} m is non-finite or lies outside physical A4 sheet length")
 
-    # 5. Physical hand-foldability gate (strict_v2 only: A4 210x297 mm, 80 gsm paper)
     if use_v2:
-        if cfg is not None and getattr(cfg, "wing", None) is not None:
-            for ename in ("elevon_left_deg", "elevon_right_deg"):
-                eval_deg = getattr(cfg.wing, ename, 0.0)
-                if isinstance(eval_deg, (int, float)) and not isinstance(eval_deg, bool) and math.isfinite(float(eval_deg)):
-                    ae = abs(float(eval_deg))
-                    if 1.0e-6 < ae < MIN_HOLDABLE_ELEVON_DEG:
-                        reasons.append(
-                            f"Hand-foldability violation: {ename}={float(eval_deg):.2f} deg is below paper springback floor ({MIN_HOLDABLE_ELEVON_DEG:.1f} deg; use 0.0 or >= {MIN_HOLDABLE_ELEVON_DEG:.1f} deg)"
-                        )
-        folded_v2 = None
-        cached_fold = getattr(candidate, "_folded_cache", None)
-        if isinstance(cached_fold, tuple) and len(cached_fold) == 2 and cached_fold[0] == candidate.config:
-            folded_v2 = cached_fold[1]
-        elif candidate.raw_genome is not None:
-            if hasattr(candidate.raw_genome, "faces") and getattr(candidate.raw_genome, "pattern", None) is not None:
-                folded_v2 = candidate.raw_genome
-            else:
-                try:
-                    folded_v2 = fold_genome(candidate.raw_genome, paper_gsm=getattr(candidate.config, "paper_gsm", 80.0))
-                    setattr(candidate, "_folded_cache", (candidate.config, folded_v2))
-                except Exception:
-                    folded_v2 = None
-        if folded_v2 is not None:
-            w_mm, h_mm = 210.0, 297.0
-            creases = getattr(getattr(folded_v2, "pattern", None), "creases", ()) or ()
-            min_crease_mm = None
-            min_crease_key = ""
-            has_active_gusset = False
-            for st in getattr(candidate.raw_genome, "steps", ()) or ():
-                st_lbl = str(getattr(st, "label", ""))
-                st_ang = abs(float(getattr(st, "fold_angle_deg", 0.0)))
-                if "gusset" in st_lbl.lower() and st_ang > 1.0e-3:
-                    has_active_gusset = True
-                    if not use_gusset:
-                        reasons.append(
-                            f"Hand-foldability violation: active 4-valent winglet-elevon gusset '{st_lbl}' ({st_ang:.1f} deg) is not hand-foldable on 80 gsm A4 paper"
-                        )
-            if has_active_gusset and use_gusset:
-                from milcy.origami.layout import compute_origami_layout_params, validate_4valent_gusset_vertex
-                lp = compute_origami_layout_params(candidate.config)
-                audits = []
-                for side_name, e_deg in (("left", lp.elevon_left), ("right", lp.elevon_right)):
-                    if abs(e_deg) > 1.0e-3 and lp.has_winglet_eff:
-                        w_u = lp.wing_u if side_name == "left" else (1.0 - lp.wing_r_nose)
-                        k_lim = lp.keel_offset_u if side_name == "left" else (1.0 - lp.keel_offset_u)
-                        if e_deg < -1.0e-6:
-                            res_g = validate_4valent_gusset_vertex(
-                                w_u, lp.elevon_v, lp.winglet_u, lp.wing_angle, e_deg, on_keel=True, u_limit=k_lim,
-                            )
-                        else:
-                            res_g = validate_4valent_gusset_vertex(
-                                lp.winglet_u, lp.elevon_v, w_u, lp.winglet_angle, e_deg,
-                            )
-                        audits.append({"side": side_name, **res_g})
-                        if not res_g["valid"]:
-                            g_rs = res_g.get("reasons")
-                            if isinstance(g_rs, list):
-                                reasons.extend(str(r) for r in g_rs)
-                candidate.metadata["gusset_audit"] = audits
-                pat_g = getattr(folded_v2, "pattern", None)
-                pat_faces_g = getattr(pat_g, "faces", ()) or ()
-                max_orth_g = 0.0
-                max_det_g = 0.0
-                for pf in pat_faces_g:
-                    rot_m = np.asarray(pf.rot, dtype=float)
-                    if rot_m.shape == (3, 3):
-                        max_orth_g = max(max_orth_g, float(np.linalg.norm(rot_m.T @ rot_m - np.eye(3), ord="fro")))
-                        max_det_g = max(max_det_g, abs(float(np.linalg.det(rot_m)) - 1.0))
-                tot_area_g = sum(float(getattr(ff, "area_m2", 0.0)) for ff in (getattr(folded_v2, "faces", ()) or ()))
-                a4_area_m2 = 0.210 * 0.297
-                area_rel_err_g = abs(tot_area_g - a4_area_m2) / a4_area_m2
-                slit_gap_g = float(candidate.metadata.get("elevon_slit_gap_mm", 0.0) or 0.0)
-                iso_ok = (max_orth_g < 1.0e-6) and (max_det_g < 1.0e-6) and (area_rel_err_g < 1.0e-3) and (slit_gap_g <= 1.0e-3)
-                candidate.metadata["gusset_isometry"] = {
-                    "valid": iso_ok,
-                    "max_orth_err": max_orth_g,
-                    "max_det_err": max_det_g,
-                    "area_rel_err": area_rel_err_g,
-                    "elevon_slit_gap_mm": slit_gap_g,
-                }
-                if not iso_ok:
-                    reasons.append(
-                        f"4-valent gusset 3D isometry violation: orth={max_orth_g:.2e}, det={max_det_g:.2e}, area_rel={area_rel_err_g:.2e}, slit_mm={slit_gap_g:.3f}"
-                    )
-            for cr in creases:
-                if abs(float(getattr(cr, "angle_deg", 0.0))) <= 1.0e-3:
-                    continue
-                L_mm = math.hypot((cr.p1[0] - cr.p0[0]) * w_mm, (cr.p1[1] - cr.p0[1]) * h_mm)
-                if min_crease_mm is None or L_mm < min_crease_mm:
-                    min_crease_mm, min_crease_key = L_mm, str(getattr(cr, "key", ""))
-            if min_crease_mm is not None and min_crease_mm < MIN_HAND_FOLD_CREASE_LENGTH_MM:
-                reasons.append(
-                    f"Hand-foldability violation: crease {min_crease_key} length {min_crease_mm:.2f} mm < min {MIN_HAND_FOLD_CREASE_LENGTH_MM:.1f} mm"
-                )
-            min_face_w_mm = None
-            for face in getattr(folded_v2, "faces", ()) or ():
-                pts = np.asarray(face.poly3d, dtype=float) * 1000.0
-                if pts.shape[0] < 3:
-                    continue
-                p0 = pts[0]
-                area = sum(0.5 * float(np.linalg.norm(np.cross(pts[i] - p0, pts[i + 1] - p0))) for i in range(1, pts.shape[0] - 1))
-                max_e = max(float(np.linalg.norm(pts[(i + 1) % pts.shape[0]] - pts[i])) for i in range(pts.shape[0]))
-                if max_e > 1.0e-9:
-                    w_eq = 2.0 * area / max_e
-                    if min_face_w_mm is None or w_eq < min_face_w_mm:
-                        min_face_w_mm = w_eq
-            if min_face_w_mm is not None and min_face_w_mm < MIN_HAND_FOLD_FACE_WIDTH_MM:
-                reasons.append(
-                    f"Hand-foldability violation: minimum panel/gusset width {min_face_w_mm:.2f} mm < min {MIN_HAND_FOLD_FACE_WIDTH_MM:.1f} mm"
-                )
+        _validate_strict_v2_hand_foldability(candidate, use_gusset, reasons)
 
     return (len(reasons) == 0), reasons
 

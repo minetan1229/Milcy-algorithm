@@ -269,3 +269,27 @@ def test_benchmark_high_fidelity_respects_dynamic_aeroelastic_flex() -> None:
     assert r_static.valid and r_dyn.valid
     assert not math.isclose(r_dyn.low_speed.distance_m, r_static.low_speed.distance_m, rel_tol=1.0e-5)
     assert not math.isclose(r_dyn.mid_speed.distance_m, r_static.mid_speed.distance_m, rel_tol=1.0e-5)
+
+
+def test_parse_dynamic_flex_param_rejects_0d_ndarray_and_overflow() -> None:
+    from milcy.aero.flight_6dof import _parse_dynamic_flex_param
+
+    assert _parse_dynamic_flex_param(np.array(10.0)) is None
+    assert _parse_dynamic_flex_param((10**400, 0.002, -0.1, 0.1)) is None
+
+
+def test_benchmark_omits_dynamic_flex_kwarg_when_disabled(monkeypatch) -> None:
+    bench = DeterministicFlightBenchmark(device="cpu", dynamic_aeroelastic_flex=False)
+    cand = OrigamiAdapter().compile_candidate(ParametricOrigamiConfig(), candidate_id="flex-off", include_macro=False)
+    calls = []
+    original = bench.sim.simulate_batch
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    monkeypatch.setattr(bench.sim, "simulate_batch", capture)
+    bench.evaluate_batch([cand])
+    bench.evaluate_high_fidelity(cand)
+    assert len(calls) >= 2
+    assert all("dynamic_flex_params" not in kw for kw in calls)

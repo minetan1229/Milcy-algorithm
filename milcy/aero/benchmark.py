@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from milcy.aero.flight_6dof import FlightSummary, LightweightFlight6DoF
 from milcy.aero.vlm import VLMPolar, VLMSolver
@@ -316,6 +316,135 @@ class DeterministicFlightBenchmark:
         )
         return tip_ratio, dihedral_shift_deg, stiffness_factor
 
+    @staticmethod
+    def _is_valid_aeroelastic_flex(tip_ratio: float, flex_dih_deg: float, stiff_factor: float) -> bool:
+        return (
+            math.isfinite(tip_ratio)
+            and math.isfinite(flex_dih_deg)
+            and math.isfinite(stiff_factor)
+            and stiff_factor > 0.0
+            and tip_ratio <= 0.60
+        )
+
+    @staticmethod
+    def _apply_aeroelastic_flex(
+        polar_mid: VLMPolar,
+        tip_ratio: float,
+        flex_dih_deg: float,
+        foreshorten_eff: float,
+    ) -> VLMPolar:
+        cl_beta_flex = (
+            max(-0.60, min(0.20, float(polar_mid.cl_beta) - 0.8 * math.radians(flex_dih_deg)))
+            if polar_mid.cl_beta is not None
+            else None
+        )
+        return replace(
+            polar_mid.with_cd0_delta(0.004 * min(tip_ratio, 0.5)),
+            dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
+            cl_beta=cl_beta_flex,
+            induced_k=polar_mid.induced_k / foreshorten_eff,
+        )
+
+    @staticmethod
+    def _build_perturbation_polars(
+        polar_low: VLMPolar,
+        polar_mid_flex: VLMPolar,
+    ) -> List[VLMPolar]:
+        cl_a_pert = polar_low.cl_alpha * 0.90
+        cm_a_pert = polar_low.cm_alpha + 0.025
+        sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
+        sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
+        polar_drag_stall = replace(
+            polar_low.with_cd0_scale(1.20),
+            cl_alpha=cl_a_pert,
+            stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
+            cm0=polar_low.cm0 - 0.005,
+            cm_alpha=cm_a_pert,
+            static_margin_norm=sm_norm_pert,
+        )
+        polar_mid_15 = polar_mid_flex.with_cd0_scale(1.15)
+        polar_trim_pos = replace(
+            polar_mid_15,
+            cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+            cm0=polar_mid_flex.cm0 + 0.005,
+            cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
+            cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
+        )
+        polar_trim_neg = replace(
+            polar_mid_15,
+            cl_alpha=polar_mid_flex.cl_alpha * 0.92,
+            cm0=polar_mid_flex.cm0 + 0.005,
+            cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
+            cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
+        )
+        return [polar_drag_stall, polar_trim_pos, polar_trim_neg]
+
+    def _compute_composite_score(
+        self,
+        low_m: EvaluationMetric,
+        mid_m: EvaluationMetric,
+        pert_summaries: Optional[Sequence[FlightSummary]],
+        stiff_factor: float,
+        stab_factor: float,
+    ) -> Tuple[float, float, float]:
+        nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
+        if pert_summaries is not None:
+            pert_a = _summary_to_metric(self.LOW_SPEED_MPS, pert_summaries[0])
+            pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, pert_summaries[1])
+            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, pert_summaries[2])
+            worst_pert = min(
+                pert_a.deterministic_score,
+                pert_b_pos.deterministic_score,
+                pert_b_neg.deterministic_score,
+            )
+            w = self.perturbation_weight
+            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
+        else:
+            worst_pert = nominal_score
+            composite = nominal_score * stiff_factor * stab_factor
+        return nominal_score, worst_pert, composite
+
+    @staticmethod
+    def _build_vlm_polar_metadata(
+        polar: VLMPolar,
+        cd0_low: float,
+        cd0_mid: float,
+        nominal_score: float,
+        worst_pert: float,
+        tip_ratio: float,
+        flex_dih_deg: float,
+        stiff_factor: float,
+        stab_factor: float,
+        static_margin_norm: float,
+        high_fidelity_lattice: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        meta: Dict[str, Any] = {
+            "cl0": polar.cl0,
+            "cl_alpha": polar.cl_alpha,
+            "cm0": polar.cm0,
+            "cm_alpha": polar.cm_alpha,
+            "cd0_low": float(cd0_low),
+            "cd0_mid": float(cd0_mid),
+            "cd0": polar.cd0,
+            "induced_k": polar.induced_k,
+            "cl_roll0": polar.cl_roll0,
+            "cn_yaw0": polar.cn_yaw0,
+            "cn_beta": polar.cn_beta,
+            "cy_beta": polar.cy_beta,
+            "cl_beta": polar.cl_beta,
+            "panel_count": polar.panel_count,
+            "nominal_score": float(nominal_score),
+            "perturbation_worst_score": float(worst_pert),
+            "aeroelastic_tip_ratio": float(tip_ratio),
+            "aeroelastic_dihedral_deg": float(flex_dih_deg),
+            "stiffness_factor": float(stiff_factor),
+            "static_stability_factor": float(stab_factor),
+            "static_margin_norm": float(static_margin_norm),
+        }
+        if high_fidelity_lattice is not None:
+            meta["high_fidelity_lattice"] = high_fidelity_lattice
+        return meta
+
     def evaluate_batch(self, candidates: Sequence[AircraftCandidate]) -> List[FlightBenchmarkResult]:
         """Evaluate multiple candidates simultaneously in one vectorized/GPU 6-DoF batch."""
         results: List[Optional[FlightBenchmarkResult]] = [None] * len(candidates)
@@ -362,13 +491,7 @@ class DeterministicFlightBenchmark:
             tip_ratio, flex_dih_deg, stiff_factor, foreshorten_eff = self.compute_aeroelastic_flex_detailed(
                 cand, polar, speed_mps=self.MID_SPEED_MPS, layout=layout_params
             )
-            if not (
-                math.isfinite(tip_ratio)
-                and math.isfinite(flex_dih_deg)
-                and math.isfinite(stiff_factor)
-                and stiff_factor > 0.0
-                and tip_ratio <= 0.60
-            ):
+            if not self._is_valid_aeroelastic_flex(tip_ratio, flex_dih_deg, stiff_factor):
                 cand.metadata["vlm_polar"] = {
                     "cd0": float(polar.cd0),
                     "aeroelastic_tip_ratio": float(tip_ratio),
@@ -389,7 +512,6 @@ class DeterministicFlightBenchmark:
                 cand.benchmark = res_fail
                 results[idx] = res_fail
                 continue
-            # Speed-specific viscous Re scaling for 6 m/s (higher cd0) vs 10 m/s (lower cd0 + flex drag)
             polar_for_re = (
                 polar
                 if self.use_component_re_scaling
@@ -397,35 +519,20 @@ class DeterministicFlightBenchmark:
             )
             polar_low = polar_for_re.with_speed_rescaled_cd0(self.LOW_SPEED_MPS)
             polar_mid_re = polar_for_re.with_speed_rescaled_cd0(self.MID_SPEED_MPS)
-            cd0_low_re, cd0_mid_re = polar_low.cd0, polar_mid_re.cd0
-            flex_cd0_delta = 0.004 * min(tip_ratio, 0.5)
-            flex_clb_delta = -0.8 * math.radians(flex_dih_deg)
-            flex_indk_delta = polar.induced_k * (1.0 / foreshorten_eff - 1.0)
             if self.dynamic_aeroelastic_flex:
                 polar_mid_flex = polar_mid_re
                 dyn_flex_slot: Optional[Tuple[float, float, float, float]] = (
                     self.MID_SPEED_MPS,
-                    flex_cd0_delta,
-                    flex_clb_delta,
-                    flex_indk_delta,
+                    0.004 * min(tip_ratio, 0.5),
+                    -0.8 * math.radians(flex_dih_deg),
+                    polar_mid_re.induced_k * (1.0 / foreshorten_eff - 1.0),
                 )
             else:
-                cl_beta_flex = (
-                    max(-0.60, min(0.20, float(polar.cl_beta) + flex_clb_delta))
-                    if polar.cl_beta is not None
-                    else None
-                )
-                polar_mid_flex = replace(
-                    polar_mid_re.with_cd0_delta(flex_cd0_delta),
-                    dihedral_deg=polar.dihedral_deg + flex_dih_deg,
-                    cl_beta=cl_beta_flex,
-                    induced_k=polar.induced_k / foreshorten_eff,
-                )
+                polar_mid_flex = self._apply_aeroelastic_flex(polar_mid_re, tip_ratio, flex_dih_deg, foreshorten_eff)
                 dyn_flex_slot = None
             batch_indices.append(idx)
             batch_flex.append((tip_ratio, flex_dih_deg, stiff_factor))
-            batch_base_polars.append((polar, cd0_low_re, cd0_mid_re))
-            # Nominal low-speed & mid-speed (with aeroelastic wing flex) flights
+            batch_base_polars.append((polar, polar_low.cd0, polar_mid_re.cd0))
             batch_polars.extend([polar_low, polar_mid_flex])
             batch_dynamic_flex.extend([dyn_flex_slot, dyn_flex_slot])
             batch_masses.extend([geom.mass_kg, geom.mass_kg])
@@ -436,36 +543,7 @@ class DeterministicFlightBenchmark:
             batch_rolls.extend([0.0, 0.0])
 
             if use_pert:
-                # Direction 2: Physics-model & fold-error perturbation ensemble (worst-case gate)
-                cl_a_pert = polar_low.cl_alpha * 0.90
-                cm_a_pert = polar_low.cm_alpha + 0.025
-                sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
-                sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
-                polar_drag_stall = replace(
-                    polar_low.with_cd0_scale(1.20),
-                    cl_alpha=cl_a_pert,
-                    stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
-                    cm0=polar_low.cm0 - 0.005,
-                    cm_alpha=cm_a_pert,
-                    static_margin_norm=sm_norm_pert,
-                )
-                # Symmetric +/- roll/yaw trim jitter prevents asymmetric-elevon reward hacking
-                polar_mid_15 = polar_mid_flex.with_cd0_scale(1.15)
-                polar_trim_pos = replace(
-                    polar_mid_15,
-                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.005,
-                    cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
-                )
-                polar_trim_neg = replace(
-                    polar_mid_15,
-                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.005,
-                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
-                )
-                batch_polars.extend([polar_drag_stall, polar_trim_pos, polar_trim_neg])
+                batch_polars.extend(self._build_perturbation_polars(polar_low, polar_mid_flex))
                 batch_masses.extend([geom.mass_kg, geom.mass_kg, geom.mass_kg])
                 batch_inertias.extend([geom.inertia_kg_m2, geom.inertia_kg_m2, geom.inertia_kg_m2])
                 batch_inertia_products.extend([geom.inertia_products_kg_m2, geom.inertia_products_kg_m2, geom.inertia_products_kg_m2])
@@ -475,19 +553,33 @@ class DeterministicFlightBenchmark:
                 batch_dynamic_flex.extend([dyn_flex_slot, dyn_flex_slot, dyn_flex_slot])
 
         if batch_polars:
-            summaries = self.sim.simulate_batch(
-                polars=batch_polars,
-                masses_kg=batch_masses,
-                launch_speeds_mps=batch_speeds,
-                launch_pitches_deg=batch_pitches,
-                launch_rolls_deg=batch_rolls,
-                launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(batch_polars),
-                duration_s=self.duration_s,
-                dt=self.dt,
-                inertias_kg_m2=batch_inertias,
-                inertia_products_kg_m2=batch_inertia_products,
-                dynamic_flex_params=batch_dynamic_flex if self.dynamic_aeroelastic_flex else None,
-            )
+            if self.dynamic_aeroelastic_flex:
+                summaries = self.sim.simulate_batch(
+                    polars=batch_polars,
+                    masses_kg=batch_masses,
+                    launch_speeds_mps=batch_speeds,
+                    launch_pitches_deg=batch_pitches,
+                    launch_rolls_deg=batch_rolls,
+                    launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(batch_polars),
+                    duration_s=self.duration_s,
+                    dt=self.dt,
+                    inertias_kg_m2=batch_inertias,
+                    inertia_products_kg_m2=batch_inertia_products,
+                    dynamic_flex_params=batch_dynamic_flex,
+                )
+            else:
+                summaries = self.sim.simulate_batch(
+                    polars=batch_polars,
+                    masses_kg=batch_masses,
+                    launch_speeds_mps=batch_speeds,
+                    launch_pitches_deg=batch_pitches,
+                    launch_rolls_deg=batch_rolls,
+                    launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(batch_polars),
+                    duration_s=self.duration_s,
+                    dt=self.dt,
+                    inertias_kg_m2=batch_inertias,
+                    inertia_products_kg_m2=batch_inertia_products,
+                )
             for k, idx in enumerate(batch_indices):
                 cand = candidates[idx]
                 geom = cand.geometry
@@ -511,51 +603,31 @@ class DeterministicFlightBenchmark:
                     )
                     cand.benchmark = res
                 else:
-                    nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-                    stab_factor = static_pitch_stability_factor(polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta) * stall_and_zoom_factor(polar, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
-                    if use_pert:
-                        pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[base + 2])
-                        pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 3])
-                        pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[base + 4])
-                        worst_pert = min(
-                            pert_a.deterministic_score,
-                            pert_b_pos.deterministic_score,
-                            pert_b_neg.deterministic_score,
-                        )
-                        w = self.perturbation_weight
-                        composite = ((1.0 - w) * nominal_score + w * worst_pert) * batch_flex[k][2] * stab_factor
-                    else:
-                        worst_pert = nominal_score
-                        composite = nominal_score * batch_flex[k][2] * stab_factor
+                    stab_factor = static_pitch_stability_factor(
+                        polar.cm_alpha, cl_alpha=polar.cl_alpha, cn_beta=polar.cn_beta, cl_beta=polar.cl_beta
+                    ) * stall_and_zoom_factor(polar, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
+                    pert_slice = summaries[base + 2 : base + 5] if use_pert else None
+                    nominal_score, worst_pert, composite = self._compute_composite_score(
+                        low_m, mid_m, pert_slice, batch_flex[k][2], stab_factor
+                    )
                     area = max(geom.planform_area_m2 or geom.wing_area_m2, 1e-4)
                     cand.descriptor = BehaviorDescriptor(
                         wing_loading_kg_m2=geom.mass_kg / area,
                         static_stability=polar.static_margin_norm,
                         aspect_ratio=geom.planform_aspect_ratio or geom.aspect_ratio,
                     )
-                    cand.metadata["vlm_polar"] = {
-                        "cl0": polar.cl0,
-                        "cl_alpha": polar.cl_alpha,
-                        "cm0": polar.cm0,
-                        "cm_alpha": polar.cm_alpha,
-                        "cd0_low": float(cd0_low_val),
-                        "cd0_mid": float(cd0_mid_val),
-                        "cd0": polar.cd0,
-                        "induced_k": polar.induced_k,
-                        "cl_roll0": polar.cl_roll0,
-                        "cn_yaw0": polar.cn_yaw0,
-                        "cn_beta": polar.cn_beta,
-                        "cy_beta": polar.cy_beta,
-                        "cl_beta": polar.cl_beta,
-                        "panel_count": polar.panel_count,
-                        "nominal_score": float(nominal_score),
-                        "perturbation_worst_score": float(worst_pert),
-                        "aeroelastic_tip_ratio": float(batch_flex[k][0]),
-                        "aeroelastic_dihedral_deg": float(batch_flex[k][1]),
-                        "stiffness_factor": float(batch_flex[k][2]),
-                        "static_stability_factor": float(stab_factor),
-                        "static_margin_norm": float(polar.static_margin_norm),
-                    }
+                    cand.metadata["vlm_polar"] = self._build_vlm_polar_metadata(
+                        polar=polar,
+                        cd0_low=cd0_low_val,
+                        cd0_mid=cd0_mid_val,
+                        nominal_score=nominal_score,
+                        worst_pert=worst_pert,
+                        tip_ratio=batch_flex[k][0],
+                        flex_dih_deg=batch_flex[k][1],
+                        stiff_factor=batch_flex[k][2],
+                        stab_factor=stab_factor,
+                        static_margin_norm=polar.static_margin_norm,
+                    )
                     res = FlightBenchmarkResult(
                         low_speed=low_m,
                         mid_speed=mid_m,
@@ -654,13 +726,7 @@ class DeterministicFlightBenchmark:
         tip_ratio, flex_dih_deg, stiff_factor, foreshorten_eff = self.compute_aeroelastic_flex_detailed(
             candidate, polar_mid, speed_mps=self.MID_SPEED_MPS, layout=layout_params
         )
-        if not (
-            math.isfinite(tip_ratio)
-            and math.isfinite(flex_dih_deg)
-            and math.isfinite(stiff_factor)
-            and stiff_factor > 0.0
-            and tip_ratio <= 0.60
-        ):
+        if not self._is_valid_aeroelastic_flex(tip_ratio, flex_dih_deg, stiff_factor):
             res_flex_fail = FlightBenchmarkResult(
                 low_speed=_rejected_metric(self.LOW_SPEED_MPS, status="aeroelastic_buckled"),
                 mid_speed=_rejected_metric(self.MID_SPEED_MPS, status="aeroelastic_buckled"),
@@ -674,29 +740,16 @@ class DeterministicFlightBenchmark:
             )
             candidate.benchmark = res_flex_fail
             return res_flex_fail
-        flex_cd0_delta = 0.004 * min(tip_ratio, 0.5)
-        flex_clb_delta = -0.8 * math.radians(flex_dih_deg)
-        flex_indk_delta = polar_mid.induced_k * (1.0 / foreshorten_eff - 1.0)
         if self.dynamic_aeroelastic_flex:
             polar_mid_flex = polar_mid
             dyn_flex_slot: Optional[Tuple[float, float, float, float]] = (
                 self.MID_SPEED_MPS,
-                flex_cd0_delta,
-                flex_clb_delta,
-                flex_indk_delta,
+                0.004 * min(tip_ratio, 0.5),
+                -0.8 * math.radians(flex_dih_deg),
+                polar_mid.induced_k * (1.0 / foreshorten_eff - 1.0),
             )
         else:
-            cl_beta_hf_flex = (
-                max(-0.60, min(0.20, float(polar_mid.cl_beta) + flex_clb_delta))
-                if polar_mid.cl_beta is not None
-                else None
-            )
-            polar_mid_flex = replace(
-                polar_mid.with_cd0_delta(flex_cd0_delta),
-                dihedral_deg=polar_mid.dihedral_deg + flex_dih_deg,
-                cl_beta=cl_beta_hf_flex,
-                induced_k=polar_mid.induced_k / foreshorten_eff,
-            )
+            polar_mid_flex = self._apply_aeroelastic_flex(polar_mid, tip_ratio, flex_dih_deg, foreshorten_eff)
             dyn_flex_slot = None
         polars = [polar_low, polar_mid_flex]
         dynamic_flex_list: List[Optional[Tuple[float, float, float, float]]] = [dyn_flex_slot, dyn_flex_slot]
@@ -705,53 +758,39 @@ class DeterministicFlightBenchmark:
         rolls = [0.0, 0.0]
         use_pert = self.perturbation_weight > 0.0
         if use_pert:
-            cl_a_pert = polar_low.cl_alpha * 0.90
-            cm_a_pert = polar_low.cm_alpha + 0.025
-            sm_pert = -cm_a_pert / max(cl_a_pert, 0.2)
-            sm_norm_pert = float(min(1.0, max(0.0, sm_pert / 0.30))) if sm_pert > 0.0 else 0.0
-            polar_mid_15 = polar_mid_flex.with_cd0_scale(1.15)
-            polars.extend([
-                replace(
-                    polar_low.with_cd0_scale(1.20),
-                    cl_alpha=cl_a_pert,
-                    stall_alpha_deg=max(8.0, polar_low.stall_alpha_deg - 2.5),
-                    cm0=polar_low.cm0 - 0.005,
-                    cm_alpha=cm_a_pert,
-                    static_margin_norm=sm_norm_pert,
-                ),
-                replace(
-                    polar_mid_15,
-                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.005,
-                    cl_roll0=polar_mid_flex.cl_roll0 + 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 + 0.0009,
-                ),
-                replace(
-                    polar_mid_15,
-                    cl_alpha=polar_mid_flex.cl_alpha * 0.92,
-                    cm0=polar_mid_flex.cm0 + 0.005,
-                    cl_roll0=polar_mid_flex.cl_roll0 - 0.0035,
-                    cn_yaw0=polar_mid_flex.cn_yaw0 - 0.0009,
-                ),
-            ])
+            polars.extend(self._build_perturbation_polars(polar_low, polar_mid_flex))
             dynamic_flex_list.extend([dyn_flex_slot, dyn_flex_slot, dyn_flex_slot])
             speeds.extend([self.LOW_SPEED_MPS, self.MID_SPEED_MPS, self.MID_SPEED_MPS])
             pitches.extend([self.LAUNCH_PITCH_DEG, self.LAUNCH_PITCH_DEG + 2.0, self.LAUNCH_PITCH_DEG + 2.0])
             rolls.extend([0.0, 4.0, -4.0])
 
-        summaries = self.sim.simulate_batch(
-            polars=polars,
-            masses_kg=[geom.mass_kg] * len(polars),
-            launch_speeds_mps=speeds,
-            launch_pitches_deg=pitches,
-            launch_rolls_deg=rolls,
-            launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(polars),
-            duration_s=self.duration_s,
-            dt=self.dt,
-            inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
-            inertia_products_kg_m2=[geom.inertia_products_kg_m2] * len(polars),
-            dynamic_flex_params=dynamic_flex_list if self.dynamic_aeroelastic_flex else None,
-        )
+        if self.dynamic_aeroelastic_flex:
+            summaries = self.sim.simulate_batch(
+                polars=polars,
+                masses_kg=[geom.mass_kg] * len(polars),
+                launch_speeds_mps=speeds,
+                launch_pitches_deg=pitches,
+                launch_rolls_deg=rolls,
+                launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(polars),
+                duration_s=self.duration_s,
+                dt=self.dt,
+                inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
+                inertia_products_kg_m2=[geom.inertia_products_kg_m2] * len(polars),
+                dynamic_flex_params=dynamic_flex_list,
+            )
+        else:
+            summaries = self.sim.simulate_batch(
+                polars=polars,
+                masses_kg=[geom.mass_kg] * len(polars),
+                launch_speeds_mps=speeds,
+                launch_pitches_deg=pitches,
+                launch_rolls_deg=rolls,
+                launch_altitudes_m=[self.LAUNCH_ALTITUDE_M] * len(polars),
+                duration_s=self.duration_s,
+                dt=self.dt,
+                inertias_kg_m2=[geom.inertia_kg_m2] * len(polars),
+                inertia_products_kg_m2=[geom.inertia_products_kg_m2] * len(polars),
+            )
         low_m = _summary_to_metric(self.LOW_SPEED_MPS, summaries[0])
         mid_m = _summary_to_metric(self.MID_SPEED_MPS, summaries[1])
         if low_m.diverged or mid_m.diverged or low_m.crashed or mid_m.crashed:
@@ -770,58 +809,41 @@ class DeterministicFlightBenchmark:
             if isinstance(candidate.metadata.get("vlm_polar"), dict):
                 candidate.metadata["vlm_polar"].pop("high_fidelity_lattice", None)
             return res_div
-        nominal_score = 0.5 * (low_m.deterministic_score + mid_m.deterministic_score)
-        stab_factor = static_pitch_stability_factor(0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha), cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha), cn_beta=polar_mid.cn_beta, cl_beta=polar_mid.cl_beta) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
-        if use_pert:
-            pert_a = _summary_to_metric(self.LOW_SPEED_MPS, summaries[2])
-            pert_b_pos = _summary_to_metric(self.MID_SPEED_MPS, summaries[3])
-            pert_b_neg = _summary_to_metric(self.MID_SPEED_MPS, summaries[4])
-            worst_pert = min(
-                pert_a.deterministic_score,
-                pert_b_pos.deterministic_score,
-                pert_b_neg.deterministic_score,
-            )
-            w = self.perturbation_weight
-            composite = ((1.0 - w) * nominal_score + w * worst_pert) * stiff_factor * stab_factor
-        else:
-            worst_pert = nominal_score
-            composite = nominal_score * stiff_factor * stab_factor
-
+        stab_factor = static_pitch_stability_factor(
+            0.5 * (polar_low.cm_alpha + polar_mid.cm_alpha),
+            cl_alpha=0.5 * (polar_low.cl_alpha + polar_mid.cl_alpha),
+            cn_beta=polar_mid.cn_beta,
+            cl_beta=polar_mid.cl_beta,
+        ) * stall_and_zoom_factor(polar_mid, low_m.max_altitude_m, mid_m.max_altitude_m, self.LAUNCH_ALTITUDE_M)
+        pert_slice = summaries[2:5] if use_pert else None
+        nominal_score, worst_pert, composite = self._compute_composite_score(
+            low_m, mid_m, pert_slice, stiff_factor, stab_factor
+        )
         res = FlightBenchmarkResult(
             low_speed=low_m,
             mid_speed=mid_m,
             composite_score=float(composite),
             valid=True,
         )
+        sm_avg = 0.5 * (polar_low.static_margin_norm + polar_mid.static_margin_norm)
         area_hf = max(geom.planform_area_m2 or geom.wing_area_m2, 1e-4)
         candidate.descriptor = BehaviorDescriptor(
             wing_loading_kg_m2=geom.mass_kg / area_hf,
-            static_stability=0.5 * (polar_low.static_margin_norm + polar_mid.static_margin_norm),
+            static_stability=sm_avg,
             aspect_ratio=geom.planform_aspect_ratio or geom.aspect_ratio,
         )
         candidate.benchmark = res
-        candidate.metadata["vlm_polar"] = {
-            "cl0": polar_mid.cl0,
-            "cl_alpha": polar_mid.cl_alpha,
-            "cm0": polar_mid.cm0,
-            "cm_alpha": polar_mid.cm_alpha,
-            "cd0_low": polar_low.cd0,
-            "cd0_mid": polar_mid.cd0,
-            "cd0": polar_mid.cd0,
-            "induced_k": polar_mid.induced_k,
-            "cl_roll0": polar_mid.cl_roll0,
-            "cn_yaw0": polar_mid.cn_yaw0,
-            "cn_beta": polar_mid.cn_beta,
-            "cy_beta": polar_mid.cy_beta,
-            "cl_beta": polar_mid.cl_beta,
-            "panel_count": polar_mid.panel_count,
-            "nominal_score": float(nominal_score),
-            "perturbation_worst_score": float(worst_pert),
-            "aeroelastic_tip_ratio": float(tip_ratio),
-            "aeroelastic_dihedral_deg": float(flex_dih_deg),
-            "stiffness_factor": float(stiff_factor),
-            "static_stability_factor": float(stab_factor),
-            "static_margin_norm": float(0.5 * (polar_low.static_margin_norm + polar_mid.static_margin_norm)),
-            "high_fidelity_lattice": f"{n_span}x{n_chord}",
-        }
+        candidate.metadata["vlm_polar"] = self._build_vlm_polar_metadata(
+            polar=polar_mid,
+            cd0_low=polar_low.cd0,
+            cd0_mid=polar_mid.cd0,
+            nominal_score=nominal_score,
+            worst_pert=worst_pert,
+            tip_ratio=tip_ratio,
+            flex_dih_deg=flex_dih_deg,
+            stiff_factor=stiff_factor,
+            stab_factor=stab_factor,
+            static_margin_norm=sm_avg,
+            high_fidelity_lattice=f"{n_span}x{n_chord}",
+        )
         return res

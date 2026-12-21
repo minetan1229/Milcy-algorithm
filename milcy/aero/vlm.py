@@ -809,91 +809,18 @@ class VLMSolver:
         wake_mat: Optional[np.ndarray] = None,
     ) -> Tuple[float, float, float, float, float]:
         """Solve panel circulations at a single alpha with body-axis (-X) trailing wake and mutual bound induction."""
-        if (
-            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
-            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
-            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
-        ):
-            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
-        alpha = math.radians(float(alpha_deg))
-        wake_dir = (-1.0, 0.0, 0.0)
-        v_solve = float(speed_mps) if float(speed_mps) > 1.0e-6 else 1.0
-        v_inf = np.array([-v_solve * math.cos(alpha), v_solve * math.sin(alpha), 0.0], dtype=float)
-
-        aic_eff = aic if aic is not None else self._build_aic(panels, wake_dir=wake_dir)
-        norms = np.stack([p.normal for p in panels], axis=0)
-        rhs = -(norms @ v_inf)
-        try:
-            gamma = np.linalg.solve(aic_eff, rhs)
-        except np.linalg.LinAlgError:
-            gamma, *_ = np.linalg.lstsq(aic_eff, rhs, rcond=None)
-
-        if wake_mat is None:
-            wake_mat = self._build_wake_matrix(panels, wake_dir=wake_dir)
-
-        a = np.stack([p.bound_a for p in panels], axis=0)
-        b = np.stack([p.bound_b for p in panels], axis=0)
-        l_vecs = b - a
-        mids = 0.5 * (a + b)
-        cg = np.asarray(cg_m, dtype=float)
-
-        v_ind_all = np.einsum("ijk,j->ik", wake_mat, gamma)
-        v_eff = v_inf[None, :] + v_ind_all
-        f_panels = (self.rho * gamma)[:, None] * np.cross(v_eff, l_vecs)
-        total_force = np.sum(f_panels, axis=0)
-        total_moment = np.sum(np.cross(mids - cg[None, :], f_panels), axis=0)
-
-        lift_dir = np.array([math.sin(alpha), math.cos(alpha), 0.0], dtype=float)
-        drag_dir = np.array([-math.cos(alpha), math.sin(alpha), 0.0], dtype=float)
-
-        q_dyn = 0.5 * self.rho * v_solve * v_solve
-        s_ref = max(float(ref_area_m2), 1e-12)
-        c_ref = max(float(ref_chord_m), 1e-9)
-        span_eff = float(ref_span_m) if ref_span_m is not None else max(float(np.max(b[:, 2]) - np.min(a[:, 2])), 1e-9)
-        b_ref = max(span_eff, 1e-9)
-
-        cl = float(np.dot(total_force, lift_dir)) / (q_dyn * s_ref)
-        ar_eff = max((b_ref * b_ref) / s_ref, 0.2)
-
-        # Far-field Trefftz-plane induced drag (strictly positive-definite, captures spanwise loading & winglet efficiency)
-        # Project bound-vortex endpoints onto the Y-Z Trefftz plane orthogonal to wake_dir=(-1,0,0)
-        # so chordwise panels on a planar wing share the same wake sheet without spurious c*sin(alpha) stagger
-        a_e1 = a[:, 1]
-        a_e2 = a[:, 2]
-        b_e1 = b[:, 1]
-        b_e2 = b[:, 2]
-        ds_e1 = b_e1 - a_e1
-        ds_e2 = b_e2 - a_e2
-        # 2-point Gauss-Legendre quadrature on each Trefftz-plane panel [a_i, b_i]
-        # Eliminates coarse-grid midpoint self-induction underestimation (which violated Munk's e <= 1 bound)
-        eps_t2 = (0.25 * self._effective_core_eps(a, b)) ** 2
-        gl_offset = 0.5 / math.sqrt(3.0)
-        flux_t = np.zeros(len(panels), dtype=float)
-        for xi in (0.5 - gl_offset, 0.5 + gl_offset):
-            q_e1 = a_e1 + xi * ds_e1
-            q_e2 = a_e2 + xi * ds_e2
-            d_b1 = q_e1[:, None] - b_e1[None, :]
-            d_b2 = q_e2[:, None] - b_e2[None, :]
-            r_b2 = d_b1 * d_b1 + d_b2 * d_b2 + eps_t2
-            d_a1 = q_e1[:, None] - a_e1[None, :]
-            d_a2 = q_e2[:, None] - a_e2[None, :]
-            r_a2 = d_a1 * d_a1 + d_a2 * d_a2 + eps_t2
-            vt_e1 = ((d_b2 / r_b2) - (d_a2 / r_a2)) @ gamma / (2.0 * math.pi)
-            vt_e2 = ((-d_b1 / r_b2) + (d_a1 / r_a2)) @ gamma / (2.0 * math.pi)
-            flux_t += 0.5 * (vt_e1 * ds_e2 - vt_e2 * ds_e1)
-        # D_i = -0.5 * rho * sum(gamma_i * integral(v_T . n_T ds))
-        trefftz_drag_n = -0.5 * self.rho * float(np.sum(gamma * flux_t))
-        cdi_trefftz = trefftz_drag_n / (q_dyn * s_ref)
-        if math.isfinite(cdi_trefftz) and cdi_trefftz > 0.0:
-            cdi = cdi_trefftz
-        else:
-            drag_raw = float(np.dot(total_force, drag_dir)) / (q_dyn * s_ref)
-            cdi = max(drag_raw, (cl * cl) / (math.pi * ar_eff), 0.0)
-
-        cl_roll = float(total_moment[0]) / (q_dyn * s_ref * b_ref)
-        cn_yaw = float(total_moment[1]) / (q_dyn * s_ref * b_ref)
-        cm = float(total_moment[2]) / (q_dyn * s_ref * c_ref)
-        return float(cl), float(cdi), float(cm), float(cl_roll), float(cn_yaw)
+        cls, cdis, cms, rolls, yaws = self.solve_alphas_batch(
+            panels=panels,
+            aic=aic,
+            alphas_deg=[float(alpha_deg)],
+            speed_mps=speed_mps,
+            cg_m=cg_m,
+            ref_area_m2=ref_area_m2,
+            ref_chord_m=ref_chord_m,
+            ref_span_m=ref_span_m,
+            wake_mat=wake_mat,
+        )
+        return cls[0], cdis[0], cms[0], rolls[0], yaws[0]
 
     def solve_alphas_batch(
         self,
@@ -912,6 +839,12 @@ class VLMSolver:
         Invariant: fixed body-axis wake ``wake_dir = (-1.0, 0.0, 0.0)`` makes AIC, wake_mat,
         and the 2-point Gauss-Legendre Trefftz operator K_T independent of alpha.
         """
+        if (
+            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
+            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
+            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
+        ):
+            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
         wake_dir = (-1.0, 0.0, 0.0)
         assert wake_dir == (-1.0, 0.0, 0.0)
         n_pan = len(panels)
@@ -943,12 +876,6 @@ class VLMSolver:
         except np.linalg.LinAlgError:
             gamma_all, *_ = np.linalg.lstsq(aic_eff, rhs_all, rcond=None)
 
-        if (
-            not (math.isfinite(float(ref_area_m2)) and float(ref_area_m2) > 0.0)
-            or not (math.isfinite(float(ref_chord_m)) and float(ref_chord_m) > 0.0)
-            or (ref_span_m is not None and not (math.isfinite(float(ref_span_m)) and float(ref_span_m) > 0.0))
-        ):
-            raise ValueError("ref_area_m2, ref_chord_m, and ref_span_m must be finite and positive")
         q_dyn = 0.5 * self.rho * v_solve * v_solve
         s_ref = max(float(ref_area_m2), 1e-12)
         c_ref = max(float(ref_chord_m), 1e-9)
@@ -1121,7 +1048,7 @@ class VLMSolver:
         ny_sq = norms[:, 1] ** 2
         x_arm_nc = float(np.sum(areas * ny_sq * x_mid_rel)) / max(s_ref * c_ref, 1.0e-7)
         cl_adot_nc = math.pi * ar_safe / math.sqrt(ar_safe * ar_safe + 4.0)
-        cm_adot_val = float(np.clip(cl_adot_nc * x_arm_nc, -0.50, 0.20))
+        cm_adot_val = float(np.clip(cl_adot_nc * x_arm_nc, -0.50, 0.0))
         return {"cm_q": cm_q_val, "cl_p": cl_p_val, "cm_alpha_dot": cm_adot_val}
 
     def evaluate_mesh(

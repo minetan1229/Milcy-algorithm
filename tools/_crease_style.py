@@ -110,7 +110,7 @@ def build_dynamic_badge_map(steps: Sequence[Any]) -> Dict[str, str]:
     mapping: Dict[str, str] = {}
     for g in ordered_groups:
         if not keel_reserved and g in ("nose_reinforce", "nose_tuck", "wing"):
-            idx += 1  # reserve badge for Step "胴体キール折り (半分に山折り)"
+            idx += 1
             keel_reserved = True
         mapping[g] = badges[idx] if idx < len(badges) else f"({idx + 1})"
         idx += 1
